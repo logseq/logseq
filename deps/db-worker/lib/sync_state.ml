@@ -110,6 +110,7 @@ type client =
   ; mutable ws_target : (string * string option) option
   ; reconnect : reconnect_state ref
   ; stale_kill_timer : Timers.timer option ref
+  ; repair_retry_timer : Timers.timer option ref
   ; last_ws_message_ts : Time.monotonic_ms ref
   ; online_users : Wire.t list ref
   ; ws_state : ws_state ref
@@ -139,6 +140,7 @@ let new_client repo : client =
   ; ws_target = None
   ; reconnect = ref { attempt = 0; timer = None }
   ; stale_kill_timer = ref None
+  ; repair_retry_timer = ref None
   ; last_ws_message_ts = ref (Time.monotonic_now ())
   ; online_users = ref []
   ; ws_state = ref Ws_closed

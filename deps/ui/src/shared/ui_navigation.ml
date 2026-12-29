@@ -28,11 +28,11 @@ let field_background = Ui_components.row_hover
 let field_focus = "inset 0 0 0 1px " ^ Ui_theme.gray_token 8
 let field_active = Ui_theme.application_background
 
-let toolbar_button ~key ~accessibility_identifier ~label ~icon ?disabled_signal on_press =
+let toolbar_button ~key ~accessibility_identifier ~label ~icon ?label_signal ?icon_signal ?disabled_signal on_press =
   let size = 28 in
   with_props [Prop.focus_shadow focus; Prop.hover_background field_background]
-    (Ui_components.icon_button ~key ~accessibility_identifier ~label ~tooltip:label
-       ~variant:`ghost ~size:`icon ~icon:(`app icon)
+    (Ui_components.icon_button ~key ~accessibility_identifier ~label ?label_signal ~tooltip:label ?tooltip_signal:label_signal
+       ~variant:`ghost ~size:`icon ~icon:(`app icon) ?icon_signal
        ~width:size ~height:size ~min_width:size ~min_height:size ~padding:4
        ~corner_radius:7 ~transition:(transition "background-color 120ms ease-out")
        ?disabled_signal ~on_press [])

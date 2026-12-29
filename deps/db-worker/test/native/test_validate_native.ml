@@ -61,7 +61,12 @@ let db_error_count (db : db) : int =
 (* validate-db-returns-count-fields-without-counts-wrapper *)
 let test_count_fields_without_counts_wrapper () =
   let conn = create_db_graph_conn () in
-  let result = Worker_db_validate.validate_db ~fix:false conn in
+  let notification = ref None in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+    if kind = "notification" then notification := Some (Transit_codec.of_string payload));
+  let result = Fun.protect
+      ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+      (fun () -> Worker_db_validate.validate_db ~fix:false conn) in
   let db = Datascript.db conn in
   let validation_result = Db_validate.validate_db db in
   let counts =
@@ -78,6 +83,14 @@ let test_count_fields_without_counts_wrapper () =
     ; "property-pairs", counts.property_pairs
     ; "datoms", counts.datoms ]
   in
+  let summary = String.concat ", "
+      (List.map (fun (name, n) -> Printf.sprintf ":%s %d" name n) expected) in
+  check "validation copies a compact summary and stays open"
+    (!notification = Some (Wire.Array [Wire.keyword "notification";
+      Wire.Array [Wire.String ("Your graph is valid! {" ^ summary ^ "}");
+                  Wire.keyword "success"; Wire.Bool false; Wire.Nil; Wire.Nil;
+                  Wire.Map [Wire.keyword "i18n-key", Wire.keyword "graph.validation/valid";
+                    Wire.keyword "i18n-args", Wire.Array [Wire.String ("{" ^ summary ^ "}")]]]]));
   let kvs = wire_kvs result in
   List.iter
     (fun (k, n) -> check ("count :" ^ k) (wire_get k kvs = Some (Wire.Int n)))
@@ -159,6 +172,115 @@ let test_repairs_file_entity_created_by_without_deleting_file () =
     (Ldb.value file "logseq.property/created-by-ref" = None);
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
+
+let insert_asset_hybrid conn placement =
+  let uuid = Db_test_util.gen_uuid () in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          {|[{:block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "asset" :block/name "asset" :block/tags [:logseq.class/Asset :logseq.class/Page] %s :logseq.property.asset/type "txt" :logseq.property.asset/size 3 :logseq.property.asset/checksum "abc"}]|}
+          uuid placement));
+  Lookup_ref ("block/uuid", Uuid uuid)
+
+let library_id conn =
+  match Ldb.get_library_page (Datascript.db conn) with
+  | Some page -> page.id
+  | None -> failwith "Library page missing"
+
+let validate_with_pipeline conn =
+  with_transact_pipeline (fun () -> Worker_db_validate.validate_db conn)
+
+let test_validate_repairs_asset_page_hybrid ~has_page () =
+  let conn = create_db_graph_conn () in
+  let library = library_id conn in
+  let placement =
+    Printf.sprintf {|:block/parent %d :block/order "a0" %s|} library
+      (if has_page then Printf.sprintf ":block/page %d" library else "")
+  in
+  let asset_ref = insert_asset_hybrid conn placement in
+  let asset_id = (ent_of_ref_exn (Datascript.db conn) asset_ref).id in
+  let child_uuid = Db_test_util.gen_uuid () in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          {|[{:block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "Note" :block/page %d :block/parent %d :block/order "a0"}]|}
+          child_uuid asset_id asset_id));
+  check "asset page hybrid is invalid" (db_error_count (Datascript.db conn) > 0);
+  check "no errors in result" (errors_empty (validate_with_pipeline conn));
+  let db = Datascript.db conn in
+  let asset = ent_of_ref_exn db asset_ref in
+  let child = ent_of_ref_exn db (Lookup_ref ("block/uuid", Uuid child_uuid)) in
+  check "asset metadata survives repair"
+    (Ldb.string_value asset "logseq.property.asset/type" = Some "txt"
+     && Ldb.string_value asset "logseq.property.asset/checksum" = Some "abc"
+     && Ldb.int64_value asset "logseq.property.asset/size" = Some 3L);
+  check "asset and note belong to Library"
+    (Ldb.value asset "block/page" = Some (Ref library)
+     && Ldb.value child "block/page" = Some (Ref library));
+  check "note remains under the asset"
+    (Ldb.value child "block/parent" = Some (Ref asset_id));
+  check "page identity removed from asset"
+    (Ldb.value asset "block/name" = None && not (Ldb.is_page asset));
+  check "asset tag survives repair" (Ldb.has_tag asset "logseq.class/Asset");
+  check "no errors after repair" (errors_empty (validate_with_pipeline conn))
+
+let check_unresolved_hybrid conn asset_ref =
+  let result = validate_with_pipeline conn in
+  let asset = ent_of_ref_exn (Datascript.db conn) asset_ref in
+  check "ambiguous hybrid is reported" (not (errors_empty result));
+  check "asset keeps its page identity and metadata"
+    (Ldb.string_value asset "block/name" = Some "asset"
+     && Ldb.internal_page asset
+     && Ldb.string_value asset "logseq.property.asset/type" = Some "txt")
+
+let test_parentless_asset_survives_validation () =
+  let conn = create_db_graph_conn () in
+  let asset_ref = insert_asset_hybrid conn "" in
+  check_unresolved_hybrid conn asset_ref
+
+let test_asset_with_namespace_child child_attrs () =
+  let conn = create_db_graph_conn () in
+  let library = library_id conn in
+  let asset_ref =
+    insert_asset_hybrid conn
+      (Printf.sprintf {|:block/page %d :block/parent %d :block/order "a0"|}
+         library library)
+  in
+  let asset_id = (ent_of_ref_exn (Datascript.db conn) asset_ref).id in
+  let child_uuid = Db_test_util.gen_uuid () in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          {|[{:block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "Child" :block/name "child" %s :block/parent %d :block/order "a0"}]|}
+          child_uuid child_attrs asset_id));
+  check_unresolved_hybrid conn asset_ref;
+  let child = ent_of_ref_exn (Datascript.db conn) (Lookup_ref ("block/uuid", Uuid child_uuid)) in
+  check "namespace child remains under the hybrid"
+    (Ldb.value child "block/parent" = Some (Ref asset_id))
+
+let test_asset_with_nested_page_content () =
+  let conn = create_db_graph_conn () in
+  let asset_ref =
+    insert_asset_hybrid conn
+      (Printf.sprintf {|:block/parent %d :block/order "a0"|} (library_id conn))
+  in
+  let asset_id = (ent_of_ref_exn (Datascript.db conn) asset_ref).id in
+  let tx =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         {|[{:db/id "note" :block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "Note" :block/parent %d :block/page %d :block/order "a0"}
+            {:db/id "page" :block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "Nested" :block/name "nested" :block/tags :logseq.class/Page :block/parent "note" :block/order "a0"}
+            {:db/id "text" :block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "Content" :block/parent "page" :block/page "page" :block/order "a0"}]|}
+         (Db_test_util.gen_uuid ()) asset_id asset_id
+         (Db_test_util.gen_uuid ()) (Db_test_util.gen_uuid ()))
+  in
+  let result = validate_with_pipeline conn in
+  let text =
+    ent_of_ref_exn (Datascript.db conn) (Entity_id (List.assoc "text" tx.tempids))
+  in
+  check "nested page retains its content"
+    (Ldb.value text "block/page" = Some (Ref (List.assoc "page" tx.tempids)));
+  check "nested page prevents automatic repair" (not (errors_empty result))
 
 (* validate-db-repairs-invalid-pages-properties-and-classes *)
 let test_repairs_invalid_pages_properties_and_classes () =
@@ -403,6 +525,19 @@ let () =
         ; Alcotest.test_case
             "validate-db-repairs-file-entity-created-by-without-deleting-file"
             `Quick test_repairs_file_entity_created_by_without_deleting_file
+        ; Alcotest.test_case "repair asset with existing page" `Quick
+            (test_validate_repairs_asset_page_hybrid ~has_page:true)
+        ; Alcotest.test_case "restore missing page of asset and its note" `Quick
+            (test_validate_repairs_asset_page_hybrid ~has_page:false)
+        ; Alcotest.test_case "keep parentless asset" `Quick
+            test_parentless_asset_survives_validation
+        ; Alcotest.test_case "keep asset with child page" `Quick
+            (test_asset_with_namespace_child ":block/tags :logseq.class/Page")
+        ; Alcotest.test_case "keep asset with child journal" `Quick
+            (test_asset_with_namespace_child
+               ":block/tags :logseq.class/Journal :block/journal-day 20260101")
+        ; Alcotest.test_case "keep nested page content on its page" `Quick
+            test_asset_with_nested_page_content
         ; Alcotest.test_case
             "validate-db-repairs-invalid-pages-properties-and-classes"
             `Quick test_repairs_invalid_pages_properties_and_classes

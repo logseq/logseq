@@ -26,6 +26,9 @@ external published_state : string option = "logseq_state"
 
 let publishing () = published_db <> None
 let desktop = false
+external webview_host : Js.Json.t option = "luiDesktop"
+  [@@mel.scope "globalThis"] [@@mel.return nullable]
+let supports_chats () = Option.is_none webview_host
 let global_config_contents () = Js.Promise.resolve None
 
 let measure_text_width : string -> string -> string array -> float option =
@@ -300,23 +303,63 @@ let supports_logseq_clipboard () =
   has_clipboard_item () && Option.is_some (Js.Undefined.toOption has_supports)
   && supports_custom_format web_logseq_mime
 
-let clipboard_write_blocks (data : Ui_services.block_clipboard Js.Promise.t) =
+let clipboard_item ~include_logseq
+    (data : Ui_services.block_clipboard Js.Promise.t) =
+  let item = Js.Dict.empty () in
+  let put key mime get =
+    let options = Js.Dict.fromList ["type", mime] in
+    Js.Dict.set item key
+      (let* content = data in
+       Js.Promise.resolve (clipboard_blob [|get content|] options))
+  in
+  put "text/plain" "text/plain" (fun content -> content.text);
+  put "text/html" "text/html" (fun content -> content.Ui_services.html);
+  if include_logseq then
+    put web_logseq_mime logseq_mime (fun content -> content.logseq);
+  clipboard_item item
+
+external set_timeout : (unit -> unit) -> int -> int = "setTimeout"
+  [@@mel.scope "globalThis"]
+
+let clipboard_write_timeout timeout_ms : 'a Js.Promise.t =
+  Js.Promise.make (fun ~resolve:_ ~reject ->
+    ignore
+      (set_timeout
+         (fun () -> reject (Failure "clipboard write timed out") [@u])
+         timeout_ms))
+
+let clipboard_write_with_timeout primary timeout_ms =
+  Js.Promise.race [|primary; clipboard_write_timeout timeout_ms|]
+
+let clipboard_write_with_fallback primary fallback timeout_ms =
+  Js.Promise.catch (fun _error -> fallback ())
+    (clipboard_write_with_timeout primary timeout_ms)
+
+let clipboard_write_blocks ~cut (data : Ui_services.block_clipboard Js.Promise.t) =
   if not (has_clipboard_item ()) then
     let* content = data in
     clipboard_write_text content.text
   else
-    let item = Js.Dict.empty () in
-    let put key mime get =
-      let options = Js.Dict.fromList ["type", mime] in
-      Js.Dict.set item key
-        (let* content = data in
-         Js.Promise.resolve (clipboard_blob [|get content|] options))
-    in
-    put "text/plain" "text/plain" (fun content -> content.text);
-    put "text/html" "text/html" (fun content -> content.html);
-    if supports_logseq_clipboard () then
-      put web_logseq_mime logseq_mime (fun content -> content.logseq);
-    clipboard_write [|clipboard_item item|]
+    let include_logseq = supports_logseq_clipboard () in
+    let primary = clipboard_write [|clipboard_item ~include_logseq data|] in
+    if include_logseq then
+      if cut then
+        (* A plain/HTML cut cannot preserve block identity across tabs. Let the
+           structured write fail instead of deleting the originals and reporting
+           a lossy clipboard write as successful. Do not turn a slow write into
+           a failure here: the browser write cannot be cancelled, so a timeout
+           could race a late success. The editor separately warns while the
+           write remains pending. *)
+        primary
+      else
+        (* Chromium can accept web custom formats in feature detection yet reject or
+           leave their clipboard-write promise pending forever on Linux. Keep the rich
+           write racing, but fall back to the standard formats so copy never
+           silently leaves stale clipboard contents behind. *)
+        clipboard_write_with_fallback primary
+          (fun () -> clipboard_write [|clipboard_item ~include_logseq:false data|])
+          500
+    else primary
 
 let clipboard_read_blocks () =
   let* items = clipboard_read () in
@@ -335,9 +378,12 @@ external decode_uri : string -> string = "decodeURIComponent"
 
 let legacy_graph_dir_pattern = Js.Re.fromString "[+](?:[+]|3A[+])"
 
-(* POSIX dot segments are not graph directories: LightningFS normalizes
-   "/./assets" and "/../assets" to the shared root-level "/assets". *)
-let discoverable_graph_name name = name <> "." && name <> ".."
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+let db_version_prefix = "logseq_db_"
 
 let decode_graph_dir_name name =
   match Js.Re.exec ~str:name legacy_graph_dir_pattern with
@@ -369,9 +415,21 @@ let encode_utf8_bytes text =
    The reserved separators are already rejected by the name validator. *)
 let graph_name_too_long name =
   let graph =
-    Js.String.split ~sep:"logseq_db_" name |> Array.to_list |> String.concat "" |> String.trim
+    Js.String.split ~sep:db_version_prefix name |> Array.to_list |> String.concat "" |> String.trim
   in
   Js.Typed_array.Uint8Array.length (encode_text (text_encoder ()) (".logseq-pool-" ^ graph)) > 255
+
+(* Browser pool names remove every db-version-prefix occurrence, so even an
+   embedded occurrence collapses distinct graph identities and list-db cannot
+   return the same repository name. POSIX dot segments are not graph directories
+   either: LightningFS normalizes "/./assets" and "/../assets" to the shared
+   root-level "/assets". *)
+let validate_graph_name name =
+  if graph_name_too_long name then Some Name_too_long
+  else if Js.String.includes ~search:db_version_prefix name then
+    Some Db_version_prefix
+  else if name = "." || name = ".." then Some Reserved_name
+  else None
 
 external text_decoder : string -> < ignoreBOM : bool > Js.t -> text_decoder =
   "TextDecoder" [@@mel.new]
@@ -513,6 +571,8 @@ external pfs_write_unlocked :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
   "writeFile" [@@mel.send]
 
+external pfs_flush : pfs -> unit Js.Promise.t = "flush" [@@mel.send]
+
 external request_asset_lock :
   string -> (Js.Json.t -> unit Js.Promise.t [@u]) -> unit Js.Promise.t =
   "request" [@@mel.scope "navigator.locks"]
@@ -520,7 +580,13 @@ external request_asset_lock :
 (* Coordinate uploads with the worker's create-only sync downloads. *)
 let pfs_write_file pfs path payload =
   request_asset_lock ("logseq-asset:" ^ Filename.basename path)
-    (fun [@u] _ -> pfs_write_unlocked pfs path payload)
+    (fun [@u] _ ->
+       let* () = pfs_write_unlocked pfs path payload in
+       (* LightningFS persists file bytes immediately but serializes the
+          metadata superblock through a debounce. A visible asset must not
+          depend on that later timer, so flush the superblock before this
+          write reports success. *)
+       pfs_flush pfs)
 
 type subtle
 

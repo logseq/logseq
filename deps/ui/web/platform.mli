@@ -11,6 +11,7 @@ external published_state : string option = "logseq_state"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 val publishing : unit -> bool
 val desktop : bool
+val supports_chats : unit -> bool
 val global_config_contents : unit -> 'a option Js.Promise.t
 val text_width :
   font_family:string -> font_size:string -> string list -> float option
@@ -79,12 +80,16 @@ external clipboard_blob : string array -> string Js.Dict.t -> Webapi.Blob.t
 val has_clipboard_item : unit -> bool
 val supports_logseq_clipboard : unit -> bool
 val clipboard_write_blocks :
-  Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
+  cut:bool -> Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
 val clipboard_read_blocks : unit -> string option Js.Promise.t
 val copy_to_clipboard : string -> unit
 external decode_uri : string -> string = "decodeURIComponent"
-val graph_name_too_long : string -> bool
-val discoverable_graph_name : string -> bool
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+val validate_graph_name : string -> invalid_graph_name_reason option
 val decode_graph_dir_name : string -> string option
 external encode_uri_component : string -> string = "encodeURIComponent"
 val media_url : string -> string

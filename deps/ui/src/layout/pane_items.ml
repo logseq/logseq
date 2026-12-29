@@ -39,10 +39,7 @@ let publish_leaf_blocks leaf_id src next =
        Hashtbl.replace items leaf_id
          { it with
            Pane_document.blocks = next
-         ; page =
-             Option.map
-               (fun page -> { page with Model.page_blocks = next })
-               it.Pane_document.page
+         ; page = { it.page with Model.page_blocks = next }
          }
    | None -> ());
   Runtime.signal_set src.state next
@@ -68,7 +65,7 @@ let ensure_leaf_source leaf_id ~repo (it : Pane_document.t) =
           in
           let scope = Layout_state.editing_scope leaf_id in
           let page_is_library =
-            Option.exists (fun page -> page.Model.page_is_library) it.page in
+            it.page.page_is_library in
           let unregister =
             Editor_state.register_block_source ~page_is_library ~scope ~kind:Editor_state.Outliner
               ?focused_root ~sync_committed_titles:true
@@ -129,10 +126,12 @@ let edit_new_row st id uuid =
       Editor_actions.enter_edit ~scope:(Layout_state.editing_scope id) uuid 0) 0)
 
 let install st id (doc : document) (it : Pane_document.t) =
-  (* Like a zoomed block, the root of a new pane shows its children. *)
+  (* The pane ID survives navigation. Expand only this occurrence so
+     unregistering its block source restores the containing page's fold. *)
   (match it.kind, it.uuid with
    | Block, Some uuid when not (Hashtbl.mem items id) ->
-       Editor_state.expand_root ~scope:(Layout_state.editing_scope id) uuid
+       let expand = Editor_state.expand_occurrence_transform ~scope:(Layout_state.editing_scope id) uuid in
+       if Editor_state.ready () then Editor_state.set expand else Editor_state.defer_init expand
    | _ -> ());
   Hashtbl.replace items id it;
   ensure_leaf_source id ~repo:doc.repo it;

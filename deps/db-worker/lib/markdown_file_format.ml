@@ -17,14 +17,7 @@ let group m i =
 let group_str m i = Option.value ~default:"" (group m i)
 
 let find_all_groups re s : Regexp.re_match list =
-  let rec loop pos acc =
-    match Regexp.exec ~pos re s with
-    | None -> List.rev acc
-    | Some m ->
-        let next = if m.Regexp.last <= pos then pos + 1 else m.Regexp.last in
-        loop next (m :: acc)
-  in
-  loop 0 []
+  Regexp.matches re s |> List.of_seq
 
 type ref_target = { title : string; tag : bool }
 

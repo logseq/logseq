@@ -238,7 +238,7 @@ let highlight_matches ~remove_accents query text =
   let ascii s = String.for_all (fun c -> Char.code c < 128) s in
   let matcher remove_accents =
     let output, source_range =
-      if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
+      if ascii text then Fuzzy.lowercase text, (fun i j -> i, j)
       else mapped_highlight_text ~remove_accents text
     in
     fun term ->
@@ -246,7 +246,7 @@ let highlight_matches ~remove_accents query text =
       if i < 0 then None else Some (source_range i (i + String.length term))
   in
   let key remove_accents s =
-    if ascii s then String.lowercase_ascii s
+    if ascii s then Fuzzy.lowercase s
     else highlight_key ~remove_accents s |> Moji.Case.output |> Ui_text.to_string
   in
   (* Moji folds more marks than the search index. Prefer a literal NFKC hit. *)

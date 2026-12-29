@@ -684,34 +684,22 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~current ~source_repo uuid =
-  let* wire =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
-      (Wire.Array [Wire.Map
-        [ Wire.String "id", Wire.Uuid uuid
-        ; Wire.String "opts", Wire.Map
-            [ Wire.Keyword "children?", Wire.Bool true
-            ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
-  in
-  Outliner_ops.check_loader_result wire;
-  let block = match Wire.elems wire with
-    | [pair] -> (match Decode.nest_get_blocks pair with
-        | Some _ as nested -> nested
-        | None -> Wire.block_of_pair pair)
-    | _ -> None in
-  match block with
-  | Some (Wire.Map _ as wire) ->
+let fetch_block_zoom ?publish_collapsed ~current ~source_repo uuid =
+  let* wire = Outliner_ops.fetch_zoom_blocks source_repo uuid in
+  match Wire.elems wire with
+  | [Wire.Map _ as wire] ->
       let b = Decode.block_of_wire wire in
       let parents = Outliner_ops.fetch_page_parents source_repo uuid in
       let ancestors = Option.to_list b.Model.block_db_id in
       let collapsed = ref Editor_state.String_set.empty in
-      let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
+      let* blocks = Outliner_ops.fill_embed_children ~current source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
       (* Zoom expands the root, so its children are part of the first view. *)
       let exposed = List.map (fun (block : Model.block) ->
         {block with block_default_collapsed = false}) page_blocks in
       let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
+      Option.iter (fun publish -> publish ~current !collapsed) publish_collapsed;
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
         ; page_navigation_title = None
@@ -801,15 +789,15 @@ let load_route route =
    configured page. *)
 let resolved_hash = ref None
 
-(* Unlike resolved_hash, this survives while the next hash is being
-   resolved so leaving a remapped route can record the URL the user saw. *)
-let route_origin = ref None
+(* Retain the last committed request and destination while the next route
+   loads. A graph switch can already be showing a Home placeholder. *)
+let committed_route = ref None
 let initial_route_ready = ref (fun () -> ())
 
 let () =
   Editor_actions.History_ui.route_for_snapshot := (fun () ->
     let displayed = Runtime.route () in
-    match !route_origin with
+    match !committed_route with
     | Some (source_repo, requested, resolved)
       when source_repo = repo () && resolved = displayed -> requested
     | _ -> displayed)
@@ -875,11 +863,11 @@ let navigate ?boot_config ?sidebar_page requested =
       if current () then begin
         let result = keep_edited_journals route result in
         pending_navigation := None;
-        let origin =
-          if route = requested then None else Some (source_repo, requested, route)
-        in
-        resolved_hash := origin;
-        route_origin := origin;
+        let previous_route = match !committed_route with
+          | Some (_, _, previous) -> previous
+          | None -> origin_route in
+        committed_route := Some (source_repo, requested, route);
+        resolved_hash := (if route = requested then None else !committed_route);
         loading_route := None;
         loaded_route := None;
         arm_route route;
@@ -914,7 +902,7 @@ let navigate ?boot_config ?sidebar_page requested =
           publish_views ();
           Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
         notify_initial_route_ready ();
-        if requested <> origin_route || route <> origin_route then
+        if requested <> previous_route || route <> previous_route then
           Plugin_host.fire_route_changed requested;
         if route <> Model.Settings then Settings_state.deactivate ();
         Option.iter jump_to_anchor (route_anchor ());
@@ -1176,6 +1164,7 @@ let leave_recycled_page () =
 let canonicalize_page uuid =
   let route = Model.Page uuid in
   resolved_hash := None;
+  committed_route := Some (repo (), route, route);
   loaded_route := Some route;
   loading_route := None;
   arm_route route;

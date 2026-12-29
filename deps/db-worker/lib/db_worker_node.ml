@@ -1079,7 +1079,9 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                   ("Lifecycle directory identity mismatch", []))
          | _ -> ());
         E.bind
-          (Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
+          (let open Db_worker_effect.Infix in
+           Graph_storage_key.check ~graphs_dir:storage.graphs_dir ~repo ~create:false >>= fun () ->
+           Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
              ?ticket:opts.opt_admission_ticket
              ?generation:opts.opt_graph_generation ())
           (fun admission_rt ->

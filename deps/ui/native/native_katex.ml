@@ -61,6 +61,21 @@ let runtime () =
 
 let json_string value = Yojson.Safe.to_string (`String value)
 
+(* QuickJS has no Intl.Segmenter. Keep multi-scalar literals together when
+   KaTeX combines adjacent symbols into a single paint run. *)
+let compound_graphemes tex =
+  let text = Result.get_ok (Moji.Utf8.of_string tex) in
+  let clusters = ref [] in
+  Moji.Grapheme.iter Moji.Bytes (fun span ->
+    if Moji.offset_to_int span.stop - Moji.offset_to_int span.start > 1 then begin
+      let cluster = Result.get_ok (Moji.slice Bytes text span) in
+      if Moji.length_to_int (Moji.measure Scalars cluster) > 1 then
+        clusters := Moji.Utf8.to_string cluster :: !clusters
+    end) text;
+  List.sort_uniq (fun a b -> String.compare b a) !clusters
+  |> List.map (fun cluster -> `String cluster)
+  |> fun values -> Yojson.Safe.to_string (`List values)
+
 let float_member json name =
   match Yojson.Safe.Util.member name json with
   | `Int value -> float value
@@ -162,8 +177,8 @@ let layout_uncached ~tex ~display =
   else
     try
       let source =
-        Printf.sprintf "logseqKatexLayout(%s,%s)" (json_string tex)
-          (if display then "true" else "false")
+        Printf.sprintf "logseqKatexLayout(%s,%b,%s)" (json_string tex)
+          display (compound_graphemes tex)
       in
       let layout = parse (eval (runtime ()) source) in
       if valid_layout layout then Ok layout
@@ -232,9 +247,10 @@ type resource = {
 }
 
 let resource_url ?ink ?font_size ~tex ~display ~dark () =
+  let _ = dark in
   let ink = match ink with
     | Some value -> value
-    | None -> if dark then "#ebebeb" else "#202020" in
+    | None -> "auto" in
   let size = int_of_float (Float.round ((Option.value font_size ~default:default_font_size) *. 1000.)) in
   Printf.sprintf "%s%s:%d:%s:%s" resource_prefix (if display then "1" else "0")
     size ink (Uri.pct_encode ~component:`Query_value tex)
@@ -253,12 +269,17 @@ let resource_of_url url =
             let size = int_of_string_opt (String.sub url (i + 2) (size_end - i - 2)) in
             let ink = String.sub url (size_end + 1) (ink_end - size_end - 1) in
             let tex_start = ink_end + 1 in
-            (match size with
-             | Some size when size >= 4000 && size <= 256000 && String.length ink = 7 && ink.[0] = '#' ->
+            let parsed_ink =
+              if ink = "auto" then Some None
+              else if String.length ink = 7 && ink.[0] = '#' then Some (Some ink)
+              else None
+            in
+            (match size, parsed_ink with
+             | Some size, Some ink when size >= 4000 && size <= 256000 ->
                  Some {
                    tex = Uri.pct_decode (String.sub url tex_start (n - tex_start));
                    display = url.[i] = '1';
-                   ink = Some ink;
+                   ink;
                    font_size = Some (float size /. 1000.);
                  }
              | _ -> None))

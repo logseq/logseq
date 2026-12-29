@@ -50,6 +50,35 @@ let utc_date_time time =
     int_of_float (Js.Date.getUTCMinutes time),
     int_of_float (Js.Date.getUTCSeconds time) )
 
+let repeat_units =
+  [ "min", "minute"; "h", "hour"; "d", "day"; "w", "week"; "m", "month"; "y", "year" ]
+
+let repeat_types = [ "++", "double-plus"; ".+", "dotted-plus"; "+", "plus" ]
+
+let parse_repeat_interval text =
+  let prefix = List.find_opt (fun (prefix, _) -> String.starts_with ~prefix text) repeat_types in
+  let start = match prefix with None -> 0 | Some (symbol, _) -> String.length symbol in
+  let matches (suffix, _) = String.ends_with ~suffix text in
+  match List.find_opt matches repeat_units with
+  | None -> None
+  | Some (suffix, unit_name) ->
+      let digits = String.sub text start (String.length text - start - String.length suffix) in
+      if not (String.for_all (function '0' .. '9' -> true | _ -> false) digits)
+      then None
+      else
+        match int_of_string_opt digits with
+        | Some frequency when frequency > 0 -> Some (prefix, frequency, unit_name)
+        | _ -> None
+
+(* CLI date-only inputs use UTC midnight. File graph imports use local
+   midnight or a time of day. Display and range filters must agree. *)
+let task_date ms =
+  let time = time_of_epoch_ms ms in
+  if Int64.rem ms 86_400_000L = 0L then
+    let year, month, day, _, _, _ = utc_date_time time in
+    year, month, day
+  else local_date time
+
 let non_negative_diff ~start_time ~end_time =
   max 0. (Js.Date.getTime end_time -. Js.Date.getTime start_time)
 

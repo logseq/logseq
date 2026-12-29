@@ -448,21 +448,8 @@
 /* the 280px/240px widths moved onto the popover emitters as ~width
    (page_menu.ml, popups_view.ml) */
 
-/* color swatch row + heading row inside the block context menu */
-.ls-cm-colors,
-.ls-cm-headings {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  padding-left: 0.5rem;
-  padding-right: 0.5rem;
-}
-
-.ls-cm-headings {
-  padding-top: 0.25rem;
-  padding-bottom: 0.5rem;
-}
+/* Color swatch and heading row geometry is typed in popups_view.ml so
+   web and native use the same menu-row metrics. */
 
 /* ---- cmdk palette ----------------------------------------------------- */
 
@@ -1580,26 +1567,9 @@ select.form-select {
   opacity: 1;
 }
 
-/* cljs .ls-table-resize-handle: absolute col-resize grip on the cell's
-   right edge, invisible until hover */
 .ls-table-resize-handle {
-  position: absolute;
-  top: 0;
-  right: -0.125rem;
-  width: 0.25rem;
-  height: 100%;
   cursor: col-resize;
-  background: var(--accent-08, var(--ls-accent-color));
-  border-radius: 0.25rem;
-  opacity: 0;
-}
-
-.ls-table-resize-handle:hover {
-  opacity: 0.7;
-}
-
-.ls-table-resize-handle:active {
-  opacity: 1;
+  touch-action: none;
 }
 
 .ls-table-row div,

@@ -223,7 +223,9 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
   (* Compare on the worker immediately before the synchronous transaction.
      A stale preview must never modify editor history or reach sync. *)
   let expected = Cljs_map.get opts "outliner/expected-tx" in
-  let opts = Cljs_map.dissoc_list opts ["outliner/expected-tx"] in
+  (* Request-local delivery preferences must not enter transaction metadata. *)
+  let notify = Cljs_map.get opts "notify-clients?" <> Some (Wire.Bool false) in
+  let opts = Cljs_map.dissoc_list opts ["outliner/expected-tx"; "notify-clients?"] in
   if Option.fold ~none:false ~some:(fun tx -> tx <> Wire.Int (Conn.db conn).max_tx) expected then
     Db_worker_effect.pure (Wire.Map [Wire.keyword "result",
       Wire.Map [Wire.keyword "conflict", Wire.Bool true]])
@@ -348,11 +350,8 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
      in
      Db_worker_effect.pure (Wire.Map response)
    with e ->
-     (match notification_data e with
-      | Some payload ->
-          broadcast_notification payload;
-          raise e
-      | None -> raise e))
+     if notify then Option.iter broadcast_notification (notification_data e);
+     raise e)
 
 let init () =
   Dispatcher.register "thread-api/transact" transact;

@@ -1,0 +1,8 @@
+(copy_files ../*.ml)
+(copy_files ../*.mli)
+
+(library
+ (name logseq_ui_contracts)
+ (wrapped false)
+ (modes byte native)
+ (libraries (re_export ocaml-signal) (re_export lui) moji))

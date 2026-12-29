@@ -59,7 +59,7 @@ interface PortablePluginInfo {
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'assets' | 'network'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'assets' | 'network' | 'local_services'
 ```
 
 Use `workspace?.operations.includes('UI.paneFactory')` to detect host
@@ -400,6 +400,24 @@ column. Wider layouts scroll horizontally. A tiled workspace must keep
 `graph` and `navigation` in the header, and `favorites` and `recents` in the
 body. Include at least one section.
 
+### Size controls and follow live output
+
+Plugin text and icon buttons use the compact 28 px height. An icon-only
+button uses its label for the tooltip. Buttons with children take their
+height from their content.
+
+Use `ui.viewport(child, { anchor: 'start', resetToken: 0 })` inside a
+height-constrained column to fill its remaining space. Replacing the child
+does not remount sibling controls, so a filter can keep keyboard focus as
+the result count changes. Use `anchor: 'end'` for logs or conversations.
+Native follows new content while the reader is at the end. Increment the
+nonnegative integer `resetToken` to return to the anchor when switching
+sessions or jumping to the latest output.
+
+Set `multiline: true` on `ui.input` for a growing text area. With an
+`onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
+focus to another control does not submit.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar
@@ -703,6 +721,68 @@ block by UUID. Use the global hook for deletions and oversized transactions.
 Above 512 datoms or the host message budget, the global hook receives
 `truncated: true` with empty lists so the listener can query current state.
 `App.onGraphChanged` remains a throttled invalidation signal.
+
+## Native local services
+
+A headless QuickJS plugin can request named commands and exact loopback
+WebSocket URLs. The manifest declares the maximum scope of the request.
+
+```json
+{
+  "capabilities": ["editor-command", "local-services"],
+  "localServices": {
+    "commands": ["example"],
+    "sockets": ["ws://127.0.0.1:8799/chord"]
+  }
+}
+```
+
+Approve each trusted bundle separately in `~/.logseq/local-services.json`.
+Use the SHA-256 hex digest of the exact main module. Native checks this file
+when opening a channel. Disable the plugin to terminate active connections.
+After upgrading the bundle, inspect it and update the approved digest.
+
+```json
+{
+  "example-client": {
+    "sha256": "<main.mjs digest>",
+    "commands": {
+      "example": {
+        "path": "/opt/example/bin/example",
+        "args": [["list", "--json"], ["watch", "$id"], ["send", "$id", "--", "$text"]]
+      }
+    },
+    "sockets": ["ws://127.0.0.1:8799/chord"]
+  }
+}
+```
+
+For snapshot commands, set `stdoutTailBytes` on the command rule to an integer
+from 1 through 24576. Native keeps that many trailing bytes, drops any partial
+UTF-8 character at the start and delivers stdout once at EOF. Omit this option
+for streaming commands.
+
+Each argument occupies one slot. Literal strings must match exactly. Use
+`$id` for an identifier and `$text` for one printable argument after the
+command's end-of-options delimiter. Commands run directly with the user's OS
+permissions. Approving a shell, interpreter or terminal input can grant code
+execution. Only approve trusted bundles and narrowly scoped commands.
+
+- `await logseq.App.onInterval(ms, tick)` returns an async unsubscribe function. Use 500 through 60000 milliseconds. Each plugin can hold four intervals.
+- `await logseq.Process.exec(name, args)` returns `{stdout, stderr, code}`.
+  The deadline is eight seconds with up to 24 KiB per output stream.
+- `await logseq.Process.spawn(name, args, {onStdout, onStderr, onExit, onError})`
+  returns a handle with `write(text)` and `close()`. Output arrives in chunks.
+- `await logseq.Network.connectWebSocket(url, {onOpen, onMessage, onClose, onError})`
+  returns a handle with `send(stringOrUint8Array)` and `close()`. Wait for
+  `onOpen` before sending. The initial transport supports exact
+  `ws://127.0.0.1:port/path` addresses. Text messages are limited to 32 KiB of UTF-8 and binary messages to 24 KiB in both directions.
+
+Both streaming methods return when the host accepts the request. Notifications
+run in later invocations. The host waits for async event handlers to finish.
+Return from the initiating callback before waiting
+for a notification. Release handles when the pane closes. The host also
+closes them when unloading the plugin.
 
 ## Network
 

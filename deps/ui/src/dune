@@ -1,4 +1,3 @@
-
 (include_subdirs unqualified)
 
 ; Generate src/dicts_gen.ml from the shared cljs dicts. The dicts dir lives
@@ -14,11 +13,12 @@
    "%{exe:../tools/dict_gen.exe} \"$DUNE_SOURCEROOT/../../resources/dicts\" %{target}")))
 
 (library
- (name logseq_ui)
+ (name logseq_ui_host_web)
+ (modules (:standard \ installed_plugins chrome view layout_view pane_driver_web))
  (wrapped false)
  (modes melange)
  (libraries moji-melange lui lui.web.dom melange-webapi melange.dom
-   melange-transit-melange melange-fetch logseq_subs logseq_ui_contracts logseq_ui_shared_web
+   melange-transit-melange melange-fetch (re_export logseq_subs) logseq_ui_contracts_web (re_export logseq_ui_shared_web)
    codemirror-ml.state codemirror-ml.view codemirror-ml.commands
    codemirror-ml.autocomplete codemirror-ml.language codemirror-ml.lezer_highlight
    codemirror-ml.melange codemirror-ml.regexp.melange
@@ -26,4 +26,25 @@
  (preprocess
   (pps melange.ppx lui.ppx)))
 
-(rule (copy ../core_plugins/web_bundle.ml workspace_runtime.ml))
+(rule (copy ../core_plugins/layout/web_bundle.ml layout_bundle.ml))
+(rule (copy ../core_plugins/sidebar/web_bundle.ml sidebar_bundle.ml))
+(rule (copy ../core_plugins/flashcards/web_bundle.ml flashcards_bundle.ml))
+
+; Share the worker sources across the two Dune projects.
+(rule
+ (target browser_asset_path.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/runtime/melange/browser_asset_path.ml\""))))
+
+(copy_files ../app/installed_plugins.ml)
+
+(library
+ (name logseq_ui)
+ (wrapped false)
+ (modes melange)
+ (modules installed_plugins chrome view layout_view pane_driver_web)
+ (libraries (re_export logseq_ui_host_web) logseq_plugin_api_web
+   core_layout_web core_sidebar_web core_flashcards_web core_chats_web)
+ (preprocess (pps melange.ppx lui.ppx)))

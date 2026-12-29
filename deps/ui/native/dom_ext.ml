@@ -649,7 +649,7 @@ let get_attribute (el : element) (name : string) : string option =
   | Some verdict -> verdict
   | None -> get_attribute_raw el name
 
-let default_event name payload =
+let default_event ~open_link name payload =
   if name = "click" && Option.value (num_prop "button" payload) ~default:0. = 0.
   then
     Option.iter
@@ -660,7 +660,7 @@ let default_event name payload =
             | Some href when href <> "" ->
                 if String.starts_with ~prefix:"#" href then
                   Platform.set_location_hash href
-                else Platform.open_url href
+                else open_link ~shift:(prop "shiftKey" payload = Js.Json.boolean true) href
             | _ -> ())
           (closest el "a[href]"))
       (target payload)
@@ -1068,9 +1068,12 @@ let el_class_remove (el : element) (c : string) : unit =
     (Js.Json.stringify
        (Js.Json.JObject [ ("ref", el); ("class", Js.Json.JString c) ]))
 
-let el_scroll_into_view (el : element) : unit =
+let el_scroll_into_view ?edge (el : element) : unit =
+  let fields = match edge with
+    | None -> []
+    | Some side -> ["edge", Js.Json.JString (match side with `Start -> "start" | `End -> "end")] in
   Host.dom_op "scroll-into-view"
-    (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]))
+    (Js.Json.stringify (Js.Json.JObject (("ref", el) :: fields)))
 
 let el_scroll_by (el : element) (dx : float) (dy : float) : unit =
   Host.dom_op "scroll-by"

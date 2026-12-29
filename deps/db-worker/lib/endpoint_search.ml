@@ -25,9 +25,8 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-(* Older Melange indexes used UTF-8 literal bytes as JS accent keys.
-   A navigation-only backfill would leave stale body and FTS rows. *)
-let search_db_version = if Worker_text.native_utf8_strings then 9 else 10
+(* Melange version 10 still indexed UTF-8 literal bytes as JS accent keys. *)
+let search_db_version = if Worker_text.native_utf8_strings then 10 else 11
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
@@ -51,6 +50,17 @@ let search_index_build_time_budget_ms = 8
 let search_index_build_idle_status_ttl_ms = 2000.
 
 let search_index_build_pause_ms = 300.
+
+(* In-place search migrations through version 9 transform existing rows but
+   never remove rows whose indexing contract changed. Version 10 excludes
+   query-source rows, so older indexes must rebuild; future versions should
+   opt back in only when their migration produces the same rows as a full
+   rebuild. *)
+let last_row_preserving_search_db_version = 9
+
+let can_backfill_search_index version =
+  search_db_version <= last_row_preserving_search_db_version
+  && Search_index.needs_search_backfill version
 
 let node_runtime () = Runtime_env.kind () = Runtime_env.Node
 
@@ -628,7 +638,7 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
       ensure_active_search_index_build repo build_id;
       let version = search_index_version search_db in
       let migrate_fts = version = fts_id_keyed_search_db_version in
-      if Search_index.needs_search_backfill version
+      if can_backfill_search_index version
       then begin
         if migrate_fts then Search_index.start_fts_rowid_migration search_db;
         let conn = Endpoint_db.require_conn repo in
@@ -1060,7 +1070,7 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if Worker_text.native_utf8_strings && Search_index.needs_search_backfill version
+            else if can_backfill_search_index version
                     && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;

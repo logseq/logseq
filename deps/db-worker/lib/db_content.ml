@@ -564,6 +564,10 @@ let sort_ref_maps (refs : (attr * value) list list) : (attr * value) list list =
       if n1 <> n2 then compare n2 n1 else compare t2 t1)
     refs
 
+(* Unicode regex folding also matches long s with ASCII s. A reference
+   replacement must keep the same identity as the resolved page. *)
+let same_name a b = a = b || Ldb.page_name_sanity_lc a = Ldb.page_name_sanity_lc b
+
 (* db-content/replace-tag-ref *)
 let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
     (id : string) : string =
@@ -571,19 +575,16 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
   let wrapped_id = page_ref id in
   let page_name' = "#" ^ page in
   let r = "#" ^ wrapped_id in
-  (* Re.Pcre has no lookahead — group 3 consumes the lookahead body
-     ([,.]* followed by terminator) and is re-emitted. *)
-  let re =
-    (* cljs (str "(?i)" ...) *)
-    Regexp.compile ~caseless
-      ("(^|\\s|\\()(" ^ Common_util.escape_regex_chars page_name'
-       ^ ")([,\\.\\)]*($|\\s|\\)))")
+  let comma = Common_util.ideographic_comma in
+  let re = Regexp.compile ~caseless
+    ("(^|\\s|\\(|" ^ comma ^ ")(" ^ Common_util.escape_regex_chars page_name'
+     ^ ")(?=[,.]*(?:$|\\s|\\)|" ^ comma ^ "))")
   in
   Regexp.replace_all re
-    ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-      (match groups.(1) with Some l -> l | None -> "")
-      ^ r
-      ^ (match groups.(3) with Some t -> t | None -> ""))
+    ~f:(fun ~match_ ~groups ~offset:_ ~input:_ ->
+      if not caseless || same_name (Option.get groups.(2)) page_name' then
+        Option.get groups.(1) ^ r
+      else match_)
     content
 
 (* db-content/replace-page-ref *)
@@ -592,7 +593,8 @@ let replace_page_ref (content : string) (page_name : string) (id : string) : str
   let re = Regexp.compile ~caseless:true (Common_util.escape_regex_chars page) in
   Regexp.replace_all re
     ~f:(fun ~match_ ~groups:_ ~offset ~input ->
-      if offset > 0 && input.[offset - 1] = '#' then match_ else wrapped_id)
+      if (offset > 0 && input.[offset - 1] = '#') || not (same_name match_ page)
+      then match_ else wrapped_id)
     content
 
 (* db-content/replace-page-ref-with-id *)
@@ -656,7 +658,8 @@ let replace_inline_tag content name replacement =
   Regexp.replace_all (Regexp.compile ~caseless:true pattern)
     ~f:(fun ~match_ ~groups:_ ~offset ~input ->
       let stop = offset + String.length match_ in
-      if String.starts_with ~prefix:"#[[" match_ || tag_ends_at input stop
+      if not (same_name match_ bracketed || same_name match_ plain) then match_
+      else if String.starts_with ~prefix:"#[[" match_ || tag_ends_at input stop
          || (input.[stop] = '.' && tag_ends_at input (stop + 1))
       then replacement
       else match_)

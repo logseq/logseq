@@ -465,7 +465,7 @@ let restore_selection_snapshot (snapshot : S.selection_snapshot) =
 
 let projected_rows ~scope =
   let scope = S.selection_owner_scope scope in
-  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
+  let main_scope = Outline_viewport_state.scope_of_route (Runtime.route ()) in
   if scope <> main_scope then None else
   let model = Runtime.model () in
   let rows = match Outline_viewport_state.current_rows model with
@@ -2714,7 +2714,9 @@ let select_footer ~scope owner =
 let navigation_scope () =
   let scope = S.selection_scope () in
   if scope = "main" || S.is_pane_scope scope then
-    Option.value (!S.focused_pane_scope ()) ~default:scope
+    match !S.focused_pane_scope () with
+    | Some pane -> pane
+    | None -> Outline_viewport_state.scope_of_route (Runtime.route ())
   else scope
 
 let initial_selection_available () =
@@ -2772,11 +2774,14 @@ let indent_or_outdent ~indent =
       (* cljs expand-collapsed-indent-target!: indenting under a
          collapsed sibling expands it — clear the local collapsed
          override so the indented block stays visible *)
-      if indent then
+      if indent then begin
+        let scope = S.interaction_scope () in
+        let owners = List.map (S.selected_owner_in_scope ~scope) uuids in
+        let moving = S.String_set.of_list (List.map fst owners) in
         List.iter
-          (fun u ->
-            let original, scope = S.selected_owner_in_scope ~scope:(S.interaction_scope ()) u in
+          (fun (original, scope) ->
             match S.prev_sibling ~scope original with
+            | Some s when Option.exists (fun id -> S.String_set.mem id moving) s.Model.block_uuid -> ()
             | Some s -> (
                 let target_scope = match s.Model.block_link with
                   | Some _ -> Some (Outliner_projection.embedded_scope ~scope s)
@@ -2796,7 +2801,8 @@ let indent_or_outdent ~indent =
                           })
                 | None -> ())
             | None -> ())
-          uuids;
+          owners
+      end;
       let caret = match S.editing () with
         | Some e when e.S.uuid = focus -> e.S.model.Edit_model.caret
         | _ -> 0
@@ -3359,12 +3365,30 @@ let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 
 let after_clipboard_write ~current write on_written =
+  let settled = ref false in
+  let slow_timer = ref None in
+  let finish () =
+    settled := true;
+    match !slow_timer with
+    | Some timer ->
+        slow_timer := None;
+        Ui_services.timers_clear_timeout timer
+    | None -> ()
+  in
+  slow_timer := Some (Ui_services.timers_timeout (fun () ->
+      slow_timer := None;
+      if not !settled && current () then
+        Toast.warning (I18n.t "editor/clipboard-write-slow-warning")) 1000);
   let task = Ui_task.bind write (fun () ->
+      finish ();
       if not (current ()) then Ui_task.reject Ui_task.Cancelled
       else (on_written (); Ui_task.resolve ())) in
   ignore (Ui_task.catch task (fun error ->
+      finish ();
       (match error with Ui_task.Cancelled -> ()
-       | _ -> Ui_services.log_error ("clipboard write failed", error));
+       | _ ->
+           Ui_services.log_error ("clipboard write failed", error);
+           if current () then Toast.error (I18n.t "editor/clipboard-write-error"));
       Ui_task.reject error));
   task
 
@@ -3404,15 +3428,14 @@ let copy_embed uuid =
          if not saved || not (current ()) then Js.Promise.reject Ui_task.Cancelled
          else
            let text = "[[" ^ uuid ^ "]]" in
-           let html = if custom then text
-             else "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
+           let html = "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
            Js.Promise.resolve
              { Ui_services.text; html; logseq = encode_embed_clipboard ~repo uuid })
       in
       let written = Ui_services.clipboard_write_blocks ~cut:false data in
       ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
-              if current () then S.clipboard := (if custom then None else Some content);
+              if current () then S.clipboard := Some content;
               Ui_task.resolve ())))
   | _ -> ()
 
@@ -3558,12 +3581,16 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let contains_sub hay needle =
+let index_sub hay needle =
   let n = String.length hay and m = String.length needle in
-  if m = 0 then true
-  else
-    let rec go i = i + m <= n && (String.sub hay i m = needle || go (i + 1)) in
-    go 0
+  let rec go i =
+    if i + m > n then None
+    else if String.sub hay i m = needle then Some i
+    else go (i + 1)
+  in
+  go 0
+
+let contains_sub hay needle = index_sub hay needle <> None
 
 (* "(?:\r?\n){2,}" — a blank-line run separates pasted paragraphs *)
 let has_paragraph_break text = contains_sub text "\n\n"
@@ -4135,6 +4162,29 @@ let paste_blocks ~clipboard ev =
             ~text:(ev.Ui_services.clipboard_get "text/plain")
             ~html:(ev.Ui_services.clipboard_get "text/html"))
 
+let html_attr_value html name =
+  let attr = name ^ "=\"" in
+  match index_sub html attr with
+  | None -> None
+  | Some pos ->
+      let start = pos + String.length attr in
+      let rec close i =
+        if i >= String.length html then None
+        else if html.[i] = '"' then Some i
+        else close (i + 1)
+      in
+      (match close start with
+       | None -> None
+       | Some finish -> Some (String.sub html start (finish - start)))
+
+(* The marker can only upgrade the exact visible copy-embed text. It carries
+   no graph or block payload beyond the UUID already visible as [[uuid]]. *)
+let clipboard_embed_from_html ~text html =
+  match html_attr_value html "data-logseq-embed" with
+  | Some uuid when text = "[[" ^ uuid ^ "]]" && Wire.is_canonical_uuid_string uuid ->
+      Some uuid
+  | _ -> None
+
 let paste_from_clipboard ~cached ev =
   let repo = Runtime.repo () in
   let text = ev.Ui_services.clipboard_get "text/plain" in
@@ -4144,15 +4194,19 @@ let paste_from_clipboard ~cached ev =
     | payload -> payload
   in
   let data = ev.Ui_services.clipboard_get "application/logseq" in
+  let html = ev.Ui_services.clipboard_get "text/html" in
   if data <> "" then paste_blocks ~clipboard:(decode data) ev
   else
+  match clipboard_embed_from_html ~text html with
+  | Some uuid -> paste_blocks ~clipboard:(Some (Clipboard_embed uuid)) ev
+  | None ->
   let cached =
     Option.bind cached (fun content ->
         if content.Ui_services.text <> text then None
         else match decode content.logseq with
           (* A later ordinary copy can have exactly the same plain text. *)
           | Some (Clipboard_embed uuid)
-            when not (contains_sub (ev.Ui_services.clipboard_get "text/html") (embed_marker uuid)) ->
+            when not (contains_sub html (embed_marker uuid)) ->
               None
           | payload -> payload) in
   match cached, Ui_services.clipboard_read_blocks () with
@@ -4823,6 +4877,10 @@ let boundary_position ~up (m : Edit_model.t) =
 let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position origin =
   let module N = Property_navigation in
   let edit ~scope ~field uuid =
+    (* Reveal the destination before replacing the current editor so the
+       next frame already includes the new focus. *)
+    if Platform.desktop && vertical_navigation && Option.is_some (focused_outliner_root scope) then
+      !(S.scroll_key_into_view) uuid;
     enter_edit_at ~vertical_navigation ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
   let title () =
@@ -5487,6 +5545,9 @@ let file_title name =
   | Some 0 | None -> name
   | Some i -> String.sub name 0 i
 
+(* Persisted name for the hidden cover asset, independent of UI language. *)
+let whiteboard_cover_title = "cover"
+
 let asset_block_map ~uuid ~title ~ext ~size ~checksum =
   Wire.Map
     [ Ops.str "block/uuid" (Wire.Uuid uuid)
@@ -5526,7 +5587,7 @@ let create_whiteboard_asset ext =
            let* checksum = Platform.sha256_hex empty in
            Hashtbl.replace Runtime.whiteboard_cover_hints uuid cover_uuid;
            created := Some (uuid, cover_uuid, checksum);
-           let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
+           let dir = Asset_store.asset_dir upload.upload_repo in
            let* () = Platform.pfs_ensure_dir pfs dir in
            (* write the empty scene/cover only for a freshly generated
               uuid — when the empty editing block is reused it may already
@@ -5564,7 +5625,7 @@ let create_whiteboard_asset ext =
                            Ops.apply_and_refresh
                              ~opts:(Ops.op_opts "insert-blocks")
                              [ Ops.insert_blocks ~bottom:true
-                                 [ asset_block_map ~uuid:cover_uuid ~title:"cover"
+                                 [ asset_block_map ~uuid:cover_uuid ~title:whiteboard_cover_title
                                      ~ext:"png" ~size:0 ~checksum ]
                                  uuid ~sibling:false ]
                          in
@@ -5623,7 +5684,7 @@ let save_one_asset upload pfs ~first
   let u8 = u8_of_binary bin in
   let* checksum = Platform.sha256_hex u8 in
   check_asset_upload upload;
-  let dir = "/" ^ Platform.strip_db_prefix repo ^ "/assets" in
+  let dir = Asset_store.asset_dir repo in
   let* () = Platform.pfs_ensure_dir pfs dir in
   check_asset_upload upload;
   let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in

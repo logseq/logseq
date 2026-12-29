@@ -447,11 +447,11 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
       (* cljs block-heading-level: :block/heading-level first, else the
          logseq.property/heading value (int 1-6, or true = level+1) *)
       (match Wire.map_get_int w "block/heading-level" with
-       | Some n -> Some n
+       | Some n -> Some (`Level n)
        | None -> (
            match Wire.get w "logseq.property/heading" with
-           | Some (Wire.Int n) when n >= 1 && n <= 6 -> Some n
-           | Some (Wire.Bool true) -> Some (min (level + 1) 6)
+           | Some (Wire.Int n) when n >= 1 && n <= 6 -> Some (`Level n)
+           | Some (Wire.Bool true) -> Some `Auto
            | _ -> None))
   ; block_default_collapsed = false
   ; block_cover =
@@ -464,6 +464,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_asset_type = Wire.map_get_string w "logseq.property.asset/type"
   ; block_asset_url =
       Wire.map_get_string w "logseq.property.asset/external-url"
+  ; block_asset_remote_metadata = Wire.get w "logseq.property.asset/remote-metadata" <> None
   ; block_asset_width = num_prop "logseq.property.asset/width"
   ; block_asset_height = num_prop "logseq.property.asset/height"
   ; block_asset_resize = resize_w

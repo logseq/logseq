@@ -4078,9 +4078,7 @@ let test_display_type_content_ref_semantics () =
       List.iter
         (fun (display_type, expect_ref) ->
           let id = Common_uuid.new_block_id () in
-          let title =
-            display_type ^ " content " ^ Page_ref.to_page_ref (uuid_of alpha)
-          in
+          let title = display_type ^ " content [[Alpha]]" in
           cli_apply conn
             [ cli_insert_input_op
                 [ cli_block_wire id title
@@ -4089,7 +4087,59 @@ let test_display_type_content_ref_semantics () =
           check
             (Printf.sprintf "display-type %s canonical uuid content ref" display_type)
             (List.mem alpha.id (refs_sorted (db_of conn) id) = expect_ref))
-        [ "code", false; "math", false; "quote", true ])
+        [ "code", false; "math", false; "quote", true ];
+      let formula_id = Common_uuid.new_block_id () in
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire formula_id "$$x^2$$"
+                [ "logseq.property.node/display-type", Wire.Keyword "quote" ] ]
+            (uuid_of home) ];
+      (match entity (db_of conn) (Lookup_ref ("block/uuid", Uuid formula_id)) with
+       | Some block ->
+           check "quote formula keeps quote display type"
+             (Ldb.value block "logseq.property.node/display-type" = Some (Keyword "quote"))
+       | None -> check "quote formula keeps quote display type" false))
+
+(* ---------- cli-autocomplete-draft-preserves-existing-relations ---------- *)
+let test_cli_autocomplete_draft_preserves_existing_relations () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  let id = Common_uuid.new_block_id () in
+  let draft_title = "[[Alpha]] draft #DraftTag" in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire id "[[Alpha]]" [] ] (uuid_of home) ];
+      Alcotest.(check (list int)) "draft fixture starts with alpha ref"
+        [ alpha.id ] (refs_sorted (db_of conn) id);
+      let draft_opts =
+        Wire.kw_map
+          [ "outliner-op", Wire.Keyword "save-block"
+          ; "logseq.outliner.input/parse-options",
+            Wire.kw_map
+              [ "logseq.outliner.input/preserve-existing-relations?", Wire.Bool true ] ]
+      in
+      ignore
+        (Outliner_op.apply_ops_batch conn
+           [ cli_save_input_op id draft_title [] ] draft_opts);
+      let expected_title = Page_ref.to_page_ref (uuid_of alpha) ^ " draft #DraftTag" in
+      Alcotest.(check (option string)) "autocomplete draft title keeps the unconfirmed query"
+        (Some expected_title) (raw_title_of_uuid (db_of conn) id);
+      Alcotest.(check (list int)) "autocomplete draft preserves existing refs"
+        [ alpha.id ] (refs_sorted (db_of conn) id);
+      check "autocomplete draft does not materialize its tag query"
+        (List.length
+           (List.of_seq
+              (datoms (db_of conn) Avet ~a:"block/title" ~v:(String "DraftTag") ()))
+        = 0))
 
 (* ---------- cli-batch-creates-task-and-tag-refs ---------- *)
 let test_cli_batch_creates_task_and_tag_refs () =
@@ -4292,6 +4342,64 @@ let test_cli_canonical_links_survive_ref_rebuilding () =
       Alcotest.(check (list int)) "cli canonical plain save keeps only tag refs"
         (List.sort compare [ topic; entid_of_ident "block/tags" ])
         (refs_sorted (db_of conn) block_id))
+
+let test_cli_ideographic_comma_tags () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:[ Db_test_util.
+      { page = { default_page with pg_title = Some "Home" }; blocks = [] } ] () in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let uuid () = Common_uuid.new_block_id () in
+  let first = uuid () and pair = uuid () and trailing = uuid () and repeated = uuid () in
+  let prose = uuid () and separators = uuid () in
+  let nested = uuid () and quoted = uuid () and adjacent = uuid () in
+  let mixed = uuid () and code = uuid () and ordinary = uuid () and bracketed = uuid () in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire first "First" []
+            ; cli_block_wire pair "#Red、#Blue" []
+            ; cli_block_wire trailing "#Red、" []
+            ; cli_block_wire repeated "😀 #藍、#藍、" []
+            ; cli_block_wire code "`#Code、#Example`" []
+            ; cli_block_wire mixed "#Red、#Blue `foo、#Red、bar`" []
+            ; cli_block_wire ordinary "#Red #Blue" []
+            ; cli_block_wire nested "😀 #Red、#Blue **`foo、#Red、bar`**" []
+            ; cli_block_wire quoted "\"#Red、#Blue\"" []
+            ; cli_block_wire adjacent "#[[Red Sky]]、#Blue" []
+            ; cli_block_wire prose "#Red、説明、#Blue" []
+            ; cli_block_wire separators "#Red、#Blue #Blue" []
+            ; cli_block_wire bracketed "#[[Red、Blue sky]]" [] ]
+            (uuid_of home) ];
+      let db = db_of conn in
+      let check_block id expected title =
+        let block = Option.get (entity db (Lookup_ref ("block/uuid", Uuid id))) in
+        let tags = Ldb.ref_ents block "block/tags" in
+        let names = List.map (fun tag -> Option.get (Ldb.string_value tag "block/title")) tags in
+        Alcotest.(check (list string)) "tag names" expected (List.sort String.compare names);
+        let tag_ref name =
+          let tag = List.find (fun t -> Ldb.string_value t "block/title" = Some name) tags in
+          "#" ^ Page_ref.to_page_ref (uuid_of tag)
+        in
+        Alcotest.(check (option string)) "canonical title preserves punctuation"
+          (Some (title tag_ref)) (raw_block_title db (Some block))
+      in
+      check_block first [] (fun _ -> "First");
+      check_block pair ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、" ^ tag "Blue");
+      check_block trailing ["Red"] (fun tag -> tag "Red" ^ "、");
+      check_block code [] (fun _ -> "`#Code、#Example`");
+      check_block mixed ["Blue"; "Red"] (fun tag ->
+          tag "Red" ^ "、" ^ tag "Blue" ^ " `foo、#Red、bar`");
+      check_block ordinary ["Blue"; "Red"] (fun tag -> tag "Red" ^ " " ^ tag "Blue");
+      check_block nested ["Blue"; "Red"] (fun tag ->
+          "😀 " ^ tag "Red" ^ "、" ^ tag "Blue" ^ " **`foo、#Red、bar`**");
+      check_block quoted ["Blue"; "Red"] (fun tag ->
+          "\"" ^ tag "Red" ^ "、" ^ tag "Blue" ^ "\"");
+      check_block adjacent ["Blue"; "Red Sky"] (fun tag -> tag "Red Sky" ^ "、" ^ tag "Blue");
+      check_block prose ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、説明、" ^ tag "Blue");
+      check_block separators ["Blue"; "Red"] (fun tag ->
+          tag "Red" ^ "、" ^ tag "Blue" ^ " " ^ tag "Blue");
+      check_block bracketed ["Red、Blue sky"] (fun tag -> tag "Red、Blue sky");
+      check_block repeated ["藍"] (fun tag -> "😀 " ^ tag "藍" ^ "、" ^ tag "藍" ^ "、"))
 
 (* ---------- cli-input-matches-desktop-db-editor -----------------------
    Master compares each input result with db-editor-handler/wrap-parse-block.
@@ -5328,6 +5436,47 @@ let test_cli_lookup_named_live_page_namespaces_and_recycled_ancestors () =
   check "bare name finds live nested page when another ancestor is recycled"
     (lookup_ids (db_of conn2) "Alpha" = [ live_nested_alpha.id ])
 
+
+(* ---------- asset-inserted-under-library-stays-asset-block-test ---------- *)
+let test_asset_inserted_under_library_stays_asset_block_test () =
+  let conn = Db_test_util.create_pipeline_conn () in
+  let library =
+    match Ldb.get_library_page (db_of conn) with
+    | Some l -> l
+    | None -> failwith "Library page missing"
+  in
+  let asset_uuid = Common_uuid.new_block_id () in
+  with_transact_pipeline (fun () ->
+      let tx_result, _ =
+        Outliner_core.insert_blocks (db_of conn)
+          [ [ "block/uuid", Uuid asset_uuid
+            ; "block/title", String "asset-under-library"
+            ; "block/tags", Vector [ Keyword "logseq.class/Asset" ]
+            ; "logseq.property.asset/type", String "txt"
+            ; "logseq.property.asset/size", Int64 10L
+            ; "logseq.property.asset/checksum", String "abc123" ] ]
+          (Block_map.of_entity library)
+          { Outliner_core.default_insert_opts with
+            keep_uuid = true
+          ; bottom = true
+          ; outliner_op = Some "insert-blocks" }
+      in
+      ignore
+        (transact ~tx_meta:[ "outliner-op", Keyword "insert-blocks" ]
+           conn tx_result.tx_data));
+  match entity (db_of conn) (Lookup_ref ("block/uuid", Uuid asset_uuid)) with
+  | None -> Alcotest.fail "asset missing"
+  | Some asset ->
+      check "library asset keeps asset type"
+        (Ldb.string_value asset "logseq.property.asset/type" = Some "txt");
+      check "library asset remains in Library as a block"
+        (match Ldb.ref_ent asset "block/page" with
+         | Some page -> page.id = library.id
+         | None -> false);
+      check "library asset does not become a page"
+        (Ldb.value asset "block/name" = None
+         && not (Ldb.internal_page asset))
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
     Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
@@ -5339,6 +5488,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "batch-import-edn-datom-format-with-shifted-builtin-eids-test" `Quick test_batch_import_edn_datom_format_with_shifted_builtin_eids_test;
     Alcotest.test_case "batch-import-edn-invalid-datom-format-does-not-change-db-test" `Quick test_batch_import_edn_invalid_datom_format_does_not_change_db_test;
     Alcotest.test_case "move-page-to-library-then-delete-clears-stale-namespace-test" `Quick test_move_page_to_library_then_delete_clears_stale_namespace_test;
+    Alcotest.test_case "asset-inserted-under-library-stays-asset-block-test" `Quick test_asset_inserted_under_library_stays_asset_block_test;
     Alcotest.test_case "move-page-under-page-registers-namespace-in-library-test" `Quick test_move_page_under_page_registers_namespace_in_library_test;
     Alcotest.test_case "top-level-insert-keeps-page-revision-test" `Quick test_top_level_insert_keeps_page_revision_test;
     Alcotest.test_case "referenced-entity-content-change-invalidates-owning-block-test" `Quick test_referenced_entity_content_change_invalidates_owning_block_test;
@@ -5404,9 +5554,11 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "cli-missing-source-or-target-does-not-materialize-pages" `Quick test_cli_missing_source_or_target_does_not_materialize_pages;
     Alcotest.test_case "cli-updates-preserve-uuid-links-and-display-literals" `Quick test_cli_updates_preserve_uuid_links_and_display_literals;
     Alcotest.test_case "display-type-content-ref-semantics" `Quick test_display_type_content_ref_semantics;
+    Alcotest.test_case "cli-autocomplete-draft-preserves-existing-relations" `Quick test_cli_autocomplete_draft_preserves_existing_relations;
     Alcotest.test_case "cli-batch-creates-task-and-tag-refs" `Quick test_cli_batch_creates_task_and_tag_refs;
     Alcotest.test_case "cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs" `Quick test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs;
     Alcotest.test_case "cli-canonical-links-survive-ref-rebuilding" `Quick test_cli_canonical_links_survive_ref_rebuilding;
+    Alcotest.test_case "cli-ideographic-comma-tags" `Quick test_cli_ideographic_comma_tags;
     Alcotest.test_case "cli-input-matches-desktop-db-editor" `Quick test_cli_input_matches_desktop_db_editor;
     Alcotest.test_case "cli-dry-run-uses-live-parser-without-committing" `Quick test_cli_dry_run_uses_live_parser_without_committing;
     Alcotest.test_case "cli-preview-rejects-recycled-named-property-values" `Quick test_cli_preview_rejects_recycled_named_property_values;

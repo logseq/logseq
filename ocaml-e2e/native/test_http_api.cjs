@@ -6,7 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { basename, dirname, join } = require('node:path');
-const { mkdirSync, readdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { request, waitFor, withHost, readClipboard } = require('./native_runtime.cjs');
 
 async function listen(server) {
@@ -334,6 +334,23 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   called.delete('UI.closeMsg');
   assert.equal(called.size, 98);
 }));
+
+test('native error notifications can be copied and survive dismissal in the log', () =>
+  withApi(async ({ fixture, api }) => {
+    const message = 'Could not open example page\nDetails with  two spaces';
+    const log = () => readFileSync(join(dirname(fixture.socketPath), 'host.log'), 'utf8');
+    const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+    await api('App.showMsg', message, 'error', { key: 'example' });
+    const copy = await waitFor('notification copy action', 5000, async () =>
+      (await nodes()).find(n => n.kind === 'button' && n.label === 'Copy to clipboard'));
+    if (process.platform === 'linux') {
+      await request(fixture, 'click', { target: { id: copy.id } });
+      await waitFor('full error on clipboard', 5000, async () => (await readClipboard()) === message);
+    }
+    await api('UI.closeMsg', 'example');
+    await waitFor('notification dismissal', 5000, async () => !(await nodes()).some(n => n.id === copy.id));
+    assert.equal(log().split(message).length - 1, 1);
+  }));
 
 test('split search previews multiline blocks without a loading row', () =>
   withApi(async ({ fixture, api, state }) => {
@@ -838,7 +855,9 @@ test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state 
       assert.ok(Math.abs(rect.y - previous.y) <= backingScale, 'the path stays on one line');
     }
     await request(fixture, 'click', { target: { id: crumbs[index].id } });
-    await waitFor('clicked ancestor opens', 5000, async () =>
-      (await state()).route === '/page/' + target.uuid);
+    await waitFor('clicked ancestor opens', 5000, async () => {
+      const { route, page: opened } = await state();
+      return route === '/page/' + target.uuid && opened?.uuid === target.uuid;
+    });
   }
 }));

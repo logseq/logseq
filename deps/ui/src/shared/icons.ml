@@ -394,7 +394,8 @@ let resolve_app_icon ?(ext = fun _ -> None) () =
         | kids -> Some (Svg_data (is_filled name, kids))
 ;;
 
-let status_colors name =
+(* Resting and hover colors of the built-in task choice icons. *)
+let choice_colors name =
   match kebab name with
   | "backlog" -> Some ("#c7c7c7", "var(--lx-gray-12, var(--rx-gray-12))")
   | "todo" -> Some ("#858585", "var(--lx-gray-12, var(--rx-gray-12))")
@@ -402,6 +403,12 @@ let status_colors name =
   | "in-review" -> Some ("#0091ff", "var(--rx-blue-11)")
   | "done" -> Some ("#5bb98c", "var(--rx-green-11)")
   | "cancelled" -> Some ("#eb9091", "var(--rx-red-11)")
+  | "priority-lvl-low" ->
+      Some ("var(--lx-gray-11, var(--rx-gray-11))", "var(--lx-gray-12, var(--rx-gray-12))")
+  | "priority-lvl-medium" ->
+      Some ("var(--lx-gray-12, var(--rx-gray-12))", "var(--lx-gray-12, var(--rx-gray-12))")
+  | "priority-lvl-high" -> Some ("var(--rx-orange-10)", "var(--rx-orange-11)")
+  | "priority-lvl-urgent" -> Some ("var(--rx-red-09)", "var(--rx-red-11)")
   | _ -> None
 ;;
 
@@ -410,7 +417,7 @@ let icon ?key ?(size = 18.) ?(cls = "") name : Lui_elements.t =
   let cls = if cls = "" then "" else " " ^ cls in
   let n = kebab name in
   Lui_elements.icon ?key ~name:(app_ref_of_id name) ~point_size:(int_of_float size)
-    ?foreground:(Option.map fst (status_colors name)) ~style_class:("ui__icon ls-icon-" ^ n ^ cls) []
+    ?foreground:(Option.map fst (choice_colors name)) ~style_class:("ui__icon ls-icon-" ^ n ^ cls) []
 ;;
 
 (* raw icon without the ui__icon span wrapper — cljs renders the

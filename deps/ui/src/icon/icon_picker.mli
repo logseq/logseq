@@ -18,6 +18,7 @@ type pstate = {
   pal_open : bool;
   preset : string option;
 }
+val picker_width : int
 val picker_view :
   del:bool ->
   emoji_only:bool ->

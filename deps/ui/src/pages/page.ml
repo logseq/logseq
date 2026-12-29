@@ -428,7 +428,7 @@ let title_editor ~page_scope (page : Model.page) : t =
    a.tag[draggable][data-ref] > span. The .ls-block-right/.hover wrappers
    render even when the page has no tags (empty container). *)
 (* Page titles can show Tag and Property, but still honor Hide from node. *)
-let title_tag_chips ~hover ~focused (page : Model.page) : t =
+let title_tag_chips (page : Model.page) : t =
   let opt_at l i =
     match List.nth_opt l i with
     | Some x -> x
@@ -456,9 +456,6 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t =
            | [] -> []
            | _ ->
                [ row ~key:"pt-tags" ~gap:4 ~style_class:"block-tags" ~margin_top:17
-                   ~opacity:(reactive (fun h f -> if h || f then 1. else 0.)
-                     (Signal.value hover) (Signal.value focused))
-                   ~transition:"opacity 150ms ease-in"
                    (List.map
                       (fun (i, tag) ->
                         Tree.tag_chip
@@ -659,7 +656,6 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
   (* cljs *control-show? atom: the fold caret appears only while the
      pointer is over the title row, and only for collapsable titles *)
   let caret_hover = Signal.state (Signal.signal_owner collapse) false in
-  let title_focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   (* cljs shows .ls-page-title-actions on .block-content-wrapper:hover
      with delay-300 (opacity 0 at rest); no stylesheet on native
      backends, so pointer enter/leave feeds a 300ms reveal timer that
@@ -694,11 +690,11 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
        flex-col wrappers > .ls-page-title-container > .block-row >
        .block-content-wrapper(.ls-page-title-actions + content|editor) +
        .ls-block-right(.block-tags). Tags render while editing too. *)
-    [ (* flex-1: cljs .ls-block was the flex child directly; the wrapper
-         must fill .ls-page-title's row axis or the title collapses *)
+    [ (* Match flex-1's zero basis so the title and its properties are
+         measured at the allocated pane width, even when the title wraps. *)
       Ui_components.with_props
         [ Ui_components.Prop.position `relative ]
-        (box ~key:"pt-inner" ~grow:1.
+        (box ~key:"pt-inner" ~width:0 ~grow:1.
         [ (* TODO(component): .ls-block title row keeps the imperative
              block attr contract (blockid/containerid/data-… attrs) and
              a dynamic selected class — migrates with the block
@@ -723,8 +719,6 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
             [ (* The negative leading margin exposes the disclosure control
                  while stretch preserves the content's trailing edge. *)
               row ~key:"pt-row"
-                ?on_focus_within:(if Ui_services.env_native_block_controls () then None
-                  else Some (fun focused -> Runtime.signal_set title_focused focused))
                 ~gap:8 ~min_height:24 ~grow:1. ~min_width:0
                 ~style_class:
                   ("block-main-container is-page-title-row"
@@ -879,7 +873,7 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
                                                        title_content page)
                                                   ]))
                                              ]
-                                            @ [ with_tags (title_tag_chips ~hover:caret_hover ~focused:title_focused) ])
+                                            @ [ with_tags title_tag_chips ])
                                         ]
                                     ])
                                 ]

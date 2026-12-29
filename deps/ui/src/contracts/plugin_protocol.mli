@@ -70,7 +70,9 @@ type network_capability =
   { network_domains : string list
   ; network_private : bool
   }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type channel_target = Command of string * string list | Socket of string | Interval of int
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
 type network_request =
   { network_url : string
@@ -90,7 +92,7 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
-type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -156,6 +158,10 @@ type request =
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
+  | Channel_open of channel_target
+  | Channel_exec of string * string list
+  | Channel_write of int * bool * string
+  | Channel_close of int
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
@@ -235,6 +241,10 @@ val max_network_stream_chunk_bytes : int
 val max_network_stream_bytes : int
 val network_fetch_timeout_ms : int
 val network_stream_timeout_ms : int
+val text_bytes : string -> (int, error) result
+val fits_bytes : int -> string -> bool
+val valid_socket_url : string -> bool
+val valid_command : string -> bool
 val valid_utf8 : string -> bool
 val utf8_byte_length : string -> int
 val network_url_host : string -> string option

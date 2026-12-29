@@ -7,6 +7,7 @@ module Editor_ime :
   end
 val windows_window_shortcut :
   Lui_window.Input.mods -> repeat:bool -> string -> [ `Restart | `New_window ] option
+val code_block_leave_chord : Lui_window.Input.key -> Lui_window.Input.mods -> bool
 val text_entry : string -> bool
 val read_copy_allowed : target:string -> focused:string -> bool
 val handle_key_or_default :
@@ -40,6 +41,9 @@ val navigation_pane :
   modal:int option ->
   focused_pane:int -> main:(unit -> int) -> scrollable:(int -> bool) -> int
 val context_anchor : Lui_store.t -> int -> 'a -> 'a option
+val property_menu_trigger : Lui_store.t -> int -> bool
+val property_menu_paint_state :
+  Lui_store.t -> keyboard:bool -> hovered:int -> int -> Lui_paint.state -> Lui_paint.state
 val hover_submenu : Lui_window.Ui.t -> Lui_store.t -> int list -> unit
 val handle_menu_pointer :
   Lui_window.Ui.t -> Lui_store.t -> int list -> Lui_window.Input.t -> (unit -> 'a) -> 'a

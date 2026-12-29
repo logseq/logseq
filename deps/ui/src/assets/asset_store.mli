@@ -21,7 +21,7 @@ val publish_image_variants :
   Js.Typed_array.Uint8Array.t ->
   (int * int * Js.Typed_array.Uint8Array.t) list Js.Promise.t
 val sdk_graph_path : string -> string
-val assets_dir : string -> string
+val asset_dir : string -> string
 val url_cache : (string * string, string) Hashtbl.t
 val media_signals : (string * string, string Signal.state) Hashtbl.t
 val cache_key : string -> string -> string * string

@@ -1,3 +1,4 @@
+module Sidebar = Installed_plugins.Sidebar
 (* ported from deps/ui/src/shell/chrome.ml — see the src/ original *)
 (* App chrome — mirrors components/container.cljs shell:
 
@@ -98,16 +99,16 @@ let home_btn ms =
 
 (* cljs header.cljs hides home on the :home route and custom home page. *)
 let home_item (ms : Model.t Signal.signal) : t =
-  let sidebar = Sidebar_state.ensure ms in
+  let sidebar = Sidebar.ensure ms in
   reactive
     ~equal:(fun ((a : Model.t), ha) ((b : Model.t), hb) ->
       a.route = b.route
-      && Sidebar_state.home_route_active a ha = Sidebar_state.home_route_active b hb)
+      && Sidebar.home_route_active a ha = Sidebar.home_route_active b hb)
     (fun (m : Model.t) home ->
-      if m.route = Model.Home || Sidebar_state.home_route_active m home then
-        box ~key:"home-off" ~width:32 []
+      if m.route = Model.Home || Sidebar.home_route_active m home then
+        Logseq_el.nothing
       else home_btn ms)
-    ms (Signal.value sidebar.Sidebar_state.home_page)
+    ms (Sidebar.home_page sidebar)
 
 let back_and_forward ms =
   let st = Layout_state.ensure ms in
@@ -166,18 +167,18 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
          ]))
 
 let leading_spacer (ms : Model.t Signal.signal) inset : t =
-  let st = Sidebar_state.ensure ms in
+  let st = Sidebar.ensure ms in
   let reserved (m : Model.t) left width viewport (layout : Layout_model.t) =
     (* Reserve history space across tabs even when the active split uses pane navigation. *)
     let history = List.exists (fun (w : Layout_model.workspace) ->
       match w.root with Leaf _ -> true | Split _ -> false) layout.workspaces in
     let controls = left + leading_controls_width m history in
-    if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then
+    if Sidebar.left_docked (Model.sidebar_visible m) viewport then
       max controls (Float.to_int (Float.round width))
     else controls in
   Ui_parts.int_prop Lui_protocol.MinWidth
-    ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
-      (Signal.value st.Sidebar_state.viewport_w) (Signal.value (Layout_state.ensure ms).layout))
+    ~value:(reactive reserved ms inset (Sidebar.width st)
+      (Sidebar.viewport_width st) (Signal.value (Layout_state.ensure ms).layout))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height [])
 
 let leading_overlay ms action =
@@ -186,21 +187,21 @@ let leading_overlay ms action =
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height
-       ~cross:`center ~main:`space_between [Left_sidebar_view.when_enabled ms (fun () -> left_menu_btn ()); action])
+       ~cross:`center ~main:`space_between [Sidebar.when_enabled ms (fun () -> left_menu_btn ()); action])
 
-let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset =
+let workspace_controls ms (st : Sidebar.t) ~window_inset ~workspace_inset =
  Lui_elements.scoped (fun context ->
-  let viewport = Signal.value st.viewport_w in
+  let viewport = Sidebar.viewport_width st in
   (* The narrow sidebar overlays the entire window, including any PDF pane. *)
   let floating = Logseq_el.own context (Signal.map2 (fun (m : Model.t) width ->
-    (Model.sidebar_visible m) && not (Sidebar_state.left_docked true width)) ms viewport) in
+    (Model.sidebar_visible m) && not (Sidebar.left_docked true width)) ms viewport) in
   let offset fixed window workspace = if fixed then window else workspace in
   let single = single_pane context ms in
   let width (m : Model.t) fixed window workspace sidebar viewport single =
     let leading_controls_width = leading_controls_width m single in
     if (Model.sidebar_visible m) then
       let left = offset fixed window workspace in
-      max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
+      max leading_controls_width (Sidebar.left_inner_width sidebar viewport - left - 12)
     else leading_controls_width in
   Ui_parts.string_prop Lui_protocol.Position
     ~value:(reactive (fun fixed -> if fixed then "fixed" else "absolute") floating)
@@ -208,7 +209,7 @@ let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset 
        ~value:(reactive offset floating window_inset workspace_inset)
        (Ui_parts.int_prop Lui_protocol.WidthValue
           ~value:(reactive width ms floating window_inset workspace_inset
-            (Signal.value st.left_width) viewport single)
+            (Sidebar.width st) viewport single)
           (leading_overlay ms (if_ ~test:single (back_and_forward ms))))))
 
 let local_graph_upload_action repo cloud_graphs : t =
@@ -287,7 +288,7 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; Index_progress.view ms
             ; home_item ms
             ; Settings_server_view.server_indicator ()
-            ; Left_sidebar_view.plugins_toolbar ms
+            ; Sidebar.plugins_toolbar ms
             ; dots_btn
             ; Layout_view.split_controls ms ]) ]
 
@@ -390,20 +391,20 @@ let hidden_chrome (ms : Model.t Signal.signal) : t =
 
 let left_sidebar (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
-  let st=Sidebar_state.ensure ms in
-  let viewport=Signal.value st.Sidebar_state.viewport_w in
+  let st=Sidebar.ensure ms in
+  let viewport=Sidebar.viewport_width st in
   (* Reserve the titlebar for the workspace navigation controls. *)
   let panel = row ~key:"ls-dock" ~grow:1. ~min_height:0 ~cross:`stretch
     [column ~key:"ls-inner" ~grow:1. ~min_height:0
-       ~min_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
-       ~max_width:(reactive Sidebar_state.left_inner_width (Signal.value st.Sidebar_state.left_width) viewport)
+       ~min_width:(reactive Sidebar.left_inner_width (Sidebar.width st) viewport)
+       ~max_width:(reactive Sidebar.left_inner_width (Sidebar.width st) viewport)
        ~background:"var(--left-sidebar-bg-color)" ~style_class:"left-sidebar-inner as-container"
        [box ~key:"ls-top" ~style_class:"left-sidebar-top" ~height:header_height ~min_height:header_height []
-       ; Left_sidebar_view.panel ms st ~graph:(fun () ->
+       ; Sidebar.panel ms st ~graph:(fun () ->
            Ui_components.with_props [Ui_components.Prop.padding_right 12]
              (row ~key:"ls-graph" ~cross:`center
                 [ box ~key:"ls-selector" ~grow:1. ~min_width:0
-                    [Left_sidebar_view.graphs_selector ~inline_indicator:true st ms]
+                    [Sidebar.graphs_selector ~inline_indicator:true st ms]
                 ; search_btn () ])) ];
      box ~key:"ls-border" ~width:1 ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" []] in
   let shade=Ui_parts.float_prop Lui_protocol.Opacity
@@ -418,9 +419,9 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
      (Ui_parts.int_prop Lui_protocol.ZIndex ~value:(reactive (fun width -> if width<640. then 4 else 1) viewport)
       (Ui_parts.int_prop Lui_protocol.MinWidth
          ~value:(reactive (fun (m : Model.t) width ->
-           if Sidebar_state.left_docked (Model.sidebar_visible m) width then Sidebar_state.left_width_min else 0) ms viewport)
+           if Sidebar.left_docked (Model.sidebar_visible m) width then Sidebar.left_width_min else 0) ms viewport)
        (Ui_parts.int_prop Lui_protocol.MaxWidth
-         ~value:(reactive (fun width -> if width<640. then int_of_float width else Sidebar_state.left_width_max) viewport)
+         ~value:(reactive (fun width -> if width<640. then int_of_float width else Sidebar.left_width_max) viewport)
         (Ui_components.with_props
            [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.inset_top 0.;Ui_components.Prop.inset_left 0.]
          (box ~key:"left-sidebar" ~accessibility_identifier:"left-sidebar"
@@ -431,12 +432,12 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
                ~container_relative_frame:`both
                ~resize_handle_width:0 ~gap:0
                ~sizing:(reactive (fun (m : Model.t) width window ->
-                 First_width (if window<640. then (if (Model.sidebar_visible m) then Sidebar_state.small_overlay_width window else 0.) else width))
-                 ms (Signal.value st.Sidebar_state.left_width) viewport)
+                 First_width (if window<640. then (if (Model.sidebar_visible m) then Sidebar.small_overlay_width window else 0.) else width))
+                 ms (Sidebar.width st) viewport)
                ~motion:{duration_ms=300; easing=`standard; origin=None} panel shade]))))))))
 
 (* The host advances transitions; shared state owns the pane widths. *)
-let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
+let left_split (ms : Model.t Signal.signal) (st : Sidebar.t)
     (content : t) : t =
  Lui_elements.scoped (fun context ->
   (split ~key:"left-split" ~grow:1.
@@ -444,18 +445,18 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
     ~sizing:
       (reactive
          (fun (m : Model.t) width viewport ->
-           First_width (if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then width else 0.))
-         ms (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
+           First_width (if Sidebar.left_docked (Model.sidebar_visible m) viewport then width else 0.))
+         ms (Sidebar.width st) (Sidebar.viewport_width st))
     ~motion:{duration_ms=300; easing=`standard; origin=None}
-    ~on_resize:(Sidebar_state.on_left_split_resize st)
-    (Left_sidebar_view.when_enabled ms (fun () -> left_sidebar ms)) content))
+    ~on_resize:(Sidebar.on_left_split_resize st)
+    (Sidebar.when_enabled ms (fun () -> left_sidebar ms)) content))
 
 (* #main-content-container scroll — the detail column's page area.
    The split's second pane wraps this in the titlebar column below. *)
 let main_scroll (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
-  let st = Sidebar_state.ensure ms in
+  let st = Sidebar.ensure ms in
   Settings_state.ensure ctx;
   let preferences = Signal.value (Settings_state.state ()) in
   (scroll ~key:"main-content" ~orientation:`vertical ~grow:1. ~min_height:0
@@ -481,7 +482,7 @@ let main_scroll (ms : Model.t Signal.signal) : t =
                 | Model.All_pages -> int_of_float viewport_width
                 | _ when wide_mode || node_page -> int_of_float viewport_width
                 | _ -> 960)
-              ms preferences (Signal.value st.Sidebar_state.viewport_w))
+              ms preferences (Sidebar.viewport_width st))
             ~data_attrs:(reactive (fun (m : Model.t) ->
               [ ("data-is-margin-less-pages", "false");
                 ("data-is-full-width",
@@ -550,9 +551,9 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
       Ui_components.overlay_typography
         (box ~key:"overlays-wrap" ~grow:1.
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
-    ; Left_sidebar_view.menus ms
+    ; Sidebar.menus ms
     ; Dialogs_view.render ~quick_capture ms
-    ; Flashcards_plugin.overlay ms
+    ; Installed_plugins.overlay ms
     ; Popups_view.render ms
     ; Toasts_view.render ms
     ; Properties_view.overlays
@@ -612,30 +613,12 @@ let not_found_page : t =
 
 let shell_contents (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
-  let st = Sidebar_state.ensure ms in
+  let st = Sidebar.ensure ms in
   let titlebar_left = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let inset = Logseq_el.own context (Signal.map (max 12) titlebar_left) in
   let layout = Layout_state.ensure ms in
-  (* A hidden tab or a minimized pane still owns its shell. Closing the
-     last reference or disabling Terminal releases the PTY. *)
-  let terminal_ids = Logseq_el.own context (Signal.map2 (fun enabled current ->
-    if not enabled then []
-    else Core_plugins.terminal_ids (if layout.enabled then current else layout.persisted_layout))
-    (Logseq_el.own context (Signal.cutoff Bool.equal
-       (Logseq_el.own context (Signal.map (Core_plugins.enabled Terminal) ms))))
-    (Signal.value layout.layout)) in
-  let sessions = Signal.subscribe ~emit_initial:true
-    (Logseq_el.own context (Signal.cutoff ( = ) terminal_ids)) Terminal_pane.reconcile in
-  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription sessions);
-  let chat_graph = Logseq_el.own context (Signal.cutoff ( = )
-    (Logseq_el.own context (Signal.map (fun (m : Model.t) ->
-       if Core_plugins.enabled Chats m then m.repo else None) ms))) in
-  let chats = Signal.subscribe ~emit_initial:true
-    (Logseq_el.own context (Signal.map2 (fun repo current -> repo, current)
-       chat_graph (Signal.value layout.layout)))
-    (fun (repo, current) -> Chats_pane.reconcile repo current) in
-  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription chats);
+  Native_plugins.observe_layout context ms layout;
   let pdf_tab = Logseq_el.own context (Signal.map (fun layout ->
     if Pdf.popout_mode () then None else
     match Layout_model.leaves (Layout_model.active layout).root with
@@ -686,6 +669,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     ; overlays ms
     ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
+        ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width
     ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; help_area ms
     ; reactive ~equal:(fun (a : Model.t) (b : Model.t) ->

@@ -120,17 +120,44 @@
     return "Main-Regular";
   }
 
-  function symbolWidth(node) {
-    var scale = node.maxFontSize || 0;
-    var text = node.text || "";
-    if (text.length <= 1) return (node.width || 0) * scale;
+  var fallbackMetric = [0.32, 1, 0, 0, 1]; // depth, height, italic, skew, width
+
+  function measureSymbols(node, compounds, missing) {
+    if (isInvisible(node)) return;
+    if (!isSymbol(node)) {
+      (node.children || []).forEach(function (child) { measureSymbols(child, compounds, missing); });
+      return;
+    }
+    var text = node.text;
+    if (!text || text === "\u200b") return;
+    if (text.length === 1 && node.width && !missing.has(text.codePointAt(0))) return;
     var metrics = (globalThis.logseqKatexFontMetrics || {})[metricFontOf(node)] || {};
     var total = 0;
-    for (var i = 0; i < text.length; i++) {
-      var metric = metrics[String(text.charCodeAt(i))];
-      total += metric ? metric[4] : (node.width || 0);
+    for (var i = 0; i < text.length;) {
+      var cp = text.codePointAt(i);
+      var cluster = compounds.find(function (s) { return text.startsWith(s, i); });
+      i += cluster ? cluster.length : String.fromCodePoint(cp).length;
+      var metric = metrics[cp];
+      if (!cluster && metric) total += metric[4];
+      else if (!cluster && (cp < 128 || has(node, "cjk_fallback"))) total += node.width;
+      else {
+        /* Reserve a full em for a system-font grapheme missing from KaTeX. */
+        total += fallbackMetric[4];
+        node.height = Math.max(node.height, fallbackMetric[1]);
+        node.depth = Math.max(node.depth, fallbackMetric[0]);
+        node.fallbackInk = true;
+        for (var scalar of cluster || String.fromCodePoint(cp)) {
+          // KaTeX keys its internal font tables by the first UTF-16 unit.
+          var key = scalar.charCodeAt(0);
+          if (key >= 128 && !metrics[key]) missing.add(key);
+        }
+      }
     }
-    return total * scale;
+    node.width = total;
+  }
+
+  function symbolWidth(node) {
+    return node.width * (node.maxFontSize || 0);
   }
 
   function isZeroWidthBox(node) {
@@ -295,6 +322,11 @@
           out.limitMinX = Math.min(out.limitMinX, x);
           out.limitMaxX = Math.max(out.limitMaxX, x + symbolWidth(node));
         }
+        var size = node.maxFontSize || 1;
+        if (node.fallbackInk) {
+          out.height = Math.max(out.height, baseline + node.height * size);
+          out.depth = Math.max(out.depth, node.depth * size - baseline);
+        }
         out.items.push({
           type: "text",
           x: x,
@@ -302,11 +334,11 @@
           text: node.text,
           advance: symbolWidth(node),
           rightOverhang: (node.italic || 0) * (node.maxFontSize || 1),
-          ascent: (node.height || 0) * (node.maxFontSize || 1),
-          descent: (node.depth || 0) * (node.maxFontSize || 1),
+          ascent: (node.height || 0) * size,
+          descent: (node.depth || 0) * size,
           insideLap: out.insideLap,
           font: fontOf(node, ctx.delimiterSize),
-          size: node.maxFontSize || 1,
+          size: size,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
             has(node, "mathsfit") || has(node, "mathitsf") || has(node, "textitsf"),
           bold: has(node, "mathbf") || has(node, "boldsymbol") || has(node, "mathboldfrak") ||
@@ -497,7 +529,7 @@
   function layoutTree(node) {
     var html = findHtml(node);
     if (!html) throw new Error("KaTeX HTML tree is missing");
-    var out = {items: [], limitMinX: 0, limitMaxX: 0};
+    var out = {items: [], limitMinX: 0, limitMaxX: 0, height: 0, depth: 0};
     var width = widthOf(html, 1);
     layout(html, 0, 0, out, {width: width, align: "left", svgHeight: 1, fontScale: 1});
     var newlineCount = 0;
@@ -508,8 +540,8 @@
     var depth = (node.depth || html.depth || 0) + newlineCount;
     var minX = out.limitMinX;
     var maxX = Math.max(width, out.limitMaxX);
-    var maxY = height;
-    var minY = -depth;
+    var maxY = Math.max(height, out.height);
+    var minY = -Math.max(depth, out.depth);
     out.items.forEach(function (item) {
       if (item.type === "text" && out.hasNegativeSpace && !item.insideLap) {
         minX = Math.min(minX, item.x);
@@ -570,10 +602,27 @@
       ? locations : null;
   }
 
-  globalThis.logseqKatexLayout = function (tex, displayMode) {
-    var tree = katex.__renderToDomTree(tex, {
-      displayMode: !!displayMode, throwOnError: true, strict: false
-    });
+  globalThis.logseqKatexLayout = function (tex, displayMode, compounds) {
+    var options = {displayMode: !!displayMode, throwOnError: true, strict: false};
+    var tree = katex.__renderToDomTree(tex, options);
+    var missing = new Set();
+    measureSymbols(tree, compounds, missing);
+    // KaTeX positions rules during tree construction, before paint bounds exist.
+    // Retry only missing glyphs and keep overrides local to this formula.
+    if (missing.size) {
+      var main = globalThis.logseqKatexFontMetrics["Main-Regular"];
+      var extended = Object.create(main);
+      missing.forEach(function (key) {
+        if (!main[key]) extended[key] = fallbackMetric;
+      });
+      katex.__setFontMetrics("Main-Regular", extended);
+      try {
+        tree = katex.__renderToDomTree(tex, options);
+        measureSymbols(tree, compounds, missing);
+      } finally {
+        katex.__setFontMetrics("Main-Regular", main);
+      }
+    }
     var result = layoutTree(tree);
     var locations = sourceLocations(tex, displayMode);
     if (locations) {

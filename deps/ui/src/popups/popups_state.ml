@@ -1731,7 +1731,10 @@ let query_closed_kind kind q =
 ;;
 
 let query_closed ac q =
-  query_closed_kind ac.kind q || (bracketed_tag ac && S.contains q ']')
+  query_closed_kind ac.kind q
+  || (bracketed_tag ac && S.contains q ']')
+  (* An input event may insert the entire Org directive after the hash. *)
+  || (ac.kind = Tag_search && (q = " " || (not (bracketed_tag ac) && S.starts_with ~prefix:"+" q)))
 
 let title_tag_matches ac source =
   let tag = "#" ^ ac.query in
@@ -1751,7 +1754,7 @@ let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
           && S.ends_with ~suffix:(S.sub before.source stop (S.length before.source - stop))
                after.source then begin
     let query = S.sub after.source start (next_stop - start) in
-    if query_closed ac query || query = " " || query = "+" then close_ac t
+    if query_closed ac query then close_ac t
     else ac_update t ac query
   end else if after.caret <= ac.tpos + delta then begin
     let shifted = { ac with tpos = ac.tpos + delta } in
@@ -1857,11 +1860,7 @@ let on_buffer_change ?before t ~deleted uuid =
               if qend > S.length v then close_ac t
               else
                 let q = S.sub v (ac.tpos + ac.tlen) qend in
-                (* "# " clears hashtag search (a space right after the
-                   trigger), and "#+" is an org directive, not a tag *)
-                if query_closed ac q
-                   || (ac.kind = Tag_search && (q = " " || q = "+"))
-                then close_ac t
+                if query_closed ac q then close_ac t
                 else ac_update t ac q
       | None when deleted -> ()
       | None ->
@@ -2116,9 +2115,7 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Page titles discard surrounding whitespace. Block editors keep the
-   separator before # so typing can continue at the insertion point. *)
-let trim_page_title_after_tag ac =
+let trim_page_title_after_cancel ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2135,6 +2132,51 @@ let trim_page_title_after_tag ac =
             ~anchor:caret ~focus:caret)
       end
 
+(* Only an immediately preceding [[reference]] owns a completed tag.
+   Scan from the trigger, since the caret can be in the middle of a block. *)
+let adjacent_tag_reference source pos =
+  let rec scan i =
+    if i < 1 then None
+    else match source.[i] with
+    | '[' when source.[i - 1] = '[' ->
+        let name = S.sub source (i + 1) (pos - i - 3) in
+        if S.trim name = "" || Title_refs.in_source (Title_refs.source_ranges source) (i - 1)
+        then None else Some name
+    | '[' | ']' | '\r' | '\n' -> None
+    | _ -> scan (i - 1)
+  in
+  if Str_util.starts_at source (pos - 2) "]]" then scan (pos - 3) else None
+
+let resolve_tag_reference graph uuid raw =
+  let name = S.trim raw in
+  let* target = Outliner_ops.lookup_page_reference ~origin_repo:graph uuid name in
+  Outliner_ops.check_loader_result target;
+  if graph <> repo () then Js.Promise.resolve Wire.Nil else
+  let target_id = Wire.map_get_uuid target "block/uuid" in
+  let resolved_ref = match target_id with
+    | Some id -> Some (raw, id)
+    | None when raw <> name -> Some (raw, name)
+    | None -> None in
+  (* A keystroke during parsing replaces the queued revision. Carry the
+     same identity into its replacement until the link is persisted. *)
+  let rec persist () =
+    match Outliner_ops.take_pending_save_for uuid with
+    | None -> Js.Promise.resolve None
+    | Some save ->
+        let* result = Outliner_ops.save_pending_result ?resolved_ref save in
+        if Option.is_none result && Option.is_some resolved_ref && graph = repo ()
+           && Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+        then persist () else Js.Promise.resolve result in
+  let* saved = persist () in
+  if Option.is_some target_id || graph <> repo () then Js.Promise.resolve target
+  else
+    (* A new link materializes on save. If more typing superseded that
+       revision, wait for the replacement before resolving the link. *)
+    let* () = if Option.is_none saved &&
+                 Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+      then Outliner_ops.await_saves graph else Js.Promise.resolve () in
+    Sdk_util.get_by_id_for_repo graph (Wire.page_ref name)
+
 let apply_tag t ac ~existing ~inline title =
   match edit_model ac.auuid with
   | Some before when ac_current ac ->
@@ -2146,23 +2188,43 @@ let apply_tag t ac ~existing ~inline title =
       let text =
         if inline && Option.is_none ac.title_editor && title <> "Page"
         then inline_tag_text ac before pos title else "" in
+      let reference = match ac.title_editor with
+        | None when not in_ref -> adjacent_tag_reference before.source ac.tpos
+        | _ -> None in
       insert_text ac text 0;
-      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
            must never overwrite a later edit or a replacement editor. *)
         let completed = edit_model ac.auuid in
         let finish_preview = match existing with
-          | Some { class_id = id; show_chip = true; _ } when not inline && Option.is_none ac.title_editor ->
+          | Some { class_id = id; show_chip = true; _ } when not inline
+              && Option.is_none ac.title_editor && Option.is_none reference ->
               Editor_state.preview_tag ~repo:graph ~uuid:ac.auuid ~id ~title
           | _ -> fun () -> () in
         let write =
           let* id = resolve_tag ~graph ~existing title in
           match id with
           | Some id when graph = repo () ->
-              Outliner_ops.apply_result
-                [Outliner_ops.set_block_property ac.auuid "block/tags" (Wire.Int id)]
+              let attach uuid = Outliner_ops.apply_result ~flush_save:(Option.is_none reference)
+                [Outliner_ops.set_block_property uuid "block/tags" (Wire.Int id)] in
+              (match reference with
+               | None -> attach ac.auuid
+               | Some name ->
+                   let* target = resolve_tag_reference graph ac.auuid name in
+                   if graph <> repo () then Js.Promise.resolve None
+                   else begin
+                     Outliner_ops.check_loader_result target;
+                     let uuid = match Wire.map_get_uuid target "block/uuid" with
+                       | Some uuid -> uuid
+                       | None -> invalid_arg "Missing adjacent tag reference" in
+                     let* result = attach uuid in
+                     if graph = repo () && Option.is_some result then begin
+                       let label = Option.value (Wire.map_get_string target "block/title") ~default:(S.trim name) in
+                       Toast.success (U.tf "page/added-tag-to-node" [ title; label ])
+                     end;
+                     Js.Promise.resolve result
+                   end)
           | _ -> Js.Promise.resolve None
         in
         let saved = write |> Js.Promise.catch (fun error ->
@@ -2172,6 +2234,8 @@ let apply_tag t ac ~existing ~inline title =
                update_model ac.auuid (fun _ -> before);
                if Option.is_none ac.title_editor then
                  Outliner_ops.schedule_save ac.auuid before.source
+           | _ when graph = repo () && Option.is_some reference ->
+               Toast.error (U.t "ui/save-changes-error")
            | _ -> ());
           Ui_services.log_error ("Tag completion failed", error);
           Js.Promise.resolve None) in
@@ -3136,6 +3200,16 @@ let ac_position_closed ac =
       || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
 ;;
 
+let dismiss_ac t =
+  (* A literal # cannot be saved in a page title. *)
+  (match (get t).ac with
+   | Some ({ title_editor = Some _; _ } as ac)
+     when ac_current ac && not (ac_position_closed ac) ->
+       insert_text ac "" 0;
+       trim_page_title_after_cancel ac
+   | _ -> ());
+  close_ac t
+
 (* true if the keydown was consumed by the open popup *)
 let ac_keydown t ev =
   if ev.Ui_services.composing then false
@@ -3182,12 +3256,7 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
-            (* A literal # cannot be saved in a page title. *)
-            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
-              insert_text ac "" 0;
-              trim_page_title_after_tag ac
-            end;
-            close_ac t;
+            dismiss_ac t;
             true
         | _ ->
             (if ac_position_closed ac then close_ac t);

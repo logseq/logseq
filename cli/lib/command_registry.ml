@@ -316,6 +316,11 @@ let options_for_command =
           value "status" "status" "Task status";
           value "priority" "priority" "Task priority";
           value "content" "text" "Task content filter";
+          value "tags" "tags" "Require all comma-separated tags";
+          value "scheduled-from" "YYYY-MM-DD" "Scheduled on or after (inclusive)";
+          value "scheduled-to" "YYYY-MM-DD" "Scheduled on or before (inclusive)";
+          value "deadline-from" "YYYY-MM-DD" "Due on or after (inclusive)";
+          value "deadline-to" "YYYY-MM-DD" "Due on or before (inclusive)";
         |]
   | List_node ->
       Vec.append_array
@@ -326,7 +331,7 @@ let options_for_command =
             ~multi:true;
         |]
   | List_asset -> common_list_options list_asset_sort_choices
-  | Remove_block -> selector_options
+  | Remove_block | Remove_asset -> selector_options
   | Remove_page ->
       Vec.of_array
         [|
@@ -338,6 +343,9 @@ let options_for_command =
   | Remove_tag | Remove_property ->
       Vec.of_array
         [| value "id" "id" "Entity id"; value "name" "name" "Entity name" |]
+  | Upsert_batch ->
+      Vec.of_array [|value "file" "path" "JSON or EDN array of upserts";
+                     flag "stdin" "Read the array from standard input"|]
   | Upsert_block ->
       append_all
         [|
@@ -393,7 +401,15 @@ let options_for_command =
               flag "no-priority" "Remove priority";
               flag "no-scheduled" "Remove scheduled date";
               flag "no-deadline" "Remove deadline date";
+              value "repeat" "interval"
+                "Repeat +1w (advance once), ++1w (skip missed), .+1w (from completion) or 1w (keep mode, default ++). Units min/h/d/w/m/y";
+              value "repeat-when" "property" "Completion property (default: Status)";
+              flag "no-repeat" "Disable recurrence and unlink its date field";
+              value ~repeatable:true "assignee" "page"
+                "Set assignees by page name or UUID (repeat for multiple people)";
+              flag "no-assignee" "Clear all assignees";
             |];
+          property_update_options;
         |]
   | Upsert_tag ->
       Vec.of_array
@@ -409,11 +425,13 @@ let options_for_command =
       Vec.of_array
         [|
           value "id" "id" "Property id";
-          value "name" "name" "Property name";
+          value "name" "name" "Property name (use with --id to rename)";
           value "type" "type" "Property type" ~choices:property_type_choices;
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;
           value "classes" "edn" "Allowed tag classes for node property";
+          value "ui-position" "position" "Where to display the property"
+            ~choices:Property.ui_position_choices;
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
         |]

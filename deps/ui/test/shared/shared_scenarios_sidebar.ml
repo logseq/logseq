@@ -2,7 +2,7 @@
    context, and theme/language settings updates —
    driven through the real Sidebar_state / Settings_view entries on a
    mounted app so the same file runs inside both the Melange stub-DOM
-   suite (test/test_drive_sidebar.ml) and the native drive
+   suite (core_plugins/sidebar/test/test_drive_sidebar.ml) and the native drive
    (a native drive harness).
 
    "Restart" is exercised as the remount the runtime supports: closing

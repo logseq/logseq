@@ -234,6 +234,7 @@ let ref_meta_fields =
   [ "block/uuid"; "block/title"; "block/name"
   ; "logseq.property.node/display-type"; "logseq.property/icon"
   ; "logseq.property.asset/type"; "logseq.property.asset/external-url"
+  ; "logseq.property.asset/remote-metadata"
   ; "logseq.property.asset/width"; "logseq.property.asset/height"
   ; "logseq.property.asset/resize-metadata"; "logseq.property.asset/align"
   ; "logseq.property/ls-type"; "logseq.property.pdf/hl-page" ]
@@ -280,27 +281,31 @@ let is_inline_media = function
   | "mp4" | "webm" | "mov" | "flv" | "avi" | "mkv" -> true
   | _ -> false
 
-type asset_reference = Preview | Inline_reference | Standalone_reference
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
 
 (* A formatting span or video segment can fill its own input without
    filling the containing block. Only the whole title gets a caption. *)
 let nested_asset_context = function
+  | Editor_reference -> Editor_reference
   | Preview -> Preview
   | Inline_reference | Standalone_reference -> Inline_reference
 
 let image_reference kind ~title preview =
-  (* Keep the caption outside the lightbox target so a full-width image
-     still leaves a click target for editing its containing block. *)
   match kind with
   | Standalone_reference ->
       column ~gap:4
         [ preview
         ; text ~value:title ~min_height:24 ~font_size:"0.75rem"
             ~foreground:"var(--ls-secondary-text-color)" [] ]
-  | Inline_reference | Preview -> preview
+  | Inline_reference | Editor_reference | Preview -> preview
 
 (* Installed by the platform asset view, which depends on the editor. *)
 let inline_asset_renderer : (asset_reference -> string -> Model.block -> t) option ref = ref None
+
+let render_asset kind uuid block =
+  match !inline_asset_renderer with
+  | Some render -> render kind uuid block
+  | None -> invalid_arg "Inline asset renderer is not installed"
 
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
@@ -547,7 +552,8 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
             ~ref_wire:(Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
             (fun w ->
               match ref_meta_of_wire w with
-              | Some meta when String.trim meta.title <> "" ->
+              | Some meta when String.trim meta.title <> ""
+                               || (Ui_services.env_native_block_controls () && Option.is_some meta.asset) ->
                   Hashtbl.replace cache.c_uuid_meta uuid meta;
                   Hashtbl.remove minted_meta uuid;
                   Runtime.signal_set st meta
@@ -1727,22 +1733,40 @@ let dark_theme () =
   | "system" -> Ui_services.theme_prefers_dark ()
   | mode -> mode = "dark"
 
+let dark_theme_cells = ref []
+
+let dark_theme_signal scheduler =
+  match List.find_opt (fun (owner, _) -> owner == scheduler) !dark_theme_cells with
+  | Some (_, cell) -> Signal.value cell
+  | None ->
+      let cell = Signal.state scheduler (dark_theme ()) in
+      dark_theme_cells := (scheduler, cell) :: !dark_theme_cells;
+      Signal.value cell
+
+let () =
+  Ui_theme.on_apply (fun mode ->
+    let dark = mode = "dark" in
+    List.iter (fun (_, cell) -> Runtime.signal_set cell dark) !dark_theme_cells)
+
 let tweet_iframe id =
-  let dark = dark_theme () in
-  D.el ~tag:"iframe" ~style_class:"tweet-embed"
-    ~attrs:
-      [ ("credentialless", "")
-      ; ( "src"
-        , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
-          ^ if dark then "&theme=dark" else "" )
-      ; ("style", "border:0")
-      ; ("loading", "lazy")
-      ; ("allow", "encrypted-media; picture-in-picture")
-      ; ("allow-full-screen", "allowfullscreen") ]
-    ~ext_props:
-      [ ("width", Lui_protocol.StringValue "100%")
-      ; ("min-height", Lui_protocol.StringValue "240px") ]
-    []
+  Lui_elements.scoped (fun context ->
+    reactive
+      (fun dark ->
+        D.el ~tag:"iframe" ~style_class:"tweet-embed"
+          ~attrs:
+            [ ("credentialless", "")
+            ; ( "src"
+              , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
+                ^ if dark then "&theme=dark" else "" )
+            ; ("style", "border:0")
+            ; ("loading", "lazy")
+            ; ("allow", "encrypted-media; picture-in-picture")
+            ; ("allow-full-screen", "allowfullscreen") ]
+          ~ext_props:
+            [ ("width", Lui_protocol.StringValue "100%")
+            ; ("min-height", Lui_protocol.StringValue "240px") ]
+          [])
+      (dark_theme_signal context.Lui_ui.ui_scheduler))
 
 (* ---------- portable plugin macro slots ---------- *)
 
@@ -2814,9 +2838,7 @@ and resolved_ref ~asset_reference ?label ~refs ~self ?(table = false) uuid : t =
     let render_meta { title; is_page; is_math; node_icon; asset; hl_page } =
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
-          (match !inline_asset_renderer with
-           | Some render -> render asset_reference uuid b
-           | None -> invalid_arg "Inline asset renderer is not installed")
+          render_asset asset_reference uuid b
       | _ ->
       (* data-ref/data-uuid/tabindex/draggable are delegated-event +
          dnd hooks (a.page-ref) *)
@@ -3423,7 +3445,17 @@ and try_emoji s i =
   if j < n && s.[j] = ':' && j - i - 1 >= 1 && j - i - 1 <= 32 then
     let name = sub s (i + 1) (j - i - 1) in
     let length = j + 1 - i in
-    Some (Named_emoji (i, length, name), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    (* Only emoji-mart ids/aliases are inline emoji. Unknown shortcodes —
+       including numeric clock fragments such as :44: — remain ordinary
+       source text rather than becoming a zero-width emoji element. *)
+    match (try Emoji_mart.emoji_shortcode_id name with _ -> None) with
+    | Some resolved ->
+        Some (Named_emoji (i, length, resolved), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    | None ->
+        (* Keep the candidate opaque to nested inline markup: underscores or
+           other delimiter characters inside an unknown shortcode are source
+           text, not emphasis markers. *)
+        Some (Plain (i, ":" ^ name ^ ":"), length, Rs_plain)
   else None
 
 (* s renders as one bare text node when no inline markup fires —
@@ -3438,6 +3470,7 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
       match match_at i with
+      | Some (Plain _, len, Rs_plain) -> go (i + len)
       | Some _ -> None
       | None -> go (i + 1)
   in

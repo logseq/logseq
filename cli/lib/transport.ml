@@ -26,7 +26,7 @@ let strip_prefix prefix value =
   else value
 
 let transit_keyword_name keyword = strip_prefix ":" keyword
-let value_of_transit value = Edn_util.normalize_strings (T.to_edn value)
+let value_of_transit value = T.to_edn value
 let transit_json_of_value value = T.to_string (T.of_edn value)
 let value_of_transit_string text = T.of_string text |> value_of_transit
 let edn_of_value value = value
@@ -110,12 +110,15 @@ let invoke config method_ args =
 
 let repo_value repo = Edn_util.string (Cli_primitive.string_of_repo repo)
 
+let caller_only options =
+  Edn_util.assoc "notify-clients?" (Edn_util.bool false) (Edn_util.any options)
+
 let thread_api_apply_outliner_ops config ~(repo : Cli_primitive.repo)
     ~(ops : Melange_edn_melange.vector Melange_edn_melange.t)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "apply-outliner-ops")
-    (Vec.of_array [| repo_value repo; Edn_util.any ops; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; Edn_util.any ops; caller_only options |])
 
 let thread_api_backup_db_sqlite config ~(repo : Cli_primitive.repo) ~path =
   invoke config
@@ -245,7 +248,7 @@ let thread_api_export_edn config ~(repo : Cli_primitive.repo)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "export-edn")
-    (Vec.of_array [| repo_value repo; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; caller_only options |])
 
 let thread_api_get_block_parents config ~(repo : Cli_primitive.repo) ~block_id =
   invoke config
@@ -256,6 +259,26 @@ let thread_api_get_block_refs config ~(repo : Cli_primitive.repo) ~block_id =
   invoke config
     (thread_api_method "get-block-refs")
     (Vec.of_array [| repo_value repo; Edn_util.int64 block_id |])
+
+let thread_api_get_tag_instance_count config ~repo ~tag_id =
+  (* Use the tag page's visibility and inheritance rules without fetching rows
+     or applying a saved view's filters. *)
+  let options =
+    Edn_util.map_vec
+      (Vec.of_array
+         [|
+           (Edn_util.keyword "view-feature-type", Edn_util.keyword "class-objects");
+           (Edn_util.keyword "view-for-id", Edn_util.int64 tag_id);
+           (Edn_util.keyword "require-uuid?", Edn_util.bool true);
+           (Edn_util.keyword "row-limit", Edn_util.int 0);
+         |])
+  in
+  invoke config (thread_api_method "get-view-data")
+    (Vec.of_array [| repo_value repo; Edn_util.nil; options |])
+  >>= fun view ->
+  match Edn_util.get_int view "count" with
+  | Some count when count >= 0 -> Cli_effect.pure count
+  | _ -> Cli_effect.error (Failure "Worker did not return a tag instance count")
 
 let thread_api_get_e2ee_password config ~refresh_token =
   invoke config
@@ -311,7 +334,7 @@ let thread_api_validate_db config ~(repo : Cli_primitive.repo)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "validate-db")
-    (Vec.of_array [| repo_value repo; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; caller_only options |])
 
 let thread_api_verify_and_save_e2ee_password config ~refresh_token ~password =
   invoke config
@@ -419,7 +442,7 @@ let connect_events config on_event =
 let normalize_format format = Edn_util.keyword_to_string format |> String.trim
 
 let write_file_text path content =
-  Cli_unix.write_text_file path Ustring.(of_string content |> to_string)
+  Cli_unix.write_text_file path content
 
 let read_file_text path = Cli_unix.read_text_file path
 let write_file_binary path content = Cli_unix.write_binary_file path content

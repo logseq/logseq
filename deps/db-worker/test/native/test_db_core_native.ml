@@ -480,6 +480,49 @@ let test_apply_outliner_ops_returns_plain_block_map () =
   check "apply-outliner-ops cardinality"
     (wire_str "db/cardinality" block = Some "db.cardinality/one")
 
+let test_graph_notification_delivery () =
+  let conn = Db_test_util.create_conn_with_blocks ~pages_and_blocks:[] () in
+  register_conn conn;
+  let run notify =
+    let options = Wire.Map ([kw "fix", Wire.Bool false] @
+      if notify then [] else [kw "notify-clients?", Wire.Bool false]) in
+    let validated = api "validate-db" [Wire.String test_repo; options] in
+    check "validate returns counts" (Cljs_map.get validated "entities" <> None);
+    let failed = api "export-edn" [Wire.String "missing-export-repo"; options] in
+    check "export returns the error" (Cljs_map.get failed "export-edn-error" <> None)
+  in
+  with_broadcast_capture (fun captured ->
+    let notified key = List.exists (fun event ->
+      event.kind = "notification" && payload_has_i18n event.payload key) !captured in
+    run false;
+    check "CLI receives graph results without broadcasting to the app"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    run true;
+    check "interactive validation is localized" (notified "graph.validation/valid");
+    check "interactive export errors still notify" (notified "export/error-unexpected"))
+
+let test_validation_notification_delivery () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [{ page = {default_page with pg_title = Some "Units"};
+       blocks = [{default_block with b_title = Some "Weight";
+                  b_properties = ["unit", Str "kg"]}] }] () in
+  register_conn conn;
+  let ops = Wire.Array [Wire.Array [kw "upsert-property"; Wire.Array
+    [kw "user.property/unit"; Wire.Map [kw "logseq.property/type", kw "number"]; Wire.Map []]]] in
+  let attempt options =
+    match api "apply-outliner-ops" [Wire.String test_repo; ops; Wire.Map options] with
+    | exception Outliner_validate.Notification _ -> ()
+    | _ -> Alcotest.fail "caller must receive validation failure" in
+  with_broadcast_capture (fun captured ->
+    attempt [kw "notify-clients?", Wire.Bool false];
+    check "CLI failure stays with the caller"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    attempt [];
+    check "interactive edits still publish the translated error"
+      (List.exists (fun event -> event.kind = "notification"
+         && payload_has_i18n event.payload "property.validation/type-change-with-data") !captured))
+
 (* (deftest apply-outliner-ops-rejects-missing-connection ...) *)
 let test_apply_outliner_ops_rejects_missing_connection () =
   let ops =
@@ -1970,6 +2013,33 @@ let test_get_blocks_default_payload () =
             (wire_get "block.temp/reactions" bm = None)
       | _ -> Alcotest.fail "get-blocks default: no block field")
   | _ -> Alcotest.fail "get-blocks default: unexpected shape"
+
+let test_get_blocks_preserves_column_widths () =
+  let attr = "logseq.property.table/sized-columns" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Views" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "All"
+                ; b_extra = [ attr, Map [ "block/page", Int64 143; "block/title", Int64 266 ] ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let view = Option.get (find_block_by_content (db_of conn) "All") in
+  let requests = Wire.Array [ Wire.Map [ kw "id", Wire.Int view.id ] ] in
+  match api "get-blocks" [ Wire.String test_repo; requests ] with
+  | Wire.Array [ result ] ->
+      let block = Option.get (Wire.get "block" result) in
+      check "the view retains its page reference"
+        (Wire.get "block/page-name" block = Some (Wire.String "views"));
+      let widths = Wire.as_map (Option.get (Wire.get attr block)) in
+      check "column identifiers are not entity references"
+        (List.length widths = 2
+         && wire_get "block/page" widths = Some (Wire.Int 143)
+         && wire_get "block/title" widths = Some (Wire.Int 266))
+  | _ -> Alcotest.fail "expected one view block"
 
 (* (deftest get-blocks-projected-payload-skips-full-properties-map ...) —
    direct transact: create_conn_with_blocks always stamps :block/updated-at
@@ -3854,7 +3924,8 @@ let test_discard_file_graph_scan_cleans_artifact () =
     (match artifact with
      | Some path -> Sys.file_exists path
      | None -> false);
-  ignore (api "discard-file-graph-scan" [ scan_cache ]);
+  check "discard acknowledges cleanup to the detached worker client"
+    (api "discard-file-graph-scan" [ scan_cache ] = Wire.Bool true);
   check "discard removes scan artifact"
     (match artifact with
      | Some path -> not (Sys.file_exists path)
@@ -5931,7 +6002,7 @@ let test_search_build_skips_when_current () =
       check "skip rebuild returns version"
         (result = Wire.Int Endpoint_search.search_db_version))
 
-let test_search_spelling_upgrade () =
+let test_search_legacy_index_rebuild () =
   List.iter (fun version ->
       let repo = fresh_repo () in
       with_search_db repo (fun () ->
@@ -5952,10 +6023,10 @@ let test_search_spelling_upgrade () =
           Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
               let result = api "search-build-blocks-indice-in-worker"
                   [ Wire.String repo; Wire.Bool false ] in
-              check "use the complete index while scheduling its upgrade"
-                (result = Wire.Int version && Queue.length deferred = 1);
+              check "schedule a rebuild instead of preserving stale rows"
+                (result = Wire.Keyword "started" && Queue.length deferred = 1);
               (Queue.pop deferred) ();
-              check "the migration marks folded names before publishing the new version"
+              check "the rebuild publishes the new version with folded names"
                 (Search_index.search_index_version db = Endpoint_search.search_db_version
                  && Worker_state.search_index_build_id repo = None
                  && Sqlite.query db ~bind:[||]
@@ -6811,6 +6882,8 @@ let cases =
       test_db_core_registers_all_db_core_thread_apis
   ; Alcotest.test_case "apply-outliner-ops-returns-plain-block-map" `Quick
       test_apply_outliner_ops_returns_plain_block_map
+  ; Alcotest.test_case "graph-notification-delivery" `Quick test_graph_notification_delivery
+  ; Alcotest.test_case "validation-notification-delivery" `Quick test_validation_notification_delivery
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-connection" `Quick
       test_apply_outliner_ops_rejects_missing_connection
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-indent-parent-original" `Quick
@@ -6860,6 +6933,8 @@ let cases =
   ; Alcotest.test_case "property-areas-follow-snapshot" `Quick test_property_areas_follow_snapshot
   ; Alcotest.test_case "get-blocks-default-payload-includes-created-at-and-proper-titles" `Quick
       test_get_blocks_default_payload
+  ; Alcotest.test_case "get-blocks-preserves-column-widths" `Quick
+      test_get_blocks_preserves_column_widths
   ; Alcotest.test_case "get-blocks-includes-projected-class-property" `Quick
       test_get_blocks_includes_projected_class_property
   ; Alcotest.test_case "sanitize-block-result-removes-nil-entries" `Quick
@@ -7064,7 +7139,7 @@ let cases =
       test_report_search_index_progress
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-skips-rebuild-when-current-test" `Quick
       test_search_build_skips_when_current
-  ; Alcotest.test_case "search spelling upgrade" `Quick test_search_spelling_upgrade
+  ; Alcotest.test_case "search legacy index rebuild" `Quick test_search_legacy_index_rebuild
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test" `Quick
       test_search_build_starts_for_version_two
   ; Alcotest.test_case "search-upsert-blocks-and-search-blocks-fallback-test" `Quick

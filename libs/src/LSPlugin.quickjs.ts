@@ -126,6 +126,7 @@ const capabilityNames = [
   'graph_write',
   'assets',
   'network',
+  'local_services',
 ] as const
 
 export type QuickjsCapability = (typeof capabilityNames)[number]
@@ -306,6 +307,12 @@ export interface QuickjsHost {
   ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  processExec(command: string, args: string[]): Promise<Data>
+  processSpawn(command: string, args: string[]): Promise<Data>
+  socketConnect(url: string): Promise<Data>
+  channelWrite(id: number, binary: boolean, data: string): Promise<void>
+  channelTimer(ms: number): Promise<Data>
+  channelClose(id: number): Promise<void>
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
   networkCancelStream(streamId: number): Promise<Data>
@@ -1516,8 +1523,11 @@ export const ui = surface({
     placeholder?: unknown
     onChange: (event: { value: string }) => unknown
     onSubmit?: UiEventHandler
+    /** Grow up to five lines. With onSubmit, Enter submits and Shift+Enter inserts a newline. */
+    multiline?: boolean
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit', 'multiline'])
+    if (props.multiline !== undefined && typeof props.multiline !== 'boolean') failure('Invalid_request')
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('text-input', props as UiProps)
   },
@@ -1593,6 +1603,16 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'])
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
+  },
+  /** Keep sibling controls mounted as content changes. An end-anchored viewport
+   * follows new output until scrolled away. Change resetToken to return to the anchor. */
+  viewport(child: unknown, props: { anchor: 'start' | 'end'; resetToken: number }): UiTree {
+    checkedKeys(props, ['anchor', 'resetToken'])
+    const { anchor, resetToken } = props
+    if ((anchor !== 'start' && anchor !== 'end') ||
+        !Number.isInteger(resetToken) || resetToken < 0 || resetToken > 0x7fffffff)
+      failure('Invalid_request')
+    return frozenNode('scroll', { child, anchor, resetToken })
   },
   scroll(child: unknown, orientation?: unknown): UiTree {
     if (
@@ -1773,7 +1793,7 @@ function registerChromeContribution(
     !copy.key.length ||
     !copy.label.length ||
     copy.key.length > 64 ||
-    copy.label.length > 128 ||
+    bytes(copy.label) > 128 ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key)
   )
     failure('Invalid_request')
@@ -1785,8 +1805,10 @@ function registerChromeContribution(
     label: copy.label,
   }
   if (typeof copy.icon === 'string') wire.icon = copy.icon
-  if (typeof copy.text === 'string' && copy.text.length > 0 && copy.text.length <= 8)
+  if (typeof copy.text === 'string' && copy.text.length > 0) {
+    if (bytes(copy.text) > 8) failure('Invalid_request')
     wire.text = copy.text
+  }
   if (copy.flip === true) wire.flip = true
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
@@ -1842,7 +1864,7 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'query' | 'workspace' | 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render' | 'external-model'
+type EventKind = 'query' | 'workspace' | 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'channel' | 'link-hover' | 'macro-render' | 'external-model'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   query: [],
   workspace: [],
@@ -1852,6 +1874,7 @@ const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => un
   graph: [],
   key: [],
   network: [],
+  channel: [],
   'link-hover': [],
   'macro-render': [],
   'external-model': [],
@@ -1865,6 +1888,7 @@ const eventSubscribed: Record<EventKind, boolean> = {
   graph: false,
   key: false,
   network: false,
+  channel: false,
   'link-hover': false,
   'macro-render': false,
   'external-model': false,
@@ -1900,6 +1924,91 @@ function onHostEvent(
   )
 }
 
+
+export interface ProcessHandlers {
+  onStdout?: (chunk: string) => void
+  onStderr?: (chunk: string) => void
+  onExit?: (code: number) => void
+  onError?: (error: Error) => void
+}
+export interface SocketHandlers {
+  onOpen?: () => void
+  onMessage: (data: Uint8Array | string) => void
+  onClose?: () => void
+  onError?: (error: Error) => void
+}
+
+// QuickJS has no browser base64 codec. Only binary frames use this encoding.
+const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+function encodeFrame(frame: Uint8Array): string {
+  if (frame.length > 24576) failure('Resource_limit')
+  let out = ''
+  for (let i = 0; i < frame.length; i += 3) {
+    const n = (frame[i] << 16) | (frame[i + 1] << 8) | frame[i + 2]
+    out += alphabet[n >>> 18] + alphabet[(n >>> 12) & 63] +
+      (i + 1 < frame.length ? alphabet[(n >>> 6) & 63] : '=') +
+      (i + 2 < frame.length ? alphabet[n & 63] : '=')
+  }
+  return out
+}
+
+function decodeFrame(text: string): Uint8Array {
+  if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) failure('Invalid_request')
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0
+  const output = new Uint8Array(text.length / 4 * 3 - padding)
+  let bits = 0, count = 0, next = 0
+  for (let i = 0; i < text.length - padding; i++) {
+    bits = (bits << 6) | alphabet.indexOf(text[i])
+    count += 6
+    if (count >= 8) {
+      count -= 8
+      output[next++] = bits >>> count
+    }
+  }
+  return output
+}
+
+type ChannelEvent = Record<string, unknown>
+const channels = new Map<number, (event: ChannelEvent) => unknown>()
+let channelEvents: Promise<void> | undefined
+
+async function openChannel(open: (host: QuickjsHost) => Promise<Data>, receive: (event: ChannelEvent) => unknown) {
+  channelEvents ??= onHostEvent('channel', event => {
+    if (typeof event.channelId !== 'number') failure('Invalid_request')
+    const handler = channels.get(event.channelId)
+    if (event.type === 'exit' || event.type === 'error') channels.delete(event.channelId)
+    return handler?.(event)
+  }).catch(error => {
+    channelEvents = undefined
+    throw error
+  })
+  await channelEvents
+  const response = data(await call(open))
+  if (!response || typeof response !== 'object' || Array.isArray(response)) failure('Invalid_request')
+  const id = response.channelId
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id === 0 || channels.has(id)) failure('Invalid_request')
+  channels.set(id, receive)
+  return {
+    async write(payload: string | Uint8Array) {
+      if (!channels.has(id)) failure('Cancelled')
+      const binary = typeof payload !== 'string'
+      if (binary && !(payload instanceof Uint8Array)) failure('Invalid_request')
+      const frame = binary ? encodeFrame(payload) : payload
+      if (bytes(frame) > 32768) failure('Resource_limit')
+      await call(host => host.channelWrite(id, binary, frame))
+    },
+    async close() {
+      if (channels.delete(id)) await call(host => host.channelClose(id))
+    },
+  }
+}
+
+function processArgs(command: string, args: readonly string[]) {
+  if (typeof command !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(command) ||
+      !Array.isArray(args) || args.length > 64 ||
+      args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) failure('Invalid_request')
+  return [...args]
+}
 
 const networkMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']
 const forbiddenNetworkHeaders = new Set([
@@ -2830,7 +2939,40 @@ export const logseq = surface({
       return call((host) => host.updateSetting(key, copy))
     },
   }),
+  Process: surface({
+    async exec(command: string, args: readonly string[]) {
+      const argv = processArgs(command, args)
+      const reply = data(await call(host => host.processExec(command, argv)))
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
+          typeof reply.stdout !== 'string' || typeof reply.stderr !== 'string' ||
+          typeof reply.code !== 'number' || !Number.isInteger(reply.code)) failure('Invalid_request')
+      return { stdout: reply.stdout, stderr: reply.stderr, code: reply.code }
+    },
+    async spawn(command: string, args: readonly string[], handlers: ProcessHandlers = {}) {
+      const argv = processArgs(command, args)
+      const { onStdout, onStderr, onExit, onError } = handlers
+      const handle = await openChannel(host => host.processSpawn(command, argv), event => {
+        if (event.type === 'stdout' && typeof event.data === 'string') return onStdout?.(event.data)
+        else if (event.type === 'stderr' && typeof event.data === 'string') return onStderr?.(event.data)
+        else if (event.type === 'exit' && typeof event.code === 'number') return onExit?.(event.code)
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
+      })
+      return surface({ write: (text: string) => handle.write(text), close: handle.close })
+    },
+  }),
   Network: surface({
+    async connectWebSocket(url: string, handlers: SocketHandlers) {
+      if (typeof url !== 'string' || typeof handlers?.onMessage !== 'function') failure('Invalid_request')
+      const { onOpen, onMessage, onClose, onError } = handlers
+      const handle = await openChannel(host => host.socketConnect(url), event => {
+        if (event.type === 'open') return onOpen?.()
+        else if (event.type === 'text' && typeof event.data === 'string') return onMessage(event.data)
+        else if (event.type === 'binary' && typeof event.data === 'string') return onMessage(decodeFrame(event.data))
+        else if (event.type === 'exit') return onClose?.()
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
+      })
+      return surface({ send: handle.write, close: handle.close })
+    },
     /* Host-mediated non-streaming fetch. The request is performed inside the
        current invocation and is therefore intentionally short-timeout and
        small-response; use fetchStream for LLM-length or incremental output. */
@@ -2956,7 +3098,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )
@@ -2971,7 +3113,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )
@@ -2987,6 +3129,13 @@ export const logseq = surface({
     },
   }),
   App: surface({
+    async onInterval(ms: number, tick: () => void) {
+      if (!Number.isInteger(ms) || ms < 500 || ms > 60000 || typeof tick !== 'function') failure('Invalid_request')
+      const handle = await openChannel(host => host.channelTimer(ms), event => {
+        if (event.type === 'tick') return tick()
+      })
+      return handle.close
+    },
     navigate(target: unknown): Promise<void> {
       return call((host) => host.navigate(navigationTarget(target) as Data))
     },

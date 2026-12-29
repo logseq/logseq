@@ -669,6 +669,11 @@ let test_ac_tag st (s : ('m, 'a) S.t) =
   type_char "b1" "#";
   type_char "b1" "+";
   check "#+ closes the tag popup" (ac_of st = None);
+  set_editing "b1" "";
+  type_char "b1" "#";
+  type_char "b1" "+BEGIN_TIP";
+  check "A batched Org directive closes tag search without creating a tag"
+    (ac_of st = None && Editor_actions.live_buffer "b1" = "#+BEGIN_TIP");
   set_editing "b1" "+BEGIN_NOTE" ~caret:0;
   type_char "b1" "#";
   check "inserting # before + keeps the org directive text"
@@ -1544,11 +1549,11 @@ let test_cm_submenu st =
   P.close_cm st
 
 let test_cm_submenu_target () =
-  check "block submenus anchor beside their trigger"
+  check "block submenus clear the parent menu edge"
     (Popups_view.cm_submenu_target 7
      = Lui_elements.Anchor
          { side = `right; source = Lui_elements.Target "cm-sub-7"
-         ; align = `start; offset = (-4.); align_offset = (-4.) })
+         ; align = `start; offset = 9.; align_offset = (-4.) })
 ;;
 
 (* menu keyboard traversal — ArrowUp/Down/Home/End walk the interactive
@@ -2509,7 +2514,7 @@ let snapshot () =
   ; editor_display_overrides = Hashtbl.copy Editor_state.display_overrides
   ; sidebar = !Sidebar_state.st_ref
   ; cards = !Cards_state.st_ref
-  ; due = !Cards_state.Due_count.st
+  ; due = !Workspace_badges.Due_count.st
   ; settings = !Settings_state.st
   ; dialogs = !Dialogs_state.st
   ; quick_add = !Quick_add_state.st
@@ -2538,7 +2543,7 @@ let restore snap =
   Editor_state.pending_edit_real := 0;
   Sidebar_state.st_ref := snap.sidebar;
   Cards_state.st_ref := snap.cards;
-  Cards_state.Due_count.st := snap.due;
+  Workspace_badges.Due_count.st := snap.due;
   Settings_state.st := snap.settings;
   Dialogs_state.st := snap.dialogs;
   Quick_add_state.st := snap.quick_add;

@@ -246,12 +246,14 @@ let create () =
     let invoke_fn name args =
       match name, args with
       | "thread-api/export-zip-snapshot", [ Wire.String repo ] ->
-          let* data, excluded =
+          let* data, metadata =
             Pending_calls.invoke calls (fun () -> Comlink.export_zip_snapshot proxy repo)
           in
-          Js.Promise.resolve (Wire.Map
-            [ Wire.kw "database", wire_of_binary_result (Js.Nullable.return data)
-            ; Wire.kw "excluded-assets", Transit.of_string excluded ])
+          (match Transit.of_string metadata with
+           | Wire.Map fields ->
+               let database = wire_of_binary_result (Js.Nullable.return data) in
+               Js.Promise.resolve (Wire.Map ((Wire.kw "database", database) :: fields))
+           | _ -> failwith "Invalid ZIP snapshot metadata")
       | endpoint, [ Wire.String repo ]
         when endpoint = "thread-api/export-db-binary"
              || endpoint = "thread-api/export-client-ops-db-binary" ->

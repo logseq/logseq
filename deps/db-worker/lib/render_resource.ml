@@ -972,24 +972,17 @@ let display_context_keys =
   ; "publishing?"; "state-hide-empty-properties?"; "show-empty-and-hidden-properties?" ]
 
 let require_display_context (context : Wire.t) : (string * bool) list =
+  let invalid () =
+    fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  in
   match context with
-  | Wire.Map kvs
-    when List.length kvs = 7
-         && List.for_all
-              (fun (k, v) ->
-                match k, v with
-                | Wire.Keyword k', Wire.Bool _ when List.mem k' display_context_keys ->
-                    true
-                | _ -> false)
-              kvs ->
-      List.map
-        (fun (k, v) ->
-          match k, v with
-          | Wire.Keyword k', Wire.Bool b -> (k', b)
-          | _ -> assert false)
-        kvs
-  | _ ->
-      fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  | Wire.Map kvs when List.length kvs = List.length display_context_keys ->
+      List.map (fun key ->
+          match List.assoc_opt (Wire.Keyword key) kvs with
+          | Some (Wire.Bool value) -> key, value
+          | _ -> invalid ())
+        display_context_keys
+  | _ -> invalid ()
 
 (* normalize-entity-value — returns (normalized wire, uuid list) *)
 let rec normalize_entity_value (v : Wire.t) : Wire.t * string list =
@@ -1691,7 +1684,7 @@ let rec normalize_query_cell ?(named_row = false) (w : Wire.t) db : Wire.t =
   | Wire.List xs -> Wire.Array (List.map (fun c -> normalize_query_cell c db) xs)
   | _ -> w
 
-(* cell wire encoding for the result-transform hook: Result_entity keeps
+(* cell wire encoding for SCI: Result_entity keeps
    its identity via the datascript/Entity tag. *)
 let wire_cell_of_query_result (r : query_result) : Wire.t =
   match r with
@@ -1763,6 +1756,11 @@ let block_query_result db (rows : query_result list list) : bool =
 let filter_block_query_result db (cells : query_result list)
     (current_block_uuid : string option) (remove_block_children : bool option) :
     query_result list =
+  let query_property_id =
+    match entity db (Ident "logseq.property/query") with
+    | Some property -> Some property.id
+    | None -> None
+  in
   let cells =
     List.filter
       (fun cell ->
@@ -1773,7 +1771,17 @@ let filter_block_query_result db (cells : query_result list)
               Option.bind (query_result_cell_uuid cell) (fun uuid ->
                   entity db (Lookup_ref ("block/uuid", Uuid uuid)))
         in
-        not (Option.fold ~none:false ~some:Ldb.hidden found))
+        (match found with
+         | Some e ->
+             let query_source_value =
+               match query_property_id with
+               | Some query_id ->
+                   Ldb.value e "logseq.property/created-from-property"
+                   = Some (Ref query_id)
+               | None -> false
+             in
+             not (Ldb.hidden e || query_source_value)
+         | None -> true))
       cells
   in
   let cells =
@@ -1846,36 +1854,35 @@ let query_exn_message_data = function
       (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
-  | Edn_eval.Eval_error msg -> (msg, None)
-  | Edn_eval.Throw_value v -> (Edn_util.pr_str v, None)
   | e -> (Printexc.to_string e, None)
 
 (* execute-query-spec — returns typed rows *)
 let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
     (query_forms : query_form list) (rules_forms : query_form list)
-    (query_string : string option) (runtime : runtime) : query_result list list =
+    (query_string : string option) (runtime : runtime) : query_result list list * int option =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
   match kind with
   | "dsl" -> (
       let qs = Option.value query_string ~default:"" in
-      if Unicode.trim qs = "" then []
+      if Unicode.trim qs = "" then ([], None)
       else
         match quoted_query_text qs with
         | Some query_text ->
             (match runtime.repo with
              | None -> fail "Full-text query resource requires repository" []
              | Some repo ->
-                 Render_deps.search_blocks ~repo ~db query_text 30
-                 |> List.map (fun (e : entity) ->
-                        let attrs =
-                          List.filter_map (fun attr ->
-                              Option.map (fun v -> Keyword attr, v)
-                                (Ldb.value e attr))
-                            [ "block/uuid"; "block/title"; "block/parent" ]
-                        in
-                        [ Result_value
-                            (Map ((Keyword "db/id", Int64 (Int64.of_int e.id))
-                                  :: attrs)) ]))
+                 ( Render_deps.search_blocks ~repo ~db query_text 30
+                   |> List.map (fun (e : entity) ->
+                          let attrs =
+                            List.filter_map (fun attr ->
+                                Option.map (fun v -> Keyword attr, v)
+                                  (Ldb.value e attr))
+                              [ "block/uuid"; "block/title"; "block/parent" ]
+                          in
+                          [ Result_value
+                              (Map ((Keyword "db/id", Int64 (Int64.of_int e.id))
+                                    :: attrs)) ])
+                 , None ))
         | None ->
             let opts =
               { Db_query_dsl.opt_cards =
@@ -1894,9 +1901,9 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
                    | None -> None)
               }
             in
-            (match Db_query_dsl.execute_query db qs opts with
-             | Some rows -> rows
-             | None -> []))
+            (match Db_query_dsl.execute_query_unsampled db qs opts with
+             | Some { Db_query_dsl.ue_rows = rows; ue_sample = sample } -> (rows, sample)
+             | None -> ([], None)))
   | "datalog" ->
       let inputs =
         match get "inputs" with
@@ -1904,8 +1911,8 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
         | _ -> []
       in
       let ctx = spec_kvs @ [ (Wire.keyword "require-today-day?", Wire.Bool true) ] in
-      execute_custom_query_typed db query_forms inputs rules_forms ctx
-  | _ -> []
+      (execute_custom_query_typed db query_forms inputs rules_forms ctx, None)
+  | _ -> ([], None)
 
 let query_macro_ref_content db id =
   let attr_value attr =
@@ -1977,7 +1984,7 @@ let query_edn_labels query_forms =
        | Some "syms", forms -> Some (labels (fun s -> Wire.Symbol s) forms)
        | _ -> None)
 
-let query_result_rows db ~kind ~query_forms (rows : query_result list list)
+let query_result_rows db ~kind ~query_forms ~(sample : int option) (rows : query_result list list)
     (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
   let labels = lazy (query_edn_labels query_forms) in
@@ -2005,7 +2012,8 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
       |> List.map (fun c -> [ c ])
     else rows
   in
-  (* apply-result-transform — wire hook; rows encoded as arrays of cells
+  let rows' = Db_query_dsl.sample_results rows' sample in
+  (* apply-result-transform — rows encoded as arrays of cells
      with entities tagged datascript/Entity. cljs hands the transform the
      flat cell list for block results, tuples otherwise. *)
   let entity_attr eid attr =
@@ -2034,7 +2042,7 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
           else
             List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
         in
-        let out = Render_deps.apply_result_transform ~entity_attr edn
+        let out = Edn_eval.apply_edn ~entity_attr edn
             (edn_rows ~normalized:false encoded) in
         (match out with
          | Wire.Array rs | Wire.List rs | Wire.Set rs -> rs
@@ -2062,7 +2070,7 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
              | None -> edn_rows ~normalized:true normalized_rows
              | Some _ -> normalized_rows
            in
-           let view = Render_deps.apply_result_transform ~entity_attr edn input in
+           let view = Edn_eval.apply_edn ~entity_attr edn input in
            [ Wire.keyword "view", normalize_query_cell view db ]
          with e ->
            let message, _ = query_exn_message_data e in
@@ -2144,12 +2152,12 @@ let render_query db key runtime =
       | _ ->
           query_watch_keys db spec_kvs kind_str query_forms rules_forms query_string
     in
-    let rows =
+    let rows, sample =
       execute_query_spec db spec_kvs kind_str query_forms rules_forms
         query_string runtime
     in
     let rows_wire, view_fields, functions =
-      query_result_rows db ~kind:kind_str ~query_forms rows spec_kvs in
+      query_result_rows db ~kind:kind_str ~query_forms ~sample rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]

@@ -1,27 +1,7 @@
+open Probe_support
 open Plugin_protocol
 
-let check name value = if not value then failwith name
 let success = function Ok value -> value | Error error -> failwith (error_name error)
-let repo = "logseq_db_quickjs_ui_probe"
-let model = ref Model.initial
-
-let spin ready =
-  let deadline = Unix.gettimeofday () +. 20. in
-  let rec loop () =
-    Host.drain ();
-    if not (ready ()) then begin
-      if Unix.gettimeofday () > deadline then failwith "ui probe deadline";
-      Thread.delay 0.001;
-      loop ()
-    end in
-  loop ()
-
-let promise task =
-  spin (fun () -> match task.Js.Promise.state with Js.Promise.Pending -> false | _ -> true);
-  match task.Js.Promise.state with
-  | Js.Promise.Resolved value -> value
-  | Js.Promise.Rejected error -> raise error
-  | Js.Promise.Pending -> assert false
 
 let observe task =
   let result = ref None in
@@ -120,6 +100,46 @@ let runtime_urls application root =
   in
   List.rev (walk root [])
 
+let plugin_viewport_probe application scheduler =
+  let scope = Signal.scope "plugin-viewport-probe" in
+  let context = Lui_ui.context application scope in
+  let button icon children = Plugin_ui.Button {
+    label = "Send"; on_press = 1; variant = Primary; icon; children } in
+  let view token child = Plugin_ui.Scroll {
+    child; viewport = Some (`End, token); orientation = Scroll_vertical } in
+  let tree = view 0 (button None [||]) in
+  let state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root = Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree) in
+  let rec find prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+          |> Option.map (Lui_protocol.Property_map.mem prop) with
+    | Some true -> Some node
+    | _ -> List.find_map (find prop) (Lui_runtime.children application node) in
+  let viewport () = Option.get (find Lui_protocol.ScrollEndPin root) in
+  let compact () =
+    match find Lui_protocol.HeightValue root with
+    | None -> false
+    | Some node ->
+        let props = Hashtbl.find application.Lui_runtime.runtime_properties node in
+        Lui_protocol.Property_map.find_opt Lui_protocol.HeightValue props = Some (Lui_protocol.IntValue 28) in
+  let update tree = Signal.set state tree; ignore (Lui_runtime.flush application) in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let original = viewport () in
+  check "plugin text button uses the compact height" (compact ());
+  update (view 0 (button (Some "plus") [||]));
+  check "plugin icon button uses the compact height" (compact ());
+  check "changing content preserves the viewport" (original = viewport ());
+  update (view 1 (button None [| probe_text "Preview" |]));
+  check "reset token replaces the viewport" (original <> viewport ());
+  check "composite buttons size to their content" (not (compact ()));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -128,7 +148,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -153,7 +173,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -236,7 +256,7 @@ let wheel_zoom_probe application scheduler =
         Plugin_ui.Canvas { canvas with zoom_enabled = true; on_viewport = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -536,141 +556,10 @@ let progressive_stream_probe () =
        | None -> false)
   end
 
-(* A native web view can deliver navigation after its graph has gone away.
-   Exercise both sides of the model/layout handoff with a reused leaf ID. *)
-let browser_commit_probe scheduler =
-  let module L = Layout_model in
-  let saved_repo = !Runtime.current_repo and saved_state = !Layout_state.st_ref in
-  let make repo path =
-    let layout = L.of_page (L.Browser ("https://example.org/" ^ path)) in
-    let st = { Layout_state.layout = Signal.state scheduler layout;
-      preview = Signal.state scheduler None; canvas_width = Signal.state scheduler 0;
-      gen = Signal.state scheduler 0; repo = Some repo; last_synced_route = None;
-      enabled = true; restore_pending = false; persisted_layout = layout } in
-    Layout_state.flush_persist st;
-    st in
-  let a = make "a" "one" and b = make "b" "two" in
-  let leaf = (L.active a.persisted_layout).focus in
-  check "browser probe reuses leaf" (leaf = (L.active b.persisted_layout).focus);
-  let snapshot st =
-    let key = "ls-layout-state-v2-" ^ Option.get st.Layout_state.repo in
-    Runtime.signal_get st.layout, Option.get (Ui_services.storage_get key) in
-  let before_a = snapshot a and before_b = snapshot b in
-  Runtime.current_repo := Some "b";
-  List.iter (fun st ->
-    Layout_state.st_ref := Some st;
-    Browser_pane.commit_url "a" leaf "https://example.org/stale";
-    check "late commit changes neither live nor stored layout"
-      (snapshot a = before_a && snapshot b = before_b)) [a; b];
-  Browser_pane.commit_url "b" leaf "https://example.org/current";
-  let layout, stored = snapshot b in
-  check "current commit updates only the owner"
-    (layout <> fst before_b && stored <> snd before_b && snapshot a = before_a);
-  Layout_state.st_ref := saved_state;
-  Runtime.current_repo := saved_repo
-
-let chat_save_probe () =
-  let open Lui_protocol in
-  let turn = Chats_graph.turn None "Follow up" "Saved reply" in
-  let saved : Chats_pane.conversation_state =
-    {draft=""; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
-  let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
-  let flush = !Runtime.app_flush and source = !Runtime.model_source in
-  let gate, release, _ = Ui_task.pending () and committed = ref false in
-  let mount () =
-    let store = Lui_store.create () in
-    let backend = {backend_profile=profile MacOS GenericHost;
-      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
-    let app = Lui_app.create_with_extensions backend (Lui_extension.registry ()) !model
-      (fun m () -> m) (fun _ ms _ ->
-        Runtime.model_source := Some ms;
-        Chats_pane.view ~frame:(fun _ body -> body) 42 ()) in
-    Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
-    ignore (Lui_app.start app);
-    Runtime.flush_now ();
-    app, store in
-  Chats_client.models := [{slug="fixture"; name="Fixture"}];
-  Hashtbl.add Chats_pane.conversations (repo,42) saved;
-  Runtime.hooks.refresh_after_ops <- (fun () -> committed := true; gate);
-  let app, store = mount () in
-  let retry = Option.get (Lui_store.find_identifier store "chats-42-retry") in
-  ignore (Lui_app.dispatch_event app (Press retry));
-  Runtime.flush_now ();
-  spin (fun () -> !committed);
-  ignore (Lui_app.dispose app);
-  let next, store = mount () in
-  release ();
-  Host.drain ();
-  Runtime.flush_now ();
-  check "remounted chat settles the committed turn"
-    (Lui_store.find_identifier store "chats-42-retry" = None &&
-     Option.is_some (Lui_store.find_identifier store "chats-42-copy"));
-  ignore (Lui_app.dispose next);
-  check "next prompt uses the committed thread"
-    (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
-  Hashtbl.remove Chats_pane.conversations (repo,42);
-  Runtime.hooks.refresh_after_ops <- refresh;
-  Runtime.app_flush := flush;
-  Runtime.model_source := source;
-  Chats_client.models := models
-
-let chat_preview_probe () =
-  let module S = Chats_markdown.Stream in
-  let stream = S.create () in
-  let previous = ref [] and parsed = ref 0 in
-  let publish () =
-    let chunks = S.snapshot stream in
-    List.iteri (fun i text ->
-      if List.nth_opt !previous i <> Some text then parsed := !parsed + String.length text) chunks;
-    previous := chunks in
-  let delta = String.make 62 'a' ^ "\n\n" in
-  for _ = 1 to 2048 do if S.append stream delta then publish () done;
-  publish ();
-  let answer = String.concat "" (List.init 2048 (fun _ -> delta)) in
-  check "stream preserves all Markdown" (String.concat "" !previous = answer);
-  check "stable paragraphs are not reparsed" (!parsed < 24 * String.length answer);
-  S.reset stream;
-  let fence = "```ocaml\n" ^ String.make 3000 'x' ^ "\n\nlet x = 1" in
-  ignore (S.append stream fence);
-  check "unfinished code fence stays together" (S.snapshot stream = [fence]);
-  S.reset stream;
-  check "stream reset removes all preview chunks" (S.snapshot stream = []);
-  let turn = Chats_graph.turn None "Question" "Completed **answer**" in
-  let interrupted =
-    try promise (Chats_graph.save repo ~current:(fun () -> false) turn); false
-    with Failure message -> message = "Chat pane closed" in
-  check "unmount interrupts the save before commit" interrupted;
-  for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) turn) done;
-  check "replaying a recovered save writes one pair of message blocks"
-    (promise (Chats_graph.messages repo turn.thread) =
-       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}])
-
 let run path =
-  check "owned graph root" (Sys.file_exists
-    (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
-  let owner = Thread.id (Thread.self ()) in
-  Platform.install_ui_services ~paints_caret:true
-    ~assert_owner:(fun () -> check "owner thread" (Thread.id (Thread.self ()) = owner))
-    ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops
-    ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
-  Runtime.read_model := (fun () -> !model);
-  let worker = Worker_client.create () in
-  Runtime.worker := Some worker;
-  let invoke name args = promise (Worker_client.invoke worker name args) in
-  ignore (invoke "thread-api/create-or-open-db" [
-    Wire.String repo;
-    Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
-  model := {Model.initial with repo=Some repo};
-  let scheduler = Signal.scheduler () in
-  let backend = {Lui_protocol.backend_profile=Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost;
-    apply_batch=(fun _ -> true)} in
-  let application = Lui_runtime.create scheduler backend in
-  Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
-  Runtime.schedule_flush := (fun callback -> callback ());
-  chat_preview_probe ();
-  chat_save_probe ();
-  browser_commit_probe scheduler;
+  let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
+  plugin_viewport_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;

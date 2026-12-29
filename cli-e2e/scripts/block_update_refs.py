@@ -61,9 +61,11 @@ def main():
     update(f"Mixed again [[Beta]] and [[{alpha_uuid}]]", ["Alpha", "Beta"])
     update(f"UUID only [[{alpha_uuid}]]", ["Alpha"])
     update(f"UUID only [[{alpha_uuid}]]", ["Alpha"])
-    update("Real [[Alpha]] and `[[Ignored code]]`", ["Alpha"])
-    assert query('[:find ?e . :where [?e :block/name "ignored code"]]') is None
-    # Deliberately match Desktop's current global conversion, including literals.
+    # Desktop resolves page links in inline code, even without a matching prose link.
+    update("Real [[Alpha]] and `[[Inline page]]`", ["Alpha", "Inline page"])
+    inline_uuid = query('[:find ?uuid . :where [?e :block/name "inline page"] [?e :block/uuid ?uuid]]')
+    stored_title = query(f"[:find ?title . :where [{block_id} :block/title ?title]]")
+    assert stored_title == f"Real [[{alpha_uuid}]] and `[[{inline_uuid}]]`", stored_title
     update("Case [[aLpHa]] and `[[aLpHa]]` and \\[[aLpHa]]", ["Alpha"])
     stored_title = query(f"[:find ?title . :where [{block_id} :block/title ?title]]")
     assert stored_title == (f"Case [[{alpha_uuid}]] and `[[{alpha_uuid}]]` "

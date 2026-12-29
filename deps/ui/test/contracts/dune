@@ -9,7 +9,7 @@
 (test
  (name task_native_test)
  (modules task_native_test)
- (libraries ui_task_scenarios threads.posix))
+ (libraries logseq_ui_contracts ui_task_scenarios threads.posix))
 
 (test
  (name block_drag_test)
@@ -35,14 +35,14 @@
   (name ui_task_scenarios_web)
   (wrapped false)
   (modes melange)
-  (libraries logseq_ui_contracts logseq_ui_shared_web)))
+  (libraries logseq_ui_contracts_web logseq_ui_shared_web)))
 
 (melange.emit
  (target task_web_test)
  (alias task_web_test)
  (modules task_web_test)
  (module_systems commonjs)
- (libraries ui_task_scenarios_web))
+ (libraries ui_task_scenarios_web logseq_ui_contracts_web melange.js))
 
 (rule
  (alias runtest)

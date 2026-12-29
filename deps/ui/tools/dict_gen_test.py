@@ -1,0 +1,17 @@
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+with tempfile.TemporaryDirectory() as directory:
+    source = Path(directory) / "en.edn"
+    output = Path(directory) / "dicts_gen.ml"
+    command = [Path(sys.argv[1]).resolve(), directory, output]
+    source.write_text(r'{:label "\u4e2d\ud83d\ude00x"}', encoding="utf-8")
+    subprocess.run(command, check=True)
+    assert "中😀x" in output.read_text(encoding="utf-8")
+
+    for invalid in (r"\ud83dx", r"\ude00", r"\ud83d\u0041", r"\u00zz"):
+        source.write_text('{:label "' + invalid + '"}', encoding="utf-8")
+        assert subprocess.run(command, capture_output=True).returncode != 0, invalid

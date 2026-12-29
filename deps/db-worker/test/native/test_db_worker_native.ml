@@ -63,8 +63,8 @@ let last_rsa_opts = ref Wire.Nil
 
 (* fresh LOGSEQ_WORKER_DB_DIR + reset of every seam/state table a test
    can touch (cljs restoring-worker-state). *)
-let with_repo_env f =
-  let dir = Filename.temp_dir "logseq-db-worker-test" "" in
+let with_repo_env ?(prefix = "logseq-db-worker-test") f =
+  let dir = Filename.temp_dir prefix "" in
   Unix.putenv "LOGSEQ_WORKER_DB_DIR" dir;
   let prev_close = !Sync_deps.close_db in
   let prev_unlink = !Sync_deps.unlink_db in
@@ -214,6 +214,70 @@ let kvs_wire_rows_of_conn conn =
            ~bind:[||]))
 
 (* ---------- close-db! ---------- *)
+
+let test_detached_graph_ownership () =
+  with_repo_env (fun () ->
+      let repo = "logseq_db_é" in
+      let dir = Endpoint_lifecycle.db_dir repo in
+      Unix.mkdir dir 0o700;
+      let file = Filename.concat dir "db.sqlite" in
+      Out_channel.with_open_bin file (fun out -> output_string out "original");
+      let blocked operation args =
+        match invoke ("thread-api/" ^ operation) (Wire.String repo :: args) with
+        | _ -> false
+        | exception Failure message -> String.starts_with ~prefix:"Ambiguous graph storage" message
+      in
+      check "refuse detached ambiguous database" (blocked "create-or-open-db" []);
+      check "do not delete a detached database" (blocked "unsafe-unlink-db" []);
+      check "do not overwrite a detached database" (blocked "import-db-binary" [Wire.Binary "other"]);
+      check "preserve original and sidecars"
+        (Sys.readdir dir = [|"db.sqlite"|] && In_channel.with_open_bin file In_channel.input_all = "original"))
+
+let test_unicode_graph_lifecycle () =
+  with_repo_env ~prefix:"logseq-图😀-" (fun () ->
+      let repo name = "logseq_db_图😀 " ^ name in
+      let spaced = repo "A B" and escaped = repo "A%20B" in
+      let open_graph name =
+        ignore (invoke "thread-api/create-or-open-db" [Wire.String name]);
+        Option.get (Worker_state.datascript_conn name)
+      in
+      let close name = ignore (invoke "thread-api/close-db" [Wire.String name]) in
+      let uuid = Uuid_gen.uuid () in
+      let write name title =
+        let conn = open_graph name in
+        ignore (transact_conn conn
+          [ Add (Temp_id "page", "block/uuid", Uuid uuid)
+          ; Add (Temp_id "page", "block/name", String title)
+          ; Add (Temp_id "page", "block/title", String title) ]);
+        close name
+      in
+      let read name =
+        let conn = open_graph name in
+        let title =
+          Option.bind (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid uuid)))
+            (fun block -> Ldb.string_value block "block/title")
+        in
+        close name;
+        title
+      in
+      check "literal percent and space use distinct directories"
+        (Endpoint_lifecycle.db_dir spaced <> Endpoint_lifecycle.db_dir escaped);
+      check "literal mojibake and accented names stay distinct"
+        (Endpoint_lifecycle.db_dir (repo "Ã©") <> Endpoint_lifecycle.db_dir (repo "é"));
+      let a = Uuid_gen.uuid () and b = Uuid_gen.uuid () in
+      let link = Db_content.replace_page_ref "[[Notes]] [[Noteſ]]" "Notes" a in
+      let link = Db_content.replace_page_ref link "Noteſ" b in
+      write (repo "refs") link;
+      check "save and reopen preserves both page targets"
+        (read (repo "refs") = Some ("[[" ^ a ^ "]] [[" ^ b ^ "]]"));
+      write spaced "一😀";
+      write escaped "二é";
+      check "reopen preserves the original title" (read spaced = Some "一😀");
+      ignore (invoke "thread-api/unsafe-unlink-db"
+                [Wire.String spaced; Wire.Map [kw "broadcast?", Wire.Bool true]]);
+      check "deleted graph directory is gone" (not (Sys.file_exists (Endpoint_lifecycle.db_dir spaced)));
+      check "recreated graph starts empty" (read spaced = None);
+      check "the other graph keeps its exact decomposed text" (read escaped = Some "二é"))
 
 let test_delete_graph_directory () =
   with_repo_env (fun () ->
@@ -474,6 +538,53 @@ let test_create_only_create_or_open_protects_existing_graphs () =
               (create_only_args fresh)));
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
+
+let test_publish_with_lifecycle_state_reader () =
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    await (Graph_lifecycle.create_graph ~storage ~repo);
+    let runtime = await (Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ()) in
+    Fun.protect ~finally:(fun () ->
+      Graph_lifecycle.release_ownership runtime;
+      Graph_lifecycle.record_stop runtime None) (fun () ->
+        let path = Filename.concat storage.lifecycle_dir "Main/state.json" in
+        (* Without O_SHARE_DELETE a Windows reader briefly prevents replacement. *)
+        let reader = Unix.openfile path [Unix.O_RDONLY] 0 in
+        let closer = Thread.create (fun () -> Thread.delay 0.05; Unix.close reader) () in
+        let published = ref false in
+        Fun.protect ~finally:(fun () -> Thread.join closer) (fun () ->
+          await (Graph_lifecycle.publish runtime 12345 (fun () -> published := true)));
+        check "worker published while a reader was closing" !published;
+        Graph_lifecycle.check_admission runtime;
+        Graph_lifecycle.assert_ownership runtime))
+
+let test_admit_with_unrelated_system_pid () =
+  (* System on Windows and init on Unix can deny process inspection. *)
+  let pid = if Sys.win32 then 4 else 1 in
+  if Node_process.kill0 pid <> Node_process.No_permission then Alcotest.skip ();
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    await (Graph_lifecycle.create_graph ~storage ~repo);
+    let socket = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Fun.protect ~finally:(fun () -> Unix.close socket) (fun () ->
+      Unix.bind socket (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+      let port = match Unix.getsockname socket with
+        | Unix.ADDR_INET (_, port) -> port
+        | Unix.ADDR_UNIX _ -> assert false in
+      let path = Filename.concat storage.root "server-list" in
+      let entry = Printf.sprintf "%d %d\n" pid port in
+      Out_channel.with_open_bin path (fun ch -> output_string ch entry);
+      let runtime = await (Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ()) in
+      Fun.protect ~finally:(fun () ->
+        Graph_lifecycle.release_ownership runtime;
+        Graph_lifecycle.record_stop runtime None) (fun () ->
+          Graph_lifecycle.assert_ownership runtime;
+          check "unrelated publication preserved"
+            (In_channel.with_open_bin path In_channel.input_all = entry))))
 
 let test_admit_graph_restored_after_missing_open () =
   with_repo_env (fun () ->
@@ -846,6 +957,26 @@ let test_import_finalize_rejects_stale () =
            ; Wire.String second ]);
       check "fresh import finalizes" true)
 
+let store_legacy_closed_value_schema_snapshot rows =
+  let snapshot = Db_test_util.create_conn_bare () in
+  ignore
+    (transact_conn snapshot
+       (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+          ~config_content:Templates.config_edn ()));
+  ignore
+    (transact_conn snapshot
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "block/closed-value-property")
+               ; "db/cardinality", One_value (Keyword "db.cardinality/one") ] } ]);
+  ignore (Datascript.store ~storage:(Graph_store.storage rows) (Conn.db snapshot))
+
+let closed_value_cardinality db =
+  match Datascript.entity db (Ident "block/closed-value-property") with
+  | Some e -> Ldb.value e "db/cardinality"
+  | None -> None
+
 (* (deftest db-sync-import-finalize-cleans-temp-pool-on-success-test ...)
    cljs uses a fake rows-db + fake pool; the port uses a real sqlite rows
    file, asserting close + removal + cleared state. *)
@@ -862,12 +993,12 @@ let test_import_finalize_cleans_temp_state () =
         Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
       in
       Graph_store.create_kvs_table rows_db;
-      ignore (Datascript.store ~storage:(Graph_store.storage rows_db)
-                (Datascript.Conn.db (Db_test_util.create_conn_bare ())));
+      store_legacy_closed_value_schema_snapshot rows_db;
+      let conn = Db_test_util.create_conn_bare () in
       Sync_download.import_state :=
         Some
           { Sync_download.aes_key = Wire.Nil
-          ; conn = Db_test_util.create_conn_bare ()
+          ; conn
           ; graph_e2ee = false
           ; graph_id
           ; import_id
@@ -882,7 +1013,10 @@ let test_import_finalize_cleans_temp_state () =
       check "import state cleared" (!Sync_download.import_state = None);
       check "rows db closed" (closed rows_db);
       check "rows file removed"
-        (not (Sys.file_exists (Sync_download.import_rows_path repo))))
+        (not (Sys.file_exists (Sync_download.import_rows_path repo)));
+      check "final import repairs legacy closed-value cardinality"
+        (closed_value_cardinality (Conn.db conn)
+         = Some (Keyword "db.cardinality/many")))
 
 (* (deftest cancelled-import-closes-a-pool-that-is-still-opening ...)
    cljs rebinds <create-temp-sqlite-db! to a deferred pool opening and
@@ -1023,6 +1157,25 @@ let test_snapshot_candidate_does_not_schedule_wal_checkpoint () =
         ignore (await (Sync_download.build_downloaded_graph
           "0180a55d-0000-7000-0000-0000000000aa" false Wire.Nil rows candidate))));
     check "temporary snapshot has no idle checkpoint" (!timers = []))
+
+let test_snapshot_candidate_repairs_schema () =
+  let with_temp_db f =
+    let db = await (Sync_download.create_import_rows_db "snapshot-schema-repair") in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+  in
+  with_temp_db (fun rows ->
+      (* Legacy snapshots can carry schema datoms that contradict the
+         canonical schema; new imports must repair them before install. *)
+      store_legacy_closed_value_schema_snapshot rows;
+      with_temp_db (fun candidate ->
+          let downloaded =
+            await
+              (Sync_download.build_downloaded_graph
+                 "0180a55d-0000-7000-0000-0000000000aa" false Wire.Nil rows candidate)
+          in
+          let cardinality = closed_value_cardinality downloaded in
+          if cardinality <> Some (Keyword "db.cardinality/many") then
+            Alcotest.fail "snapshot candidate keeps a non-canonical cardinality"))
 
 let test_redownload_preserves_existing_graph failure () =
   with_repo_env (fun () ->
@@ -1242,7 +1395,7 @@ let test_redownload_preserves_existing_graph failure () =
       end)
 
 let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position = 3)
-    ~encrypted ~fail_client_ops () =
+    ?(concurrent_change = false) ~encrypted ~fail_client_ops () =
   with_repo_env (fun () ->
       let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
       let graph_id = Uuid_gen.uuid () in
@@ -1329,6 +1482,7 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
           end);
       Sync_deps.http_send_stream := Some (fun _ on_response ->
           incr snapshot_requests;
+          let first_snapshot = !snapshot_requests = 1 in
           if trigger = `Journal then
             check "the failed pull's deadline has ended before the repair stream"
               (Option.exists (fun client -> Sync_state.pending_pull_since client = None)
@@ -1336,7 +1490,12 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
           let next = ref (Some frame) in
           on_response 200 [ "x-snapshot-t", string_of_int snapshot_position; "x-snapshot-checksum", digest;
                             "x-snapshot-row-count", string_of_int (List.length rows) ]
-            (fun () -> let chunk = !next in next := None; Db_worker_effect.pure chunk));
+            (fun () ->
+               let chunk = !next in
+               next := None;
+               if concurrent_change && first_snapshot && chunk <> None then
+                 Sync_client_op.update_local_tx repo 2;
+               Db_worker_effect.pure chunk));
       Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure key);
       let before_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.kw_map [ "auth/id-token", Wire.String "test-token" ]);
@@ -1375,7 +1534,15 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                ~on_close:(fun () -> ()) ());
              let previous_client = !Sync_state.db_sync_client in
              let previous_key = !Sync_deps.ensure_graph_aes_key in
+             let retry_timers = ref [] in
+             if concurrent_change then
+               Native_test_hooks.install_timers
+                 ~set_timeout:(fun ms callback ->
+                   retry_timers := (ms, callback) :: !retry_timers;
+                   { Native_test_hooks.cancelled = false })
+                 ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
              Fun.protect ~finally:(fun () ->
+                 if concurrent_change then Native_test_hooks.restore_timers ();
                  Sync_state.db_sync_client := previous_client;
                  Sync_deps.ensure_graph_aes_key := previous_key)
                (fun () ->
@@ -1408,7 +1575,17 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                   in
                   await (Sync_handle_message.handle_message_effect repo client
                     (Json_codec.encode message));
-                  await !(client.send_queue));
+                  await !(client.send_queue);
+                  if concurrent_change then begin
+                    check "the first repair is interrupted by the concurrent cursor change"
+                      (!snapshot_requests = 1);
+                    match !retry_timers with
+                    | (_, retry) :: _ ->
+                        retry ();
+                        check "the retry downloads against the changed graph basis"
+                          (!snapshot_requests = 2)
+                    | [] -> Alcotest.fail "missing snapshot repair retry timer"
+                  end);
              check "sync repair does not announce a separate graph download" (not !announced_download)
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
@@ -2293,7 +2470,9 @@ let test_backup_undo_assets () =
     let conn = open_graph () in
     check "exclusion survives reopening" (excluded () = deleted);
     add conn "png";
-    check "undo restores file to backup" (excluded () = Some (Wire.Array []));
+    let restored = invoke "thread-api/export-zip-snapshot" [Wire.String repo] in
+    check "undo restores file to backup" (Wire.get "excluded-assets" restored = Some (Wire.Array []));
+    check "ZIP requires the restored local file" (Wire.get "required-assets" restored = deleted);
     let server = create_conn ~schema:(Db_schema.schema ()) () in
     Sync_state.set_server_conn repo server;
     Fun.protect ~finally:(fun () -> Sync_state.drop_server_conn repo) (fun () ->
@@ -2355,6 +2534,8 @@ let test_backup_compacts_snapshot () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-graph-directory" `Quick test_delete_graph_directory
+  ; Alcotest.test_case "detached-graph-ownership" `Quick test_detached_graph_ownership
+  ; Alcotest.test_case "unicode-graph-lifecycle" `Quick test_unicode_graph_lifecycle
   ; Alcotest.test_case "close-db-clears-worker-state-test" `Quick
       test_close_db_clears_worker_state
   ; Alcotest.test_case "close-db-checkpoints-wal-before-closing-test"
@@ -2377,6 +2558,10 @@ let cases : unit Alcotest.test_case list =
       test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "publish-with-lifecycle-state-reader" `Quick
+      test_publish_with_lifecycle_state_reader
+  ; Alcotest.test_case "admit-with-unrelated-system-pid" `Quick
+      test_admit_with_unrelated_system_pid
   ; Alcotest.test_case "admit-graph-restored-after-missing-open" `Quick
       test_admit_graph_restored_after_missing_open
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
@@ -2416,6 +2601,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "snapshot-candidate-does-not-schedule-wal-checkpoint" `Quick
       test_snapshot_candidate_does_not_schedule_wal_checkpoint
+  ; Alcotest.test_case "snapshot-candidate-repairs-schema" `Quick
+      test_snapshot_candidate_repairs_schema
   ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Interrupted)
   ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick
@@ -2438,6 +2625,9 @@ let cases : unit Alcotest.test_case list =
       (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
   ; Alcotest.test_case "divergent-upload-repairs-before-invalidating-the-outbox" `Quick
       (test_repair_preserves_unsent_edits ~trigger:`Upload ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "snapshot-repair-retries-a-concurrent-change" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Upload ~concurrent_change:true
+         ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "missing-journal-block-repairs-while-server-is-ahead" `Quick
       (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "encrypted-missing-journal-block-repairs-while-server-is-ahead" `Quick

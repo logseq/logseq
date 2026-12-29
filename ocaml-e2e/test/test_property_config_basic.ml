@@ -80,6 +80,12 @@ let () =
     let* () = Pw.click env (more_settings choice_after) in
     let* () = Pw.click_l (menu_item env "Set as default choice") in
     let* () = Pw.wait_for_hidden env "[role=menuitem]:has-text('Set as default choice')" in
+    let* () = Pw.click env (more_settings choice_after) in
+    let* _ = E2e_assert.is_visible env
+      "[role=menuitem][data-selected]:has-text('Set as default choice')" in
+    (* Clear the default so adding the property below opens its manual picker. *)
+    let* () = Pw.click_l (menu_item env "Set as default choice") in
+    let* () = Pw.wait_for_hidden env "[role=menuitem]:has-text('Set as default choice')" in
     let* () = open_choices_pane env property_name in
     let* _ = add_choice env property_name removable_choice in
     let* () = Pw.click env (more_settings removable_choice) in
@@ -122,6 +128,42 @@ let () =
       E2e_assert.is_visible env
         (Printf.sprintf ".ls-block :text('%s')" choice_after)
     in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "property-page-default-choice-can-switch-and-clear" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let name = "priority-from-title" in
+    let* _ = add_text_property env name in
+    let* () = open_choices_pane env name in
+    let* _ = add_choice env name "High" in
+    let* _ = add_choice env name "Low" in
+    let* () = Util.double_esc env in
+    let* () = Ls_page.goto_page env name in
+    let open_config () =
+      let* () = Pw.click env ".ls-page-title-actions button:has-text('Configure')" in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Available choices" "menuitem") in
+      Pw.wait_for env (more_settings "High")
+    in
+    let toggle choice selected =
+      let* () = Pw.click env (more_settings choice) in
+      let* () = Pw.click env (Printf.sprintf
+        "[role=menuitem]%s:has-text('Set as default choice')"
+        (if selected then "[data-selected]" else ":not([data-selected])")) in
+      Pw.wait_for_hidden env "[role=menuitem]:has-text('Set as default choice')"
+    in
+    let* () = open_config () in
+    let* () = toggle "High" false in
+    let* () = toggle "Low" false in
+    let* () = Pw.click env ".ls-table-header-cell >> nth=0" in
+    let* () = open_config () in
+    let* () = toggle "Low" true in
+    let* () = Pw.click env ".ls-table-header-cell >> nth=0" in
+    let* () = open_config () in
+    let* () = Pw.click env (more_settings "Low") in
+    let* _ = E2e_assert.is_visible env
+      "[role=menuitem]:not([data-selected]):has-text('Set as default choice')" in
     Fixtures.validate_graph env)
 
 let () =
@@ -288,3 +330,36 @@ let () =
     let* () = Pw.click_right env "div[data-testid='page title']" in
     let* _ = E2e_assert.is_visible env ".ls-context-menu-content" in
     Keyboard.esc env)
+
+let () =
+  Fest.Promise.test "positioned-property-chips-open-the-property-menu" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* page = Ls_page.get_page_name env in
+    let* block = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page; Api.str "Review" |] in
+    let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+        [| Api.get_raw block "uuid"; Api.str "Score"; Js.Json.number 95.;
+           Api.obj ["schema", Api.obj ["type", Api.str "number"]] |] in
+    let pill = ".bottom-properties-pills-strip .property-k:has-text('Score')" in
+    let move_to label =
+      let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
+      let* () = Pw.click_l (Util.get_by_text env label true) in
+      Util.double_esc env
+    in
+    let open_chip position =
+      let chip = Pw.q env (position ^ " .property-value-inner:has-text('95')") in
+      let* () = Pw.hover_l chip in
+      let* _ = E2e_assert.is_visible env "[role='tooltip'] :text-is('Score')" in
+      let* () = Pw.click_l ~button:"right" chip in
+      let* _ = E2e_assert.is_visible_l (menu_item env "UI position") in
+      E2e_assert.is_hidden env ".ls-context-menu-content"
+    in
+    let* () = Pw.click env pill in
+    let* () = move_to "End of the block" in
+    let* _ = open_chip ".block-right" in
+    let* () = move_to "Beginning of the block" in
+    let* _ = open_chip ".block-left" in
+    let* () = move_to "Below the block" in
+    let* _ = E2e_assert.is_visible env pill in
+    Fixtures.validate_graph env)

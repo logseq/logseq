@@ -1,3 +1,5 @@
+(copy_files ../src/plugins/page_navigation.ml*)
+(copy_files ../src/plugins/plugin_slots.ml)
 
 ; Generate native/dicts_gen.ml from the shared cljs dicts — same shape as
 ; the src/ rule; the dicts dir lives outside this dune-project
@@ -22,7 +24,6 @@
    sh
    -c
    "%{exe:../tools/emoji_gen.exe} \"$DUNE_SOURCEROOT/../../resources/js/emoji-data.js\" %{target}")))
-
 
 (rule
  (copy ../subs/action.ml action.ml))
@@ -120,18 +121,6 @@
  (copy ../src/virt/flat_outliner.ml flat_outliner.ml))
 (rule
  (copy ../src/virt/flat_outliner.mli flat_outliner.mli))
-(rule
- (copy ../src/plugins/flashcards/cards_state.ml cards_state.ml))
-(rule
- (copy ../src/plugins/flashcards/cards_state.mli cards_state.mli))
-(rule
- (copy ../src/plugins/flashcards/cards_view.ml cards_view.ml))
-(rule
- (copy ../src/plugins/flashcards/cards_view.mli cards_view.mli))
-(rule
- (copy ../src/plugins/flashcards/fsrs_sched.ml fsrs_sched.ml))
-(rule
- (copy ../src/plugins/flashcards/fsrs_sched.mli fsrs_sched.mli))
 (rule
  (copy ../src/cmdk/commands_data.ml commands_data.ml))
 (rule
@@ -569,10 +558,6 @@
 (rule
  (copy ../src/settings/settings_view.mli settings_view.mli))
 (rule
- (copy ../src/sidebar/left_sidebar_view.ml left_sidebar_view.ml))
-(rule
- (copy ../src/sidebar/left_sidebar_view.mli left_sidebar_view.mli))
-(rule
  (copy ../src/pages/help_view.ml help_view.ml))
 (rule
  (copy ../src/pages/help_view.mli help_view.mli))
@@ -584,10 +569,6 @@
  (copy ../src/layout/pane_document.ml pane_document.ml))
 (rule
  (copy ../src/layout/pane_document.mli pane_document.mli))
-(rule
- (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
-(rule
- (copy ../src/sidebar/sidebar_state.mli sidebar_state.mli))
 (rule
  (copy ../src/layout/layout_model.ml layout_model.ml))
 (rule
@@ -608,8 +589,6 @@
 (rule
  (copy ../src/layout/layout_plugin.mli layout_plugin.mli))
 
-(rule
- (copy ../src/layout/pane_motion.ml pane_motion.ml))
 (rule
  (copy ../src/layout/pane_driver.ml pane_driver.ml))
 (rule
@@ -681,28 +660,24 @@
   (run %{exe:../tools/katex_gen.exe} %{dep:katex.min.js} %{dep:mhchem.min.js} %{dep:katex_font_metrics.js} %{dep:katex_layout.js} %{target})))
 
 (library
- (name logseq_ui_native)
+ (name logseq_ui_host_native)
+ (modules (:standard \ installed_plugins native_plugins chrome view layout_view native_embed))
  (wrapped false)
- (modules (:standard \ native_embed))
  (modes native)
- (foreign_archives ghostty-vt)
- (c_library_flags (:standard (:include ghostty_link_flags.sexp)))
  (foreign_stubs
   (language c)
-  (names ghostty_stubs)
-  (extra_deps Headers) (flags (:standard -IHeaders)))
+  (names plugin_channel_stubs))
  (libraries
    moji
    lui
-   lui.plugin_terminal
    lui.plugin_fetch
    lui.scene
    lui.store
    lui.window
    logseq_ui_contracts
-   logseq_ui_native_services
-   logseq_ui_shared
-   logseq_plugin_quickjs
+   (re_export logseq_ui_native_services)
+   (re_export logseq_ui_shared)
+   (re_export logseq_plugin_quickjs)
    codemirror-ml.unicode
    ocaml-signal
    melange-transit-core
@@ -716,6 +691,7 @@
    unix
    threads.posix
    mirage-crypto-rng.unix
+   base64 bigstringaf httpun httpun-ws
    digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))
@@ -729,47 +705,23 @@
 (rule (copy ../src/plugins/split_picker.ml split_picker.ml))
 (rule (copy ../src/plugins/split_picker.mli split_picker.mli))
 
-(rule
- (targets libghostty-vt.a (dir Headers))
- (action
-  (bash "case '%{os_type}' in Win32) py=python;; *) py=python3;; esac; exec $py '%{dep:build_ghostty.py}' '%{os_type}' '%{system}' '%{architecture}'")))
-
-(rule
- (target ghostty_link_flags.sexp)
- (action
-  (with-stdout-to %{target}
-   (bash "case '%{os_type}' in Win32) printf '(-lntdll -lkernel32)';; *) printf '()';; esac"))))
-
-(rule (copy ../src/plugins/flashcards/flashcards_plugin.ml flashcards_plugin.ml))
-(rule (copy ../src/plugins/flashcards/flashcards_plugin.mli flashcards_plugin.mli))
 (rule (copy ../src/layout/pane_content.ml pane_content.ml))
 (rule (copy ../src/layout/pane_content.mli pane_content.mli))
-(rule (copy ../src/plugins/layout/workspace_layout.ml workspace_layout.ml))
-(rule (copy ../src/plugins/layout/workspace_layout.mli workspace_layout.mli))
 (rule (copy ../src/plugins/pane_plugins.ml pane_plugins.ml))
 (rule (copy ../src/plugins/pane_plugins.mli pane_plugins.mli))
 
-(rule (copy ../core_plugins/core_bundle.ml core_bundle.ml))
+(rule (copy ../core_plugins/layout/core_bundle.ml layout_bundle.ml))
+(rule (copy ../core_plugins/sidebar/core_bundle.ml sidebar_bundle.ml))
+(rule (copy ../core_plugins/flashcards/core_bundle.ml flashcards_bundle.ml))
 (rule (copy ../src/sdk/workspace_sdk.ml workspace_sdk.ml))
 
-(rule
- (enabled_if (<> %{profile} agent_e2e))
- (target chats_worker.ml)
- (deps chats_worker.mjs)
- (action
-  (with-stdout-to %{target}
-   (progn
-    (echo "let source = {js|")
-    (cat %{dep:chats_worker.mjs})
-    (echo "|js}")))))
+(copy_files ../app/*.ml)
 
-(rule
- (enabled_if (= %{profile} agent_e2e))
- (target chats_worker.ml)
- (deps ../test/chats_provider_fixture.mjs)
- (action
-  (with-stdout-to %{target}
-   (progn
-    (echo "let source = {js|")
-    (cat %{dep:../test/chats_provider_fixture.mjs})
-    (echo "|js}")))))
+(library
+ (name logseq_ui_native)
+ (wrapped false)
+ (modes native)
+ (modules installed_plugins native_plugins chrome view layout_view)
+ (libraries (re_export logseq_ui_host_native) logseq_plugin_api_native
+   core_layout_native core_sidebar_native core_flashcards_native core_chats_native core_browser_native core_terminal_native)
+ (preprocess (pps lui.ppx)))

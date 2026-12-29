@@ -75,6 +75,21 @@ let daemon_bin () =
 
 (* ---------- server-list ---------- *)
 
+(* The worker atomically replaces these files during publication. Allow
+   replacement while reading, and retry transient Windows sharing errors. *)
+let read_registry_file path ~missing read =
+  let rec open_file retries =
+    try Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC; Unix.O_SHARE_DELETE] 0
+    with Unix.Unix_error (Unix.EACCES, _, _) when Sys.win32 && retries > 0 ->
+      Unix.sleepf 0.01;
+      open_file (retries - 1)
+  in
+  match open_file 25 with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> missing
+  | fd ->
+      let ic = Unix.in_channel_of_descr fd in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () -> read ic)
+
 (* server-list lines: "<pid> <port>" *)
 let server_entries ?(on_invalid = ignore) () =
   let parse line =
@@ -86,13 +101,8 @@ let server_entries ?(on_invalid = ignore) () =
     | [] -> None
     | _ -> on_invalid (); None
   in
-  let path = server_list_path () in
-  match Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 with
-  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> []
-  | fd ->
-      let ic = Unix.in_channel_of_descr fd in
-      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-          In_channel.input_lines ic |> List.filter_map parse)
+  read_registry_file (server_list_path ()) ~missing:[] (fun ic ->
+      In_channel.input_lines ic |> List.filter_map parse)
 
 let read_server_list () =
   try server_entries () with _ -> []
@@ -243,14 +253,13 @@ let lifecycle_state_generation (lifecycle_dir : string) (repo : string) =
       (Filename.concat lifecycle_dir (encode_graph repo))
       "state.json"
   in
-  if not (Sys.file_exists state_path) then None
-  else
+  read_registry_file state_path ~missing:None (fun ic ->
     let open Yojson.Safe.Util in
-    let state = Yojson.Safe.from_file state_path in
+    let state = Yojson.Safe.from_channel ic in
     match member "generation" state, member "phase" state with
     | `String generation, `String phase ->
         if phase = "available" then Some generation else None
-    | _ -> failwith ("Invalid lifecycle state: " ^ state_path)
+    | _ -> failwith ("Invalid lifecycle state: " ^ state_path))
 
 (* Only workers spawned by this window have a lifetime pipe. *)
 type attachment =
@@ -387,6 +396,8 @@ let spawn_daemon ?generation (repo : string) =
 
 (* ---------- daemon reuse ---------- *)
 
+external prepare_worker_probe : Unix.file_descr -> unit = "logseq_native_prepare_worker_probe"
+
 (* blocking GET with a short socket timeout; returns (status, body).
    Used only to probe /healthz — stale server-list entries (dead pids,
    reused ports) fail fast instead of hanging the boot chain. *)
@@ -396,6 +407,9 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
   in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   try
+    if Sys.win32 then
+      (try prepare_worker_probe fd with Unix.Unix_error (error, _, _) ->
+         boot_mark ("worker probe socket option: " ^ Unix.error_message error));
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO 0.5;
     Unix.connect fd addr;
@@ -471,7 +485,10 @@ type daemon_probe =
   | Probe_embedding_mismatch
 
 let daemon_health ~pid ~port =
-  match http_get ~port ~path:"/healthz" with
+  (* A stopped worker can remain in server-list until the next graph open.
+     Its port may already belong to an unrelated process. *)
+  if Platform_native.process_exited pid then None
+  else match http_get ~port ~path:"/healthz" with
   | Some (status, body) when status = 200 || status = 503 -> (
       try
         let open Yojson.Safe.Util in
@@ -567,14 +584,6 @@ let request_daemon_shutdown ~(port : int) : unit =
     (try Unix.close (Unix.descr_of_in_channel ic) with _ -> ())
   with _ -> ()
 
-let process_alive pid =
-  if Sys.win32 then true
-  else
-    try
-      Unix.kill pid 0;
-      true
-    with _ -> false
-
 (* Embedding settings are process configuration. A live daemon with a
    different fingerprint cannot be reconfigured safely, so stop it before
    spawning its replacement. *)
@@ -585,7 +594,7 @@ let recycle_embedding_daemon ~(pid : int) ~(port : int) : unit =
   request_daemon_shutdown ~port;
   let deadline = Unix.gettimeofday () +. 5. in
   let rec wait_exit () =
-    if process_alive pid && Unix.gettimeofday () < deadline then begin
+    if not (Platform_native.process_exited pid) && Unix.gettimeofday () < deadline then begin
       Unix.sleepf 0.01;
       wait_exit ()
     end
@@ -1197,25 +1206,6 @@ let post_invoke base name args =
 (* Scan the registry off the UI thread, including daemons detached by a
    graph switch. Only a definitively dead process is safe to skip on a
    failed probe. Never attach, spawn, or shut down a worker here. *)
-let process_exited pid =
-  if Sys.win32 then begin
-    (* As in Node_process.kill0_win32, tasklist emits a quoted CSV row
-       for a live PID and a localized message for an empty result. *)
-    let cmd = Printf.sprintf "tasklist /FI \"PID eq %d\" /FO CSV /NH" pid in
-    try
-      let ic = Unix.open_process_in cmd in
-      match In_channel.input_all ic with
-      | output ->
-          let row = String.trim output in
-          Unix.close_process_in ic = Unix.WEXITED 0 && row <> "" && row.[0] <> '"'
-      | exception _ -> ignore (Unix.close_process_in ic); false
-    with Unix.Unix_error _ | Sys_error _ -> false
-  end
-  else
-    try Unix.kill pid 0; false with
-    | Unix.Unix_error (Unix.ESRCH, _, _) -> true
-    | Unix.Unix_error _ -> false
-
 let logout_targets () =
   let result, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
@@ -1228,7 +1218,7 @@ let logout_targets () =
         | Some (r, g, l, _) ->
             if (r, g, l) = (root, graphs, lifecycle) then Some port else None
         | None ->
-            if not (process_exited pid) then complete := false;
+            if not (Platform_native.process_exited pid) then complete := false;
             None)
       in
       Host.enqueue (fun () -> resolve (ports, !complete))
@@ -1731,6 +1721,12 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
+  | None, ("thread-api/db-sync-start" | "thread-api/db-sync-stop"), _
+    when t.base_url = "" ->
+      (* The generic startup queue resolves immediately and flushes during
+         graph opening. RTC transitions must either reach the attached worker
+         or fail explicitly; otherwise callers cannot observe their outcome. *)
+      Js.Promise.reject (Failure "RTC control requires an attached graph worker")
   | None, "thread-api/validate-export", [_] -> post_account_request t name args
   | None, ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"), _ ->
       post_account_request t name args

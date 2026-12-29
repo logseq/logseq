@@ -1,3 +1,4 @@
+module Sidebar = Installed_plugins.Sidebar
 (* App chrome — mirrors components/container.cljs shell:
 
    <main#app-container-wrapper.theme-container-inner>
@@ -194,13 +195,13 @@ let left_menu_button ?(key = "left-menu-btn") () =
 (* cljs header.cljs: home button hidden on the :home route and on a
    custom home page *)
 let home_button ms =
-  let sidebar = Sidebar_state.ensure ms in
+  let sidebar = Sidebar.ensure ms in
   reactive
     ~equal:(fun ((a : Model.t), ha) ((b : Model.t), hb) ->
       a.route = b.route
-      && Sidebar_state.home_route_active a ha = Sidebar_state.home_route_active b hb)
+      && Sidebar.home_route_active a ha = Sidebar.home_route_active b hb)
     (fun (m : Model.t) home ->
-      if m.route = Model.Home || Sidebar_state.home_route_active m home then
+      if m.route = Model.Home || Sidebar.home_route_active m home then
         spacer ~key:"home-none" []
       else
           icon_btn ~key:"home-btn" ~id:"" ~cls:(ghost_btn_cls ())
@@ -209,7 +210,7 @@ let home_button ms =
               Ui_services.nav_set_hash "#/";
               Web_dom.dispatch_custom "ls:navigate" Js.Json.null)
             ())
-    ms (Signal.value sidebar.Sidebar_state.home_page)
+    ms (Sidebar.home_page sidebar)
 
 let document_mode_button : t = Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
@@ -256,8 +257,8 @@ let header (ms : Model.t Signal.signal) =
       Ui_parts.int_prop Lui_protocol.WidthValue
         ~value:(reactive (fun (m : Model.t) viewport ->
           if not (Model.sidebar_enabled m) then 48
-          else if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then 0 else 80)
-          ms (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
+          else if Sidebar.left_docked (Model.sidebar_visible m) viewport then 0 else 80)
+          ms (Sidebar.viewport_width (Sidebar.ensure ms)))
         (spacer ~key:"head-leading" ~height:48 ~min_height:48 [])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
@@ -287,7 +288,7 @@ let header (ms : Model.t Signal.signal) =
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
                  contributes a toolbar item *)
-              Left_sidebar_view.plugins_toolbar ms
+              Sidebar.plugins_toolbar ms
             ; dots_button
             ; Layout_view.split_controls ms ]
         ])
@@ -299,19 +300,19 @@ let header (ms : Model.t Signal.signal) =
    the split kind's divider replaced the hand-rolled resizer. The
    sidebar's own top row hosts the toggle + search buttons while
    docked-open (the header only mounts its copies when closed). *)
-let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
+let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar.t) =
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       "cp__sidebar-left-layout"
       ^ if (Model.sidebar_visible m) then " is-open" else "")
     (Ui_parts.int_prop Lui_protocol.MinWidth
        ~value:(reactive (fun (m : Model.t) viewport ->
-         if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then Sidebar_state.left_width_min else 0)
-         ms (Signal.value st.Sidebar_state.viewport_w))
+         if Sidebar.left_docked (Model.sidebar_visible m) viewport then Sidebar.left_width_min else 0)
+         ms (Sidebar.viewport_width st))
      (Ui_parts.int_prop Lui_protocol.MaxWidth
        ~value:(reactive (fun viewport ->
-         if viewport>=640. then Sidebar_state.left_width_max else int_of_float viewport)
-         (Signal.value st.Sidebar_state.viewport_w))
+         if viewport>=640. then Sidebar.left_width_max else int_of_float viewport)
+         (Sidebar.viewport_width st))
      (Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
      (box ~key:"left-sidebar" ~accessibility_identifier:"left-sidebar"
        ~inert:(reactive (fun (m : Model.t) -> not (Model.sidebar_visible m)) ms)
@@ -321,17 +322,17 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
            [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `auto;
             Ui_components.Prop.z_index 3]
            (column ~key:"ls-inner" ~grow:1. ~min_height:0
-              ~min_width:(reactive Sidebar_state.left_inner_width
-                (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
-              ~max_width:(reactive Sidebar_state.left_inner_width
-                (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
+              ~min_width:(reactive Sidebar.left_inner_width
+                (Sidebar.width st) (Sidebar.viewport_width st))
+              ~max_width:(reactive Sidebar.left_inner_width
+                (Sidebar.width st) (Sidebar.viewport_width st))
               ~background:"var(--left-sidebar-bg-color)"
               ~style_class:"left-sidebar-inner as-container"
               [ row ~key:"ls-top" ~height:48 ~min_height:48 ~cross:`center
                   ~style_class:"left-sidebar-top"
                   [ spacer ~key:"sidebar-leading" [] ]
-              ; Left_sidebar_view.panel ms st ~graph:(fun () ->
-                  Left_sidebar_view.graphs_selector st ms) ])
+              ; Sidebar.panel ms st ~graph:(fun () ->
+                  Sidebar.graphs_selector st ms) ])
        ; box ~key:"ls-border" ~width:1
            ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" [] ]
        ; Ui_parts.pressable
@@ -340,14 +341,14 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
 
 (* The left dock retains pixels while the window resizes.
    Below 640px it becomes an overlay and releases its split track. *)
-let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
+let left_split (ms : Model.t Signal.signal) (st : Sidebar.t)
     (content : t) : t =
   Ui_parts.class_signal
     (Signal.map2
        (fun (m : Model.t) vw -> (m, vw))
-       ms (Signal.value st.Sidebar_state.viewport_w))
+       ms (Sidebar.viewport_width st))
     (fun (m, vw) ->
-      if Sidebar_state.left_docked (Model.sidebar_visible m) vw then
+      if Sidebar.left_docked (Model.sidebar_visible m) vw then
         "cp__left-split"
       else "cp__left-split is-collapsed")
     (split ~key:"left-split" ~grow:1. ~min_height:0
@@ -355,13 +356,13 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~sizing:
          (reactive
             (fun (m : Model.t) width vw ->
-              First_width (if Sidebar_state.left_docked (Model.sidebar_visible m) vw then width else 0.))
-            ms (Signal.value st.Sidebar_state.left_width)
-            (Signal.value st.Sidebar_state.viewport_w))
+              First_width (if Sidebar.left_docked (Model.sidebar_visible m) vw then width else 0.))
+            ms (Sidebar.width st)
+            (Sidebar.viewport_width st))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
-       ~on_resize:(Sidebar_state.on_left_split_resize st)
+       ~on_resize:(Sidebar.on_left_split_resize st)
        (if Ui_services.env_publishing () then Logseq_el.nothing
-        else Left_sidebar_view.when_enabled ms (fun () -> left_sidebar ms st))
+        else Sidebar.when_enabled ms (fun () -> left_sidebar ms st))
        content)
 
 let main_content (ms : Model.t Signal.signal) : t =
@@ -461,9 +462,9 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
       (box ~key:"overlays" ~style_class:"cp__overlays"
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Popups_view.render ms
-    ; Left_sidebar_view.menus ms
+    ; Sidebar.menus ms
     ; Dialogs_view.render ~quick_capture ms
-    ; Flashcards_plugin.overlay ms
+    ; Installed_plugins.overlay ms
     ; Toasts_view.render ms
     ; Properties_view.overlays
     ; Views_popup.layer
@@ -563,10 +564,10 @@ let leading_overlay ms : t =
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
        ~padding_horizontal:8 ~style_class:"cp__leading-toolbar"
-       [ Left_sidebar_view.when_enabled ms (fun () -> left_menu_button ()); search_button () ])))
+       [ Sidebar.when_enabled ms (fun () -> left_menu_button ()); search_button () ])))
 
 let shell (ms : Model.t Signal.signal) : t =
-  let st = Sidebar_state.ensure ms in
+  let st = Sidebar.ensure ms in
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       let wide_mode =
@@ -593,7 +594,9 @@ let shell (ms : Model.t Signal.signal) : t =
                         ~grow:1.
                         [ header ms
                         ; (if Ui_services.env_publishing () then main_content ms
-                           else Layout_view.render ms ~main_content:(main_content ms)) ]))
+                           else scoped (fun context ->
+                             Installed_plugins.observe_layout context ms (Layout_state.ensure ms);
+                             Layout_view.render ms ~main_content:(main_content ms))) ]))
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []
         ]
@@ -602,7 +605,8 @@ let shell (ms : Model.t Signal.signal) : t =
     ; overlays ms
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else Block_selection.marquee)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
-       else Drag_drop.Preview.view ~flush:Runtime.flush)
+       else Drag_drop.Preview.view ~flush:Runtime.flush
+        ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width)
     ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive

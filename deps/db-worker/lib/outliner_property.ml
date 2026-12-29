@@ -1042,6 +1042,7 @@ let update_property conn (db_ident : string) (property : entity)
                     Wire.String
                       "This property's type can't be changed because it has \
                        existing data.")
+                 ; (Wire.keyword "i18n-key", Wire.keyword "property.validation/type-change-with-data")
                  ; (Wire.keyword "type", Wire.keyword "error") ]) ]));
   if tx_data <> [] then
     Db_transact.transact conn tx_data
@@ -1660,6 +1661,10 @@ let convert_ref_property_values conn (property_id : string) (value : Wire.t)
                  ; (Wire.keyword "property-type", Wire.Keyword property_type)
                  ; (Wire.keyword "value", value)
                  ; (Wire.keyword "many?", Wire.Bool many)
+                 ; (Wire.keyword "payload", Wire.Map
+                     [ Wire.keyword "type", Wire.keyword "error"
+                     ; Wire.keyword "i18n-key", Wire.keyword "property.validation/convert-many"
+                     ; Wire.keyword "message", Wire.String "Failed to convert multiple property values." ])
                  ; (Wire.keyword "message",
                     Wire.String
                       ("Failed to convert many property values: "

@@ -24,6 +24,12 @@ let on_native_event uuid ~name ~value ~key =
                     || !(Editor_state.pending_raw_reenter) = Some uuid) ->
             Editor_actions.blur_commit ()
         | _ -> ())
+    | ("navigate-up" | "navigate-down"), _ ->
+        (* The column in the destination follows the code editor's line. *)
+        Option.iter (fun prefix ->
+          let model = { (Edit_model.create prefix) with caret = String.length prefix } in
+          ignore (Editor_actions.arrow_nav ~model uuid (name = "navigate-up")))
+          key
     | "key", Some source ->
         (match key with
          | Some "Escape" ->
@@ -85,14 +91,22 @@ let pick_lang uuid lang =
        [ Outliner_ops.set_block_property uuid
            "logseq.property.code/lang" (W.String lang) ])
 
+(* Use the same mode names as the web picker, retaining the extra native
+   grammars and the special lowercase calculator mode. *)
+let language_catalog = lazy (
+  let names = Native_code_backend.languages () @ ["Plain Text"; "calc"; "CSV"; "GraphQL"] in
+  let by_name = Hashtbl.create (List.length names) in
+  List.iter (fun name ->
+    let key = String.lowercase_ascii name in
+    if not (Hashtbl.mem by_name key) then Hashtbl.add by_name key name) names;
+  by_name)
+
+let language_label lang =
+  Option.value (Hashtbl.find_opt (Lazy.force language_catalog) (String.lowercase_ascii lang))
+    ~default:lang
+
 let languages () =
-  [ "calc"; "clojure"; "csv"; "diff"; "graphql"; "haskell"
-  ; "html"; "java"; "javascript"; "json"; "julia"; "kotlin"; "latex"
-  ; "lua"; "markdown"; "ocaml"; "perl"; "php"; "python"; "r"; "ruby"
-  ; "rust"; "scala"; "shell"; "sql"; "swift"; "typescript"; "xml"
-  ; "yaml" ]
-  @ List.map String.lowercase_ascii (Native_code_backend.languages ())
-  |> List.sort_uniq String.compare
+  Hashtbl.to_seq (Lazy.force language_catalog) |> List.of_seq |> List.sort compare |> List.map snd
 
 let open_lang_picker uuid =
   match

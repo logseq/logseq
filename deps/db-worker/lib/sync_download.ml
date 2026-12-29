@@ -547,6 +547,11 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
         early-returns), so the open-time heal never sees imported
         datoms; heal the instant attrs here once the replay lands. *)
      Worker_db_fix.heal_instant_values state.conn;
+     (* Open-time schema repair is intentionally skipped while the conn is
+        empty. Run it once replayed snapshot datoms are present, without
+        recording the canonical repair as a user operation. *)
+     Worker_db_fix.check_and_fix_schema
+       ~tx_meta:[ "persist-op?", Bool false ] state.conn;
      complete_datoms_import repo graph_id remote_tx >>= fun () ->
      clear_import_state import_id)
     (fun e ->
@@ -622,6 +627,10 @@ let build_downloaded_graph ?(log = log_snapshot ~repairing:false) graph_id graph
       ~storage:(Graph_store.storage target_db) () in
   replay_imported_rows ~log ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
   Worker_db_fix.heal_instant_values conn;
+  (* The candidate conn is detached from the live graph, so canonical schema
+     repair here cannot become a local operation; it must happen before the
+     snapshot is installed. *)
+  Worker_db_fix.check_and_fix_schema conn;
   set_graph_sync_metadata conn graph_id graph_e2ee;
   Db_worker_effect.pure (Conn.db conn)
 
@@ -784,7 +793,10 @@ let require_repair_basis repo graph_id basis =
      || Sync_client_op.get_graph_uuid repo <> Some graph_id
      || Sync_client_op.journal_generation repo <> basis.generation
      || Sync_client_op.get_local_tx repo <> Some basis.cursor
-  then failwith "The graph changed during snapshot repair"
+  then
+    raise
+      (Sync_util.ex_info "The graph changed during snapshot repair"
+         [ Wire.Keyword "code", Wire.Keyword "snapshot-repair-concurrent-change" ])
 
 let fetch_snapshot_receipts ~base ~graph_id ~through ids =
   let rec take n batch rest =

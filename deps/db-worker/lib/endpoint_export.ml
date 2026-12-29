@@ -160,6 +160,8 @@ let checkpoint_before_export (db : Sqlite.db) = Sqlite.checkpoint db
 
 let export_db_binary ~zip args =
   let repo = repo_arg0 args in
+  let open Db_worker_effect.Infix in
+  Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
   (match Worker_state.sqlite_conn repo with
    | Some db -> checkpoint_before_export db
    | None -> ());
@@ -174,8 +176,10 @@ let export_db_binary ~zip args =
         (fun data ->
           match snapshot with
           | None -> Wire.Binary data
-          | Some db ->
-              Wire.Map [Wire.Keyword "database", Wire.Binary data; Asset_backup.exclusions repo db])
+          | Some ((_, confirmed) as db) ->
+              Wire.Map [ Wire.Keyword "database", Wire.Binary data
+                       ; Asset_backup.exclusions repo db
+                       ; Asset_backup.required confirmed ])
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
 
@@ -183,6 +187,8 @@ let export_db_binary ~zip args =
    paths until one exports (cljs <export-db-file-with-paths). *)
 let export_client_ops_db_binary args =
   let repo = repo_arg0 args in
+  let open Db_worker_effect.Infix in
+  Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
   (match Sync_state.client_ops_conn_opt repo with
    | Some db -> checkpoint_before_export db
    | None -> ());
@@ -325,7 +331,9 @@ let import_existing_sqlite_db_with ~repo ~name stage_temp =
     >>= fun _ -> Db_worker_effect.pure ()
   in
   let install =
+    Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
     File_sys.mkdir_p dir >>= fun () ->
+    Endpoint_lifecycle.check_storage ~create:true repo >>= fun () ->
     stage_temp temp >>= fun () ->
     validate_sqlite_import_file ~name ~path:temp;
     Db_worker_effect.all
@@ -380,6 +388,9 @@ let import_db_binary args =
   let name = Graph_dir.pool_name repo in
   let fresh = Sqlite.pooled_runtime () || Option.bind (arg args 2) (Wire.get "fresh?") = Some (Wire.Bool true) in
   let import () =
+    (if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
+     else File_sys.mkdir_p (Endpoint_lifecycle.db_dir repo)) >>= fun () ->
+    Endpoint_lifecycle.check_storage ~create:true repo >>= fun () ->
     Sqlite.import_db ~name ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite" data
     >>= fun () ->
     Endpoint_lifecycle.create_or_open_db
@@ -441,7 +452,9 @@ let post_export_error_notification () : unit =
 (* :thread-api/export-edn [repo options] *)
 let export_edn_endpoint args =
   let repo = repo_of args in
-  let options_v = value_arg args 1 in
+  let opts = Option.value (arg args 1) ~default:Wire.Nil in
+  let notify = Cljs_map.get opts "notify-clients?" <> Some (Wire.Bool false) in
+  let options_v = Ds_wire.value_of_transit (Cljs_map.dissoc opts "notify-clients?") in
   try
     match Worker_state.datascript_conn repo with
     | None -> failwith "graph not opened"
@@ -451,7 +464,7 @@ let export_edn_endpoint args =
         in
         Db_worker_effect.pure (Ds_wire.transit_of_value v)
   with e ->
-    post_export_error_notification ();
+    if notify then post_export_error_notification ();
     Db_worker_effect.pure
       (Wire.Map
          [ Wire.keyword "export-edn-error", Wire.String (Printexc.to_string e) ])

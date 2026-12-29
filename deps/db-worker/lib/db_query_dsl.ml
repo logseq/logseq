@@ -823,7 +823,7 @@ let query_day_offset today = function
             | "last" -> forward - 7
             | _ -> forward)
             (Array.find_index (String.equal weekday) Date_time_util.weekday_names)
-      | _ -> Outliner_template.journal_offset variable
+      | _ -> Date_time_util.journal_offset variable
 
 let variable_rules ~current_page_title ~today_day =
   (* An explicit today_day is a calendar day in its own tz; resolving the
@@ -1753,8 +1753,22 @@ type exec_opts =
 
 let () = Random.self_init ()
 
-(* query-dsl/execute-query *)
-let execute_query_impl (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+(* Test instrumentation: cljs render-resource tests use with-redefs on
+   query-dsl/execute-query to control row order and capture the serialized
+   execution context. Production callers leave the override unset. *)
+let execute_query_override :
+    (db -> string -> exec_opts -> query_result list list option) option ref =
+  ref None
+
+type unsampled_execution =
+  { ue_rows : query_result list list
+  ; ue_sample : int option
+  }
+
+(* query-dsl/execute-query, before the sample post-processing step. The
+   renderer needs the sample size separately because displayability filters
+   run before user-visible sampling there. *)
+let execute_query_unsampled (db : db) (query_string : string) (opts : exec_opts) : unsampled_execution option =
   if String.length query_string > 0 && query_string <> "\"\"" then
     match
       parse_query db query_string
@@ -1785,17 +1799,22 @@ let execute_query_impl (db : db) (query_string : string) (opts : exec_opts) : qu
           else query_star
         in
         let q' = query_wrapper query_star ~blocks:true ~block_attrs_edn:opts.opt_block_attrs in
-        let rows = Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ] in
-        Some (sample_results (query_result_tuples rows) psample)
+        let rows =
+          match !execute_query_override with
+          | Some f -> f db query_string opts
+          | None -> Some (Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ])
+        in
+        Option.map
+          (fun rows ->
+            { ue_rows = query_result_tuples rows; ue_sample = psample })
+          rows
     | _ -> None
   else None
 
-(* Test instrumentation: cljs render-resource tests use with-redefs on
-   query-dsl/execute-query to control row order and capture the serialized
-   execution context. Production callers leave the override unset. *)
-let execute_query_override :
-    (db -> string -> exec_opts -> query_result list list option) option ref =
-  ref None
+let execute_query_impl (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+  match execute_query_unsampled db query_string opts with
+  | Some { ue_rows; ue_sample } -> Some (sample_results ue_rows ue_sample)
+  | None -> None
 
 let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
   match !execute_query_override with

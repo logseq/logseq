@@ -107,6 +107,22 @@ let emoji_id_valid (id : string) : bool =
   | Some dict -> Js.Dict.get dict id <> None
   | None -> false
 
+(* Inline shortcodes accept the canonical mart ids plus the aliases the
+   emoji-mart custom element itself resolves. Resolve to the canonical id
+   so native hosts can draw the same glyph. *)
+let emoji_shortcode_id (id : string) : string option =
+  if emoji_id_valid id then Some id
+  else
+    match Js.Json.decodeObject (Lazy.force mart_aliases) with
+    | Some dict -> (
+        match Js.Dict.get dict id with
+        | Some alias_json -> (
+            match Js.Json.decodeString alias_json with
+            | Some canonical when emoji_id_valid canonical -> Some canonical
+            | _ -> None)
+        | None -> None)
+    | None -> None
+
 let json_str (j : Js.Json.t) (k : string) : string option =
   Js.Json.decodeString (Web_dom.js_get j k)
 

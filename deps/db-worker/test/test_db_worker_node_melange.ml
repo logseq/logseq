@@ -552,6 +552,42 @@ let with_db_exists v thunk =
 (* ============================== tests ============================== *)
 
 let () =
+  Fest.Promise.test "Unicode daemon refuses ambiguous or displaced legacy databases" (fun () ->
+      let probe repo key =
+        let root_dir = create_tmp_dir "unicode-ownership-" in
+        let dir = Filename.concat (Filename.concat root_dir "graphs") key in
+        mkdir_recursive dir;
+        let db = Filename.concat dir "db.sqlite" in
+        write_file_sync db "untouched";
+        let* blocked =
+          start_daemon ~root_dir ~repo ~create_empty_db:true ()
+          |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
+          |> Js.Promise.catch (fun e ->
+              let blocked = match exn_of_rejection e with
+                | Failure message -> contains message "Ambiguous graph storage"
+                | _ -> false in
+              Js.Promise.resolve blocked)
+        in
+        Fest.equal blocked true Fest.expect;
+        Fest.equal (read_file_utf8 db) "untouched" Fest.expect;
+        Fest.equal (exists_sync (db ^ "-wal")) false Fest.expect;
+        promise_of_task (File_sys.remove root_dir)
+      in
+      let* () = probe {js|logseq_db_é|js} "~C3~A9" in
+      let* () = probe {js|logseq_db_Ã©|js} "~C3~A9" in
+      probe {js|logseq_db_中|js} "~4E2D");
+  Fest.Promise.test "Unicode daemon writes and reopens the UTF-8 graph directory" (fun () ->
+      let root_dir = create_tmp_dir "unicode-daemon-" in
+      let repo = {js|logseq_db_中😀|js} in
+      let open_and_stop () =
+        let* d = start_daemon ~root_dir ~repo ~create_empty_db:true () in
+        stop_daemon d in
+      let* () = open_and_stop () in
+      let graph_dir = Filename.concat root_dir "graphs" in
+      Fest.equal (exists_sync (Filename.concat graph_dir "~E4~B8~AD~F0~9F~98~80/db.sqlite")) true Fest.expect;
+      Fest.equal (exists_sync (Filename.concat graph_dir "~4E2D~D83D~DE00/db.sqlite")) false Fest.expect;
+      let* () = open_and_stop () in
+      promise_of_task (File_sys.remove root_dir));
   (* ---- db-worker-node-root-dir-permission-error ---- *)
   Fest.Promise.test "db-worker-node-root-dir-permission-error" (fun () ->
       if Node.Process.process##platform = "win32" then Js.Promise.resolve ()
@@ -1832,6 +1868,31 @@ let () =
       |> Js.Promise.catch (fun e ->
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
+
+  Fest.Promise.test "file graph import preserves Unicode around embeds" (fun () ->
+    let root_dir = create_tmp_dir "db-worker-import-embeds" in
+    let repo = "logseq_db_import_embeds_" ^ random_suffix () in
+    let file path content = kvs [ "path", str path; "file/content", str content ] in
+    let config = file "logseq/config.edn" "{}" in
+    let files = Wire.Array
+      [ config; file "pages/Target.md" "- target block"
+      ; file "pages/Home.md" {js|- 中😀 {{embed [[Target]]}} 尾巴|js}
+      ; file "pages/Notes.org" {js|* 文😀 {{embed [[Target]]}} 后文|js} ]
+    in
+    let* d = start_daemon ~root_dir ~repo () in
+    (let* _ = invoke d.host d.port "thread-api/create-or-open-db" [ str repo; Wire.Map [] ] in
+     let* _ = invoke d.host d.port "thread-api/import-file-graph"
+       [ str repo; config; files; kvs [ "user-options", Wire.Map [] ] ] in
+     let* rows = invoke d.host d.port "thread-api/q"
+       (q_args repo
+          {|[:find ?title :where [?child :block/link ?target] [?target :block/name "target"]
+             [?child :block/parent ?parent] [?parent :block/title ?title]]|} []) in
+     let titles = wire_list rows |> List.concat_map Wire.as_seq |> List.sort compare in
+     Fest.deep_equal titles [ str {js|中😀 尾巴|js}; str {js|文😀 后文|js} ] Fest.expect;
+     stop_daemon d)
+    |> Js.Promise.catch (fun e ->
+           let* () = stop_daemon d in
+           Js.Promise.reject (exn_of_rejection e)));
 
   (* ---- db-worker-node-import-file-graph-dangling-block-ref ---- *)
   (* Regression: a ((uuid)) block-ref whose target is missing — whether

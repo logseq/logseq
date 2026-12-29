@@ -1131,9 +1131,11 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
-let open_pdf_asset ~uuid ~ext ~b mod_click =
-  if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-  else Pdf_assets.open_pdf_file ~uuid ~ext ~b
+let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
+  match b.block_asset_url with
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
+  | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+  | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
 let gallery_media_dimensions ~width ~height (block : Model.block) is_video =
   if not is_video then min width (media_width block false), min height 40
@@ -1499,13 +1501,13 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
-let open_table_file ~uuid ~ext ~label:_ ~new_window value =
+let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
   let b = Decode.block_of_wire value in
   let open_local () =
     if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Platform.open_url url
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
       if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
   | _ ->
@@ -1558,7 +1560,7 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
                       if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
                       else detail.Lui_protocol.modifiers land 1 <> 0
                     in
-                    open_pdf_asset ~uuid ~ext ~b:block mod_click)
+                    open_pdf_asset ~shift:(detail.modifiers land 2 <> 0) ~uuid ~ext ~b:block mod_click)
                 [])
           else with_asset_file uuid block
             ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
@@ -1642,14 +1644,17 @@ let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
            ; item ~variant:`destructive "trash" "asset/delete" confirm_delete ]
          else []))
 
+let image_alignment (b : Model.block) =
+  match b.block_asset_align with
+  | Some "center" -> `center | Some "right" -> `end_ | _ -> `start
+
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let width_s = Signal.value width_state in
   let width = Runtime.signal_get width_state in
   let grip_width = if width < 48 then 10 else 16 in
-  let main = match b.Model.block_asset_align with
-    | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
+  let main = image_alignment b in
   (* When the user drags the aligned edge, hold the opposite edge still
      until release. Centered images instead expand equally on both sides. *)
   let offset active w =
@@ -1744,7 +1749,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
   let is_pdf = ext = "pdf" in
   let file_title = not (is_pdf || is_media ext) in
   let filename_attr = "data-pdf-asset-filename" in
-  let open_pdf mod_click = open_pdf_asset ~uuid ~ext ~b mod_click in
+  let open_pdf = open_pdf_asset ~uuid ~ext ~b in
   (* TODO(component): the logseq-div extension element + its
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
@@ -1772,11 +1777,13 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
             in
             if not filename_press then
               let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
-              open_pdf (Ui_dom_native.jbool modifier event)
+              open_pdf ~shift:(Ui_dom_native.jbool "shiftKey" event) (Ui_dom_native.jbool modifier event)
         | "auxclick" when Ui_dom_native.jnum "button" event = 1. && filename_target ->
             Platform.request_prevent ();
             Platform.request_stop ();
-            !Pdf_state.open_tab uuid
+            (match b.block_asset_url with
+             | Some url when http_media_url url -> Platform.open_url url
+             | _ -> !Pdf_state.open_tab uuid)
         | _ -> ())
     [ (if is_pdf then
          let is_open = function
@@ -1797,7 +1804,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                  if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
                  else detail.Lui_protocol.modifiers land 1 <> 0
                in
-               open_pdf mod_click)
+               open_pdf ~shift:(detail.modifiers land 2 <> 0) mod_click)
            []
        else
          let file = uuid ^ "." ^ ext in
@@ -1927,9 +1934,16 @@ let content_view = asset_view ~image_mode:`Read_only
 
 let reference_view kind uuid (b : Model.block) =
   let preview = asset_view ~image_mode:(`Reference kind) uuid b in
-  if Option.exists is_image b.block_asset_type then
-    Render_inline.image_reference kind ~title:b.block_title preview
-  else preview
+  match kind, b.block_asset_type with
+  | Render_inline.Editor_reference, Some ext when is_image ext ->
+      let title = if String.trim b.block_title = "" then uuid ^ "." ^ ext else b.block_title in
+      Lui_elements.text ~value:("[[" ^ title ^ "]]") []
+  | (Standalone_reference | Inline_reference), Some ext when is_image ext ->
+      (* Keep the image hit target tight and leave space to edit the block,
+         even when the image fills the available width. *)
+      Ui_components.with_props [Ui_components.Prop.padding_bottom 8] @@
+      Lui_elements.column ~container_relative_frame:`horizontal ~cross:(image_alignment b) [preview]
+  | _ -> preview
 
 let installed = ref false
 

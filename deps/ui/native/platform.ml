@@ -1,5 +1,6 @@
 let publishing () = false
 let desktop = true
+let supports_chats () = true
 
 let text_width_hook :
     (font_family:string -> font_size:string -> string list -> float option) ref =
@@ -537,9 +538,18 @@ let open_url (u : string) = Host.open_url u
 
 let decode_uri = Uri.pct_decode
 let decode_graph_dir_name = Graph_dir.decode_graph_dir_name
-let graph_name_too_long name = String.length (Graph_dir.encode_graph_dir_name name) > 255
-let discoverable_graph_name name =
-  Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
+
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+let validate_graph_name name =
+  let encoded = Graph_dir.encode_graph_dir_name name in
+  if String.length encoded > 255 then Some Name_too_long
+  else if Option.is_none (Daemon_client.listed_graph_name encoded) then
+    Some Reserved_name
+  else None
 
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
 let encode_utf8_bytes s = s

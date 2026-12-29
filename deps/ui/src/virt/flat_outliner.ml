@@ -49,9 +49,9 @@ let section_of_row = function
   | P.Header section | P.Footer section -> section
   | _ -> invalid_arg "Projected section changed its semantic kind"
 
-let section_page_title route (page : Model.page) =
-  match route with
-  | Model.Block_zoom uuid ->
+let section_page_title (page : Model.page) =
+  match P.zoom_root page with
+  | Some uuid ->
       (* The zoom heading displays the block's text. Query inputs still use
          the containing page, even when the zoom root is itself a link. *)
       (* Breadcrumb ancestors are root first. The closest page is the
@@ -294,7 +294,7 @@ let outline_preview ~journals ~library item height =
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
                   Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
                     (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
-                       [Render.content ?heading:b.block_heading ~self:uuid title])
+                       [Render.content ?heading:(Model.heading_level b) ~self:uuid title])
               | None ->
                   box ~margin_top:8 ~width:(min 420 (String.length title * 7))
                     ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in
@@ -376,17 +376,14 @@ let outline_preview ~journals ~library item height =
   let font_family =
     Settings_state.editor_font_family ~apple:false
       (Settings_state.current_editor_font ()).ftype in
-  let wrap el =
-    let props = [Ui_components.Prop.font_family font_family] in
-    let props = match item with
-      | Outliner_projection.Block {ancestors; block; _}
-        when ancestors <> [] || S.children_of block <> [] ->
-          Ui_components.Prop.position `relative :: props
-      | _ -> props in
-    Ui_components.with_props props el in
-  wrap (if Float.is_integer height then Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-    (box ~height:(int_of_float height) ~data_attrs:attrs contents)
-  else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents)
+  let props = [Ui_components.Prop.font_family font_family; Ui_components.Prop.overflow `hidden] in
+  let props = match item with
+    | Outliner_projection.Block {ancestors; block; _}
+      when ancestors <> [] || S.children_of block <> [] ->
+        Ui_components.Prop.position `relative :: props
+    | _ -> props in
+  Ui_components.with_props props
+    (box ~height:(int_of_float (Float.round height)) ~data_attrs:attrs contents)
 
 let journal_preview ~library = outline_preview ~journals:false ~library
 
@@ -569,13 +566,12 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
       ~source:block_source in
-  let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
     | Some (P.Header section) when row.scope <> section.scope ->
-        section_page_title route section.page
+        section_page_title section.page
     | _ -> None in
   let content =
     match embed_page_title (P.Block initial) (Signal.get projection) with
@@ -681,8 +677,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
-  let zoom_root = match (Signal.get state.model).Model.route with
-    | Model.Block_zoom uuid -> Some uuid
+  let zoom_root = match (Signal.get state.projection).sections with
+    | [section] -> P.zoom_root section.section.page
     | _ -> None in
   let setup = reference_rows ?zoom_root ctx in
   let mount ?measured source =

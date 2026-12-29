@@ -1,5 +1,6 @@
 val publishing : unit -> bool
 val desktop : bool
+val supports_chats : unit -> bool
 val text_width :
   font_family:string -> font_size:string -> string list -> float option
 val parses_url : string -> bool
@@ -149,8 +150,12 @@ val copy_to_clipboard : string -> unit
 val open_url : string -> unit
 val decode_uri : string -> string
 val decode_graph_dir_name : string -> string option
-val graph_name_too_long : string -> bool
-val discoverable_graph_name : string -> bool
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+val validate_graph_name : string -> invalid_graph_name_reason option
 val encode_uri_component : string -> string
 val encode_utf8_bytes : 'a -> 'a
 val decode_utf8_bytes : ?preserve_bom:'a -> 'b -> 'b

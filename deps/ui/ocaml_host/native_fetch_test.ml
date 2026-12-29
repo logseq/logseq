@@ -1462,6 +1462,7 @@ let test_collaborator_toolbar () =
           (avatar_shows_email "a****@*******.**g"))))
 
 let () =
+  Installed_plugins.install ();
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
   let released=Atomic.make false and responded_early=Atomic.make false in

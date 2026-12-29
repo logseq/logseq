@@ -301,11 +301,44 @@ let resolve_input_refs conn parsed refs cached inline_ast =
             |> Option.value ~default:tag
         | _ -> tag) inline_tags
   in
-  let title = Db_content.title_ref_to_id_ref ~replace_tag:false title page_refs in
-  let title = List.fold_left (fun title tag ->
-      match input_ref_name tag, Outliner_core.uuid_of_value tag with
-      | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false title name uuid
-      | _ -> title) title inline_tags
+  let rewrite_tags text =
+    List.fold_left (fun text tag ->
+        match input_ref_name tag, Outliner_core.uuid_of_value tag with
+        | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false text name uuid
+        | _ -> text) text inline_tags
+  in
+  let rewrite text =
+    let text = Db_content.title_ref_to_id_ref ~replace_tag:false text page_refs in
+    if inline_tags <> [] && String_scan.contains text Common_util.ideographic_comma then
+      Gp_block.map_tag_tokens text rewrite_tags
+    else rewrite_tags text
+  in
+  (* Markdown omits links inside code spans from its reference list.
+     Desktop resolves those links while keeping source blocks literal. *)
+  let code_refs = ref [] in
+  let inline_code text =
+    Regexp.replace_all Db_content.page_ref_without_nested_re text
+      ~f:(fun ~match_ ~groups ~offset:_ ~input:_ ->
+        let name = Unicode.trim (Option.get groups.(1)) in
+        if name = "" then match_
+        else
+          let uuid =
+            if Ldb.is_uuid_string name then Some name
+            else Option.bind (input_page conn name) (fun page -> Ldb.uuid_value page "block/uuid")
+          in
+          match uuid with
+          | None -> match_
+          | Some uuid ->
+              code_refs := Vector [ Keyword "block/uuid"; Uuid uuid ] :: !code_refs;
+              Db_content.page_ref uuid)
+  in
+  let title =
+    match Block_map.attr_value parsed "logseq.property.node/display-type" with
+    | Some (Keyword ("code" | "math") | String ("code" | "math")) -> title
+    | _ when (inline_tags <> [] || page_refs <> [] || Common_util.str_includes title "[[")
+             && (String.contains title '`' || Common_util.str_includes title "~~~") ->
+        Gp_exporter.map_outside_code ~inline_code "markdown" title rewrite
+    | _ -> rewrite title
   in
   (* Hand the outliner resolved UUIDs so its title-based tag repair
      cannot conflate pages and classes with the same name. *)
@@ -315,7 +348,8 @@ let resolve_input_refs conn parsed refs cached inline_ast =
     | None -> ref_
   in
   let parsed = Block_map.put parsed "block/tags" (Vector (List.map by_uuid inline_tags)) in
-  let refs = Endpoint_block.dedupe_refs (List.map by_uuid (page_refs @ inline_tags)) in
+  let refs = Endpoint_block.dedupe_refs
+      (List.map by_uuid (page_refs @ inline_tags) @ List.rev !code_refs) in
   Block_map.put parsed "block/title" (String title), refs
 
 let prepare_input_block conn parse_options block =
@@ -341,11 +375,33 @@ let prepare_input_block conn parse_options block =
         not (String.exists (String.contains "#`~$:{}()\\\r\n*_<>!|=^]-") title)
     | _ -> false
   in
+  let preserve_existing =
+    Cljs_map.get parse_options "logseq.outliner.input/preserve-existing-relations?"
+    = Some (Wire.Bool true)
+  in
   let parsed =
-    if plain then Block_map.put (Block_map.remove_attr block "block/tags") "block/refs" (Vector [])
+    let cached_refs = Option.fold ~none:[] ~some:(fun e ->
+        List.map input_ref_summary (Ldb.ref_ents e "block/refs")) existing in
+    if preserve_existing then
+      let cached_tags = Option.fold ~none:[] ~some:(fun e ->
+          List.map input_ref_summary (Ldb.ref_ents e "block/tags")) existing in
+      (* Autocomplete drafts are visible user input, but their active query is
+         not confirmed reference syntax. Freeze the previously committed
+         relations; the next ordinary save reparses and canonicalizes them. *)
+      let block =
+        match Block_map.string_attr block "block/title" with
+        | Some title ->
+            Block_map.put block "block/title"
+              (String (Db_content.title_ref_to_id_ref title cached_refs))
+        | None -> block
+      in
+      Block_map.put
+        (Block_map.put (Block_map.remove_attr block "block/tags")
+           "block/refs" (Vector cached_refs))
+        "block/tags" (Vector cached_tags)
+    else if plain then
+      Block_map.put (Block_map.remove_attr block "block/tags") "block/refs" (Vector [])
     else
-      let cached_refs = Option.fold ~none:[] ~some:(fun e ->
-          List.map input_ref_summary (Ldb.ref_ents e "block/refs")) existing in
       let user_config = Option.fold ~none:[] ~some:block_map_of_wire
           (Cljs_map.get parse_options "user-config") in
       let date_formatter = Option.value
@@ -1060,6 +1116,27 @@ let resolve_input_names temp entries =
   in
   List.map rewrite entries
 
+(* Journals use a date-derived UUID. Resolve the planned target before
+   applying metadata and recording its operations for replay. *)
+let created_page_target db first result =
+  match op_of_entry first, result with
+  | Some ("create-page", [ _; options ]), Wire.Array [ _; Wire.Uuid actual ] ->
+      (match Cljs_map.get options "uuid" with
+       | Some (Wire.Uuid planned) when planned <> actual && entity_of_uuid db planned = None ->
+           let replace = function
+             | Wire.Uuid id when id = planned -> Wire.Uuid actual
+             | id -> id
+           in
+           (fun entry ->
+             match op_of_entry entry with
+             | Some (("batch-set-property" | "batch-remove-property"
+                     | "batch-delete-property-value") as op, targets :: args) ->
+                 let ids = Wire.Array (List.map replace (Wire.as_seq targets)) in
+                 Wire.Array [ Wire.Keyword op; Wire.Array (ids :: args) ]
+             | _ -> entry)
+       | _ -> Fun.id)
+  | _ -> Fun.id
+
 (* apply-ops! — collect temporary semantic ops, then commit once through
    the registered worker pipeline and batch-owned orphan finalizer. *)
 let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
@@ -1181,8 +1258,7 @@ let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : W
             entries
           end else raw_entries
         in
-        List.iter
-          (fun entry ->
+        let apply_entry entry =
             match op_of_entry entry with
             | Some (wire_op, args) -> (
                 let before_parse = !collected in
@@ -1264,8 +1340,14 @@ let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : W
                     semantic_ops := e :: !semantic_ops
                 | _ when raw_batch -> record_tx db_before_op before_op
                 | _ -> ())
-            | None -> ())
-          raw_entries;
+            | None -> ()
+        in
+        (match raw_entries with
+         | [] -> ()
+         | first :: rest ->
+             apply_entry first;
+             let resolve_target = created_page_target (Conn.db temp) first !result_ref in
+             List.iter (fun entry -> apply_entry (resolve_target entry)) rest);
         (match Cljs_map.get opts' "additional-tx" with
          | Some (Wire.Array txs) | Some (Wire.List txs) when txs <> [] ->
              let before = !collected in

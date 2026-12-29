@@ -1031,6 +1031,11 @@ let test_reference_preview (h : host) =
           [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
              W.kw "watch", W.Map [W.kw "all?", W.Bool false;
                W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
+    | "thread-api/get-page-blocks-tree",[_;W.Int 61;_] ->
+        Js.Promise.resolve (W.Array [W.Map [
+          W.kw "db/id", W.Int 61; W.kw "block/uuid", W.Uuid target;
+          W.kw "logseq.property/heading", W.Bool true;
+          W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1074,6 +1079,15 @@ let test_reference_preview (h : host) =
      | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
      | None -> false);
   Counts.current := saved_counts;
+  let link = {(Test_check.block "link" "") with Model.block_link=Some 61} in
+  let* outline = Ops.fill_embed_children h.repo [] (ref Editor_state.String_set.empty)
+      [Test_check.block ~children:[link] parent "Containing Page"] in
+  check "Initial embed loading places the heading at its host depth and nests its child"
+    (match outline with
+     | [{block_children=[{block_embed_children=[root]; _}]; _}] ->
+         Model.heading_level root = Some 3 &&
+         List.map (fun (b : Model.block) -> b.block_level) root.block_children = [3]
+     | _ -> false);
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->
@@ -4739,7 +4753,7 @@ let test_code_conversion_focus (h : host) =
            exposes Clear heading); keep query empty so filter does not close. *)
         let block =
           let b = {(Test_check.block "b1" title) with Model.block_display_type=typed} in
-          if command = "clear-heading" then { b with Model.block_heading = Some 2 }
+          if command = "clear-heading" then { b with Model.block_heading = Some (`Level 2) }
           else b in
         stage_page h [block];
         let source = title ^ "/" ^ query in
@@ -5139,6 +5153,13 @@ let test_youtube_timestamp_selection (h : host) =
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
+let wait_for_quick_add (h : host) uuid =
+  let rec wait remaining =
+    if Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some uuid then Js.Promise.resolve true
+    else if remaining = 0 then Js.Promise.resolve false
+    else let* () = h.wait_ms 10 in wait (remaining - 1) in
+  wait 100
+
 let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -5164,10 +5185,8 @@ let test_quick_add_opening (h : host) =
     incr acquired; Some (fun () -> incr released));
   A.open_quick_add ();
   A.open_quick_add ();
-  let* () = h.wait_ms 25 in
-  let* () = settle h 40 in
-  check "Quick Add opens its dialog and edits its last existing note"
-    (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let* focused = wait_for_quick_add h "quick-note" in
+  check "Quick Add opens its dialog and edits its last existing note" focused;
   let support = !Keymap_data.quick_capture_support in
   let mac = Ui_services.env_is_mac () in
   let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
@@ -5317,7 +5336,8 @@ let test_quick_add_reuses_current_user_block (h : host) =
   let* () = Quick_add_state.refresh () in
   check "refresh keeps other authors' notes out of Quick Add"
     (draft_ids () = [ "offline"; "quick-note"; "second" ]);
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h "second" in
+  check "Quick Add focuses the last draft before selecting it" focused;
   reset_editor ();
   A.select_single_in ~scope:"quick-add" "second";
   S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
@@ -5376,7 +5396,8 @@ let test_quick_add_pending_indent (h : host) =
         worker.Worker_client.invoke_fn name args
     | _ -> worker.Worker_client.invoke_fn name args)};
   A.quick_add_open_dialog "qa-page" (tree ());
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h note in
+  check "Quick Add focuses the note before indenting it" focused;
   let move ~shift text =
     Editor_keys.apply_input note (EI.Insert text);
     Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
@@ -5720,18 +5741,23 @@ let test_scoped_indent_target (h : host) =
   install_worker ~repo:h.repo h;
   reset_editor ();
   let release =
-    S.register_block_source ~scope:"indent-test" ~kind:S.Outliner (fun () -> [ target; current ])
+    S.register_block_source ~scope:"indent-test" ~kind:S.Outliner (fun () -> [ target; current; Test_check.block "next" "next" ])
   in
   S.set_collapsed ~scope:"indent-test" "main-parent" true;
   S.set_collapsed ~scope:"indent-test" "local-parent" true;
+  S.set_collapsed ~scope:"indent-test" "local-child" true;
   A.select_single_in ~scope:"indent-test" "local-child";
+  S.set (fun st -> { st with S.selected = S.String_set.add "next" st.S.selected });
   A.indent_or_outdent ~indent:true;
+  check "indent preserves the fold of a sibling moving with the selection"
+    (S.is_collapsed_in ~scope:"indent-test" "local-child");
   check "indent reveals its scoped target and preserves unrelated collapse"
     (not (S.is_collapsed_in ~scope:"indent-test" "local-parent")
      && S.is_collapsed_in ~scope:"indent-test" "main-parent");
   let* () = settle h 40 in
   release ();
   S.set_collapsed ~scope:"indent-test" "main-parent" false;
+  S.set_collapsed ~scope:"indent-test" "local-child" false;
   S.set_collapsed ~scope:"indent-test" "local-parent" false;
   reset_editor ();
   Js.Promise.resolve ()
@@ -6513,6 +6539,106 @@ let test_drop_top_owner (h : host) =
       "graph changed", (fun () ->
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" }), false ]
 
+let set_shortcut_test_platform : string -> unit =
+  [%mel.raw "platform => { globalThis.navigator.platform = platform }"]
+
+let test_settings_shortcuts (h : host) =
+  let saved = h.snapshot () in
+  let worker = !Runtime.worker in
+  let read_storage = !Keymap_data.read_storage in
+  let bindings = ref Keymap_data.Command_map.empty in
+  let configure configured =
+    bindings := Keymap_data.Command_map.of_list configured;
+    Keymap_data.reload_shortcuts ()
+  in
+  let send ?(ctrl = false) ?(meta = false) ?(alt = false) ?(shift = false)
+      ?target key =
+    let stopped = ref false in
+    let ev = { (popup_key key) with ctrl; meta; alt; shift; target;
+      stop_immediate = (fun () -> stopped := true) } in
+    Editor_keys.on_global_key ev;
+    if not !stopped then Editor_keys.on_keydown ev;
+    if not !stopped then
+      Option.iter (fun _ ->
+        Editor_keys.apply_input "zoom-child"
+          (EI.Key (EM.key_ev ~ctrl ~meta ~alt ~shift key, false))) target
+  in
+  let base = { (Ui_services.dom_body ()) with
+    Ui_services.editable = (fun () -> true);
+    attr = (function "data-block-id" -> Some "zoom-child" | _ -> None) } in
+  let target = { base with Ui_services.closest = (function
+    | ".ed-input" | ".ed-input, .CodeMirror, .code-editor" -> Some base
+    | _ -> None) } in
+  let begin_edit () =
+    set_editing ~uuid:"zoom-child" ~buffer:"child" ~caret:5 ~base:"child"
+  in
+  let zooms = ref 0 in
+  let disabled : (string * Keymap_data.shortcut) list =
+    [ "ui/toggle-settings", Disabled; "editor/zoom-out", Disabled ] in
+  reset_editor ();
+  stage_page h
+    [ Test_check.block ~children:[ Test_check.block "zoom-child" "child" ] "zoom-root" "root" ];
+  h.restore { (h.snapshot ()) with Model.route = Model.Block_zoom "zoom-root" };
+  ignore (Fake_worker.install (fun name args ->
+    if name = "thread-api/get-block-parent" then (incr zooms; W.Nil)
+    else h.base_handler name args));
+  Keymap_data.read_storage := (fun () -> !bindings, false, None);
+  Fun.protect ~finally:(fun () ->
+    reset_editor ();
+    Dialogs_state.close_named "settings";
+    Editor_keys.cancel_pending_chord ();
+    set_shortcut_test_platform "MacIntel";
+    Keymap_data.read_storage := read_storage;
+    Keymap_data.reload_shortcuts ();
+    Runtime.worker := worker;
+    h.restore saved)
+    (fun () ->
+      set_shortcut_test_platform "Linux";
+      configure disabled;
+      configure [];
+      send ~ctrl:true ",";
+      check "Ctrl+comma opens Settings outside editing" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
+      send "t";
+      send "s";
+      check "The t s binding still opens Settings" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
+      begin_edit ();
+      send ~target ~ctrl:true ",";
+      check "Ctrl+comma does not open Settings while editing"
+        (not (Dialogs_state.is_open "settings"));
+      eqi "Ctrl+comma zooms out while editing" 1 !zooms;
+      Dialogs_state.close_named "settings";
+      begin_edit ();
+      send ~target ~alt:true "ArrowLeft";
+      eqi "Alt+Left still zooms out while editing" 2 !zooms;
+      configure disabled;
+      send ~target ~ctrl:true ",";
+      check "Disabled Ctrl+comma does not open Settings while editing"
+        (not (Dialogs_state.is_open "settings"));
+      eqi "Disabled Ctrl+comma does not zoom out while editing" 2 !zooms;
+      reset_editor ();
+      send ~ctrl:true ",";
+      check "Disabled Ctrl+comma does not open Settings outside editing"
+        (not (Dialogs_state.is_open "settings"));
+      set_shortcut_test_platform "MacIntel";
+      configure disabled;
+      send ~meta:true ",";
+      check "Disabled Cmd+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      begin_edit ();
+      send ~target ~meta:true ",";
+      eqi "Disabled Cmd+comma does not zoom out while editing" 2 !zooms;
+      reset_editor ();
+      configure [];
+      send ~meta:true ~shift:true ",";
+      check "Cmd+Shift+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      send ~meta:true ",";
+      check "The Cmd+comma binding still opens Settings" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
+      begin_edit ();
+      send ~target ~meta:true ",";
+      eqi "The Cmd+comma binding still zooms out while editing" 3 !zooms)
+
 let test_zoom_out_origin (h : host) =
   let saved = h.snapshot () in
   let saved_hash = Ui_services.nav_hash () in
@@ -6693,6 +6819,18 @@ let test_route_document_title (h : host) =
   Runtime.send (Action.Navigate_to (Model.Block_zoom "z"));
   Runtime.send (Action.Page_loaded zoom_page);
   let long_document_title : string = Stub_dom.get_field document "title" in
+  let check_zoom_title label count suffix expected =
+    let prefix = String.make count 'a' in
+    Runtime.send (Action.Page_loaded
+      { zoom_page with Model.page_title = prefix ^ suffix });
+    check label (Stub_dom.get_field document "title" = prefix ^ expected)
+  in
+  check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
+    ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
+  check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
+  check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
+  check_zoom_title "zoom never splits a combining sequence" 47 {js|éx|js} "...";
+  check_zoom_title "zoom never splits a joined emoji" 46 {js|👩‍💻x|js} "...";
   Runtime.send (Action.Page_loaded
     { zoom_page with Model.page_title = "- Short" });
   let short_document_title : string = Stub_dom.get_field document "title" in
@@ -6735,7 +6873,11 @@ let test_page_block_deep_link (h : host) =
     | "thread-api/get-blocks", [ _; W.Array [ W.Map query ] ]
       when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
         Js.Promise.resolve
-          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [
+            W.Map [ W.kw "block/uuid", W.Uuid "00000000-0000-4000-8000-000000000302";
+              W.kw "block/parent-uuid", W.Uuid uuid;
+              W.kw "block/title", W.String "Nested heading";
+              W.kw "logseq.property/heading", W.Bool true ] ] ] ])
     | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
         history_payloads := !history_payloads @ [ payload ];
         Js.Promise.resolve W.Nil
@@ -6749,6 +6891,10 @@ let test_page_block_deep_link (h : host) =
      && (match (Runtime.model ()).Model.route_page with
         | Some page -> page.Model.page_title = "Header 2"
         | None -> false));
+  check "A zoomed child has its structural heading level before the first edit"
+    (match (Runtime.model ()).Model.route_page with
+     | Some {page_blocks=[{block_children=[child]; _}]; _} -> Model.heading_level child = Some 3
+     | _ -> false);
   check "page-block deep link keeps its original hash"
     (Router.parse_hash () = Model.Page_block ("foo", "header 2"));
   let history_state =
@@ -6847,6 +6993,37 @@ let test_favorite_toggle_uses_persisted_state (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let install_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
+  const store = new Map();
+  window.pfs = {
+    stat(path) {
+      const kind = store.get(path);
+      return kind ? Promise.resolve({type: kind}) : Promise.reject(new Error('ENOENT: ' + path));
+    },
+    mkdir(path) { store.set(path, 'dir'); return Promise.resolve(); },
+    writeFile(path, _data) { store.set(path, 'file'); return Promise.resolve(); },
+    flush() { return Promise.resolve(); }
+  };
+  if (!globalThis.navigator.locks) {
+    Object.defineProperty(globalThis.navigator, 'locks', {configurable: true, value: {
+      request(_name, callback) { return callback({}); }
+    }});
+  }
+}|}]
+
+let clear_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
+  delete window.pfs;
+}|}]
+
+let picker_file : unit -> Js.Json.t = [%mel.raw {|function () {
+  const payload = new TextEncoder().encode('asset picker regression');
+  return {name: 'upload-fixture.png', size: payload.length, type: 'image/png',
+    arrayBuffer() {
+      return Promise.resolve(payload.buffer.slice(payload.byteOffset,
+        payload.byteOffset + payload.byteLength));
+    }};
+}|}]
+
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -6904,6 +7081,66 @@ let test_asset_insert_placement (h : host) =
   let* () = A.commit_uploaded_assets upload [asset] in
   check "A stale asset upload does not mutate the newly navigated context" (!ops = []);
   h.restore before;
+  (* Drive the upload command through the real command boundary. Its exact
+     trigger range is the only slash text that may be removed; ordinary '/'
+     characters earlier in the block are user content. *)
+  let previous_host = !Editor_cmds.installed in
+  Editor_cmds.install_host (Editor_cmds_host.host ());
+  reset_editor ();
+  stage_page h [ block "asset-slash-text" "path/to/file" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"asset-slash-text" ~buffer:"path/to/file /upload" ~caret:20 ~base:"path/to/file";
+  Editor_commands.run_editor_cmd "asset-slash-text" "upload" 13 20;
+  check "Slash upload removes only its exact command range"
+    (A.live_buffer "asset-slash-text" = "path/to/file ");
+  let body : Js.Json.t = Stub_dom.get_field (Stub_dom.document ()) "body" in
+  (match Stub_dom.find_el body "input[type=file]" with
+   | Some input -> Stub_dom.fire_on input "cancel"
+   | None -> check "Slash upload opens the asset picker" false);
+  (* The native file picker steals window focus on Linux, which legitimately
+     ends the captured editing session before the change event arrives. *)
+  reset_editor ();
+  stage_page h [ block "asset-picker-target" "" ];
+  install_worker ~repo:h.repo h;
+  install_asset_picker_fs ();
+  set_editing ~uuid:"asset-picker-target" ~buffer:"/upload" ~caret:7 ~base:"";
+  Editor_commands.run_editor_cmd "asset-picker-target" "upload" 0 7;
+  check "Slash upload clears an empty target's exact command range"
+    (A.live_buffer "asset-picker-target" = "");
+  let input = Stub_dom.find_el body "input[type=file]" in
+  A.blur_commit ();
+  (match input with
+   | Some input ->
+       Stub_dom.set_field input "files" [| picker_file () |];
+       Stub_dom.fire_on input "change"
+   | None -> check "Asset picker input exists" false);
+  let* () = h.wait_ms 150 in
+  clear_asset_picker_fs ();
+  Editor_cmds.installed := previous_host;
+  check "A picker-confirmed asset upload survives file-dialog focus loss"
+    (List.exists (function
+       | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; opts ] ] ->
+           W.map_get opts "replace-empty-target?" = Some (W.Bool true)
+       | _ -> false) !ops);
+  let rec target_save_after_insert seen_insert = function
+    | [] -> false
+    | op :: rest ->
+        let is_insert =
+          match op with
+          | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; _ ] ] -> true
+          | _ -> false
+        in
+        let is_target_save =
+          match op with
+          | W.Array [ W.Keyword "save-block"; W.Array (W.Map saved :: _) ] ->
+              Wire.map_get_uuid (W.Map saved) "block/uuid" = Some "asset-picker-target"
+          | _ -> false
+        in
+        (seen_insert && is_target_save)
+        || target_save_after_insert (seen_insert || is_insert) rest
+  in
+  check "No slash-consumed empty save is submitted after asset insertion"
+    (not (target_save_after_insert false !ops));
   Js.Promise.resolve ()
 
 let test_breadcrumb_parent_loading (h : host) =
@@ -7445,6 +7682,144 @@ let test_tag_creation_failure (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let test_adjacent_tag_completion (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let popup = Option.get !Popups_state.active in
+  let page = "11111111-1111-4111-8111-111111111111" in
+  let day = "Dec 18th, 2024" in
+  let journal = "22222222-2222-4222-8222-222222222222" in
+  let entity uuid title = W.Map [W.kw "block/uuid", W.Uuid uuid;
+                                W.kw "block/name", W.String (Ops.page_name_sanity_lc title);
+                                W.kw "block/title", W.String title] in
+  let block_id = "33333333-3333-4333-8333-333333333333" in
+  let refs = ref [] and type_during_lookup = ref false in
+  let saved = ref None and ops = ref [] in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-case-page", [_; W.String "Fresh"] ->
+        if A.live_buffer "b1" = "[[Fresh]]" then begin
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" "[[Fresh]] more"
+        end;
+        Js.Promise.resolve W.Nil
+    | "thread-api/get-case-page", _ -> Js.Promise.resolve (entity page day)
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid "b1"]] ->
+        Js.Promise.resolve (W.Map [W.kw "block/refs", W.List !refs])
+    | "thread-api/get-blocks", [_; W.Array [request]]
+      when W.map_get_string request "id" = Some "Missing" ->
+        Js.Promise.reject (Failure "reference lookup failed")
+    | "thread-api/get-blocks", [_; W.Array [request]] ->
+        if !type_during_lookup && W.map_get_uuid request "id" = Some journal then begin
+          type_during_lookup := false;
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" (A.live_buffer "b1")
+        end;
+        let target = match W.map_get_uuid request "id" with
+          | Some id when id = day || id = journal -> entity journal day
+          | Some id when id = page -> entity page day
+          | Some id when id = block_id -> entity block_id day
+          | Some "Fresh" when Option.is_some !saved -> entity page "Fresh"
+          | _ -> W.Nil in
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", target]])
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := W.map_get_string block "block/title"
+         | _ -> ());
+        ops := op :: !ops;
+        Js.Promise.resolve (W.Map [])
+    | _ -> worker.invoke_fn name args) };
+  let choose name =
+    let ref_text = "[[" ^ name ^ "]]" in
+    let buffer = ref_text ^ "#Atlas" in
+    set_editing ~uuid:"b1" ~buffer ~caret:(String.length buffer) ~base:"";
+    Popups_state.open_ac ~tpos:(String.length ref_text) popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
+  in
+  let tagged id = List.mem (Ops.set_block_property id "block/tags" (W.Int 42)) !ops in
+  choose "Fresh";
+  check "an adjacent tag never previews on the source" (S.pending_tags_for "b1" = []);
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  let* () = h.wait_ms 25 in
+  check "typing through the initial save still tags the new page"
+    (Option.exists (String.ends_with ~suffix:"]] more") !saved && tagged page && not (tagged "b1"));
+  eqs "adjacent tags preserve later typing" "[[Fresh]] more" (A.live_buffer "b1");
+  let collision name title expected message =
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" title ];
+    saved := None;
+    ops := [];
+    choose name;
+    let* () = h.wait_ms 25 in
+    check message (!saved = Some ("[[" ^ expected ^ "]]") && tagged expected);
+    Js.Promise.resolve ()
+  in
+  let* () = collision day "" journal "a new journal link saves and tags the same day" in
+  refs := [entity journal day];
+  let text = "[[" ^ day ^ "]] more" in
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+  Ops.schedule_save "b1" text;
+  let* () = Ops.flush_pending_save () in
+  check "continued typing keeps the tagged journal UUID"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  let iso = "2024-12-18" in
+  refs := [entity journal iso];
+  let* () = collision iso ("[[" ^ journal ^ "]]") journal
+      "an existing journal keeps its UUID with a custom date format" in
+  Ops.schedule_save "b1" ("[[" ^ iso ^ "]] more");
+  let* () = Ops.flush_pending_save () in
+  check "continued typing preserves custom journal references"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  refs := [];
+  ops := [];
+  saved := None;
+  type_during_lookup := true;
+  choose day;
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  check "superseding the first save keeps the selected reference"
+    (tagged journal && !saved = Some ("[[" ^ journal ^ "]] more"));
+  refs := [W.Map [W.kw "block/uuid", W.Uuid block_id; W.kw "block/title", W.String day]];
+  let* () = collision day ("[[" ^ block_id ^ "]]") journal
+      "a saved UUID block with the same title cannot take a named page tag" in
+  refs := [entity page day];
+  let* () = collision day ("[[" ^ page ^ "]]") page
+      "a saved ordinary page reference wins over a same-title journal" in
+  refs := [entity page "movie"; entity journal "Movie"];
+  let* () = collision "Movie" ("[[" ^ page ^ "]] [[" ^ journal ^ "]]") journal
+      "case-distinct page titles keep separate tag targets" in
+  Ops.schedule_save "b1" "[[movie]] [[Movie]] more";
+  let* () = Ops.flush_pending_save () in
+  check "saving case-distinct page names preserves both identities"
+    (!saved = Some ("[[" ^ page ^ "]] [[" ^ journal ^ "]] more"));
+  refs := [];
+  let* () = collision (" " ^ day ^ " ") "" journal
+      "the saved reference and lookup both trim whitespace inside brackets" in
+  refs := [entity "44444444-4444-4444-8444-444444444444" day];
+  let* rejected =
+    (let* _ = Ops.block_map_parsed "b1" ("[[" ^ day ^ "]]") in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+  check "a disappeared stored target is never minted as a new page" rejected;
+  refs := [];
+  ops := [];
+  choose "Missing";
+  let* () = h.wait_ms 25 in
+  check "failed reference lookup restores the query without tagging the source"
+    (A.live_buffer "b1" = "[[Missing]]#Atlas" && not (tagged "b1"));
+  ignore (Ops.take_pending_save ());
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_tag_attachment_failure (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "Notes" ];
@@ -7548,6 +7923,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
+  let* () = test_adjacent_tag_completion h in
   let* () = test_tag_attachment_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in
@@ -7649,6 +8025,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_alt_drag_appends_after_last_child h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
+  test_settings_shortcuts h;
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
   let* () = test_recent_pages_storage_order h in

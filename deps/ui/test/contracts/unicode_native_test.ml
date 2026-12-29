@@ -8,7 +8,7 @@ let () =
   in
   List.iter
     (fun (name, input, budget, expected) ->
-      let actual = Ui_unicode.truncate_utf16 input budget in
+      let actual = Ui_unicode.truncate_utf16 input (Ui_unicode.utf16_budget budget) in
       if actual <> expected then
         failwith (Printf.sprintf "%s: expected %S, got %S" name expected actual))
     cases;

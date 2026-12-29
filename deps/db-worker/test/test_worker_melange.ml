@@ -64,6 +64,36 @@ external buffer_utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"
 
 external url_can_parse : string -> bool = "canParse" [@@mel.scope "URL"]
 
+type navigator_object
+
+external navigator_global : navigator_object = "navigator"
+  [@@mel.scope "globalThis"]
+
+external navigator_locks : navigator_object -> Js.Json.t Js.Undefined.t = "locks"
+  [@@mel.get]
+
+external set_navigator_locks : navigator_object -> 'a -> unit = "locks"
+  [@@mel.set]
+
+let lock_request
+  : string -> Js.Json.t -> (Js.Json.t -> unit Js.Promise.t [@u])
+    -> unit Js.Promise.t [@u]
+  = fun [@u] _name _options callback -> callback Js.Json.null [@u]
+
+let lock_query () =
+  Js.Promise.resolve [%mel.obj { held = [||]; pending = [||] }]
+
+(* Node has no Web Locks implementation. Browser-runtime tests only need
+   immediate exclusive ownership; production still requires the real API. *)
+let install_browser_locks_stub () =
+  match Js.Undefined.toOption (navigator_locks navigator_global) with
+  | Some _ -> ()
+  | None ->
+      set_navigator_locks navigator_global
+        [%mel.obj { request = lock_request; query = lock_query }]
+
+let () = install_browser_locks_stub ()
+
 let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
 
 let archive_digest title =
@@ -83,6 +113,28 @@ let archive_page_component path =
   String.sub path (String.length prefix) (String.length path - String.length prefix)
 
 let () =
+  Fest.test "bounded tool reads charge UTF-8 bytes for complete rows" (fun () ->
+    let open Datascript in
+    let uuid = "10000000-0000-4000-8000-000000000001" in
+    let read operation title =
+      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+      ignore (transact_conn conn
+        [Entity { db_id = Some (Entity_id 1);
+                  attrs = ["block/uuid", One_value (Uuid uuid);
+                           "block/title", One_value (String title)] }]);
+      let selector = if operation = "inspect" then Wire.Array [Wire.Uuid uuid] else Wire.Uuid uuid in
+      match Endpoint_cli.agent_read (Conn.db conn) Wire.Nil operation selector with
+      | Wire.Array [_; status; Wire.Array rows] -> status, List.length rows
+      | _ -> failwith "Unexpected tool read response"
+    in
+    List.iter (fun (op, overhead) ->
+      let suffix = {js|中😀|js} in
+      let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
+      Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
+      Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
+      Fest.deep_equal (read op (String.make 1_000_000 'a')) (Wire.String "bytes", 0) Fest.expect)
+      ["getBlock", 96; "inspect", 128]);
+
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
     let text = {js|Â£中😀|js} in
     let rows = Wire.Array [Wire.String text] in
@@ -263,6 +315,114 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "Unicode paths, file URLs, query splits and replacements" (fun () ->
+    let check name ok = if not ok then failwith name in
+    let key = "~E4~B8~AD~F0~9F~98~80" in
+    check "Unicode matching preserves distinct page names"
+      (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
+       = {js|[[id1]] [[Noteſ]] [[id1]]|js});
+    check "page names normalize accents and trim one slash per boundary"
+      (Common_util.page_name_sanity {js|/Café/中😀/|js} = {js|Café/中😀|js}
+       && Ldb.page_name_sanity_lc {js|/Café/中😀/|js} = {js|café/中😀|js}
+       && Common_util.page_name_sanity "//Notes//" = "/Notes/");
+    check "graph keys use UTF-8 and round trip"
+      (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
+       && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
+       && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
+    check "URL components encode bytes and decode exactly once"
+      (Common_util.encode_uri_component {js|中😀|js} = "%E4%B8%AD%F0%9F%98%80"
+       && Common_util.decode_uri_component {js|中%F0%9F%98%80%2520|js} = Some {js|中😀%20|js}
+       && Common_util.decode_uri_component "%ED%A0%80" = None
+       && Common_util.decode_uri_component "%2" = None);
+    check "joining a URL preserves escaped separators and encoded names"
+      (Common_path.url_join "file:///a%23b/%2F/%2520" [{js|中😀.pdf|js}]
+       = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
+    check "file graph import decodes complete scalars and keeps malformed escapes"
+      (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = {js|中%FF😀|js});
+    let replace pattern input =
+      Regexp.replace_all (Regexp.compile pattern) input
+        ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
+    check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
+      (replace "^." {js|中A|js} = "|A"
+       && replace {js|[中]|js} {js|中😀|js} = {js||😀|js}
+       && replace {js|[一-龥]+|js} {js|中山😀|js} = {js||😀|js}
+       && replace "." {js|中😀|js} = "||"
+       && replace "\\ud83d\\ude00" {js|😀x|js} = "|x"
+       && replace "\\s" {js|a b|js} = "a|b"
+       && replace "(?:)" {js|中😀x|js} = {js||中|😀|x||js});
+    check "PDF annotation names preserve Unicode and remove control characters"
+      (Gp_exporter.pdf_annotation_md_name {js|assets/中文😀.pdf|js} = {js|hls__中文😀.md|js});
+    check "split preserves the text after a matched scalar"
+      (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+         {js|(fn [_] (clojure.string/split "中A" #"^."))|js} []
+       = Wire.Array [ Wire.String ""; Wire.String "A" ]
+       && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+            {js|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|js} []
+          = Wire.Array [ Wire.String {js|😀|js}; Wire.String "A" ]);
+    ());
+  Fest.test "SCI partitions entity tuples using the current query snapshot" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id); Wire.Int id] in
+    let transform =
+      {|(fn [rows] (->> rows (partition-by (fn [[e _]] (e :block/title))) (map first)))|}
+    in
+    let apply second =
+      let entity_attr id = function
+        | "block/title" -> Datascript.String (if id = 2 then second else {js|中文😀|js})
+        | _ -> Datascript.Nil
+      in
+      Edn_eval.apply_edn ~entity_attr transform [row 1; row 2; row 3]
+    in
+    Fest.deep_equal (apply {js|中文😀|js}) (Wire.Array [row 1]) Fest.expect;
+    Fest.deep_equal (apply "changed") (Wire.Array [row 1; row 2; row 3]) Fest.expect);
+  Fest.test "SCI orders entity tuples by database id" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id)] in
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        "(fn [rows] (sort-by first rows))" [row 12; row 2] in
+    Fest.deep_equal result (Wire.Array [row 2; row 12]) Fest.expect;
+    let rejected source =
+      try
+        ignore (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) source [row 1]);
+        false
+      with Failure _ -> true
+    in
+    Fest.equal (rejected "(fn [[[e]]] (compare e 1))") true Fest.expect;
+    Fest.equal (rejected "(fn [[[e]]] (compare 1 e))") true Fest.expect);
+  Fest.test "SCI lazy rows use query arrays and explicit lists retain their tag" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {|(fn [rows] (concat (map #(map string/upper-case %) rows) [(list "literal")]))|}
+        [Wire.Array [Wire.String "notes"]] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String "NOTES"]; Wire.List [Wire.String "literal"]]) Fest.expect);
+  Fest.test "SCI compares entity idents in either operand position" (fun () ->
+    let entity_attr _ = function
+      | "db/ident" -> Datascript.Keyword "logseq.class/Page"
+      | _ -> Datascript.Nil
+    in
+    let result = Edn_eval.apply_edn ~entity_attr
+        "(fn [[e]] [(= e :logseq.class/Page) (= :logseq.class/Page e) (not= e 1)])"
+        [Wire.Tagged ("datascript/Entity", Wire.Int 1)] in
+    Fest.deep_equal result (Wire.Array [Wire.Bool true; Wire.Bool true; Wire.Bool true]) Fest.expect);
+  Fest.test "SCI limits lazy functions and isolates query definitions" (fun () ->
+    let run source = Edn_eval.eval_function_macro [] source in
+    let fails source = try ignore (run source); false with Failure _ -> true in
+    Fest.equal (fails "(count (repeat 100001 1))") true Fest.expect;
+    Fest.equal (fails "(do (def query-local 1) (throw (ex-info \"stop\" {})))") true Fest.expect;
+    Fest.equal (fails "query-local") true Fest.expect;
+    Fest.deep_equal (run "(range 3)") (Wire.Array [Wire.Int 0; Wire.Int 1; Wire.Int 2]) Fest.expect);
+  Fest.test "SCI empty separators preserve astral characters" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {js|(fn [_] [(string/split "😀ab" #"" 3) (string/split "😀" "")])|js} [] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String ""; Wire.String {js|😀|js}; Wire.String "ab"];
+                   Wire.Array [Wire.String {js|😀|js}]]) Fest.expect);
+  Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
+      let path repo = Asset_store.path ~repo ~name:"file" in
+      List.iter (fun (a, b) ->
+          Fest.equal (Graph_dir.same_repo a b) false Fest.expect;
+          Fest.equal (path a <> path b) true Fest.expect)
+        [ "logseq_db_A B", "logseq_db_A%20B"
+        ; {js|logseq_db_é|js}, {js|logseq_db_Ã©|js}
+        ; {js|logseq_db_图😀|js}, {js|logseq_db_图😁|js} ]);
   Fest.test "OPFS directory limits count the leading dot and UTF-8 bytes" (fun () ->
     let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
     List.iter (fun name ->
@@ -397,7 +557,8 @@ let () =
         lstat = (fun path ->
           if Filename.basename path = "unreadable" then Js.Promise.reject (Failure "denied")
           else file_lstat missing);
-        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ()) }]);
+        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ());
+        flush = (fun () -> Js.Promise.resolve ()) }]);
     let open Db_worker_effect.Infix in
     let publish name = Asset_store.write_bytes_if_absent ~repo:"logseq_db_first" ~name "data" in
     let run =
@@ -413,6 +574,87 @@ let () =
         set_browser_pfs browser_global previous_pfs))
 
 let () =
+  Fest.Promise.test "browser asset writes flush metadata before completion" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let after_write, signal_after_write = Db_worker_effect.wait () in
+    let flush_gate, finish_flush = Db_worker_effect.wait () in
+    let events = ref [] in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        writeFile = (fun _path _payload ->
+          events := "write" :: !events;
+          let byte_write = Js.Promise.resolve () in
+          (* The first turn is attached before the production write handler,
+             so its continuation is queued behind that handler. The second
+             turn therefore observes the state after the production write
+             continuation without using timers or arbitrary delays. *)
+          let first_turn =
+            Js.Promise.then_ (fun () -> Js.Promise.resolve ()) byte_write
+          in
+          ignore
+            (Js.Promise.then_ (fun () ->
+               Db_worker_effect.wakeup signal_after_write ();
+               Js.Promise.resolve ()) first_turn);
+          byte_write);
+        flush = (fun () ->
+          events := "flush" :: !events;
+          promise_of_task flush_gate) }]);
+    let write = Asset_store.write_bytes ~repo:"logseq_db_durable" ~name:"image.png" "bytes" in
+    let write_promise = promise_of_task write in
+    let write_completion =
+      Js.Promise.then_ (fun () ->
+        if Db_worker_effect.is_pending flush_gate then
+          failwith "asset write completed before its metadata flush";
+        Js.Promise.resolve ()) write_promise
+    in
+    let run =
+      Js.Promise.then_ (fun () ->
+        Fest.equal (Db_worker_effect.is_pending write) true Fest.expect;
+        Db_worker_effect.wakeup finish_flush ();
+        Js.Promise.then_ (fun () ->
+          Fest.equal (String.concat "," (List.rev !events)) "write,flush" Fest.expect;
+          Js.Promise.resolve ()) write_completion)
+        (promise_of_task after_write)
+    in
+    promise_finally run (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
+let () =
+  Fest.Promise.test "browser asset I/O never adopts a deleted graph's encoded files" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let files = Hashtbl.create 3 in
+    Hashtbl.add files "/A%20B/assets/file" "orphan";
+    Hashtbl.add files "/Field%2fNotes/assets/file" "existing";
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
+      stat = (fun _ -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+      readFile = (fun path ->
+          Js.Promise.resolve (U8a.buffer (U8a.of_string (Hashtbl.find files path))));
+      writeFile = (fun path data ->
+          Hashtbl.replace files path (U8a.to_string data);
+          Js.Promise.resolve ());
+      flush = (fun () -> Js.Promise.resolve ());
+      unlink = (fun path -> Hashtbl.remove files path; Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let run =
+      let a = "logseq_db_A B" and b = "logseq_db_A%20B" in
+      Asset_store.read_bytes ~repo:"logseq_db_Field%2fNotes" ~name:"file" >>= fun existing ->
+      Fest.equal existing "existing" Fest.expect;
+      Asset_store.write_bytes ~repo:a ~name:"file" "first" >>= fun () ->
+      Asset_store.write_bytes ~repo:b ~name:"file" "second" >>= fun () ->
+      Asset_store.read_bytes ~repo:a ~name:"file" >>= fun first ->
+      Asset_store.delete ~repo:a ~name:"file" >>= fun () ->
+      Asset_store.read_bytes ~repo:b ~name:"file" >>= fun second ->
+      Fest.equal first "first" Fest.expect;
+      Fest.equal second "second" Fest.expect;
+      Fest.equal (Hashtbl.find files "/A%20B/assets/file") "orphan" Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs));
   Fest.Promise.test "browser graph cleanup removes only its owned asset tree" (fun () ->
     let previous_process = browser_process and previous_pfs = browser_pfs in
     let removed = ref [] in
@@ -423,7 +665,8 @@ let () =
       lstat = (fun path -> Js.Promise.resolve
           (Js.Dict.fromList ["type", if Filename.basename path = "x.png" then "file" else "dir"]));
       readdir = (fun path ->
-        if path = root then Js.Promise.resolve [|"nested"|]
+        if path = "/A%20B/assets-v2" then Js.Promise.resolve [||]
+        else if path = root then Js.Promise.resolve [|"nested"|]
         else if path = root ^ "/nested" then Js.Promise.resolve [|"x.png"|]
         else failwith "Unexpected graph cleanup path");
       unlink = remove;
@@ -434,14 +677,14 @@ let () =
       Asset_store.remove_graph_files ~repo:"logseq_db_.." >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_other/.." >>= fun () ->
       Fest.equal (Asset_store.path ~repo:"logseq_db_A B" ~name:"x.png")
-        "/A%20B/assets/x.png" Fest.expect;
+        "/A B/assets/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:"logseq_db_A%20B" ~name:"x.png")
+        "/A%20B/assets-v2/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:{js|logseq_db_中😀|js} ~name:"x.png")
+        {js|/中😀/assets/x.png|js} Fest.expect;
       Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
-      let encoded = Asset_store.path ~repo:{js|logseq_db_中|js} ~name:"x.png" in
-      let alias = Filename.basename (Filename.dirname (Filename.dirname encoded)) in
-      Fest.equal (String.starts_with ~prefix:"%" alias) true Fest.expect;
-      Asset_store.remove_graph_files ~repo:("logseq_db_" ^ alias) >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
-      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"]) true Fest.expect;
+      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"; "/A%20B/assets-v2"]) true Fest.expect;
       Db_worker_effect.pure ()
     in
     promise_finally (promise_of_task run) (fun [@u] () ->
@@ -484,7 +727,8 @@ let () =
         writeFile = (fun _path payload ->
           Db_worker_effect.wakeup signal_started ();
           promise_of_task (Db_worker_effect.map (fun () ->
-              written := Some (U8a.to_string payload)) completion)) }]);
+              written := Some (U8a.to_string payload)) completion));
+        flush = (fun () -> Js.Promise.resolve ()) }]);
     Worker_state.set_datascript_conn repo source;
     let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
     let run = Db_worker_effect.bind started (fun () ->
@@ -894,6 +1138,21 @@ let () =
       in
       Fest.expect |> Fest.equal edn "[:db/add -1 :block/name \"x\"]");
 
+  Fest.test "stale rebase only suppresses missing entity errors" (fun () ->
+      let check name ok = if not ok then failwith name in
+      let log_rebase_error code =
+        let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+        Db_tx.log_transact_failed
+          [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+      in
+      let before = Worker_log.entries () in
+      log_rebase_error "entity-id/missing";
+      check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+      log_rebase_error "transact/unique";
+      let after = Worker_log.entries () in
+      check "stale rebase logs other errors"
+        (after <> before && (List.hd (List.rev after)).message = "transact-failed"));
+
   Fest.test "dispatcher registers endpoints" (fun () ->
       Worker_core.init ();
       Fest.expect |> Fest.equal (Dispatcher.registered "thread-api/q") true;
@@ -1227,6 +1486,9 @@ let () =
       marked "Repro" ^ {js| · café 😀 中文|js}
     ; "expanding case after adjacent Latin characters",
       {js|Ã©İ|js}, {js|©|js}, {js|Ã|js} ^ marked {js|©|js} ^ {js|İ|js}
+    ; "multiple original spans after astral characters and case expansion",
+      {js|😀\n😀İ One é TWO 中|js}, "one two",
+      {js|😀\n😀İ |js} ^ marked "One" ^ {js| é |js} ^ marked "TWO" ^ {js| 中|js}
     ; "expanded case after an astral character",
       {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
     ; "two terms in one expanded letter",
@@ -1240,6 +1502,22 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "bare tags resolve at the end of titles and beside ideographic commas" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      Fest.expect |> Fest.equal (replace "#Red") "#[[id]]";
+      Fest.expect |> Fest.equal (replace "#Blue #Red") "#Blue #[[id]]";
+      Fest.expect |> Fest.equal (replace {js|🚀 #Red、#Red|js}) {js|🚀 #[[id]]、#[[id]]|js};
+      Fest.expect |> Fest.equal (replace {js|#Red、#Red #Red|js}) {js|#[[id]]、#[[id]] #[[id]]|js};
+      Fest.expect |> Fest.equal (replace "#Reddish") "#Reddish");
+  Fest.test "tag token boundaries exclude nested code and adjacent quotes" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      let rewrite text = Gp_block.map_tag_tokens text replace in
+      Fest.expect |> Fest.equal (rewrite {js|🚀 "#Red、#Red"|js}) {js|🚀 "#[[id]]、#[[id]]"|js};
+      List.iter (fun delimiter ->
+          let code = delimiter ^ {js|`foo、#Red、bar`|js} ^ delimiter in
+          Fest.expect |> Fest.equal (rewrite ({js|🚀 #Red、#Red |js} ^ code))
+            ({js|🚀 #[[id]]、#[[id]] |js} ^ code))
+        ["**"; "*"; "~~"]);
   Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
       let id = "11111111-1111-1111-1111-111111111111" in
       let missing = "[[22222222-2222-2222-2222-222222222222]]" in

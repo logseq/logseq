@@ -6,7 +6,7 @@
   (language c)
   (names platform_native_stubs))
  (c_library_flags (:standard (:include network_link_flags.sexp)))
- (libraries logseq_ui_contracts logseq_ui_shared threads.posix unix yojson uri ptime mtime.clock.os re re.pcre))
+ (libraries logseq_ui_contracts (re_export logseq_ui_shared) threads.posix unix yojson uri ptime mtime.clock.os moji codemirror-ml.regexp.native))
 
 (rule
  (target network_link_flags.sexp)
@@ -23,3 +23,23 @@
  (deps ../../assets/tabler-children.json)
  (action
   (run %{exe:../../tools/icon_gen.exe} %{dep:../../assets/tabler-children.json} %{target})))
+
+; Share the worker sources across the two Dune projects.
+(rule
+ (target unicode_common.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/runtime/unicode_common.ml\""))))
+(rule
+ (target unicode.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/runtime/native/unicode.ml\""))))
+(rule
+ (target uri_codec.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/spec/platform/uri_codec.ml\""))))

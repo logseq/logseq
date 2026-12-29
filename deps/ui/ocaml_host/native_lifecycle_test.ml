@@ -6,6 +6,13 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let single = math_layout "\\text{👩}" in
+  let joined = math_layout "\\text{👩‍💻}" in
+  check "Native math should reserve one visible cell per fallback grapheme"
+    (joined.width > 0. && joined.height > 0. && joined.width = single.width
+     && (math_layout "\\text{👩‍💻𠮷}").width > joined.width)
+
+let () =
   let hit ?x_in_glyph tex glyph =
     let layout = math_layout tex in
     let item = List.find_map (function
@@ -874,6 +881,44 @@ let () = Native_embed.with_entry_lock (fun () ->
       check "Tab and Return activate each available file exactly once"
         (!opened = [file; remote]))))
 
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measurements = ref 0 in
+  let text_width ~font_family:_ ~font_size:_ labels =
+    incr measurements;
+    match labels with
+    | ["short"] -> Some 48.5
+    | ["long"] -> Some 396.
+    | ["A B"] -> Some 24.
+    | ["unmeasured"] -> None
+    | _ -> Some 5000. in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Drag_drop.Preview.view ~flush:(fun () -> ())
+      ~font_family:Settings_state.application_font_family ~text_width) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let preview = Option.get (Lui_store.find_identifier store "drag-preview") in
+    let show label x =
+      Drag_drop.Preview.show ~label ~x ~y:80.;
+      ignore (Lui_app.flush app);
+      Option.get (Lui_store.int_prop store preview "width") in
+    check "Short drag labels fit without excess space" (show "short" 50. = 71);
+    check "Motion reuses the label measurement" (show "short" 70. = 71 && !measurements = 1);
+    check "Long labels expand the preview" (show "long" 70. = 418);
+    let viewport = Ui_services.dom_viewport_width () in
+    let left () = Lui_store.float_prop store preview "inset-left" in
+    check "Long labels stay inside the right edge"
+      (show "long" viewport = 418 && left () = Some (viewport -. 430.));
+    check "Oversized labels stay within the window"
+      (show "oversized" viewport = int_of_float viewport - 12 && left () = Some 0.);
+    check "Measure a single visible line" (show "A  \n\t B" 50. = 46);
+    check "Without measurement the preview stays near the pointer"
+      (show "unmeasured" 50. = 200 && left () = Some 64.);
+    Drag_drop.Preview.hide ()))
+
 let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
@@ -1013,28 +1058,74 @@ let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
-  let measure = !Platform.text_width_hook in
-  let cell_id = ref "" in
-  let column = Views_table.builtin_column "block/title" "Value" "string" () in
+  let refresh = ref (fun () -> ()) in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
-      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KQuery {block_uuid="query"})
-          ~feature:"query" ~owner:Wire.Nil in
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KTagPage "network")
+          ~feature:"class-objects" ~owner:Wire.Nil in
+      let column = Views_table.builtin_column "block/title" "Tailscale名称" "string" () in
+      let data rows = Views_wire.VGrouped
+        [{gv=Wire.String "a"; grows=rows}; {gv=Wire.String "b"; grows=[]}] in
+      Signal.set inst.st {(V.get inst) with view_uuid="network"; columns=[column]; loading=false; data=data []};
+      refresh := (fun () -> Signal.set inst.st {(V.get inst) with data=data ["laptop"]});
+      Views_view.body_el inst) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    let handles () = List.filter (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let header id = Option.get (Lui_store.parent store (Option.get (Lui_store.parent store id))) in
+    ignore (Lui_app.start app); flush ();
+    let initial = handles () in
+    List.iter2 (fun id width ->
+      ignore (Lui_app.dispatch_event app (FrameChanged (header id,0.,0.,width,32.))))
+      initial [139.; 186.];
+    !refresh (); flush ();
+    check "Loading rows retains the header nodes" (handles () = initial);
+    let handle = List.hd (handles ()) in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 135.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 155.)));
+    flush ();
+    check "Refreshed flexible headers resize from their own group's measured width"
+      (Lui_store.int_prop store (header handle) "width" = Some 159)))
+
+let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measure = !Platform.text_width_hook in
+  let cell_id = ref "" in
+  let column = Views_table.builtin_column (if file then "file" else "block/title") "Value" "string" () in
+  let full = Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]} in
+  let saved_ops = !V.ops_ref in
+  if windowed then begin
+    Views_view.install_ops ();
+    V.install_ops { (V.ops ()) with o_full_action_rows = (fun _ done_ -> done_ (Ok full)) }
+  end;
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+          ~feature:(if windowed then "class-objects" else "query") ~owner:Wire.Nil in
       let state = V.get inst in
       List.iter (fun (id, value) -> Hashtbl.add state.blocks id
-        (Wire.Map [Wire.kw "block/title", Wire.String value]))
-        ["a", "narrow"; "b", "[wide](https://example.org/a-long-hidden-destination)"; "unrelated", "ignored"];
+        (Wire.Map [Wire.kw "block/title", Wire.String value;
+                   Wire.kw "logseq.property.asset/type", Wire.String "zip"]))
+        ["a", "narrow"; "b", (if file then "wide" else "[wide](https://example.org/a-long-hidden-destination)");
+         "unrelated", "ignored"];
       cell_id := Views_table.cell_id inst ~group_key:None "a" column.c_id;
       Signal.set inst.st {state with view_uuid="fit"; columns=[column]; sized=V.Smap.singleton column.c_id 180;
-        data=Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]}};
+        data=(if windowed then Views_wire.VFlat {rows=["a"];count=2;previews=Hashtbl.create 0;qprops=[]}
+              else full)};
       Views_table.table_el inst (V.get inst)) in
   Fun.protect ~finally:(fun () ->
+    V.ops_ref := saved_ops;
     Platform.text_width_hook := measure;
     ignore (Lui_app.dispose app)) (fun () ->
     let wide = ref 204.5 in
     Platform.text_width_hook := (fun ~font_family:_ ~font_size:_ labels ->
       Some (List.fold_left (fun w label -> max w (match label with
-        | "wide" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
+        | "wide" | "wide.zip" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let handle = List.find (fun id -> Lui_store.string_prop store id "style-class" =
       Some "ls-table-resize-handle") (Lui_store.preorder store) in
@@ -1074,6 +1165,21 @@ let () = Native_embed.with_entry_lock (fun () ->
     wide := 10.;
     click 220.; click 180.;
     check "A drag against the width limit cannot start a double-click" (width () = Some 500)))
+
+let () = test_table_column_fit ~file:true (Views_state.KTagPage "assets")
+let () = test_table_column_fit ~windowed:true (Views_state.KTagPage "tag")
+let () = List.iter (fun kind -> test_table_column_fit kind)
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let defaults lang =
+    Code_mirror_options.effective_options ~line_wrap_override:None
+      ~lang:(Code_mirror_options.normalize_lang lang)
+      ~surface_read_only:false ~ignore_user_read_only:false in
+  List.iter (fun name ->
+    check "Canonical Lisp names keep default bracket matching"
+      (defaults name).match_brackets) ["Clojure"; "ClojureScript"; "Scheme"];
+  check "Calculator output stays aligned with input" (not (defaults "calc").line_wrapping))
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in

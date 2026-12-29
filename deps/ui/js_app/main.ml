@@ -92,6 +92,7 @@ let main root =
       Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
   Pane_driver_web.install ();
+  Installed_plugins.install ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
   Logseq_emoji.register registry;
@@ -268,7 +269,8 @@ let main root =
      Resolve .ls-block under the pointer like cljs block-drop. *)
   Web_dom.add_document_listener "drop"
     (fun ev ->
-      if Ui_services.env_publishing () then ()
+      if Ui_services.env_publishing () ||
+         Web_dom.closest_sel "[data-chat-pane]" (Web_dom.ev_target ev) <> None then ()
       else
         match Web_dom.ev_data_transfer ev with
         | Some dt -> (

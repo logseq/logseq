@@ -679,7 +679,7 @@ let closed_value_popup ~on_dismiss content =
     [Ui_components.card_shadow;Ui_components.Prop.max_width_viewport 1.;
      Ui_components.Prop.max_height_viewport 1.;Ui_components.Prop.overflow `auto]
     (popover ~role:`dialog ~target:(Anchor { side = `below; source = Parent;
-                             align = `start; offset = (-3.); align_offset = 0. }) ~min_width:226 ~padding:0
+                             align = `start; offset = (-3.); align_offset = 0. }) ~min_width:128 ~max_width:320 ~padding:0
        ~background:"hsl(var(--popover))" ~foreground:"hsl(var(--popover-foreground))"
        ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
        ~style_class:"ui__popover-content ls-property-select-popup"
@@ -734,7 +734,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
     | Some node_icon -> Icon_picker.icon_el ~size:14. node_icon
     | None ->
         icon ~name:(`app "line-dashed") ~point_size:14
-          ~foreground:"var(--lx-gray-09)" []
+          ~foreground:Ui_theme.Semantic.text_muted []
   in
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
@@ -1672,7 +1672,7 @@ let many_dates_view ~register_control ~hover ctx row : t =
   Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
     (List.concat_map (fun (index, value) ->
       let label = date_display value in
-      (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+      (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
          | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
@@ -2011,7 +2011,7 @@ let positioned_icon_target row icons =
         (* A group can contain several status colors. Keep each glyph's own color. *)
         [ P.opacity 0.7; P.hover_opacity 1. ]
     | `Single (id, size, empty) ->
-        let rest, hover = Option.value (Icons.status_colors id)
+        let rest, hover = Option.value (Icons.choice_colors id)
           ~default:("var(--lx-gray-11, var(--rx-gray-11))", "var(--lx-gray-12, var(--rx-gray-12))") in
         (* Right-side rows have only a 2px gap. Keep the target clear of adjacent glyphs. *)
         let max_inset = if D.row_position row = "block-right" then 1 else 3 in
@@ -2049,7 +2049,7 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
     | None -> [ Ui_components.Prop.hover_background "var(--lx-gray-03)"
               ; Ui_components.Prop.hover_foreground "inherit" ] in
   let render_item index (icon_id, title) =
-    (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+    (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
     @ (match icon_id, icons with
        | None, _ -> []
        | Some id, Some (`Single _) ->
@@ -2140,7 +2140,7 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
                       Js.Promise.resolve ()))
              in
              load ();
-             (column ~min_width:224
+             (column ~min_width:128 ~max_width:320
                [ Sel.view ~compact:true ~show_empty_result:false
                    ~selected_keys:(Signal.value selected)
                    ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))

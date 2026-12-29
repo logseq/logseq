@@ -888,10 +888,18 @@ let reply (name : string) (j : J.t) =
 
 (* ---------- native menu popup ---------- *)
 
-(* ocaml_host_stubs.c: runs a real NSMenu modally at the spec's anchor
-   and returns the picked item tag (-1 on dismiss). The JSON shape
-   comes from popups_state's cm_native_spec. *)
-external native_menu_popup : string -> int = "logseq_native_menu_popup"
+(* Keep constructor order in sync with menu_value in ocaml_host_stubs.c.
+   Only display text needs UTF-16; keep protocol tokens and base64 compact. *)
+type menu_value =
+  | Menu_object of (string * menu_value) list
+  | Menu_array of menu_value list
+  | Menu_string of string
+  | Menu_text of int array
+  | Menu_number of float
+  | Menu_bool of bool
+  | Menu_null
+
+external native_menu_popup : menu_value -> int = "logseq_native_menu_popup"
 external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 
 let b64_alphabet =
@@ -939,25 +947,32 @@ let menu_icon_rgba name =
             , img.Lui_scene.ih )
       | Error _ -> None)
 
-let rec menu_spec_icons (j : J.t) : J.t =
+let rec menu_value ?(display = false) (j : J.t) =
   match j with
   | `Assoc kvs ->
-      let kvs = List.map (fun (k, v) -> k, menu_spec_icons v) kvs in
-      (match List.assoc_opt "icon" kvs with
+      let kvs = match List.assoc_opt "icon" kvs with
        | Some (`String name) -> (
            match menu_icon_rgba name with
            | Some (rgba, w, h) ->
-               `Assoc
-                 (kvs
-                 @ [ "icon_rgba", `String rgba
-                   ; "icon_w", `Int w
-                   ; "icon_h", `Int h ])
-           | None -> `Assoc kvs)
-       | _ -> `Assoc kvs)
-  | `List xs -> `List (List.map menu_spec_icons xs)
-  | v -> v
+               kvs @ [ "icon_rgba", `String rgba
+                     ; "icon_w", `Int w
+                     ; "icon_h", `Int h ]
+           | None -> kvs)
+       | _ -> kvs
+      in
+      Menu_object (List.map (fun (key, value) ->
+        key, menu_value ~display:(key = "label" || key = "kbd") value) kvs)
+  | `List xs -> Menu_array (List.map (menu_value ~display) xs)
+  | `String s when display ->
+      Menu_text (Moji.Utf16.to_units (Moji.Utf8.of_string_lossy s))
+  | `String s -> Menu_string s
+  | `Float n -> Menu_number n
+  | `Int n -> Menu_number (float_of_int n)
+  | `Intlit n -> Menu_number (float_of_string n)
+  | `Bool b -> Menu_bool b
+  | `Null -> Menu_null
 
-let popup_native_menu spec = native_menu_popup (J.to_string (menu_spec_icons spec))
+let popup_native_menu spec = native_menu_popup (menu_value spec)
 
 (* ---------- editor input focus ---------- *)
 
@@ -1321,7 +1336,7 @@ let flush_pending_multi_click e =
           end
       | _ -> ()
 
-let flush_pending_focus () =
+let flush_pending_focus ~restore_editor =
   match !env with
   | None -> ()
   | Some e ->
@@ -1334,7 +1349,7 @@ let flush_pending_focus () =
              pending_focus := (bid, focused) :: !pending_focus)
         (List.rev queued)
     end;
-    ensure_ed_focus_ e;
+    if restore_editor then ensure_ed_focus_ e;
     (match !pending_focus_reveal with
      | Some bid ->
        (match ed_ctx e bid with
@@ -1503,6 +1518,26 @@ let save_download ~binary parsed =
       with error ->
         log "download save failed: %s" (Printexc.to_string error))
 
+let scroll_into_view ~(rect_of : int -> Lui_scene.rect) ui store (id, edge) =
+  let rec scroll_parent node =
+    match Lui_store.parent store node with
+    | Some parent when Ui.scrollable store parent -> Some parent
+    | Some parent -> scroll_parent parent
+    | None -> None in
+  let nearest () = Ui.scroll_show ui store id in
+  match edge with
+  | None -> nearest ()
+  | Some edge ->
+      match scroll_parent id with
+      | None -> []
+      | Some port ->
+          let viewport = rect_of port and target = rect_of id in
+          let offset = match edge with `Start -> 0. | `End -> Ui.scroll_cap ui port in
+          (* Keep the target visible even when a header or footer fills the viewport. *)
+          let y = target.y -. viewport.y +. Ui.scroll_offset ui port -. offset in
+          if y >= 0. && y +. target.h <= viewport.h then Ui.scroll_to ui store port offset
+          else nearest ()
+
 let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   let parsed =
     match J.from_string body with
@@ -1545,7 +1580,12 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "scroll-into-view" | "scroll-to-node" ->
     (match target with
-     | Some id -> e.apply_actions (Ui.scroll_show e.ui e.store id)
+     | Some id ->
+         let edge = Option.map (function
+           | "start" -> `Start
+           | "end" -> `End
+           | _ -> invalid_arg "Unknown scroll edge") (jstr_opt "edge" parsed) in
+         e.apply_actions (scroll_into_view ~rect_of:e.rect_of e.ui e.store (id, edge))
      | None -> ())
   | "scroll-row-into-view" ->
     (match
@@ -2004,10 +2044,12 @@ let clipboard_image () =
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
 
+let open_confirmed_path path =
+  let open_file = if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file in
+  Option.map Unix.in_channel_of_descr (open_file path)
+
 let prepare_confirmed_clipboard_file ~repo path =
-  Asset_dom.prepare_path_asset ~repo (fun () ->
-    Option.map Unix.in_channel_of_descr
-      ((if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file) path))
+  Asset_dom.prepare_path_asset ~repo (fun () -> open_confirmed_path path)
 
 let open_linux_picked_file path =
   match Unix.realpath path with

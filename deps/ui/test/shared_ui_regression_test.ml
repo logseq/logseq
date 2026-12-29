@@ -70,6 +70,7 @@ let localization () =
        "library/add-existing-pages","Translated Add Pages";
        "library/add-pages","Translated Move";
        "view.table/select-column","Translated Select column";
+       "view/all","Translated All";
        "cmdk/current-page-badge","Translated Current Page badge"];
     Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
     Platform.local_storage_set "preferred-language" "\"zh-CN\"";
@@ -81,6 +82,18 @@ let localization () =
       (I18n.library_move_label 2);
     check "Locale fixture loads after application modules initialize"
       (I18n.t "settings/general"="Translated General");
+    let view_ent title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid "locale-view";
+         Wire.kw "db/id",Wire.Int 42;
+         Wire.kw "block/title",Wire.String title;
+         Wire.kw "logseq.property.view/feature-type",Wire.kw "all-pages"])) in
+    check "Default table view titles created in another locale render localized"
+      (Views_state.display_title (view_ent "All")="Translated All"
+       && Views_state.display_title (view_ent "Tous")="Translated All"
+       && Views_state.display_title (view_ent {js|全部|js})="Translated All");
+    check "Renamed table views keep their exact custom title"
+      (Views_state.display_title (view_ent "Project All")="Project All");
     List.iter (fun (operator,label) ->
       eqs "Numeric comparison labels remain mathematical symbols in every locale" label (I18n.operator_text operator))
       ["number-gt",">";"number-lt","<";"number-gte",">=";"number-lte","<="];
@@ -139,7 +152,7 @@ let localization () =
 
 let show_brackets_rendering ~registry ~profile =
   let previous_model = !Runtime.read_model
-  and previous_sidebar_model_source = !Sidebar_state.model_signal in
+  and previous_model_source = !Runtime.model_source in
   let repo = "show-brackets-rendering-fixture" in
   let uuid = "00000000-0000-0000-0000-000000000001" in
   let nested_uuid = "00000000-0000-0000-0000-000000000002" in
@@ -161,7 +174,7 @@ let show_brackets_rendering ~registry ~profile =
       current := updated;
       updated)
     ~view:(fun _ model_source _ ->
-      Sidebar_state.model_signal := Some model_source;
+      Runtime.model_source := Some model_source;
       Lui_elements.row
         (Render_inline.parse ~self:"show-brackets-page"
            ("[[Show Brackets Target]] [[" ^ uuid ^ "]] [[" ^ nested_uuid ^ "]] "
@@ -216,7 +229,7 @@ let show_brackets_rendering ~registry ~profile =
     ~finally:(fun () ->
       ignore (Lui_app.dispose session.S.app);
       Runtime.read_model := previous_model;
-      Sidebar_state.model_signal := previous_sidebar_model_source)
+      Runtime.model_source := previous_model_source)
     (fun () ->
       let link_ids = reference_link_ids () in
       check "Reference and alias links are mounted" (List.length link_ids = 6);
@@ -597,12 +610,12 @@ let settings_config ~registry ~profile ~finish =
 let flashcards_config ~registry ~profile =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
   and previous_worker = !Runtime.worker and previous_flush = !Runtime.app_flush
-  and previous_due = !Cards_state.Due_count.st and previous_popup = !Popups_state.active in
+  and previous_due = !Workspace_badges.Due_count.st and previous_popup = !Popups_state.active in
   Fun.protect ~finally:(fun () ->
     Settings_state.st:=previous_settings;Runtime.read_model:=previous_model;
     Runtime.worker:=previous_worker;Runtime.app_flush:=previous_flush;
-    Cards_state.Due_count.st:=previous_due;Popups_state.active:=previous_popup) (fun () ->
-    Settings_state.st:=None;Cards_state.Due_count.st:=None;
+    Workspace_badges.Due_count.st:=previous_due;Popups_state.active:=previous_popup) (fun () ->
+    Settings_state.st:=None;Workspace_badges.Due_count.st:=None;
     let config enabled = Wire.Map [Wire.kw "feature/enable-flashcards?",Wire.Bool enabled] in
     let current=ref {Model.initial with repo=Some "flashcards-fixture";graph_config=config false}
     and popup=ref None in
@@ -638,10 +651,10 @@ let flashcards_config ~registry ~profile =
       ignore (Lui_app.send session.S.app (Action.Graph_config_loaded ("flashcards-fixture",config enabled)));
       S.flush session;
       expect "Live feature edits" enabled) [true;false;true];
-    Runtime.signal_set (Cards_state.Due_count.state ()) 3;S.flush session;
+    Runtime.signal_set (Workspace_badges.Due_count.state ()) 3;S.flush session;
     check "The retained flashcard entry updates its due-count badge"
       (List.exists (fun node -> M.string_prop node "text"=Some "3") (nodes session));
-    Runtime.signal_set (Cards_state.Due_count.state ()) 0;S.flush session;
+    Runtime.signal_set (Workspace_badges.Due_count.state ()) 0;S.flush session;
     check "A zero due count removes its badge"
       (not (List.exists (fun node -> M.string_prop node "text"=Some "3") (nodes session)));
     ignore (Lui_app.send session.S.app (Action.Boot_graph_ready ("second-flashcards-fixture",config false)));
@@ -1081,7 +1094,10 @@ let page_disclosure ~registry ~profile =
       Editor_state.st := None; Editor_state.field_sigs_opt := None;
       let uuid = if is_tag then "disclosure-tag" else "disclosure-journal" in
       let page = {(Test_check.page []) with Model.page_uuid=Some uuid;
-        page_is_tag=is_tag} in
+        page_is_tag=is_tag; page_tags=["Topic"; "Hidden"];
+        page_tag_idents=["user.class/Topic"; "user.class/Hidden"];
+        page_tag_db_ids=[101; 102]; page_hidden_tag_ids=[102];
+        page_tag_uuids=["topic"; "hidden"]} in
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model)
         ~view:(fun context _ _ ->
@@ -1093,6 +1109,12 @@ let page_disclosure ~registry ~profile =
       let title_row () = List.find (fun node -> class_has node "is-page-title-row") (nodes session) in
       let control () = List.find (fun node -> M.string_prop node "accessibility-identifier"=Some ("control-" ^ uuid)) (nodes session) in
       let visible () = Hashtbl.find_opt (arrow ()).M.props "opacity"=Some (P.FloatValue 1.) in
+      let tags_visible () =
+        let tags = List.find (fun node -> class_has node "block-tags") (nodes session) in
+        let shows tag = List.exists (fun n -> M.string_prop n "text"=Some tag) (nodes session) in
+        Hashtbl.find_opt tags.M.props "opacity" <> Some (P.FloatValue 0.)
+        && shows "Topic" && not (shows "Hidden") in
+      check "Page tags respect Hide from node before title hover" (tags_visible ());
       check "Page disclosure is hidden before title hover" (not (visible ()));
       S.dispatch session (P.PointerEnter (title_row ()).M.id);
       check "Only collapsable page titles reveal their disclosure" (visible ()=is_tag);
@@ -1123,6 +1145,7 @@ let page_disclosure ~registry ~profile =
           (not (List.exists (fun node -> class_has node "ls-page-properties") (nodes session)))
       end;
       S.dispatch session (P.PointerLeave (title_row ()).M.id);
+      check "Assigned page tags stay visible after leaving the title" (tags_visible ());
       check "Page disclosure hides when the pointer leaves" (not (visible ()));
       ignore (Lui_app.dispose session.S.app);
       Hashtbl.remove Properties_state.areas (Properties_area.page_key uuid)) [false;true])
@@ -2729,6 +2752,66 @@ let run_views ~registry ~profile ~finish =
     check "Markdown thematic breaks accept repeated markers but not empty or malformed text"
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
+  let legacy = { (Test_check.block "legacy" "## [[2026-12-27]]") with
+    Model.block_heading = Some (`Level 2) } in
+  let row = mount (fun _ -> Tree.block_row_static ~collapse_scope:"template"
+    ~persist_collapse:false legacy) in
+  let source = List.find_map (fun node ->
+    List.assoc_opt "data-block-title" (P.data_attrs_decode
+      (Option.value (M.string_prop node "data-attrs") ~default:""))) (nodes row)
+    |> Option.get in
+  ignore (Lui_app.dispose row.S.app);
+  eqs "Copying a complete rendered journal heading preserves the link"
+    "[[2026-12-27]]" (Edit_runs.rendered_copy ~source ~before:"" ~selected:"2026-12-27" ~after:"");
+  eqs "A partial journal heading selection stays literal"
+    "12" (Edit_runs.rendered_copy ~source ~before:"2026-" ~selected:"12" ~after:"-27");
+  eqs "A different explicit heading level keeps its literal title" legacy.block_title
+    (fst (Render.heading_content ~heading:1 legacy.block_title));
+  let template_heading = mount (fun _ -> Lui_elements.column
+    [ Render.content ~heading:2 "## [[2026-12-27]]"
+    ; Render.content ~heading:2 "[[2026-12-28]]"
+    ; Render.content "## [[2026-12-29]]"
+    ; Render.content ~heading:2 "#topic" ]) in
+  let heading_nodes = nodes template_heading in
+  let texts = List.filter_map (fun n -> M.string_prop n "text") heading_nodes in
+  check "Template headings consume matching Markdown markers once and retain journal links"
+    (List.length (List.filter (fun n -> class_has n "as-heading") heading_nodes) = 4
+     && not (List.exists (fun text -> String.trim text = "##") texts)
+     && List.for_all (fun date -> List.mem date texts)
+          ["2026-12-27"; "2026-12-28"; "2026-12-29"]);
+  ignore (Lui_app.dispose template_heading.S.app);
+  let markup source =
+    let session = mount (fun _ -> Lui_elements.column (Render.title ~editable:false source)) in
+    let rendered = nodes session in
+    ignore (Lui_app.dispose session.S.app);
+    rendered
+  in
+  let checklist = markup {js|Pack 😀
+- [ ] map
+* [X] map
++ [x] water
+- [link](https://example.org)|js} in
+  let boxes = List.filter (fun n -> n.M.kind = "checkbox") checklist in
+  check "Markdown checklists preserve duplicate labels and each marker's checked state"
+    (List.length boxes = 3 &&
+     List.length (List.filter (fun n ->
+       Hashtbl.find_opt n.M.props "checked" = Some (P.BoolValue true)) boxes) = 2 &&
+     List.for_all (fun n -> Hashtbl.find_opt n.M.props "enabled" = Some (P.BoolValue false)) boxes);
+  check "Inline links in adjacent paragraphs still render"
+    (List.exists (fun n -> n.M.kind = "link") checklist);
+  check "Checkbox examples inside source fences stay literal"
+    (not (List.exists (fun n -> n.M.kind = "checkbox")
+      (markup "Example\n```md\n- [ ] literal\n```")));
+  let literal = "#+BEGIN_TIP\nCheck this\n#+END_NOTE" in
+  check "Mismatched callout delimiters stay literal"
+    (not (List.exists (fun n -> n.M.kind = "icon") (markup literal)));
+  List.iter (fun kind ->
+    let source = "#+BEGIN_" ^ kind ^ "\nCheck this\n#+end_" ^ String.lowercase_ascii kind in
+    let rendered = markup source in
+    check ("Callout icon and body render for " ^ kind)
+      (List.exists (fun n -> n.M.kind = "icon") rendered
+       && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
+    ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
   check "A Markdown image commits its render transaction and preserves following content"
@@ -2780,6 +2863,39 @@ let run_views ~registry ~profile ~finish =
        node.M.kind = "image" && M.string_prop node "url" = Some "file:///tmp/image%2520.png")
        (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
+  check "relative PDF names remain literal"
+    (Pdf_assets.inline_asset_name "../assets/Reference%20Guide.pdf" = "Reference%20Guide.pdf");
+  check "relative PDF dot segments preserve literal Unicode paths"
+    (Pdf_assets.inline_asset_name {js|./课程/./😀%20.pdf|js} = {js|课程/😀%20.pdf|js});
+  check "inline PDF URLs decode complete UTF-8 components once"
+    (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
+     = {js|中😀%20.pdf|js});
+  let pdf_key stem =
+    let path = "file:///" ^ stem ^ ".pdf" in
+    Option.get (Pdf_assets.inflate_asset ~original_path:path ~href:path
+      ~block_uuid:None ~block_db_id:None ~block_external_url:None) in
+  let prefix = String.make 252 'a' and suffix = String.make 14 'b' in
+  check "PDF key respects the UTF-8 byte budget"
+    ((pdf_key (prefix ^ {js|😀|js})).Model.pdf_key = prefix);
+  check "PDF identity skips a partial emoji"
+    ((pdf_key ({js|😀|js} ^ suffix)).Model.pdf_identity = suffix);
+  check "an interior assets directory belongs to the literal PDF filename"
+    (Pdf_assets.inline_asset_name "notes/assets/Reference%20Guide.pdf"
+     = "notes/assets/Reference%20Guide.pdf");
+  let previous = !Pdf_state.current and notify = !Pdf_state.open_request in
+  let highlight = !Pdf_state.ref_hl in
+  Fun.protect ~finally:(fun () ->
+      Pdf_state.current := previous;
+      Pdf_state.ref_hl := highlight;
+      Pdf_state.open_request := notify)
+    (fun () ->
+       let first = pdf_key (prefix ^ {js|😀|js}) in
+       let next = pdf_key (prefix ^ {js|😁|js}) in
+       Pdf_state.current := Some first;
+       Pdf_state.open_request := ignore;
+       Pdf_state.set_current (Some next);
+       check "two long PDF names with the same clipped label open different files"
+         (!Pdf_state.current = Some next));
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"
@@ -3400,7 +3516,7 @@ let run_views ~registry ~profile ~finish =
       {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
-       o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
+       o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false)); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
@@ -3630,7 +3746,19 @@ let run_views ~registry ~profile ~finish =
                   (match uuid with "tag-a" -> "Journal" | "tag-b" -> "Page" | _ -> "Row")]]) requests
         | _ -> []
         else [] in
-      Js.Promise.resolve (Wire.List results));on_message=(fun _ _ -> ());
+      let window=Wire.Map
+        [Wire.kw "partition",Wire.kw "flat";Wire.kw "count",Wire.Int 1;
+         Wire.kw "table-rows",Wire.Array [Wire.Array
+           [Wire.String "row";Wire.Int 1;Wire.String "row";Wire.String "Row";Wire.Int 0;
+            Wire.Array [];Wire.Int 0;Wire.Int 0]]] in
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-render-snapshots",[_;request] ->
+            let resources=match Wire.get request "resources" with
+              | Some (Wire.Array resources) -> resources
+              | _ -> invalid_arg "Snapshot request lacks resources" in
+            Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
+              Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",window]) resources)]
+        | _ -> Wire.List results));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let instance=ref None in
     let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -3652,8 +3780,14 @@ let run_views ~registry ~profile ~finish =
       check "hydrating reference titles updates the existing filter label"
         (List.exists (fun node -> node.M.id=retained_label.M.id
           && M.string_prop node "text"=Some "Journal, Page") (nodes selector));
-      ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
-      Runtime.read_model:=previous_model;done_ ())
+      Views_state.update inst (fun state -> {state with blocks=Hashtbl.create 0});
+      Views_view.load_view_data inst ~after:(fun () ->
+        check "a row window keeps only its own rows"
+          (not (Hashtbl.mem (Views_state.get inst).Views_state.blocks "tag-a"));
+        check "a row window resolves the titles of filter references outside it"
+          (Views_head.filter_value_label inst clause="Journal, Page");
+        ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
+        Runtime.read_model:=previous_model;done_ ()))
   in
   let linked_embed_hydration_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
@@ -4200,6 +4334,70 @@ let run_views ~registry ~profile ~finish =
       ignore (Lui_app.dispose selector.S.app))
       ["text-contains",Some (Wire.String "First");"text-not-contains",None;
        "number-gt",Some (Wire.Int 2);"between",Some (Wire.Array [Wire.Int 2;Wire.Nil])];
+    Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
+  in
+  let filter_row_visibility_check () =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.resolve Wire.Nil);
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Runtime.read_model:=(fun () -> Model.initial);
+    let view uuid title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid uuid;Wire.kw "block/title",Wire.String title])) in
+    let named=view "named" "Journals" and other=view "other" "Projects" in
+    let filters=[{Views_state.c_prop="block/tags";c_op="is";c_val=None}] in
+    let with_view kind (view:Views_wire.view_ent) f =
+      let instance=ref None in
+      let session=mount (fun _ -> Lui_elements.scoped (fun context ->
+        let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler ~kind
+          ~feature:"all-pages" ~owner:Wire.Nil in
+        instance:=Some inst;
+        (* A query is its own view: it has a view entity but no view list. *)
+        let views=match kind with Views_state.KQuery _ -> [] | _ -> [view;other] in
+        Views_state.update inst (fun s ->
+          {s with view_uuid=view.vu;view_ent=Some view;views;filters});
+        Lui_elements.column [Views_head.render_head inst;Views_head.filters_row inst])) in
+      S.flush session;
+      f session (Option.get !instance);
+      ignore (Lui_app.dispose session.S.app) in
+    let shown session=List.exists (fun node -> class_has node "filters-row") (nodes session) in
+    let button session inst =
+      let id="vfilter-" ^ string_of_int inst.Views_state.id in
+      List.find (fun node -> M.string_prop node "accessibility-identifier"=Some id) (nodes session) in
+    List.iter (fun (title,expected) ->
+      with_view Views_state.KAllPages (view "named" title) (fun session _ ->
+        check ("filter row visibility follows the view title: " ^ title) (shown session=expected)))
+      ["",true;I18n.t "view/all",true;"Journals",false];
+    List.iter (fun kind -> with_view kind named (fun session _ ->
+      check "reference sections always show their filters" (shown session)))
+      Views_state.[KLinkedRefs;KUnlinkedRefs];
+    List.iter (fun (title,expected) ->
+      with_view (Views_state.KQuery {block_uuid="named"}) (view "named" title) (fun session inst ->
+        check ("query filter row visibility follows the query title: " ^ title)
+          (shown session=expected);
+        S.press session (button session inst).M.id;S.flush session;
+        check "the filter button folds a query's filter row"
+          (shown session<>expected && (Views_state.get inst).filters=filters)))
+      ["",true;"Open work",false];
+    with_view Views_state.KAllPages named (fun session inst ->
+      let update f=Views_state.update inst f;S.flush session in
+      let counts ()=List.exists (fun node -> M.string_prop node "text"=Some "1") (nodes session) in
+      check "a collapsed filter button announces its count"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter" ^ " (1)"));
+      check "a collapsed filter row leaves its filter count on the button" (counts ());
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button expands the row without changing filters"
+        (shown session && (Views_state.get inst).filters=filters);
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button collapses the row again" (not (shown session));
+      S.press session (button session inst).M.id;S.flush session;
+      update (fun s -> Views_state.apply_view_entity s other);
+      update (fun s -> {(Views_state.apply_view_entity s named) with filters});
+      check "returning to a named view collapses its filter row" (not (shown session));
+      update (fun s -> {s with filters=[]});
+      check "removing the last filter restores the button label"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter"));
+      check "a view without filters has no filter count" (not (counts ())));
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
   let filter_scope_check () =
@@ -5989,6 +6187,32 @@ let run_views ~registry ~profile ~finish =
           n.M.kind = "icon" && M.string_prop n "foreground" = Some color) (nodes group))
           ["#858585"; "#5bb98c"]);
     ignore (Lui_app.dispose group.S.app);
+    List.iter (fun (title, id, color) ->
+      let ident = Wire.kw "logseq.property/priority" in
+      let value = Wire.Map [Wire.kw "db/id", Wire.Int 82; Wire.kw "block/title", Wire.String title;
+        Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String id]] in
+      let row = Wire.Map [Wire.kw "property-id", ident;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", ident;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [value]];
+        Wire.kw "value", value] in
+      let foreground kind session =
+        M.string_prop (List.find (fun n -> n.M.kind = kind) (nodes session)) "foreground" in
+      let inline = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx row) in
+      (* Medium already rests at the strongest ink. *)
+      if title <> "Medium" then check_icon_hover inline;
+      check ("Inline priority uses its own color: " ^ title) (foreground "button" inline = Some color);
+      ignore (Lui_app.dispose inline.S.app);
+      let labelled = mount (fun _ -> Properties_value.view ~positioned:false ~hover:None ctx row) in
+      check ("Labelled priority colors the icon, not the text: " ^ title)
+        (foreground "icon" labelled = Some color
+         && List.exists (fun n -> M.string_prop n "text" = Some title
+              && M.string_prop n "foreground" = None) (nodes labelled));
+      ignore (Lui_app.dispose labelled.S.app))
+      [ "Low", "priorityLvlLow", "var(--lx-gray-11, var(--rx-gray-11))"
+      ; "Medium", "priorityLvlMedium", "var(--lx-gray-12, var(--rx-gray-12))"
+      ; "High", "priorityLvlHigh", "var(--rx-orange-10)"
+      ; "Urgent", "priorityLvlUrgent", "var(--rx-red-09)" ];
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -6750,13 +6974,19 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose terminal.S.app)) [false;true];
   restore_storage "ls-icons-used" previous_used;
   let menu_row_style row =
+    let is_destructive = M.string_prop row "variant" = Some "destructive" in
+    let expected_bg =
+      if is_destructive then Ui_theme.Semantic.danger_bg
+      else "var(--lx-gray-05, hsl(var(--muted)))"
+    in
+    let expected_fg =
+      if is_destructive then Ui_theme.Semantic.danger_text else "inherit"
+    in
     Hashtbl.find_opt row.M.props "corner-radius" = Some (P.IntValue 4)
     && M.string_prop row "font-size" = Some "0.875rem"
-    && M.string_prop row "hover-background" = Some "var(--lx-gray-05, hsl(var(--muted)))"
-    && M.string_prop row "hover-foreground" = Some
-      (if M.string_prop row "variant" = Some "destructive"
-       then "var(--color-destructive)" else "inherit")
-    && M.string_prop row "focus-within-background" = Some "var(--lx-gray-05, hsl(var(--muted)))"
+    && M.string_prop row "hover-background" = Some expected_bg
+    && M.string_prop row "hover-foreground" = Some expected_fg
+    && M.string_prop row "focus-within-background" = Some expected_bg
   in
   let property_row = Wire.Map
     [ Wire.Keyword "property-id", Wire.Keyword "user.property/T98MenuNumber"
@@ -6786,6 +7016,9 @@ let run_views ~registry ~profile ~finish =
        (nodes property_menu));
   let position_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
+  check "UI position exposes the property submenu trigger identifier used by native painting"
+    (Option.fold ~none:false ~some:(String.starts_with ~prefix:"property-submenu-trigger-")
+       (M.string_prop position_row "accessibility-identifier"));
   let popover_count () = List.length (List.filter (fun node -> node.M.kind = "popover")
     (nodes property_menu)) in
   let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
@@ -7709,7 +7942,7 @@ let run_views ~registry ~profile ~finish =
         {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
-         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
+         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false));
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -7778,6 +8011,27 @@ let run_views ~registry ~profile ~finish =
          Views_view.query_content inst {initial with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"};
          popup_layer]))) in
   let inst = Option.get !sorting_inst in
+  let test_add_view (kind, pending) =
+    let instance = ref None in
+    let header = S.mount ~registry ~profile ~initial:Model.initial
+        ~reducer:(fun model () -> model)
+        ~view:(fun ctx _ _ ->
+          let page = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+              ~feature:"test" ~owner:Wire.Nil in
+          instance := Some page;
+          Views_head.render_head page) () in
+    let disabled () =
+      let button = List.find (fun n -> class_has n "ls-add-view") (nodes header) in
+      Hashtbl.find_opt button.M.props "enabled" = Some (P.BoolValue false) in
+    check "Only pages that persist a default view wait before enabling Add view"
+      (disabled () = pending);
+    Views_state.update (Option.get !instance) (fun s ->
+      {s with views=(Views_state.get inst).views});
+    S.flush header;
+    check "Add view is enabled after the catalog loads" (not (disabled ()));
+    ignore (Lui_app.dispose header.S.app)
+  in
+  List.iter test_add_view Views_state.[KTagPage "tag", true; KPropertyPage "property", true; KLinkedRefs, false];
   let empty_query = {(Views_state.empty_vstate ()) with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"} in
   check "Empty raw DSL results display Master's no-result message without a table"
     (Views_view.query_content_key empty_query=`Empty
@@ -7906,10 +8160,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
-  check "The four-pixel resize handle extends one pixel beyond the header edge"
-    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
+  check "The full ten-pixel resize target stays inside the header"
+    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue 0.));
   let updated_id = Views_table.header_cell_id inst (Views_table.updated_column ()) in
   let resize_handle = List.find (fun n ->
     class_has n "ls-table-resize-handle"
@@ -7990,7 +8244,9 @@ let run_views ~registry ~profile ~finish =
   eqi "view actions include sort, filter, search, type and more" 5 (List.length toolbar_buttons);
   List.iter (fun n ->
     check "view actions match the reference's centered twenty-four-point hit area"
-      (Hashtbl.find_opt n.M.props "width" = Some (P.IntValue 24)
+      ((* The filter button grows with its count. *)
+       List.exists (fun prop -> Hashtbl.find_opt n.M.props prop = Some (P.IntValue 24))
+         ["width"; "min-width"]
        && Hashtbl.find_opt n.M.props "height" = Some (P.IntValue 24));
     check "view action glyphs use the effective eighteen-point reference size"
       (List.exists (fun child -> child.M.kind = "icon"
@@ -8043,6 +8299,7 @@ let run_views ~registry ~profile ~finish =
     (nodes sorting) in
   eqi "both page and view fold controls share the fixture" 2 (List.length fold_controls);
   List.iter (fun n ->
+    check "fold controls use a pointer cursor" (M.string_prop n "cursor" = Some "pointer");
     check "fold controls include the reference's block-control geometry"
       (Hashtbl.find_opt n.M.props "width" = Some (P.IntValue 22)
        && Hashtbl.find_opt n.M.props "height" = Some (P.IntValue 22)
@@ -8203,15 +8460,17 @@ let run_views ~registry ~profile ~finish =
   Views_popup.close_all ();
   let rename_error = ref "" in
   let rename =
-    try Some (mount (fun _ -> Views_view.rename_editor_box inst
-      (Option.get (Views_state.get inst).view_ent)))
+    try Some (mount (fun _ -> fst (Views_view.rename_editor_box inst
+      (Option.get (Views_state.get inst).view_ent))))
     with Invalid_argument reason -> rename_error:=reason;None in
   check ("view rename input only uses supported component properties: " ^ !rename_error) (Option.is_some rename);
   Option.iter (fun editor ->
     let input=List.find (fun n -> n.M.kind="input") (nodes editor) in
-    check "view rename uses a portable stretchable layout"
+    check "view rename uses a compact layout"
       (List.exists (fun n -> n.M.kind="column"
-        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 8)) (nodes editor));
+        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 0)) (nodes editor)
+       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 144)
+       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 24));
     S.text_changed editor input.M.id "Renamed view";
     check "view rename retains the focused input while typing"
       (List.exists (fun n -> n.M.id=input.M.id) (nodes editor));
@@ -9088,7 +9347,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_row_visibility_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =

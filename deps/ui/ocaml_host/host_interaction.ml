@@ -22,6 +22,12 @@ let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
     | "n", true -> Some `New_window
     | _ -> None
 
+(* Alt+Shift+K / J leave a native code block. macOS also reports Option
+   chords as text input, which must not reach the destination editor. *)
+let code_block_leave_chord (key : Lui_window.Input.key) (mods : Lui_window.Input.mods) =
+  mods.alt && mods.shift && not (mods.ctrl || mods.meta)
+  && match key with Lui_window.Input.Other (13 | 14) -> true | _ -> false
+
 let text_entry kind =
   match kind with
   | "input" | "search-field" | "text-field" | "secure-field"
@@ -96,6 +102,19 @@ let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
 let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
+
+let property_menu_trigger store id =
+  id <> 0 && Lui_store.kind store id = "menu-item"
+  && Option.fold ~none:false ~some:(String.starts_with ~prefix:"property-submenu-trigger-")
+       (Lui_store.string_prop store id "accessibility-identifier")
+
+(* Closing a property submenu restores focus to its trigger for keyboard
+   navigation. Pointer dismissal must not paint that focus as a hover. *)
+let property_menu_paint_state store ~keyboard ~hovered id (state : Lui_paint.state) =
+  if (state.focused || state.hovered) && not keyboard && property_menu_trigger store id then
+    let over = hovered = id || (hovered <> 0 && Lui_query.is_desc store hovered id) in
+    {state with hovered=over; focused=false; focus_within=false; focus_visible=false}
+  else state
 
 (* Only rows inside an open menu can expand on hover. A gap between
    panels is not an exit. Crossing a sibling row closes the child. *)
@@ -625,17 +644,30 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
   in
   read
 
-(* Both frames and ancestor viewports are in scroll-shifted device pixels. *)
-let rec clip_to_scroll_ancestors ~store ~rect_of id frame =
-  match Lui_store.parent store id with
-  | None -> frame
-  | Some parent ->
-    let frame =
-      if Lui_window.Ui.scrollable store parent then
-        Lui_scene.rect_intersect frame (rect_of parent)
-      else frame
+(* Both frames and ancestor viewports are in scroll-shifted device pixels.
+   A promoted popup surface escapes clipping by its own ancestors — the
+   paint and hit walks give it a fresh overlay clip context — so the
+   surface itself is never clipped here. Descendants inside the popup are
+   still clipped by the popup surface when it scrolls, but the ascent
+   stops at that boundary instead of continuing into the popup's
+   ancestors. *)
+let clip_to_scroll_ancestors ~store ~rect_of id frame =
+  let promoted id = Lui_paint.promotes store id (Lui_store.kind store id) in
+  if promoted id then frame
+  else
+    let rec ascend id frame =
+      match Lui_store.parent store id with
+      | None -> frame
+      | Some parent ->
+        let frame =
+          if Lui_window.Ui.scrollable store parent then
+            Lui_scene.rect_intersect frame (rect_of parent)
+          else frame
+        in
+        if promoted parent then frame
+        else ascend parent frame
     in
-    clip_to_scroll_ancestors ~store ~rect_of parent frame
+    ascend id frame
 
 let content_bounds = Lui_window.content_bounds
 

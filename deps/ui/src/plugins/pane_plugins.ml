@@ -15,10 +15,6 @@ let providers = Hashtbl.create 3
 let register id ~icon ~create render =
   Hashtbl.replace providers id { icon; create; render }
 
-let () =
-  register C.Flashcards ~icon:"cards" ~create:(fun () -> C.cards)
-    (fun ~frame id _ -> frame None (Flashcards_plugin.pane id))
-
 let available model =
   C.available () |> List.filter_map (fun (plugin : C.plugin) ->
     if not (C.enabled plugin.id model) then None else

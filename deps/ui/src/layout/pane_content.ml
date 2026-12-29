@@ -82,7 +82,10 @@ let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
      mounted item's resolved title *)
   match payload with
-  | L.Home -> Dates.today ()
+  | L.Home ->
+      let today = Dates.fields (Dates.date_now ()) in
+      Journal_format.formatter_of_date (Settings_state.value ()).date_format
+        (today.year, today.month, today.day)
   | L.File path -> path
   | L.Screen screen ->
       t (match screen with
@@ -168,7 +171,7 @@ let wide_page (page : Model.page option) =
 (* How wide the text of a pane can get. *)
 let reading_column id =
   let page = match Pane_items.find_item id with
-    | Some item -> item.Pane_document.page
+    | Some item -> Some item.Pane_document.page
     | None -> match Layout_state.(!st_ref) with
       | Some st when L.leaf_count (Runtime.signal_get st.layout) = 1 ->
           (Runtime.model ()).Model.route_page
@@ -183,7 +186,7 @@ let page_column ?(node_page = false) children =
           if node_page || Settings_state.storage_bool "wide-mode" ~default:false
           then int_of_float width else int_of_float Pane_motion.reading_column)
           (Signal.value (Settings_state.state ()))
-          (Signal.value (Sidebar_state.ensure (Runtime.model_signal ())).Sidebar_state.viewport_w))
+          (Plugin_slots.viewport_width (Runtime.model_signal ())))
         children ]
 
 (* Pages render their title, tabs, outline and references. Blocks render
@@ -195,10 +198,13 @@ let document_body st id ~outline ~blocks (it : Pane_document.t) =
     match it.uuid, rows with
     | Some u, [b] when b.block_uuid = Some u -> b.block_children <> [], true
     | _ -> rows <> [], false in
-  let object_tabs = match it.page with
-    | Some page when page.page_is_tag || page.page_is_property ->
-        [ Page.object_tabs_el ~key_prefix:("tabs-pane-" ^ key) page ]
-    | _ -> [] in
+  let heading = match it.kind with
+    | Block -> Page.zoom_breadcrumbs it.page
+    | Page ->
+        pane_heading st id it.page ::
+        (if it.page.page_is_tag || it.page.page_is_property then
+           [Page.object_tabs_el ~key_prefix:("tabs-pane-" ^ key) it.page]
+         else []) in
   let references = match it.kind, it.uuid with
     | Page, Some uuid ->
         [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
@@ -209,39 +215,28 @@ let document_body st id ~outline ~blocks (it : Pane_document.t) =
       (column ~key:"wrap" ~grow:1.
         (* The ordinary block preview has an extra top margin on its page wrapper. *)
         ~margin_top:(if it.kind = Block then 8 else 0)
-        ~margin_horizontal:(if it.page <> None then 32 else 12) ~margin_bottom:20
+        ~margin_horizontal:32 ~margin_bottom:20
         ~style_class:"page cp__page-inner-wrap"
         [ Ui_components.with_props
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.padding_bottom 64 ]
             (column ~key:"inner" ~gap:16 ~style_class:"page-inner"
-              (List.map (pane_heading st id) (Option.to_list it.page)
-               @ object_tabs
+              (heading
                @ [ box ~key:"blocks" ~style_class:"ls-page-blocks"
                      ~margin_left:(-20) ~min_height:60
                      ~data_attrs:[ "style", "overflow:hidden" ]
                      [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
                          (box ~key:"rows" ~style_class:"page-blocks-inner"
                            ~data_attrs:[ "data-cid", scope ]
-                           [ (match outline with
-                             | Some state ->
-                                 Flat_outliner.view ~state
-                                   ~library:(Option.exists (fun p -> p.Model.page_is_library) it.page)
-                                   ~header:(fun ~source:_ -> Logseq_el.nothing)
-                                   ~footer:(fun ~source:_ ~body_spacing:_ ~spacing:_ -> Logseq_el.nothing) ()
-                             | None -> Lui_elements.scoped (fun ctx ->
-                               keyed ~key:Tree.block_key ~cmp:String.compare
-                                 ~source:(Logseq_el.own ctx (Signal.map
-                                   (List.map (Editor_state.rendered_block_tree ~scope)) blocks))
-                                 ~mount:(Tree.block_row_sig ~scope
-                                   ~setup:(Flat_outliner.reference_rows ctx))))
+                           [ Flat_outliner.view ~state:outline ~library:it.page.page_is_library
+                               ~header:(fun ~source:_ -> Logseq_el.nothing)
+                               ~footer:(fun ~source:_ ~body_spacing:_ ~spacing:_ -> Logseq_el.nothing) ()
                            ; Lui_elements.scoped (fun ctx ->
                                Editor_state.ensure ctx;
                                Add_button.el ?puuid:it.uuid ~scope
                                  ~previous_blank:(reactive (Add_button.previous_blank ~scope)
                                    blocks (Editor_state.collapse_sig ()))
-                                 ~library:(Option.exists
-                                   (fun page -> page.Model.page_is_library) it.page)
+                                 ~library:it.page.page_is_library
                                  ~flags:(fun ctx -> Logseq_el.own ctx (Signal.map flags blocks)) ())
                            ]) ] ]
                @ references)) ]) ])
@@ -296,14 +291,12 @@ let pane_body st (leaf : L.leaf) =
   | _ -> (
       match Pane_items.find_item leaf.leaf_id with
       | Some it ->
-          let node_page = Option.exists (fun page ->
-            page.Model.page_is_tag || page.page_is_property) it.page in
+          let node_page = it.page.page_is_tag || it.page.page_is_property in
           Lui_elements.scoped (fun ctx ->
             let blocks = Option.get (Pane_items.blocks_signal leaf.leaf_id) in
-            let outline = Option.map (fun page ->
-              Outline_viewport_state.page_pane ctx (Runtime.model_signal ())
-                (Layout_state.editing_scope leaf.leaf_id) page blocks) it.page in
-            scroller ?virtual_owner:(Option.bind outline Outline_viewport_state.owner)
+            let outline = Outline_viewport_state.page_pane ctx (Runtime.model_signal ())
+              (Layout_state.editing_scope leaf.leaf_id) it.page blocks in
+            scroller ?virtual_owner:(Outline_viewport_state.owner outline)
               [ page_column ~node_page
                   [ column ~key:(key ^ "-doc") ~grow:1.
                       [ document_body st leaf.leaf_id ~outline ~blocks it ] ] ])

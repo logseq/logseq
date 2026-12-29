@@ -240,9 +240,15 @@ let transpose_chars (m : Edit_model.t) =
   if Edit_model.has_selection m then m
   else
     let src = m.Edit_model.source in
-    let prev = Edit_model.prev_off m.Edit_model.units src in
-    let next = Edit_model.next_off m.Edit_model.units src in
-    match Lui_text_editing.transpose_edit src ~caret:m.Edit_model.caret ~prev ~next with
+    let rec step move off =
+      let stop = move off in
+      if Edit_model.snap_ref m stop ~forward:false = stop then stop
+      else step move stop
+    in
+    let prev = step (Edit_model.prev_off m.units src) in
+    let next = step (Edit_model.next_off m.units src) in
+    let caret = if m.caret = 0 then 0 else next (prev m.caret) in
+    match Lui_text_editing.transpose_edit src ~caret ~prev ~next with
     | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
     | None -> m
 
@@ -915,9 +921,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | ";" when primary && not shift ->
             A.toggle_children_collapse ();
             m
-        | "," when primary && not shift ->
-            A.zoom_out ();
-            m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
             A.copy_embed uuid;
@@ -1556,15 +1559,6 @@ let on_normal_key ev =
       | ";" when mods ev && not shift ->
           ev.Ui_services.prevent_default ();
           A.toggle_children_collapse ()
-      | "," when mods ev && not shift ->
-          (* the keymap gives mod+, to ui/toggle-settings outside editing
-             (editor/zoom-out's mod+, is block-editing-only) — toggles the
-             settings dialog like the cmdk dispatch *)
-          ev.Ui_services.prevent_default ();
-          if not (Settings_state.consume_menu_open_shortcut ()) then
-            if Dialogs_state.is_open "settings" then
-              Dialogs_state.close_named "settings"
-            else Dialogs_state.open_ "settings"
       | "z" when mods ev ->
           ev.Ui_services.prevent_default ();
           if shift then A.redo () else A.undo ()
@@ -2998,8 +2992,8 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
-                          Sidebar_state.open_ref_in_tab u
+                        if Page_navigation.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Page_navigation.open_ref_in_tab u
                         else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())

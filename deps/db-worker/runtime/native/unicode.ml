@@ -25,6 +25,17 @@ let capitalize s =
     ^ lowercase (String.sub s width (String.length s - width))
 
 let js_length s = Utf8.of_string_lossy s |> measure Units |> length_to_int
+
+(* Valid native text already uses byte indices. Check a boundary in constant
+   time without constructing a second index for every imported file. *)
+let utf8_byte_to_string_index s =
+  let n = String.length s in
+  fun pos ->
+    if pos >= n then n
+    else if pos < 0 || Char.code s.[pos] land 0xc0 = 0x80 then
+      invalid_arg "Expected a UTF-8 scalar boundary"
+    else pos
+
 let utf16_units s = Utf8.of_string_lossy s |> Utf16.to_units
 let of_utf16_units units = Utf16.of_units_lossy units |> Utf8.to_string
 
@@ -40,7 +51,19 @@ let js_sub s start stop =
   if before >= String.length through then ""
   else String.sub through before (String.length through - before)
 
-let decode_utf8 s = s
+let encode_utf8 s =
+  if String.is_valid_utf_8 s then s else invalid_arg "invalid UTF-8 text"
+
+let decode_utf8_strict s =
+  match Utf8.of_string s with
+  | Ok text -> Some (Utf8.to_string text)
+  | Error _ -> None
+
+let decode_utf8 s =
+  match decode_utf8_strict s with
+  | Some text -> text
+  | None -> invalid_arg "invalid UTF-8 payload"
+
 let utf8_length = String.length
 
 let truncate_utf8 ?max_units ~max_bytes s =

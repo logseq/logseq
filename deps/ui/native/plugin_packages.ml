@@ -130,7 +130,12 @@ let theme_catalog : (string, Theme_compile.compiled) Hashtbl.t = Hashtbl.create 
 
 (* ---------- lifecycle ---------- *)
 
-let grants pkg = pkg.manifest.Plugin_manifest.capabilities
+let grants pkg source =
+  List.map (function
+    | Plugin_protocol.Local_services grant ->
+        let source_hash = Some Digestif.SHA256.(to_hex (digest_string source)) in
+        Plugin_protocol.Local_services { grant with source_hash }
+    | other -> other) pkg.manifest.Plugin_manifest.capabilities
 
 (* Writes only execute inside command invocations in the current
    protocol, so graph-write without editor-command is a manifest
@@ -307,7 +312,7 @@ let load_package pkg =
           match load_mode manifest with
           | `commands ->
               Ui_task.bind
-                (Plugin_host.load_command_plugin ~renderers:(Plugin_manifest.renderers manifest) ~id:pid ~grants:(grants pkg) ~source)
+                (Plugin_host.load_command_plugin ~renderers:(Plugin_manifest.renderers manifest) ~id:pid ~grants:(grants pkg source) ~source)
                 (fun result ->
                   finish
                     (match result with
@@ -315,7 +320,7 @@ let load_package pkg =
                      | Error error -> Error (Plugin_protocol.error_name error)))
           | `read_only ->
               Ui_task.bind
-                (Plugin_host.load_read_plugin ~id:pid ~grants:(grants pkg) ~source)
+                (Plugin_host.load_read_plugin ~id:pid ~grants:(grants pkg source) ~source)
                 (fun result ->
                   finish
                     (match result with

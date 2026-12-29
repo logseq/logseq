@@ -69,10 +69,11 @@ val handle_editor_pointer :
 val mark_autofocus_claimed : int -> unit
 val claim_autofocus :
   Host_interaction.Node_ids.t -> Lui_protocol.patch_batch -> unit
-val flush_pending_focus : unit -> unit
+val flush_pending_focus : restore_editor:bool -> unit
 val windows_clipboard_paths : unit -> string list
 val linux_clipboard_paths : unit -> string list
 val clipboard_image : unit -> Js.Json.t option
+val open_confirmed_path : string -> In_channel.t option
 val prepare_confirmed_clipboard_file :
   repo:string -> string -> Asset_dom.prepared_asset option Js.Promise.t
 val open_linux_picked_file : string -> Unix.file_descr option
@@ -99,6 +100,9 @@ val ed_ctx : env -> string -> ed_ctx option
 val pending_focus : (string * bool) list ref
 val try_set_input_focus : env -> string -> bool -> bool
 val handle : ?keyboard_focus:bool -> string -> unit
+val scroll_into_view :
+  rect_of:(int -> Lui_scene.rect) -> Lui_window.Ui.t -> Lui_store.t ->
+  int * [ `Start | `End ] option -> Lui_window.action list
 val dom_op : ?keyboard_focus:bool -> env -> string -> string -> unit
 val laid_out_editor_caret : ?ime:Lui_ime.state -> env -> Lui_scene.rect option
 val model_caret_rect : env -> ed_ctx -> int -> float * float * float

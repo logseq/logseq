@@ -7,7 +7,7 @@ type operation =
   | Discover | Context | Panes | Focus | Plugin_actions | Open_plugin
   | Page | Block | Search | Pages | Tags | Properties
   | Open_page | Open_block
-  | Insert | Upsert | Move
+  | Insert | Tasks | Upsert | Move
 
 let version = 1
 let max_rows = 100
@@ -156,6 +156,8 @@ let tools =
    open_document Open_page "openPage"; open_document Open_block "openBlock";
    change Insert "insertBlockTree" "Append plain titles in preorder. Start depth at zero. Requires user approval."
      ["targetId", Uuid; "blocks", Array (1, max_rows, Fields ["title", Text 8192; "depth", Number (0,max_depth)])];
+   change Tasks "createTasks" "Create unchecked TODO tasks under a page or block. Requires user approval."
+     ["targetId", Uuid; "titles", Array (1, max_rows, Text 8192)];
    change Upsert "upsertNodes" "Create a page with null UUID or update a plain block title. Requires user approval."
      ["nodes", Array (1, max_rows, Fields ["uuid", Nullable Uuid; "title", Text 8192])];
    change Move "moveBlocks" "Preview moving blocks under a target. Requires user approval."

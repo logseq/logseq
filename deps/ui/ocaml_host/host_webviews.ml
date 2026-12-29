@@ -20,6 +20,13 @@ type content = Embed of string option | Audio | Video | Browser
 
 type playback_check
 
+type browser_toolbar
+external attach_toolbar : Lui_webview.host_window -> browser_toolbar = "logseq_browser_toolbar"
+external release_toolbar : browser_toolbar -> unit = "logseq_webview_untrack"
+external toolbar_direction : browser_toolbar -> int = "logseq_browser_toolbar_direction"
+external present_browser : browser_toolbar -> unit = "logseq_browser_present"
+external browser_presented : browser_toolbar -> bool = "logseq_browser_presented"
+
 external track_playback : Lui_webview.host_window -> playback_check = "logseq_webview_track"
 external video_event : playback_check -> int = "logseq_webview_video_event"
 external pause_video : playback_check -> unit = "logseq_webview_pause"
@@ -53,7 +60,10 @@ type state = {
   mutable load_generation : int;
   mutable browser_token : (string * int) option;
   mutable browser_node : int option;
+  mutable browser_request : [ `Idle | `Loading of string | `Stopped ];
   mutable browser_committed : string;
+  mutable browser_presented : bool;
+  mutable browser_toolbar : browser_toolbar option;
   mutable browser_command : string;
   mutable browser_min_width : float;
 }
@@ -497,6 +507,9 @@ let close_view state =
     Host_video.release state.id;
     Option.iter untrack_playback state.playback_check;
     state.playback_check <- None;
+    Option.iter release_toolbar state.browser_toolbar;
+    state.browser_toolbar <- None;
+    state.browser_presented <- false;
     state.offscreen <- false;
     state.view <- None;
     state.image <- None;
@@ -688,9 +701,12 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
          in
          if Host_platform.is_macos then begin
            try
-             if content <> Browser then state.playback_check <- Some (track_playback host);
+             if content = Browser then state.browser_toolbar <- Some (attach_toolbar host)
+             else state.playback_check <- Some (track_playback host);
              load view document
            with exn ->
+             Option.iter release_toolbar state.browser_toolbar;
+             state.browser_toolbar <- None;
              Option.iter untrack_playback state.playback_check;
              state.playback_check <- None;
              Lui_webview.destroy view;
@@ -725,6 +741,9 @@ let apply_focus target focused =
 let set_focus t target =
   let key = Option.map (fun state -> state.id) in
   if key t.focused <> key target then begin
+    Option.iter (fun state ->
+      if state.content = Browser && not state.composited then
+        Option.iter (fun view -> ignore (Lui_webview.move_focus view `Host)) state.view) t.focused;
     if t.window_focused then apply_focus t.focused false;
     t.focused <- target;
     if t.window_focused then apply_focus target true
@@ -734,6 +753,21 @@ let set_focus t target =
 let focus_browser t node =
   set_focus t (Hashtbl.to_seq_values t.states
     |> Seq.find (fun state -> state.browser_node = Some node))
+
+(* Explicit keyboard transfers only. A pointer press already chose a
+   responder inside the document and must preserve that selection. *)
+let focus_page t leaf =
+  let token = Option.value !Runtime.current_repo ~default:"", leaf in
+  match Option.bind (Hashtbl.find_opt t.browser_keys token) (Hashtbl.find_opt t.states) with
+  | Some ({ view = Some view; _ } as state)
+      when not (state.offscreen || t.input_capture) && state.painted_frame = t.frame_index ->
+    (* A composited view receives keys through the host's SDL target. *)
+    let accepted =
+      if state.composited then t.window_focused && Option.is_some state.input_frame
+      else Lui_webview.move_focus view `Page in
+    if accepted then set_focus t (Some state);
+    accepted
+  | _ -> false
 
 let clear_focus t = set_focus t None
 
@@ -890,12 +924,14 @@ let emit_browser_event state kind ?error view url =
       ; "url", `String url
       ; "can-back", `Bool (query Lui_webview.can_go_back)
       ; "can-forward", `Bool (query Lui_webview.can_go_forward)
-      ; "loading", `Bool (query Lui_webview.is_loading) ]
+      ; "loading", `Bool (state.browser_request <> `Stopped && query Lui_webview.is_loading)
+      ; "presented", `Bool state.browser_presented
+      ; "committed-url", `String state.browser_committed ]
       @ match error with
         | Some message when message <> "" -> [ "error", `String message ]
         | _ -> []
     in
-    !browser_event_sink node Browser_pane.identifier "browser-event"
+    !browser_event_sink node Native_plugins.browser_identifier "browser-event"
       (Yojson.Safe.to_string (`Assoc fields))
   | None -> ()
 
@@ -922,6 +958,11 @@ let apply_browser_command state command =
       Lui_webview.go_back view
     | Some "forward", Some view when Lui_webview.can_go_forward view ->
       Lui_webview.go_forward view
+    | Some "stop", Some view ->
+      state.browser_request <- `Stopped;
+      Lui_webview.stop view;
+      state.source <- state.browser_committed;
+      emit_browser_event state "stop" (Some view) state.source
     | Some "reload", Some view when state.source <> "" ->
       Lui_webview.reload view
     | Some "navigate", Some view when http_source state.source ->
@@ -932,7 +973,7 @@ let apply_browser_command state command =
 let browser_retained state =
   match state.browser_token with
   | Some (repo, leaf) ->
-    repo = Option.value !Runtime.current_repo ~default:"" && Browser_pane.retains_leaf leaf
+    repo = Option.value !Runtime.current_repo ~default:"" && Native_plugins.retains_browser_leaf leaf
   | None -> false
 
 let state_for t id content =
@@ -947,7 +988,8 @@ let state_for t id content =
       ; http_video_fallback = false; local_media = false
       ; local_media_committed = false; source_rejected = false
       ; cache_bypass_requested = false; load_generation = 0
-      ; browser_token = None; browser_node = None; browser_committed = ""
+      ; browser_token = None; browser_node = None
+      ; browser_request = `Idle; browser_committed = ""; browser_presented = false; browser_toolbar = None
       ; browser_command = ""; browser_min_width = 0. }
     in
     Hashtbl.add t.states id state;
@@ -1255,12 +1297,39 @@ let watch_video_mute state view =
 let macos_remote_video state =
   state.content = Video && Asset_dom.macos_webview_media ~is_video:true state.source
 
+let commit_browser state view url =
+  state.load_generation <- state.load_generation + 1;
+  state.browser_min_width <- 0.;
+  if Lui_webview.zoom view <> 1. then Lui_webview.set_zoom view 1.;
+  state.browser_request <- `Idle;
+  state.browser_committed <- url;
+  state.source <- url;
+  state.error <- "";
+  (match state.browser_toolbar with
+   | Some toolbar -> present_browser toolbar
+   | None -> state.browser_presented <- true);
+  emit_browser_event state "commit" (Some view) url
+
 let drain_state state =
   match state.view with
   | Some view ->
     List.iter
       (fun event ->
         match event with
+        | Lui_webview.Load_error (url, message) when state.content = Browser ->
+          (* A provisional failure may report the URL of the document still
+             on screen. Retry the request, and leave that document intact. *)
+          (match state.browser_request with
+           | `Stopped -> ()
+           | _ when Lui_webview.is_loading view -> () (* superseded request *)
+           | request ->
+             let failed = match request with
+               | `Loading address when http_source address -> address
+               | _ -> if state.source <> state.browser_committed then state.source else url in
+             state.browser_request <- `Idle;
+             state.source <- state.browser_committed;
+             emit_browser_event state "error" ~error:message (Some view) failed;
+             log "browser load error id=%d url=%s error=%s" state.id failed message)
         | Lui_webview.Load_error (url, message) ->
           if state.local_media then begin
             (* WebKit can report a navigation error after handing off to its
@@ -1268,19 +1337,11 @@ let drain_state state =
             if not state.local_media_committed then state.source_rejected <- true
           end
           else state.error <- message;
-          if state.content = Browser then
-            emit_browser_event state "error" ~error:message (Some view) url;
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_commit url when state.content = Browser ->
-          state.load_generation <- state.load_generation + 1;
-          state.browser_min_width <- 0.;
-          if Lui_webview.zoom view <> 1. then Lui_webview.set_zoom view 1.;
-          let url = if url <> "" then url else Lui_webview.url view in
-          state.browser_committed <- url;
-          state.source <- url;
-          state.error <- "";
-          emit_browser_event state "commit" (Some view) url
+          commit_browser state view (if url <> "" then url else Lui_webview.url view)
         | Lui_webview.Did_navigate url when state.content = Browser ->
+          state.browser_request <- `Loading url;
           emit_browser_event state "navigate" (Some view) url
         | Lui_webview.Did_commit _ when state.local_media ->
           state.local_media_committed <- true;
@@ -1289,6 +1350,10 @@ let drain_state state =
           log "webview finish id=%d url=%s" state.id url;
           if state.content = Browser then begin
             let url = if url <> "" then url else Lui_webview.url view in
+            (* WebView2 reports successful navigation only at completion. *)
+            (match state.browser_request with
+             | `Loading _ when Sys.win32 && http_source url -> commit_browser state view url
+             | _ -> ());
             fit_browser state view (Lui_webview.frame view).w;
             emit_browser_event state "finish" (Some view) url
           end;
@@ -1350,6 +1415,10 @@ let pump t store =
       Hashtbl.fold
         (fun id state changed ->
           drain_state state;
+          if not state.browser_presented && Option.exists browser_presented state.browser_toolbar then begin
+            state.browser_presented <- true;
+            emit_browser_status state
+          end;
           if state.offscreen && Option.fold ~none:false ~some:playback_idle state.playback_check then begin
             log "webview release idle id=%d" id;
             close_view state

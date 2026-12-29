@@ -505,6 +505,7 @@ val icon_button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.control_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -571,6 +572,7 @@ val toolbar_button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   ?label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.button_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -1098,6 +1100,7 @@ val dropdown_menu :
   Lui_elements.dropdown_menu_item_el list ->
   [< `dropdown_menu | `general ] Lui_elements.el
 val menu_surface : ?max_height:int -> Lui_elements.t -> Lui_elements.t
+val nested_menu_side_offset : parent_padding:int -> float
 val submenu :
   ?key:string ->
   ?text:string ->
