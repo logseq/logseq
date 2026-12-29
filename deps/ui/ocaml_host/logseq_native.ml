@@ -7419,6 +7419,15 @@ let () =
         | Sdl.Event.Window (Exposed, _, _) when use_cocoa -> 0
         | _ -> 1
     in
+    let drag_at ~x ~y =
+      Option.is_some (scrollbar_hit x y) ||
+      List.exists (fun id ->
+        (pointer_capture_enabled id &&
+         Lui_store.string_prop store id "style-class" = Some "image-resize") ||
+        (Lui_store.kind store id = "extension:logseq-pdf" &&
+         Host_pdf_viewer.scrollbar_hit store id ~scale:!scale_cell ~rect_of:shifted_rect ~x ~y))
+        (scrollbar_path x y)
+    in
     let dispatch_touch action =
       let send kind =
         let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
@@ -7431,14 +7440,22 @@ let () =
         send (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         x, y
       in
+      let button x y : Sdl.Event.button =
+        let x, y = move x y in
+        { x; y; button = 1; clicks = 1 }
+      in
       match action with
       | Sdl.Touch.Mouse event ->
           ignore (handle_event ~injected:false (Sdl.Event.of_event event))
       | Sdl.Touch.Tap { x; y } ->
-          let x, y = move x y in
-          let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
+          let button = button x y in
           send (Mouse_button_down button);
           send (Mouse_button_up button)
+      | Drag { phase; x; y } ->
+          (match phase with
+           | `Begin -> send (Mouse_button_down (button x y))
+           | `Update -> ignore (move x y)
+           | `End -> send (Mouse_button_up (button x y)))
       | Scroll { x; y; dx; dy } ->
           ignore (move x y);
           (* LUI wheel units are 44 layout points; drag moves the content. *)
@@ -7456,7 +7473,7 @@ let () =
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _) ->
              List.iter dispatch_touch (Sdl.Touch.cancel touch)
          | _ -> ());
-        match Sdl.Touch.handle touch ~width:(float !win_w) ~height:(float !win_h) e with
+        match Sdl.Touch.handle ~drag_at touch ~width:(float !win_w) ~height:(float !win_h) e with
         | None -> handle_event ~injected:false e
         | Some actions -> List.iter dispatch_touch actions; 1
       end

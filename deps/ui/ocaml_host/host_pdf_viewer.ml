@@ -2583,21 +2583,33 @@ let handle_gesture ?pinch store ~scale ~rect_of ~hit_path ~x ~y gesture =
           end;
           true)
 
+let scrollbar_at state attrs ~scale frame x y =
+  let current = zoom_attrs state attrs in
+  let geom = geometry (pdf_context scale frame) current frame in
+  let r = geom.content in
+  let dragging = Option.is_some state.scrollbar_grab in
+  if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then None
+  else match scrollbar state current geom with
+    | None -> None
+    | Some (thumb, _) when not dragging && not (inside thumb x y)
+                           && Option.is_some (page_at state current geom x y) -> None
+    | Some (thumb, limit) -> Some (geom, thumb, limit)
+
+let scrollbar_hit store id ~scale ~rect_of ~x ~y =
+  match attrs_of store id with
+  | None -> false
+  | Some attrs ->
+      let state = state_for id attrs in
+      state.menu = None &&
+      Option.is_some (scrollbar_at state attrs ~scale (rect_of id) (x *. scale) (y *. scale))
+
 let handle_input store ~scale ~rect_of ~hit_path input =
   let find_pdf = find_pdf store ~scale ~hit_path in
   let scroll_thumb id attrs state x y =
-    let frame = rect_of id in
-    let current = zoom_attrs state attrs in
-    let geom = geometry (pdf_context scale frame) current frame in
-    let r = geom.content in
-    let dragging = Option.is_some state.scrollbar_grab in
-    if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then false
-    else match scrollbar state current geom with
-      | None -> dragging
-      | Some (thumb, _) when not dragging && not (inside thumb x y)
-                             && Option.is_some (page_at state current geom x y) ->
-          false
-      | Some (thumb, limit) ->
+    match scrollbar_at state attrs ~scale (rect_of id) x y with
+      | None -> Option.is_some state.scrollbar_grab
+      | Some (geom, thumb, limit) ->
+          let r = geom.content in
           let grab = match state.scrollbar_grab with
             | Some grab -> grab
             | None when y >= thumb.y && y <= thumb.y +. thumb.h -> y -. thumb.y
