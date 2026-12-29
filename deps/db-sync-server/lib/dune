@@ -1,0 +1,5 @@
+(library
+ (name logseq_db_sync_server)
+ (public_name logseq-db-sync-server)
+ (modes native byte melange)
+ (modules sync_order_machine order_key http_core graph_dir))
