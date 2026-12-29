@@ -3448,7 +3448,11 @@ and try_emoji s i =
     match (try Emoji_mart.emoji_shortcode_id name with _ -> None) with
     | Some resolved ->
         Some (Named_emoji (i, length, resolved), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
-    | None -> None
+    | None ->
+        (* Keep the candidate opaque to nested inline markup: underscores or
+           other delimiter characters inside an unknown shortcode are source
+           text, not emphasis markers. *)
+        Some (Plain (i, ":" ^ name ^ ":"), length, Rs_plain)
   else None
 
 (* s renders as one bare text node when no inline markup fires —
@@ -3463,6 +3467,7 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
       match match_at i with
+      | Some (Plain _, len, Rs_plain) -> go (i + len)
       | Some _ -> None
       | None -> go (i + 1)
   in

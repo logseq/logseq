@@ -272,7 +272,9 @@ let () =
     (emoji_tokens "zz71typed time 12:44:15 end" = []
     && emoji_tokens "01:02:03 middle 12:44:15" = []);
   check "unknown shortcodes remain source text"
-    (emoji_tokens "unknown :notarealemoji71: end" = []);
+    (emoji_tokens "unknown :notarealemoji71: end" = []
+    && Render_inline.plain_text "unknown :notarealemoji71: end" = Some "unknown :notarealemoji71: end"
+    && Render_inline.plain_text "underscored :_draft_: end" = Some "underscored :_draft_: end");
   check "valid emoji ids and aliases remain inline emoji tokens"
     (List.length (emoji_tokens "valid :smile: numeric :100: alias :thumbsup:") = 3)
 
