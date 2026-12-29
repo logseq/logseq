@@ -79,7 +79,7 @@ let non_mac_default_shortcuts =
     ; "editor/move-block-up", ["alt+shift+up"]
     ; "editor/move-block-down", ["alt+shift+down"]
     ; "editor/zoom-in", ["alt+right"]
-    ; "editor/zoom-out", ["alt+left"]
+    ; "editor/zoom-out", ["alt+left"; "mod+,"]
     ; "editor/add-property", ["ctrl+alt+p"]
     ; "go/search-themes", ["alt+shift+i"]
     ; "ui/toggle-settings", ["t s"; "mod+,"]
@@ -441,14 +441,8 @@ let hidden_handler_rows : row list =
 let resolve_items ?(configured = !user_shortcuts) ~mac base =
   List.map (function
     | Category _ as item -> item
-    | Shortcut row ->
-        let id = command_id row.title in
-        let row =
-          if not mac && id = "ui/toggle-settings" then
-            { row with title = ":ui/toggle-settings#global-prevent-default" }
-          else row
-        in
-        Shortcut (row_with_shortcut ~mac row (shortcut_in configured id))) base
+    | Shortcut row -> Shortcut (row_with_shortcut ~mac
+        row (shortcut_in configured (command_id row.title)))) base
 
 let cached_items = ref None
 

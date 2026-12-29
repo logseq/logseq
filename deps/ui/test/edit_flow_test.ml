@@ -6605,24 +6605,29 @@ let test_settings_shortcuts (h : host) =
       Dialogs_state.close_named "settings";
       begin_edit ();
       send ~target ~ctrl:true ",";
-      check "Ctrl+comma opens Settings while editing" (Dialogs_state.is_open "settings");
-      eqi "Ctrl+comma does not zoom out while editing" 0 !zooms;
+      check "Ctrl+comma does not open Settings while editing"
+        (not (Dialogs_state.is_open "settings"));
+      eqi "Ctrl+comma zooms out while editing" 1 !zooms;
       Dialogs_state.close_named "settings";
       begin_edit ();
       send ~target ~alt:true "ArrowLeft";
-      eqi "Alt+Left still zooms out while editing" 1 !zooms;
-      configure [ "ui/toggle-settings", Disabled ];
+      eqi "Alt+Left still zooms out while editing" 2 !zooms;
+      configure disabled;
       send ~target ~ctrl:true ",";
       check "Disabled Ctrl+comma does not open Settings while editing"
         (not (Dialogs_state.is_open "settings"));
+      eqi "Disabled Ctrl+comma does not zoom out while editing" 2 !zooms;
       reset_editor ();
+      send ~ctrl:true ",";
+      check "Disabled Ctrl+comma does not open Settings outside editing"
+        (not (Dialogs_state.is_open "settings"));
       set_shortcut_test_platform "MacIntel";
       configure disabled;
       send ~meta:true ",";
       check "Disabled Cmd+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
       begin_edit ();
       send ~target ~meta:true ",";
-      eqi "Disabled Cmd+comma does not zoom out while editing" 1 !zooms;
+      eqi "Disabled Cmd+comma does not zoom out while editing" 2 !zooms;
       reset_editor ();
       configure [];
       send ~meta:true ~shift:true ",";
@@ -6632,7 +6637,7 @@ let test_settings_shortcuts (h : host) =
       Dialogs_state.close_named "settings";
       begin_edit ();
       send ~target ~meta:true ",";
-      eqi "The Cmd+comma binding still zooms out while editing" 2 !zooms)
+      eqi "The Cmd+comma binding still zooms out while editing" 3 !zooms)
 
 let test_zoom_out_origin (h : host) =
   let saved = h.snapshot () in
