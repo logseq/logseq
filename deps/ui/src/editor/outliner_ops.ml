@@ -163,7 +163,7 @@ let markdown_heading_level s =
   then Some i
   else None
 
-let strip_markdown_heading s lvl =
+let heading_bounds s lvl =
   let rec start i =
     if i < String.length s
        && List.mem s.[i] [ ' '; '\t'; '\n'; '\r'; '\012' ]
@@ -171,7 +171,10 @@ let strip_markdown_heading s lvl =
     else i
   in
   let i = start 0 in
-  let after = i + lvl + 1 in
+  i, i + lvl + 1
+
+let strip_markdown_heading s lvl =
+  let i, after = heading_bounds s lvl in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
 let is_source_block = S.is_source_block
@@ -190,16 +193,24 @@ let trim_char = function
   | ' ' | '\t' | '\r' | '\n' | '\012' -> true
   | _ -> false
 
+(* A stored blank first line must remain reachable with Backspace. *)
+let leading_break_at title i =
+  i < String.length title &&
+  (title.[i] = '\n' || (title.[i] = '\r' && i + 1 < String.length title && title.[i + 1] = '\n'))
+
 (* Map a caret in the pre-commit edit buffer onto the title that remains
-   after the editing boundary trim. The removed characters are ASCII
-   whitespace, so their width is one unit in both editor unit kinds. *)
+   after trimming and converting a Markdown heading to a property. *)
 let caret_after_title_trim uuid title caret =
   if source_block uuid then caret
   else begin
     let len = String.length title in
     if caret < 0 || caret > len then invalid_arg "caret_after_title_trim";
     let rec first i = if i < len && trim_char title.[i] then first (i + 1) else i in
-    let first = first 0 in
+    let first = match markdown_heading_level title with
+      | Some level ->
+          let _, after = heading_bounds title level in
+          if leading_break_at title after then after else first after
+      | None -> first 0 in
     if first = len then 0
     else begin
       let rec last i = if trim_char title.[i] then last (i - 1) else i in
@@ -2373,10 +2384,7 @@ let title_for_edit (title : string) : string Js.Promise.t =
 let title_on_entry uuid title =
   if source_block uuid then Js.Promise.resolve title
   else
-    (* A stored blank first line must remain reachable with Backspace. *)
-    let leading_break = String.starts_with ~prefix:"\n" title
-                        || String.starts_with ~prefix:"\r\n" title in
-    title_for_edit (if leading_break then title else String.trim title)
+    title_for_edit (if leading_break_at title 0 then title else String.trim title)
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)
