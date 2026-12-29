@@ -22734,10 +22734,6 @@ let () =
     [ ( "checksum-invariants"
       , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
             test_normalized_local_tx_preserves_schema_references
-        ; Alcotest.test_case "normalized-tx-preserves-retraction-on-new-entity" `Quick
-            test_normalized_tx_preserves_retraction_on_new_entity
-        ; Alcotest.test_case "normalized-tx-replays-canceled-new-reference" `Quick
-            test_normalized_tx_replays_canceled_new_reference
         ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
@@ -22750,6 +22746,11 @@ let () =
             test_checksum_and_covered_commit_write_atomically
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "transaction-normalization"
+      , [ Alcotest.test_case "normalized-tx-preserves-retraction-on-new-entity" `Quick
+            test_normalized_tx_preserves_retraction_on_new_entity
+        ; Alcotest.test_case "normalized-tx-replays-canceled-new-reference" `Quick
+            test_normalized_tx_replays_canceled_new_reference ] )
     ; ( "checksum-verification"
       , [ Alcotest.test_case "snapshot verifies a mismatch at its own cursor" `Quick test_snapshot_checksum_report
         ; Alcotest.test_case "server correction avoids snapshot replacement" `Quick
