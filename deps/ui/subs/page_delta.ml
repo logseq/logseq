@@ -418,7 +418,20 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
          row's own patch a second time *)
       let embed_children' =
         if loop_linked then [] else
-        splice_children ~links ~incoming env None c.Model.block_embed_children child_level
+        (* A moved subtree can come from a different cycle. Restore only
+           links allowed here, and never override a fresh canonical row. *)
+        let children = match c.block_link, c.block_uuid, c.block_embed_children with
+          | Some _, Some u, [] when not (SMap.is_empty env.destinations)
+                                 && not (Hashtbl.mem env.canon_nodes u) ->
+              (match Hashtbl.find_opt env.idx_nodes u with
+               | Some source when source.block_link = c.block_link
+                                  && source.block_embed_children <> [] ->
+                   source.block_embed_children
+               | _ ->
+                   env.failed <- true;
+                   [])
+          | _, _, children -> children in
+        splice_children ~links ~incoming env None children child_level
       in
       let c =
         if children' == c.Model.block_children then c
@@ -640,25 +653,37 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
     List.iter2
       (fun (u, _) n -> Hashtbl.replace canon_nodes u n)
       decoded filled;
-    (* Membership patches need old blocks only for their parents and
-       upserts. Keep the route UUID too, since a zoomed block can
-       appear in the tree using the same UUID as the route page. *)
+    (* Index membership parents and upserts. Keep the route UUID too,
+       since a zoomed block can also appear in the tree. *)
     let roots = Option.fold ~none:SSet.empty ~some:SSet.singleton page.Model.page_uuid in
     let indexed_uuids =
       SMap.fold (fun parent patch needed ->
         List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
           (SSet.add parent needed) patch.upsert) p.patches roots in
+    let moves = destinations p in
+    let index_embeds = not (SMap.is_empty moves) in
     let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
-    let rec idx (b : Model.block) =
-      (match b.Model.block_uuid with
-       | Some u when SSet.mem u indexed_uuids -> Hashtbl.replace idx_nodes u b
+    let structural_uuids = Hashtbl.create (SSet.cardinal indexed_uuids) in
+    (* Keep the structural source for membership changes. Embedded
+       copies can truncate different links, so also index each expanded
+       host for use when the destination no longer closes its cycle. *)
+    let rec idx ~in_embed (b : Model.block) =
+      (match b.block_uuid with
+       | Some u when SSet.mem u indexed_uuids || (index_embeds && b.block_embed_children <> []) ->
+           if not in_embed then begin
+             Hashtbl.replace structural_uuids u ();
+             Hashtbl.replace idx_nodes u b
+           end else if not (Hashtbl.mem structural_uuids u) then
+             (match b.block_link, b.block_embed_children with
+              | Some _, [] when Hashtbl.mem idx_nodes u -> ()
+              | _ -> Hashtbl.replace idx_nodes u b)
        | _ -> ());
-      List.iter idx b.Model.block_children;
-      List.iter idx b.Model.block_embed_children
+      List.iter (idx ~in_embed) b.Model.block_children;
+      List.iter (idx ~in_embed:true) b.Model.block_embed_children
     in
-    List.iter idx page.Model.page_blocks;
+    List.iter (idx ~in_embed:false) page.Model.page_blocks;
     let env =
-      { p; idx_nodes; canon_nodes; destinations = destinations p; consumed = Hashtbl.create 16
+      { p; idx_nodes; canon_nodes; destinations = moves; consumed = Hashtbl.create 16
       ; failed = false
       }
     in
