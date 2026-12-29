@@ -649,27 +649,29 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
         List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
           (SSet.add parent needed) patch.upsert) p.patches roots in
     let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
-    let structural_uuids = Hashtbl.create (SSet.cardinal indexed_uuids) in
-    (* Embedded rows duplicate entities that can also exist in the stored
-       tree. Prefer the structural occurrence: cyclic presentations truncate
-       the nested embed copy, and using that copy as a membership source
-       would move a host without its embed children. Embedded copies remain
-       the fallback for entities visible only through an embed. *)
-    let rec idx ~in_embed (b : Model.block) =
-      (match b.Model.block_uuid with
-       | Some u when SSet.mem u indexed_uuids ->
-           if in_embed then begin
-             if not (Hashtbl.mem structural_uuids u) then
-               Hashtbl.replace idx_nodes u b
-           end else begin
-             Hashtbl.replace structural_uuids u ();
-             Hashtbl.replace idx_nodes u b
-           end
-       | _ -> ());
-      List.iter (idx ~in_embed) b.Model.block_children;
-      List.iter (idx ~in_embed:true) b.Model.block_embed_children
+    let source_ranks = Hashtbl.create (SSet.cardinal indexed_uuids) in
+    (* Structural rows rank first. Among projections of the same block,
+       prefer the one with fewer cycle-truncated links in its children.
+       Cuts inside a nested embed belong to that projection alone. *)
+    let rec index_blocks ~in_embed blocks =
+      List.fold_left (fun total (b : Model.block) ->
+        let child_cuts = index_blocks ~in_embed b.block_children in
+        ignore (index_blocks ~in_embed:true b.block_embed_children);
+        let cuts = match b.block_link, b.block_embed_children with
+          | Some _, [] -> child_cuts + 1
+          | _ -> child_cuts in
+        (match b.block_uuid with
+         | Some u when SSet.mem u indexed_uuids ->
+             let rank = if in_embed then cuts + 1 else 0 in
+             (match Hashtbl.find_opt source_ranks u with
+              | Some best when best < rank -> ()
+              | _ ->
+                  Hashtbl.replace source_ranks u rank;
+                  Hashtbl.replace idx_nodes u b)
+         | _ -> ());
+        total + cuts) 0 blocks
     in
-    List.iter (idx ~in_embed:false) page.Model.page_blocks;
+    ignore (index_blocks ~in_embed:false page.Model.page_blocks);
     let env =
       { p; idx_nodes; canon_nodes; destinations = destinations p; consumed = Hashtbl.create 16
       ; failed = false

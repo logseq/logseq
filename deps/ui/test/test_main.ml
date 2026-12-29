@@ -7431,7 +7431,9 @@ let test_page_delta_cyclic_embed_source ~finish =
   let donor_shell =
     {(block "donor" "Donor") with Model.block_db_id = Some 42}
   in
-  let before = block "before" "Before child" in
+  (* The link back to the displayed page is cut in every occurrence. *)
+  let route_id = 44 in
+  let before = {(block "before" "") with Model.block_link = Some route_id} in
   let cyclic_host =
     {(block "host" "") with Model.block_link = Some 42}
   in
@@ -7487,7 +7489,8 @@ let test_page_delta_cyclic_embed_source ~finish =
     block_embed_children = roots} in
   let apply blocks =
     Page_delta.reset ();
-    Page_delta.apply_to_page ~strict:false helpers (page blocks) delta in
+    let current = {(page blocks) with Model.page_db_id = Some route_id} in
+    Page_delta.apply_to_page ~strict:false helpers current delta in
   let ( let* ) = Ui_task.bind in
   ignore (
     let* direct = apply roots in
@@ -7495,12 +7498,22 @@ let test_page_delta_cyclic_embed_source ~finish =
       (match direct with
        | Page_delta.Applied p -> restored p.Model.page_blocks
        | _ -> false);
-    let* embedded = apply [outer] in
-    check "Undo restores the donor when the whole page is embedded"
-      (match embedded with
-       | Page_delta.Applied {Model.page_blocks = [outer]; _} ->
-           restored outer.Model.block_embed_children
-       | _ -> false);
+    let direct_embed = {(block "other" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]} in
+    let check_embedded label blocks =
+      let* result = apply blocks in
+      check label (match result with
+        | Page_delta.Applied p ->
+            List.exists (fun b -> b.Model.block_uuid = Some "outer"
+              && restored b.block_embed_children) p.Model.page_blocks
+        | _ -> false);
+      Ui_task.resolve () in
+    let* () = check_embedded "Undo restores the donor when the whole page is embedded"
+        [outer] in
+    let* () = check_embedded "A later donor embed cannot hide the restored donor"
+        [outer; direct_embed] in
+    let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
+        [direct_embed; outer] in
     Page_delta.reset ();
     finish ();
     Ui_task.resolve ())
