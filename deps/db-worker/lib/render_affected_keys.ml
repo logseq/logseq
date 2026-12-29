@@ -465,18 +465,31 @@ let task_attribute_keys db_before db_after datoms : Wire.t list =
           else [])
 
 let display_property_keys db_before db_after datoms : Wire.t list =
+  let property_class_before =
+    lazy (Datascript.entid db_before "db/ident" (Keyword "logseq.class/Property"))
+  and property_class_after =
+    lazy (Datascript.entid db_after "db/ident" (Keyword "logseq.class/Property"))
+  in
+  let property_attr_in_db db property_class_id a =
+    match Datascript.entid db "db/ident" (Keyword a) with
+    | None -> false
+    | Some attr_id ->
+        (qualified_kw a && kw_ns_includes a ".property")
+        || (match Lazy.force property_class_id with
+            | Some class_id ->
+                Seq.exists
+                  (fun _ -> true)
+                  (Datascript.datoms db Eavt ~e:attr_id ~a:"block/tags" ~v:(Ref class_id) ())
+            | None -> false)
+  in
   let property_attr_cache = Hashtbl.create 31 in
   let property_attr a =
     match Hashtbl.find_opt property_attr_cache a with
     | Some result -> result
     | None ->
         let result =
-          (match entity db_before (Ident a) with
-           | Some e -> property_entity e
-           | None -> false)
-          || (match entity db_after (Ident a) with
-              | Some e -> property_entity e
-              | None -> false)
+          property_attr_in_db db_before property_class_before a
+          || property_attr_in_db db_after property_class_after a
         in
         Hashtbl.replace property_attr_cache a result;
         result
