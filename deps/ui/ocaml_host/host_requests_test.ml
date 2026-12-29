@@ -1447,11 +1447,12 @@ let () =
   let page attrs = List.assoc 1 (Pdf.pages_in_view state attrs geom) in
   let before = page attrs in
   let pinch = ref None in
-  let zoom factor =
+  let zoom x factor =
     Pdf.handle_gesture ~pinch store ~scale:2. ~rect_of:(fun _ -> frame)
-      ~hit_path:(fun ~x:_ ~y:_ -> [id]) ~x:180. ~y:150. (`Zoom factor)
+      ~hit_path:(fun ~x:_ ~y:_ -> [id]) ~x ~y:150. (`Zoom factor)
   in
-  let handled = zoom 1.05 && zoom (1.5 /. 1.05) in
+  (* SDL reports the two contacts separately, temporarily moving the midpoint. *)
+  let handled = zoom 180. 1. && zoom 177. 1.05 && zoom 180. (1.5 /. 1.05) in
   let _, scale_text = Option.get state.pending_scale in
   let after = page { attrs with scale_text } in
   Hashtbl.remove Pdf.states id;

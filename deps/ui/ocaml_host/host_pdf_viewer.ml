@@ -2573,7 +2573,7 @@ let handle_gesture ?pinch store ~scale ~rect_of ~hit_path ~x ~y gesture =
             sync_zoom state current_attrs geom;
             match gesture with
             | `Zoom factor ->
-              if Float.is_finite factor && factor > 0. && factor <> 1. then
+              if Float.is_finite factor && factor > 0. then
                 zoom_at_pointer ?pinch id attrs current_attrs state geom ~x ~y ~factor
             | `Scroll (dx, dy) ->
               (* Match Lui_scroll's points per SDL wheel unit. *)

@@ -6962,13 +6962,13 @@ let () =
     if Native_embed.with_entry_lock (fun () ->
          Asset_dom.pinch_lightbox ~capture_anchor ~phase ~scale) then
       host_req_repaint := true
-    else if phase = `Update
+    else if phase <> `End
          && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
          && fst (pdf_canvas_present ())
          && Host_pdf_viewer.handle_gesture ~pinch:pdf_pinch store ~scale:!scale_cell
               ~rect_of:shifted_rect
               ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
-              ~x ~y (`Zoom scale)
+              ~x ~y (`Zoom (if phase = `Begin then 1. else scale))
     then invalidate_component_paint ()
   in
   let drain_events ~open_link_block_menu () =
