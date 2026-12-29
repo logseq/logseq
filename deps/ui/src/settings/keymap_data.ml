@@ -79,10 +79,10 @@ let non_mac_default_shortcuts =
     ; "editor/move-block-up", ["alt+shift+up"]
     ; "editor/move-block-down", ["alt+shift+down"]
     ; "editor/zoom-in", ["alt+right"]
-    ; "editor/zoom-out", ["alt+left"]
+    ; "editor/zoom-out", ["alt+left"; "mod+,"]
     ; "editor/add-property", ["ctrl+alt+p"]
     ; "go/search-themes", ["alt+shift+i"]
-    ; "ui/toggle-settings", ["t s"]
+    ; "ui/toggle-settings", ["t s"; "mod+,"]
     ; "editor/quick-add", ["mod+alt+e"]
     ]
 

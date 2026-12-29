@@ -10,7 +10,7 @@ let () = Installed_plugins.install ()
    reports the host OS, making the check host-dependent *)
 let () =
   [%mel.raw
-    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel'})"]
+    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel',writable:true})"]
 
 (* The Node host has an in-memory clipboard, not an operating-system clipboard. *)
 let () =
