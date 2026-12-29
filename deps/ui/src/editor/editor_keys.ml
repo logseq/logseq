@@ -1721,7 +1721,7 @@ let local_input_during_split uuid ev =
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
-            | "Enter" when not (edit_context_menu_key k) ->
+            | "Enter" ->
                 not (k.meta || k.ctrl) && not (ac_popup_open ())
                 && (k.shift <> Settings_state.doc_mode_newline ()
                     || A.can_split_optimistically uuid)
@@ -1999,9 +1999,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
      Enter after autocomplete has closed would split the block even
      though that physical key already chose a command. *)
   if (match ev with
-      | Edit_input.Key (key, _) ->
-          ac_popup_open () && ac_owned_key key.Edit_model.key
-          && not (edit_context_menu_key key)
+      | Edit_input.Key (key, _) -> ac_popup_open () && ac_owned_key key.Edit_model.key
       | _ -> false)
   then ()
   else
@@ -2786,10 +2784,7 @@ let on_keydown ev =
   if S.ready () then begin
     (* During a focus handoff, the pending-editor route would stop
        propagation before autocomplete's document listener sees Enter. *)
-    if ac_popup_open () && ac_owned_key (ev_key ev)
-       && not (Shortcut_key.context_menu ~key:(ev_key ev) ~alt:ev.alt
-                 ~shift:ev.shift ~meta:ev.meta ~ctrl:ev.ctrl)
-    then ()
+    if ac_popup_open () && ac_owned_key (ev_key ev) then ()
     else if Editor_commands.popup_key ~key:(ev_key ev)
          ~inside:(fun () ->
            closest "#date-time-picker" ev.Ui_services.target <> None)

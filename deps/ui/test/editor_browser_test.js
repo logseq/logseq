@@ -1221,15 +1221,24 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   const blockMenu = () => document.getElementById('block-context-menu');
   const menuKey = (key, options = {}) => document.activeElement.dispatchEvent(
     new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
+  await test('Alt+Enter keeps the normal block split without opening a menu', async () => {
+    const {page} = await fixture(['firstsecond']);
+    await select(5, 5);
+    key('Enter', {altKey: true});
+    await wait(() => text() === 'second');
+    await wait(async () => (await logseq.api.get_page_blocks_tree(page.uuid)).length === 2);
+    const rows = await logseq.api.get_page_blocks_tree(page.uuid);
+    assert(!blockMenu() && rows[0].content === 'first' && rows[1].content === 'second', {rows});
+  });
   await test('Keyboard context menu ignores held Enter until a fresh press', async () => {
     await fixture(['keep this text']);
     await select(0, 4);
-    key('Enter', {altKey: true});
+    key('F10', {shiftKey: true});
     await wait(() => blockMenu()?.contains(document.activeElement));
     menuKey('Enter', {repeat: true});
     await pause(50);
     assert(blockMenu()?.contains(document.activeElement) && text() === 'keep this text', {text: text()});
-    menuKey('Enter');
+    menuKey('Enter', {altKey: true});
     await wait(() => !blockMenu() && text() === ' this text');
   });
   await test('Keyboard context menu keeps the block selection on dismissal', async () => {

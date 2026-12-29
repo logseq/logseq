@@ -5618,7 +5618,7 @@ let () =
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
     else if Shortcut_key.context_menu
-      ~key:(match key with Input.Return -> "Enter" | Input.Other code -> dom_key code | _ -> "")
+      ~key:(match key with Input.Other code -> dom_key code | _ -> "")
       ~alt:mods.Input.alt ~shift:mods.Input.shift ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
     then true
     (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)

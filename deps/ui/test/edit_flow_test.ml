@@ -1938,14 +1938,14 @@ let test_keyboard_context_menu (h : host) =
         check_edit_keys rest
       in
       let* () = check_edit_keys
-        [ "Enter", true, false; "F10", false, true; "ContextMenu", false, false ]
+        [ "F10", false, true; "ContextMenu", false, false ]
       in
       set_editing ~uuid:"b1" ~buffer:"abcd/" ~caret:5 ~base:"abcd";
       Popups_state.open_ac popup Popups_state.Slash;
       check "slash autocomplete belongs to the edited block" (Popups_state.ac_attached ());
-      Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~alt:true "Enter", false));
+      Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~shift:true "F10", false));
       let* () = h.wait_ms 1 in
-      check "Alt+Enter replaces autocomplete with the editing context menu"
+      check "Shift+F10 replaces autocomplete with the editing context menu"
         (not (Popups_state.ac_attached ())
          && menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
          && A.live_buffer "b1" = "abcd/");
@@ -1960,9 +1960,9 @@ let test_keyboard_context_menu (h : host) =
       let draft = S.mk_editing ~owner:(S.Explicit_draft owner)
         ~uuid:"comment-draft" ~scope:"main" ~buffer:"draft" ~base:"" () in
       S.set (fun st -> { st with S.editing = Some draft });
-      Editor_keys.apply_input "comment-draft" (EI.Key (EM.key_ev ~alt:true "Enter", false));
+      Editor_keys.apply_input "comment-draft" (EI.Key (EM.key_ev ~shift:true "F10", false));
       let* () = h.wait_ms 1 in
-      check "Alt+Enter anchors the text menu to a comment draft without a block row"
+      check "Shift+F10 anchors the text menu to a comment draft without a block row"
         (match (Popups_state.get popup).Popups_state.cm with
          | Some cm -> cm.block_id = "comment-draft" && cm.highlighted <> None
              && (cm.cx, cm.atop, cm.abot) = (270., 215., 241.)
@@ -1989,8 +1989,7 @@ let test_keyboard_context_menu (h : host) =
             check_selection_keys rest
       in
       let* () = check_selection_keys
-        [ "m", false, false; "Enter", true, false;
-          "F10", false, true; "ContextMenu", false, false ] in
+        [ "m", false, false; "F10", false, true; "ContextMenu", false, false ] in
       Stub_dom.detach row;
       Stub_dom.append_child body next_row;
       send_selection_key "m";
@@ -2008,7 +2007,7 @@ let test_keyboard_context_menu (h : host) =
         ((Popups_state.get popup).Popups_state.cm = None);
       A.select_single_in ~scope:"main" "b1";
       A.extend_selection false;
-      send_selection_key ~alt:true "Enter";
+      send_selection_key "m";
       let* () = h.wait_ms 1 in
       Popups_view.handle_keydown popup (key_event "Escape");
       let* () = h.wait_ms 40 in
@@ -2047,7 +2046,12 @@ let test_keyboard_favorite_context_menu (h : host) =
     Stub_dom.fire_on ~fields:[ "key", Js.Json.string "Enter"; "altKey", Js.Json.boolean true ]
       row "keydown";
     let* () = h.wait_ms 1 in
-    check "Option+Enter anchors the favorite menu to the focused row, not the key event"
+    check "Option+Enter leaves the favorite menu closed"
+      (!Sidebar_state.lp_ctx = previous_ctx && Runtime.signal_get st.Sidebar_state.open_menu = previous_menu);
+    Stub_dom.fire_on ~fields:[ "key", Js.Json.string "F10"; "shiftKey", Js.Json.boolean true ]
+      row "keydown";
+    let* () = h.wait_ms 1 in
+    check "Shift+F10 anchors the favorite menu to the focused row, not the key event"
       (!Sidebar_state.lp_ctx = Some ("favorite-page", 121., 182., 210.)
        && Runtime.signal_get st.Sidebar_state.open_menu = "lp-favorite-page");
     Js.Promise.resolve ()

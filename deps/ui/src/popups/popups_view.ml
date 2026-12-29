@@ -1392,7 +1392,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
         |> List.filter (function _, (S.Ci_item _ | S.Ci_sub _) -> true | _ -> false)
       in
       match (ev.Ui_services.key, items) with
-      | Some "Enter", _ when ev.Ui_services.alt || ev.Ui_services.repeat -> true
+      | Some "Enter", _ when ev.Ui_services.repeat -> true
       | Some "Tab", _ ->
           (* Base UI closes the menu for Tab and Shift+Tab. Shift+Tab
              from a submenu returns to its trigger; closing the root
