@@ -619,6 +619,29 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Paragraph); SetProp (1, LineClamp, IntValue 1)
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "Before")
+    ; CreateExtension (3, "logseq-b", "")
+    ; SetExtensionProp (3, "margin-horizontal", FloatValue 4.)
+    ; SetExtensionProp (3, "margin-right", FloatValue 7.)
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue "Bold")
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "After")
+    ; InsertChild (3, 4, 0); InsertChild (1, 2, 0)
+    ; InsertChild (1, 3, 1); InsertChild (1, 5, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let flow = Text_engine.text_flow engine 1 300. in
+  check "Inline margins keep styled text in the clamped paragraph" (Option.is_some flow);
+  let rect id = List.assoc id (Option.get flow).Lui_paint.flow_rects in
+  let before = rect 2 and bold = rect 3 and after = rect 5 in
+  check "Margins separate the runs outside the styled bounds"
+    (abs_float (bold.x -. before.x -. before.w -. 4.) < 0.01
+     && abs_float (after.x -. bold.x -. bold.w -. 7.) < 0.01
+     && before.y = bold.y && bold.y = after.y)
+
+let () =
+  let store = Lui_store.create () in
   let tex = "\\frac{X^2}{g_j}" in
   let math = Result.get_ok (Native_katex.layout ~tex ~display:false) in
   let width, height, _ = Native_katex.logical_size math in
@@ -680,9 +703,9 @@ let () =
     ; CreateNode (2, Text)
     ; SetProp (2, TextValue, StringValue "Wrapped prose")
     ; CreateExtension (3, "logseq-b", "")
-    (* An explicit margin keeps these synthetic item bounds on the
+    (* A vertical margin keeps these synthetic item bounds on the
        independently laid out path even when emphasis can share a flow. *)
-    ; SetExtensionProp (3, "margin-left", FloatValue 2.)
+    ; SetExtensionProp (3, "margin-top", FloatValue 2.)
     ; CreateNode (4, Text)
     ; SetProp (4, TextValue, StringValue "Bold")
     ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];

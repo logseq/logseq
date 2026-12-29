@@ -6901,7 +6901,8 @@ let install_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
       return kind ? Promise.resolve({type: kind}) : Promise.reject(new Error('ENOENT: ' + path));
     },
     mkdir(path) { store.set(path, 'dir'); return Promise.resolve(); },
-    writeFile(path, _data) { store.set(path, 'file'); return Promise.resolve(); }
+    writeFile(path, _data) { store.set(path, 'file'); return Promise.resolve(); },
+    flush() { return Promise.resolve(); }
   };
   if (!globalThis.navigator.locks) {
     Object.defineProperty(globalThis.navigator, 'locks', {configurable: true, value: {

@@ -1089,15 +1089,14 @@ let supported_flow_kind kind =
   | "text" | "row" | "column" | "stack" | "box" | "link" | "paragraph" | "kbd" -> true
   | _ -> inline_container_kind kind
 
-let has_flow_edge_prop store node =
+let has_unsupported_flow_edge store node =
   let nonzero key =
     match num_prop store node key with
     | Some value -> value <> 0.
     | None -> false
   in
-  nonzero "margin" || nonzero "margin-horizontal" || nonzero "margin-vertical"
-  || nonzero "margin-top" || nonzero "margin-right" || nonzero "margin-bottom"
-  || nonzero "margin-left" || nonzero "width" || nonzero "height" || nonzero "gap"
+  nonzero "margin" || nonzero "margin-vertical" || nonzero "margin-top"
+  || nonzero "margin-bottom" || nonzero "width" || nonzero "height" || nonzero "gap"
 
 let has_style_token s token =
   let n = String.length s and m = String.length token in
@@ -1287,7 +1286,6 @@ let flow_body t id =
           | Some _ -> false
           | None -> pre_wrap
       in
-      let start = Buffer.length buffer in
       let padding=cached_flow_placement t store node in
       let atomic =
         if node=id || not visible then None else
@@ -1311,17 +1309,31 @@ let flow_body t id =
           spans:=((first,Buffer.length buffer),{Lui_text.default_style with sfont=Some font;
             sobject=Some {Lui_text.object_width=width;object_ascent=0.;object_descent=0.}})::!spans
         end in
-      match atomic with
+      (* Margins advance the line outside the painted and clickable range.
+         Padding belongs inside it. Join each spacer to its run when wrapping. *)
+      let left, right =
+        if node = id || not visible then 0., 0. else
+        let horizontal = Option.value (num_prop store node "margin-horizontal")
+          ~default:(Option.value (num_prop store node "margin") ~default:0.) in
+        let side key = Option.value (num_prop store node key) ~default:horizontal in
+        side "margin-left", side "margin-right" in
+      let before width =
+        if width > 0. then begin
+          object_ (cached_font t store node) width;
+          Buffer.add_string buffer "\xe2\x81\xa0"
+        end in
+      let after width =
+        if width > 0. then begin
+          Buffer.add_string buffer "\xe2\x81\xa0";
+          object_ (cached_font t store node) width
+        end in
+      before left;
+      let start = Buffer.length buffer in
+      (match atomic with
       | Some (width,height) ->
         let font=cached_font t store node in
         let metrics=cached_metrics t store node in
         let ascent = inline_object_ascent height metrics in
-        let margin side=Option.value (num_prop store node ("margin-"^side))
-          ~default:(Option.value (num_prop store node "margin-horizontal")
-            ~default:(Option.value (num_prop store node "margin") ~default:0.)) in
-        let left=margin "left" and right=margin "right" in
-        if left>0. then begin object_ font left;Buffer.add_string buffer "\xe2\x81\xa0" end;
-        let start=Buffer.length buffer in
         Buffer.add_string buffer "\xef\xbf\xbc";
         let stop=Buffer.length buffer in
         spans:=((start,stop),{Lui_text.default_style with sfont=Some font;
@@ -1332,18 +1344,13 @@ let flow_body t id =
         let rec record descendant=
           ranges:=range descendant::!ranges;
           List.iter record (Lui_store.child_ids store descendant) in
-        record node;objects:=range node::!objects;
-        if right>0. then begin Buffer.add_string buffer "\xe2\x81\xa0";object_ font right end
+        record node;objects:=range node::!objects
       | None ->
-      (* Measured U+FFFC objects carry padding; U+2060 keeps each inset attached
-         to its content at a wrap boundary. Neither contributes painted ink. *)
-      if visible && node<>id && padding.tp_pad_left>0. then begin
-        object_ (cached_font t store node) padding.tp_pad_left;Buffer.add_string buffer "\xe2\x81\xa0"
-      end;
+      if visible && node<>id then before padding.tp_pad_left;
       let content_start=Buffer.length buffer in
       if visible then begin
         if node<>id && (not (supported_flow_kind (Lui_store.kind store node))
-          || has_flow_edge_prop store node) then supported:=false
+          || left < 0. || right < 0. || has_unsupported_flow_edge store node) then supported:=false
         else begin
           let pad = match Lui_store.string_prop store node "style-class" with
             | Some value -> has_style_token value "ed-pad" | None -> false in
@@ -1361,13 +1368,12 @@ let flow_body t id =
       if !supported then begin
         List.iter (visit visible kern pre_wrap) (Lui_store.child_ids store node);
         let content_stop=Buffer.length buffer in
-        if visible && node<>id && padding.tp_pad_right>0. then begin
-          Buffer.add_string buffer "\xe2\x81\xa0";object_ (cached_font t store node) padding.tp_pad_right
-        end;
+        if visible && node<>id then after padding.tp_pad_right;
         if node<>id then ranges := {range_node=node;range_projection={flow_lo=start;
           flow_hi=Buffer.length buffer;content_lo=content_start;content_hi=content_stop};
           range_visible=visible;range_object=None} :: !ranges
-      end
+      end);
+      after right
       end
     in
     visit true root_kern root_pre_wrap id;

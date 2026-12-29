@@ -246,11 +246,16 @@ let parse line =
 
 type stage =
   | Reading of Buffer.t
+  | Queued of command * float * float
   | Running of command * float
   | Writing of string * int
 
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
-type t = { dir : string; listener : Unix.file_descr; mutable client : connection option; input : bytes }
+type t =
+  { dir : string
+  ; listener : Unix.file_descr
+  ; mutable clients : connection list
+  ; input : bytes }
 
 let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
@@ -282,7 +287,7 @@ let start ~supported =
       (try
          Unix.chmod path 0o600;
          Unix.set_nonblock listener;
-         Unix.listen listener 4
+         Unix.listen listener 8
        with exn -> cleanup (); raise exn);
       (* Disconnected clients can race writes. This applies only to test runs. *)
       Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
@@ -290,10 +295,10 @@ let start ~supported =
       (* Descendant windows keep the isolated profile and leave the
          control socket with the explicitly enabled host. *)
       Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
-      Some { dir; listener; client = None; input = Bytes.create 4096 }
+      Some { dir; listener; clients = []; input = Bytes.create 4096 }
 
 let close server client =
-  server.client <- None;
+  server.clients <- List.filter (fun candidate -> candidate != client) server.clients;
   Unix.close client.fd
 
 let write_idle_timeout = 10.
@@ -312,16 +317,39 @@ let error client now code message =
 
 let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
 
+(* The host has one pending invocation and one pointer. A click would
+   release an active drag before its final step. *)
+let commands_conflict active cmd =
+  match active, cmd with
+  | Invoke _, Invoke _ | Drag _, (Drag _ | Click _) -> true
+  | _ -> false
+
+let exclusive_conflict server cmd =
+  List.exists
+    (fun client ->
+       match client.stage with
+       | Running (active, _) -> commands_conflict active cmd
+       | _ -> false)
+    server.clients
+
+let max_clients = 8
+
+let accept_clients server now =
+  let rec loop () =
+    if List.length server.clients >= max_clients then ()
+    else
+      try
+        let fd, _ = Unix.accept ~cloexec:true server.listener in
+        Unix.set_nonblock fd;
+        server.clients <- server.clients @ [ { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. } ];
+        loop ()
+      with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ()
+  in
+  loop ()
+
 let tick server ~now ~run ~expire =
-  (match server.client with
-   | Some _ -> ()
-   | None ->
-       try
-         let fd, _ = Unix.accept ~cloexec:true server.listener in
-         Unix.set_nonblock fd;
-         server.client <- Some { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. }
-       with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ());
-  Option.iter (fun client ->
+  accept_clients server now;
+  List.iter (fun client ->
     let rec advance () =
       match client.stage with
       | Reading buffer ->
@@ -347,10 +375,21 @@ let tick server ~now ~run ~expire =
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
                   | _ -> 0. in
-                client.stage <- Running (cmd, now +. timeout);
+                client.stage <-
+                  (if exclusive_conflict server cmd then
+                     Queued (cmd, timeout, now +. write_idle_timeout)
+                   else Running (cmd, now +. timeout));
                 advance ()
               end
             end
+          end
+      | Queued (cmd, timeout, queue_deadline) ->
+          if now >= queue_deadline then begin
+            error client now "timeout" "Timed out waiting for a conflicting control operation";
+            advance ()
+          end else if not (exclusive_conflict server cmd) then begin
+            client.stage <- Running (cmd, now +. timeout);
+            advance ()
           end
       | Running (cmd, deadline) ->
           (match run cmd with
@@ -384,7 +423,7 @@ let tick server ~now ~run ~expire =
     with
     | Unix.Unix_error (code, _, _) when would_block code -> ()
     | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), _, _) -> close server client)
-    server.client
+    server.clients
 
 let json_option encode = function None -> `Null | Some value -> encode value
 let json_int value = `Int value

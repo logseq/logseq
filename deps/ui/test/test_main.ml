@@ -113,6 +113,32 @@ let test_layout_scroll_restore_retry () =
 
 let () = test_layout_scroll_restore_retry ()
 
+(* Graph switching reuses the target graph's saved leaf as its destination.
+   The chooser itself is not graph content: restoring it would send every
+   row click straight back to All graphs. *)
+let test_all_graphs_not_initial_destination () =
+  let module L = Layout_model in
+  let layout = L.of_page (L.Screen All_graphs) in
+  let scheduler = Signal.scheduler () in
+  let st =
+    { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
+    ; gen = Signal.state scheduler 0
+    ; repo = None
+    ; last_synced_route = None
+    ; enabled = true
+    ; restore_pending = false
+    ; persisted_layout = layout
+    }
+  in
+  check "all graphs is not an initial graph destination"
+    (Layout_state.current_hash ~initial:true st = None);
+  check "the visible all graphs pane still owns its explicit hash"
+    (Layout_state.current_hash st = Some "#/graphs")
+
+let () = test_all_graphs_not_initial_destination ()
+
 (* Consume the native benchmark's Transit rows through the palette's actual
    visibility and grouping logic. Only selectable node UUIDs are scored. *)
 let () =
@@ -4059,6 +4085,20 @@ let test_views_state () =
   check "filters no filters key keeps or"
     (Views_state.filters_of_wire (wmap [ "or?", Wire.Bool true ])
      = ([], true));
+  check "scalar filter values render their property value"
+    (let scalar_uuid = "scalar-value" in
+     let blocks = Hashtbl.create 1 in
+     Hashtbl.replace blocks scalar_uuid
+       (wmap
+          [ "block/uuid", Wire.Uuid scalar_uuid
+          ; "logseq.property/value", Wire.Int 1 ]);
+     let label_inst = mk_view_inst "class-objects" in
+     Views_state.set label_inst
+       { (vget label_inst) with Views_state.blocks = blocks };
+     Views_head.filter_value_label label_inst
+       { Views_state.c_prop = "p/n"; c_op = "is"
+       ; c_val = Some (Wire.Set [ Wire.Uuid scalar_uuid ]) }
+     = "1");
   (* ctx_of: query-result emits row uuids; filters land when set *)
   let inst = mk_view_inst "query-result" in
   Views_state.set inst
@@ -5621,9 +5661,11 @@ let test_rtc_start_readiness_gate ~finish =
   and previous_worker = !Runtime.worker
   and previous_transfer = !Graphs_ops.active_transfer
   and previous_cache = !Graphs_ops.remote_cache
-  and previous_session = !Rtc_flows.graph_session_state in
+  and previous_session = !Rtc_flows.graph_session_state
+  and previous_graphs_meta = Ui_services.storage_get Graphs_meta.key in
   let restore () =
     restore_storage "id-token" previous_id;
+    restore_storage Graphs_meta.key previous_graphs_meta;
     Runtime.worker := previous_worker;
     Graphs_ops.set_transfer previous_transfer;
     Graphs_ops.remote_cache := previous_cache;
@@ -5678,6 +5720,12 @@ let test_rtc_start_readiness_gate ~finish =
       let* () = settle () in
       check "RTC start skips db-sync-start when the remote graph is not ready"
         ((not (start_requested ())) && stop_requested ());
+      calls := [];
+      Graphs_meta.remember_uuid repo "start-gate-graph";
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start resumes a linked graph whose repair snapshot is not ready"
+        (start_requested () && not (stop_requested ()));
       Graphs_ops.set_transfer None;
       restore ();
       Js.Promise.resolve ())

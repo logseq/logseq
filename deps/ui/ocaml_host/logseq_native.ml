@@ -6353,7 +6353,9 @@ let () =
     if viewport.Lui_scene.h > 0. then begin
       let origin = ((engine_rect list).Lui_scene.y -. viewport.y) /. !scale_cell in
       let height = viewport.h /. !scale_cell in
-      let geometry = list, origin, height in
+      (* A remounted list keeps its host node but starts without a viewport.
+         Its mount-time alias tells it apart from the previous list. *)
+      let geometry = list, !Platform.dom_handler_aliases list, origin, height in
       if offset <> None || !window_geometry <> Some geometry then begin
         window_geometry := Some geometry;
         let fields =
@@ -8452,7 +8454,11 @@ let () =
         Some input_reply
     | Rtc running ->
         Native_embed.with_entry_lock (fun () ->
-          if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
+          if running then
+            (match (Runtime.model ()).Model.repo with
+             | Some repo -> Rtc_ops.start repo
+             | None -> ())
+          else Rtc_ops.stop ());
         Some input_reply
     | Export_pdf (block_uuids, page_uuid) ->
         let target : Dom_ext.export_target =
