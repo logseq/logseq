@@ -8935,9 +8935,14 @@ let () =
           !frame (model.phase = Model.Ready) journals blocks
           (List.length (Lui_host.scene host).Lui_scene.ops)))
   in
+  let begin_plugin_frame () =
+    Plugin_layout.begin_frame plugin_layout ~invalidate:(fun () ->
+      Lui_host.invalidate_layout host;
+      host_req_repaint := true)
+  in
   let repaint_exposed () =
     (* The display link can present several frames while SDL waits. *)
-    Plugin_layout.begin_frame plugin_layout;
+    begin_plugin_frame ();
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
@@ -9077,7 +9082,7 @@ let () =
     Option.iter Lui_ax_windows.detach ax_window;
     finish_diagnostics ()) (fun () ->
   let run_frame () =
-    Plugin_layout.begin_frame plugin_layout;
+    begin_plugin_frame ();
     (match !live_resize_error with
      | Some exn -> raise exn
      | None -> ());

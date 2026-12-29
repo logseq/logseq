@@ -566,11 +566,11 @@ let check_column_layout tree =
   let tick = ref 0. in
   let budget = Plugin_layout.create ~now:(fun () -> clock := !clock +. !tick; !clock) in
   let algorithm = Plugin_layout.algorithm budget token in
-  let plan width =
-    Plugin_layout.begin_frame budget;
+  let place width =
     C.plan ~width ~children:[|C.Constrained; C.Constrained|]
       ~natural_width:(fun _ -> failwith "constrained layout queried intrinsic width")
       ~height_at:(fun i ~width:_ -> if i = 0 then 37. else 42.) algorithm in
+  let plan width = Plugin_layout.begin_frame budget; place width in
   let wide = Result.get_ok (plan 400.) in
   check "column callback allocates equal tracks" (wide.height = 42.
     && wide.frames.(0).width = 200. && wide.frames.(1).x = 200.);
@@ -581,6 +581,18 @@ let check_column_layout tree =
   check "two callbacks share a frame budget" (Result.is_error (plan 400.));
   tick := 0.;
   check "new frame renews the budget" (Result.is_ok (plan 400.));
+  tick := 0.003;
+  let invalidations = ref 0 in
+  let frame () =
+    Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+    List.map (fun width -> Result.is_ok (place width)) [420.; 440.; 460.] in
+  check "first pair spends this frame" (frame () = [true; false; false]);
+  check "second pair gets the next frame" (frame () = [true; true; false]);
+  check "last pair recovers without changing width"
+    (frame () = [true; true; true] && !invalidations = 2);
+  tick := 0.;
+  Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+  check "completed layouts need no retry" (!invalidations = 2);
   fun () -> check "unload retires column callbacks" (Result.is_error (plan 420.))
 
 let run path =

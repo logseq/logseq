@@ -250,7 +250,8 @@ let start ~commands ~renderers ~id ~grants ~source =
                  let providers = Plugin_broker.providers broker session
                    |> List.map (fun (kind, (key, callback)) ->
                      match kind with
-                     | `Column_layout -> Plugin_layout.install runtime callback
+                     | `Column_layout -> Plugin_layout.install callback
+                         ~project:(Quickjs_runtime.project_with_budget runtime callback)
                      | (`Sidebar | `Layout | `Tab | `Answer_footer) as slot ->
                          Workspace_providers.install slot (id_string ^ "/" ^ key)
                            (Quickjs_runtime.project runtime callback)) in

@@ -327,7 +327,13 @@ Use the inputs to compute each result. They share a 5 ms JavaScript budget
 per window frame, including repeat measurements. Avoid host calls and promises.
 An empty column skips the callbacks. A column accepts at most 512 children.
 Invalid output, missing runtime callbacks and timeouts use the ordinary
-column and its authored gap. An unregistered key rejects the UI update.
+column and its authored gap. When the frame runs out of time, the host
+retries skipped calls on subsequent frames and reuses completed results
+for unchanged inputs. An unregistered key rejects the UI update.
+
+The native canvas PNG and SVG exporters lack live measured child frames.
+They return `Unsupported` for a canvas containing a measured column.
+A measured column around the canvas does not prevent export.
 
 ### Give each opening its own state
 
