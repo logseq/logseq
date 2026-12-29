@@ -116,6 +116,57 @@ let () =
       let* () = K.esc env in
       Pw.wait_for_hidden env ".ls-context-menu-content"))
 
+let () =
+  Fest.Promise.test "block-context-menu-icon-picker-keeps-color-control-in-minimal-side-lane" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 390; height = 620}] in
+      let* left_open = Pw.visible env "#left-sidebar.is-open" in
+      let* () =
+        if not left_open then Js.Promise.resolve ()
+        else
+          let* () = Pw.click env "#left-menu" in
+          Pw.wait_for_hidden env "#left-sidebar.is-open"
+      in
+      let* () = B.new_blocks env [ "centered narrow menu" ] in
+      let* () = Util.exit_edit env in
+      let block = Pw.q env "#main-content-container .ls-block[data-block-title='centered narrow menu']" in
+      let* box = Playwright.bounding_box block in
+      let y =
+        match Js.Nullable.toOption box with
+        | Some box -> Playwright.box_y box +. (Playwright.box_height box /. 2.)
+        | None -> 100.
+      in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_click ~button:"right" mouse 195. y in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = Pw.click env "[role='menuitem']:has-text('Set icon')" in
+      let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+      let* usable = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          const color = picker.querySelector('.color-picker');
+          const input = picker.querySelector('input');
+          const cell = picker.querySelector('.ls-emoji-preview');
+          const disjoint = panel.right <= menu.left || panel.left >= menu.right;
+          const inside = rect => rect.left >= panel.left && rect.right <= panel.right &&
+            rect.top >= panel.top && rect.bottom <= panel.bottom;
+          const hit = control => {
+            const rect = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(
+              rect.x + rect.width / 2, rect.y + rect.height / 2));
+          };
+          return (picker.dataset.side === 'left' || picker.dataset.side === 'right') &&
+            disjoint && color && inside(color.getBoundingClientRect()) && hit(color) &&
+            input && inside(input.getBoundingClientRect()) &&
+            cell && inside(cell.getBoundingClientRect()) && hit(cell);
+        }|} in
+      Fest.deep_equal usable true Fest.expect;
+      let* () = Pw.click env ".ls-icon-picker .color-picker" in
+      Pw.wait_for env ".color-picker-presets"))
+
 let open_page_context_menu env =
   let* () = Util.exit_edit env in
   let* () = Pw.click_right env "div[data-testid='page title']" in

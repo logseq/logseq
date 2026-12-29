@@ -166,6 +166,9 @@ external mouse_down : mouse -> unit Js.Promise.t = "down" [@@mel.send]
 
 external mouse_up : mouse -> unit Js.Promise.t = "up" [@@mel.send]
 
+val mouse_click :
+  ?button:string -> mouse -> float -> float -> unit Js.Promise.t
+
 external locator_drag_to :
   locator -> locator -> 'opts Js.t -> unit Js.Promise.t = "dragTo" [@@mel.send]
 val drag_to :

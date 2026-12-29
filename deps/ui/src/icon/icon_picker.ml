@@ -177,6 +177,7 @@ let cell_size = 36
 let cell_gap = 4
 let row_extent = cell_size + 2 * cell_gap
 let row_padding = 8
+let compact_row_padding = 2
 let picker_width = 380
 let header_height = 40
 
@@ -236,6 +237,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       }
   in
   let sv = (Signal.value st) in
+  let search_layout =
+    Logseq_el.own context
+      (Signal.map2 (fun s n -> s, n) sv (Signal.value columns))
+  in
   (* async emoji search token — a stale fill must not clobber a newer
      query's results *)
   let gen = ref 0 in
@@ -321,16 +326,20 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       | Some (display, name) -> Tabler_item (display, name)
       | None -> Tabler_item (name, Icons.kebab name))
   in
-  let render_row cursor = function
+  let render_row cursor count = function
     | `Heading (first, label) ->
-      box ~height:24 ~min_height:24 ~shrink:0. ~margin_left:8
-        ~margin_top:(if first then 2 else 8) ~padding_horizontal:4 ~style_class:"hd"
+      let compact = count <= 1 in
+      box ~height:24 ~min_height:24 ~shrink:0.
+        ~margin_left:(if compact then 0 else 8)
+        ~margin_top:(if first then 2 else 8)
+        ~padding_horizontal:(if compact then compact_row_padding else 4) ~style_class:"hd"
         [text ~as_:`Strong ~style_class:"ls-ep-section-title" ~value:label
           ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:600 ~letter_spacing:0.3
           ~foreground:"hsl(var(--muted-foreground))" []]
     | `Cells (index, items) ->
       row ~gap:cell_gap ~height:cell_size ~min_height:cell_size ~min_width:0 ~shrink:0.
-        ~padding_horizontal:row_padding (List.mapi (item_btn cursor index) items)
+        ~padding_horizontal:(if count <= 1 then compact_row_padding else row_padding)
+        (List.mapi (item_btn cursor index) items)
   in
 
   let pending_query = ref "" in
@@ -433,7 +442,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     in
     let grid = Array.of_list (List.concat_map snd rows) in
     let cursor = Signal.state sched (0, 0) in
-    let render_row = render_row (Signal.value cursor) in
+    let render_row = render_row (Signal.value cursor) count in
     let _, rows = List.fold_left_map (fun start (label, lines) ->
       start + List.length lines, (label, List.mapi (fun i items -> start + i, items) lines))
       0 rows in
@@ -573,8 +582,14 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       ; (Tab_icon, I.t "icon/tab-icons") ]
   in
 
+  let lane_padding element =
+    Ui_parts.int_prop P.PaddingHorizontal
+      ~value:(reactive (fun n -> if n <= 1 then compact_row_padding else 12)
+        (Signal.value columns))
+      element
+  in
   let hd =
-    Ui_components.with_props
+    lane_padding @@ Ui_components.with_props
       [ Ui_components.Prop.position `absolute
       ; Ui_components.Prop.z_index 1
       ; Ui_components.Prop.inset_top 38.
@@ -585,14 +600,17 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       (box ~key:"hd" ~background:"hsl(var(--popover))"
          ~padding_horizontal:12
          [ reactive
-             ~equal:(fun (a : pstate) b ->
-                a.tab = b.tab && a.reset = b.reset)
-             (fun s ->
+             ~equal:(fun (a, n) (b, m) ->
+                n = m && (a : pstate).tab = b.tab && a.reset = b.reset)
+             (fun (s, n) ->
                 Ui_components.search_row
                   ~key:
                     ("sr-" ^ tab_name s.tab ^ "-" ^ string_of_int s.reset)
                   ~input_identifier:search_id ~input_data_attrs:["data-search-keys", "grid"]
-                  ~height:32 ~font_size:"14px" ~line_height:"1" ~pad_left:32 ~borderless:true ~autofocus:true
+                  ~height:32 ~font_size:"14px" ~line_height:"1"
+                  ~pad_left:(if n <= 1 then 20 else 32)
+                  ~pad_right:(if n <= 1 then 4 else 12)
+                  ~borderless:true ~autofocus:true
                   ~on_appear:(fun _ ->
                     (* Popup activation can steal the initial autofocus;
                        retry briefly until this input owns it. *)
@@ -624,7 +642,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                   ~on_text:on_input
                   ~trailing:[ clear_search ]
                   ())
-             sv ])
+             search_layout ])
   in
 
   let tab_spacing prop compact normal element =
@@ -632,7 +650,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       if not emoji_only && n < 6 then compact else normal) (Signal.value columns)) element
   in
   let ft =
-    Ui_components.with_props
+    lane_padding @@ Ui_components.with_props
       [ Ui_components.Prop.position `absolute
       ; Ui_components.Prop.z_index 1
       ; Ui_components.Prop.inset_top 0.
@@ -648,19 +666,20 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                 var(--lx-gray-05, var(--ls-border-color, \
                 hsl(var(--border))))" ) ]
          ([ tab_spacing P.Gap 0 8 @@
-           row ~key:"tabs" ~grow:1. ~cross:`center
+           row ~key:"tabs" ~grow:1. ~min_width:0 ~cross:`center
              (List.map
                 (fun (t, label) ->
-                  tab_spacing P.PaddingHorizontal 3 12 @@
-                  Ui_parts.class_signal sv (fun s ->
-                    if s.tab = t then "active tab-item" else "tab-item")
-                    (Ui_components.with_props
-                       [ Ui_components.Prop.opacity 1.
-                       ; Ui_components.Prop.hover_background "hsl(var(--secondary) / 0.7)"
-                       ; Ui_components.Prop.hover_foreground "hsl(var(--secondary-foreground))" ]
-                       (Ui_components.button ~key:("tab-" ^ tab_name t)
-                          ~variant:`ghost ~size:`sm ~corner_radius:4
-                          ~text:label ~label ~on_press:(fun _ -> set_tab t) [])))
+                  if_ ~test:(reactive (fun n -> n > 1) (Signal.value columns))
+                    (tab_spacing P.PaddingHorizontal 3 12 @@
+                     Ui_parts.class_signal sv (fun s ->
+                       if s.tab = t then "active tab-item" else "tab-item")
+                       (Ui_components.with_props
+                          [ Ui_components.Prop.opacity 1.
+                          ; Ui_components.Prop.hover_background "hsl(var(--secondary) / 0.7)"
+                          ; Ui_components.Prop.hover_foreground "hsl(var(--secondary-foreground))" ]
+                          (Ui_components.button ~key:("tab-" ^ tab_name t)
+                             ~variant:`ghost ~size:`sm ~corner_radius:4
+                             ~text:label ~label ~on_press:(fun _ -> set_tab t) []))))
                 tabs) ]
           (* cljs hides the color picker on the emoji tab; the tab band
              sits on top, so the palette menu opens downward *)

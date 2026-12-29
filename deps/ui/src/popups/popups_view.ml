@@ -876,7 +876,7 @@ let cm_sub_el (st : S.t) (idx : int) (_cx, y)
         [ Ui_components.card_shadow; Ui_components.Prop.collision_padding picker_gutter ]
         (popover ~transition:Ui_components.popover_transition
            ~key:"cm-sub-picker" ~role:`dialog ~padding:0
-           ~target:(cm_submenu_target idx) ~min_height:0
+           ~target:(cm_submenu_target idx) ~min_width:0 ~min_height:0
            ~background:"hsl(var(--popover))"
            ~foreground:"hsl(var(--popover-foreground))"
            ~border_color:"hsl(var(--border))" ~border_width:picker_border ~corner_radius:6
