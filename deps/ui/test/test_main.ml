@@ -257,6 +257,26 @@ let () =
     && not (Render_html_safety.allowed_tag "script"))
 
 let () =
+  let install_emoji_data : unit -> unit = [%mel.raw
+    "function () { window.__emojiData = require('@emoji-mart/data') }"] in
+  install_emoji_data ();
+  let emoji_tokens source =
+    List.filter
+      (fun (tok : Render_inline.span_tok) ->
+        match tok.tok_spec with
+        | Render_inline.Rs_atomic (_, "ed-emoji") -> true
+        | _ -> false)
+      (Render_inline.match_tokens source)
+  in
+  check "numeric clock fragments are not inline emoji tokens"
+    (emoji_tokens "zz71typed time 12:44:15 end" = []
+    && emoji_tokens "01:02:03 middle 12:44:15" = []);
+  check "unknown shortcodes remain source text"
+    (emoji_tokens "unknown :notarealemoji71: end" = []);
+  check "valid emoji ids and aliases remain inline emoji tokens"
+    (List.length (emoji_tokens "valid :smile: numeric :100: alias :thumbsup:") = 3)
+
+let () =
   check "Hours that overflow seconds produce no timestamp"
     (Render_inline.parse_timestamp
        (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);

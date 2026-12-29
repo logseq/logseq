@@ -3442,7 +3442,13 @@ and try_emoji s i =
   if j < n && s.[j] = ':' && j - i - 1 >= 1 && j - i - 1 <= 32 then
     let name = sub s (i + 1) (j - i - 1) in
     let length = j + 1 - i in
-    Some (Named_emoji (i, length, name), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    (* Only emoji-mart ids/aliases are inline emoji. Unknown shortcodes —
+       including numeric clock fragments such as :44: — remain ordinary
+       source text rather than becoming a zero-width emoji element. *)
+    match (try Emoji_mart.emoji_shortcode_id name with _ -> None) with
+    | Some resolved ->
+        Some (Named_emoji (i, length, resolved), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    | None -> None
   else None
 
 (* s renders as one bare text node when no inline markup fires —
