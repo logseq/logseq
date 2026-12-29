@@ -5009,6 +5009,137 @@ module Independent_clients = struct
     check "encrypted titles" !encrypted;
     check "encrypted replay" (UuidMap.equal (=) (user_facts receiver) (user_facts server.srv_conn))
 
+  let with_offline_clients server names f =
+    let clients = Array.map (fun repo ->
+        let conn = create_remote_conn ~db:(db_of server.srv_conn) () in
+        { repo; conn; client = make_client repo; online = true; gen_uuid = None })
+        names in
+    let stores = Array.map (fun _ -> new_client_ops_db_with_path ()) clients in
+    let paths = Array.map fst stores in
+    let repos = Array.mapi (fun i (c : sim_client) ->
+        c.repo, { conn = c.conn; ops_conn = Some (snd stores.(i)) }) clients in
+    Fun.protect ~finally:(fun () -> Array.iter Sys.remove paths) (fun () ->
+      with_test_repos (Array.to_list repos) (fun () ->
+        Array.iter (fun (c : sim_client) ->
+            Sync_client_op.mark_pending_unapply_done c.repo;
+            Sync_client_op.update_local_tx c.repo 0) clients;
+        f clients paths))
+
+  let change_descendant conn leaf sibling added kind =
+    let apply name args =
+      ignore (apply_ops_bang conn (Wire.Array [Wire.Array [kw name; Wire.Array args]]) (Wire.Map []))
+    in
+    match kind with
+    | `Local -> update_title_bang conn sibling "unrelated"
+    | `Edit -> update_title_bang conn leaf "remote edit"
+    | `Insert -> create_block_bang conn (block conn leaf) "remote child" added
+    | `Move_in -> move_block_bang conn sibling leaf
+    | `Move_out ->
+        move_block_bang conn leaf sibling;
+        update_title_bang conn leaf "moved and edited"
+    | `Fold ->
+        let row = wire_map ["block/uuid", Wire.Uuid leaf; "block/collapsed?", Wire.Bool true] in
+        apply "collapse-expand-blocks" [Wire.Array [row]; Wire.Map []]
+    | `Property ->
+        let p = Option.get (ensure_property_bang conn sim_default_property_title sim_default_property_schema) in
+        apply "set-block-property" [Wire.Uuid leaf; kw (Option.get (Ldb.ident_of p)); Wire.String "remote value"]
+    | `Tag ->
+        let tag = Option.get (ensure_class_bang (make_rng 1337) conn) in
+        apply "set-block-property" [Wire.Uuid leaf; kw "block/tags"; Wire.Int tag.id]
+
+  let delete_history seed kind history =
+    let rng = make_rng seed in
+    let gen () = rng_uuid rng in
+    let page = gen () in
+    let root = gen () in
+    let leaf = gen () in
+    let sibling = gen () in
+    let added = gen () in
+    let server = make_server () in
+    let db = server.srv_conn in
+    ensure_base_page_bang db page;
+    create_block_bang db (block db page) "parent" root;
+    create_block_bang db (block db root) "leaf" leaf;
+    create_block_bang db (block db page) "sibling" sibling;
+    let delete conn =
+      ignore (apply_ops_bang conn
+                (Wire.Array [Wire.Array [kw "delete-blocks";
+                  Wire.Array [Wire.Array [Wire.Uuid root]; Wire.Map []]]])
+                (wire_map ["outliner-op", kw "delete-blocks"]))
+    in
+    let present conn id = ent_at_uuid (db_of conn) id <> None in
+    with_offline_clients server [|repo_a; repo_b|] (fun clients paths ->
+        let a () = clients.(0).conn and b = clients.(1) in
+        let change conn = change_descendant conn leaf sibling added kind in
+        let change_first = history <> `Delete_first in
+        if change_first then begin
+          if kind = `Local then update_title_bang (a ()) leaf "my draft";
+          delete (a ());
+          check "offline delete" (not (present (a ()) leaf));
+          if history <> `Delete then begin
+            ignore (Undo_redo.undo repo_a);
+            check "offline undo" (present (a ()) leaf);
+            if history = `Redo then begin
+              ignore (Undo_redo.redo repo_a);
+              check "offline redo" (not (present (a ()) root))
+            end
+          end
+        end else change (a ());
+        let pending = Sync_apply.pending_tx_rows repo_a () in
+        restart clients paths 0;
+        let initial = user_facts db in
+        if change_first then change b.conn else delete b.conn;
+        sync_loop_bang server [b];
+        let expected = user_facts db in
+        let target = if kind = `Local then sibling else leaf in
+        check "remote change committed" (UuidMap.find_opt target initial <> UuidMap.find_opt target expected);
+        sync_loop_bang server [b; clients.(0)];
+        restart clients paths 0;
+        let failed = Sync_client_op.get_failed_local_tx_count repo_a in
+        if not change_first then begin
+          check "committed delete retained" (not (present db leaf));
+          if kind = `Edit then begin
+            let row = List.hd pending in
+            check "offline edit retained in failed history" (failed = 1 &&
+                (Option.get (Sync_client_op.get_local_tx_entry repo_a row.tx_id)).tx = row.tx)
+          end else begin
+            let child = block db added in
+            check "orphaned insertion recovered" (failed = 0 && ent_title_value child = Some "remote child");
+            check "reachable from the page" (Option.bind (Ldb.ref_ent child "block/parent") ent_uuid = Some page)
+          end
+        end else if kind = `Local then begin
+          check "no self conflict" (failed = 0);
+          check "unrelated change" (ent_title_value (block db sibling) = Some "unrelated");
+          check "local delete history" (present db root = (history = `Undo));
+          if history = `Undo then check "local draft" (ent_title_value (block db leaf) = Some "my draft")
+        end else begin
+          check "each stale history entry is recoverable" (failed > 0 && failed = List.length pending);
+          check "accepted subtree retained" (UuidMap.equal (=) expected (user_facts db))
+        end;
+        List.iter (fun conn -> check "replica after restart" (UuidMap.equal (=) (user_facts db) (user_facts conn)))
+          [a (); b.conn];
+        update_title_bang (a ()) sibling "after restart";
+        sync_loop_bang server [clients.(0); b];
+        check "follow-up saved" (ent_title_value (block b.conn sibling) = Some "after restart");
+        check "no additional failures" (Sync_client_op.get_failed_local_tx_count repo_a = failed);
+        check "peer writes accepted" (Sync_client_op.get_failed_local_tx_count repo_b = 0);
+        List.iter (fun repo ->
+            check "settled" (Sync_apply.pending_txs repo () = []);
+            check "caught up" (Sync_client_op.get_local_tx repo = Some server.srv_counter))
+          [repo_a; repo_b])
+
+  let delete_history_cases =
+    let case label kind (action, history) =
+      Alcotest.test_case (label ^ " " ^ action) `Quick
+        (fun () -> delete_history (Option.value (env_seed ()) ~default:default_seed) kind history)
+    in
+    List.concat_map (fun (label, kind) ->
+        let actions = ["delete", `Delete; "undo", `Undo; "redo", `Redo] in
+        let actions = if kind = `Edit || kind = `Insert then ("delete first", `Delete_first) :: actions else actions in
+        List.map (case label kind) actions)
+      ["local", `Local; "edit", `Edit; "insert", `Insert; "move in", `Move_in; "move out", `Move_out;
+       "fold", `Fold; "property", `Property; "tag", `Tag]
+
   let escaped_subtree seed =
     let rng = make_rng seed in
     let gen () = rng_uuid rng in
@@ -5080,19 +5211,7 @@ module Independent_clients = struct
     ensure_base_page_bang server.srv_conn page;
     create_page_bang server.srv_conn "Destination" dest;
     Array.iter (fun id -> create_block_bang server.srv_conn (block server.srv_conn page) id id) roots;
-    let clients = Array.map (fun repo ->
-        let conn = create_remote_conn ~db:(db_of server.srv_conn) () in
-        { repo; conn; client = make_client repo; online = true; gen_uuid = None })
-        [|repo_a; repo_b; repo_c|] in
-    let stores = Array.map (fun _ -> new_client_ops_db_with_path ()) clients in
-    let paths = Array.map fst stores in
-    let repos = Array.mapi (fun i (c : sim_client) ->
-        c.repo, { conn = c.conn; ops_conn = Some (snd stores.(i)) }) clients in
-    Fun.protect ~finally:(fun () -> Array.iter Sys.remove paths) (fun () ->
-      with_test_repos (Array.to_list repos) (fun () ->
-        Array.iter (fun (c : sim_client) ->
-            Sync_client_op.mark_pending_unapply_done c.repo;
-            Sync_client_op.update_local_tx c.repo 0) clients;
+    with_offline_clients server [|repo_a; repo_b; repo_c|] (fun clients paths ->
         let base = db_of server.srv_conn in
         let expected = ref (user_facts server.srv_conn) in
         let anchors = ref [] in
@@ -5114,7 +5233,7 @@ module Independent_clients = struct
             check (c.repo ^ " cursor") (Sync_client_op.get_local_tx c.repo = Some server.srv_counter);
             check (c.repo ^ " failed writes") (Sync_client_op.get_failed_local_tx_count c.repo = 0);
             c.repo, user_facts c.conn) clients) in
-        assert_full_attrs_bang seed (ref []) (("expected", !expected) :: ("server", final) :: replicas)))
+        assert_full_attrs_bang seed (ref []) (("expected", !expected) :: ("server", final) :: replicas))
 end
 
 (* master db-sync-test/merge-delete-keeps-moved-children-on-server-and-other-clients-test.
@@ -8504,6 +8623,7 @@ let () =
           Alcotest.test_case (Printf.sprintf "%s linked=%b" action linked) `Quick
             (fun () -> test_merge_node_reference action linked)) [ false; true ])
         [ "editor-backspace"; "editor-forward-delete" ]
+    ; "delete-history", Independent_clients.delete_history_cases
     ; "editor-faults",
       [ Alcotest.test_case "independent offline writers" `Quick
           (fun () -> Independent_clients.run (Option.value (env_seed ()) ~default:default_seed))
