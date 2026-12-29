@@ -78,7 +78,30 @@ let entity_uuid_at (db : db) (entity_id : entity_id) : string option =
   | Some ({v = Uuid u; _}, _) -> Some u
   | _ -> None
 
+let first_value_at (db : db) (entity_id : entity_id) (a : attr)
+    : value option =
+  match Seq.uncons (datoms db Eavt ~e:entity_id ~a ()) with
+  | Some (d, _) -> Some d.v
+  | None -> None
+
+let ref_ids_at (db : db) (entity_id : entity_id) (a : attr) : entity_id list =
+  datoms db Eavt ~e:entity_id ~a ()
+  |> Seq.filter_map (fun (d : datom) -> value_id d.v)
+  |> List.of_seq
+
 let ref_uuid_at = entity_uuid_at
+
+(* Follow one reference and read the target uuid with constrained seeks.
+   Materializing the source and target entities scans every attribute on
+   storage-backed graphs even though only these two datoms are needed. *)
+let ref_target_uuid_at (db : db) (entity_id : entity_id) (a : attr)
+    : string option =
+  match first_value_at db entity_id a with
+  | Some v -> (
+      match value_id v with
+      | Some target_id -> entity_uuid_at db target_id
+      | None -> None)
+  | None -> None
 
 (* cljs values — ref/coll values unwrapped to a list *)
 let entity_ref_ids (e : entity) (a : attr) : entity_id list =
@@ -126,15 +149,7 @@ let property_entity (e : entity) : bool =
       | None -> false)
 
 let parent_uuid_at (db : db) (entity_id : entity_id) : string option =
-  match entity_at db entity_id with
-  | Some e -> (
-      match Ldb.ref_ent e "block/parent" with
-      | Some p -> (
-          match Ldb.value p "block/uuid" with
-          | Some (Uuid u) -> Some u
-          | _ -> None)
-      | None -> None)
-  | None -> None
+  ref_target_uuid_at db entity_id "block/parent"
 
 let entity_before_or_after pred db_before db_after entity_id =
   (match entity_at db_before entity_id with
@@ -184,15 +199,7 @@ let route_candidate (e : entity) : bool =
       | _ -> false)
 
 let block_page_uuid (db : db) (entity_id : entity_id) : string option =
-  match entity_at db entity_id with
-  | Some e -> (
-      match Ldb.ref_ent e "block/page" with
-      | Some p -> (
-          match Ldb.value p "block/uuid" with
-          | Some (Uuid u) -> Some u
-          | _ -> None)
-      | None -> None)
-  | None -> None
+  ref_target_uuid_at db entity_id "block/page"
 
 let route_page_keys db_before db_after datoms : Wire.t list =
   let entity_ids =
@@ -270,15 +277,7 @@ let recycle_key datoms : Wire.t list =
 
 let ref_target_uuid (db : db) (entity_id : entity_id) (a : attr)
     : string option =
-  match entity_at db entity_id with
-  | Some e -> (
-      match Ldb.ref_ent e a with
-      | Some t -> (
-          match Ldb.value t "block/uuid" with
-          | Some (Uuid u) -> Some u
-          | _ -> None)
-      | None -> None)
-  | None -> None
+  ref_target_uuid_at db entity_id a
 
 let reaction_keys db_before db_after entity_ids : Wire.t list =
   entity_ids
@@ -722,18 +721,8 @@ let ref_target_keys db_before db_after datoms : Wire.t list =
       (fun entity_id ->
          List.concat_map
            (fun db ->
-              match entity_at db entity_id with
-              | Some e ->
-                  entity_ref_ids e "block/refs"
-                  |> List.filter_map
-                       (fun id ->
-                          match entity_at db id with
-                          | Some t -> (
-                              match Ldb.value t "block/uuid" with
-                              | Some (Uuid u) -> Some u
-                              | _ -> None)
-                          | None -> None)
-              | None -> [])
+              ref_ids_at db entity_id "block/refs"
+              |> List.filter_map (fun id -> entity_uuid_at db id))
            [ db_before; db_after ])
       (datom_entity_ids datoms)
   in
