@@ -9037,6 +9037,8 @@ let test_chat_registration () =
     (C.str "host" resumed = "test-host" &&
      Js.Dict.get fields "client" = Some (J.string "client") &&
      Js.Dict.get fields "subject" = None);
+  check "Verification clears the pending client"
+    (Platform.local_storage_get C.pending_client = None);
   failed_exchange "other-client";
   let retry = register false in
   check "Chat sign-in reuses the saved account and asks for missing consent"

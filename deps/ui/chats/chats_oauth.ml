@@ -257,6 +257,9 @@ let rec authorize job ~retry cmd send =
   match result with
   | Failed reason -> raise (Problem reason)
   | Code grant ->
+      (* The provider has already registered this client, even if exchange fails. *)
+      if client = None then
+        send ["type", `String "clientIssued"; "client", `String grant.grant_client];
       match token_request job ~exchange:true [
         "grant_type", "authorization_code";
         "client_id", grant.grant_client;
