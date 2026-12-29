@@ -1625,7 +1625,16 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(!document.querySelector('[role=dialog]'), {phase: 'slash autocomplete'});
     key('Backspace');
     await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
-    key('Escape'); await pause(450);
+    key('Escape');
+    await wait(() => {
+      const rendered = document.querySelector('#block-content-' + blocks[0].uuid + ' .latex');
+      return rendered && !rendered.querySelector('.opacity-0');
+    });
+    const rendered = document.querySelector('#block-content-' + blocks[0].uuid + ' .latex');
+    assert(!rendered.querySelector('.katex-error'),
+      {phase: 'invalid math fallback', html: rendered.innerHTML.slice(0, 500)});
+    assert(rendered.textContent === source,
+      {phase: 'invalid math raw source', text: rendered.textContent, source});
     assert((await logseq.api.get_block(blocks[0].uuid)).content === source, {phase: 'exit'});
   });
   await test('Review follow-up: search input owns copy and cut with block selection', async () => {
