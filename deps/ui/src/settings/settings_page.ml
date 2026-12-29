@@ -983,7 +983,7 @@ let article ~window ~items ~keymap ~query ~results ms ctx =
       ~value:(reactive (fun (s : S.t) -> if s.tab = "keymap" then 0.7 else 0.75)
         (S.signal ())) scroller
 
-let inner ?(window = false) ms : t =
+let inner ?(window = false) ?(decorate_titlebar = Fun.id) ms : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   (* The native window can lay out General before a graph is attached.
@@ -1021,7 +1021,7 @@ let inner ?(window = false) ms : t =
   in
   if window then
     Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
-      (root [N.header ~items ~window:true ~keymap:false;
+      (root [decorate_titlebar (N.header ~items ~window:true ~keymap:false);
              row ~key:"settings-columns" ~grow:1. ~min_height:0 ~cross:`stretch children])
   else
     root [Ui_components.with_props
@@ -1031,7 +1031,7 @@ let inner ?(window = false) ms : t =
 
 (* page entry: #/settings *)
 let view ms : t = inner ms
-let window ms : t = inner ~window:true ms
+let window ?decorate_titlebar ms : t = inner ~window:true ?decorate_titlebar ms
 
 let modal_body (ms : Model.t Signal.signal) : t =
   column ~key:"settings-modal" ~style_class:"settings-modal"

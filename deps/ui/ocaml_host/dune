@@ -37,14 +37,14 @@
  (action
   (with-stdout-to %{target}
    (bash
-    "flags=$(pkg-config --cflags sdl3 libwebpdemux libwebp) || exit; case '%{system}' in linux) codec_flags=$(pkg-config --cflags fontconfig libjpeg libpng lcms2 gio-2.0) || exit; flags=\"$flags $codec_flags\";; esac; printf '(%s)' \"$flags\""))))
+    "flags=$(pkg-config --cflags sdl3 libwebpdemux libwebp) || exit; case '%{system}' in linux) codec_flags=$(pkg-config --cflags fontconfig libjpeg libpng lcms2 gio-2.0 wayland-client gtk+-3.0) || exit; flags=\"$flags $codec_flags\";; esac; printf '(%s)' \"$flags\""))))
 
 (rule
  (target host_link_flags.sexp)
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0 wayland-client cairo) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (target host_video_flags.sexp)
@@ -238,7 +238,7 @@
 (library
  (name logseq_native_entry)
  (wrapped false)
- (modules native_embed bridge native_window)
+ (modules native_embed bridge native_window linux_decoration)
  (library_flags (:include host_link_flags.sexp))
  (libraries logseq_ui_native logseq_native_interaction lui.sdl3 lui.ax lui.ax_windows)
  (foreign_stubs

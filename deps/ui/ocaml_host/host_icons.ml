@@ -130,19 +130,82 @@ let resolved_name store id =
     | Some _ -> Some ("ok:" ^ name)
     | None -> Some ("miss:" ^ name))
 
-let svg_image_of ~hooks store scale id r : Lui_scene.image option =
+external gtk3_controls_available : dark:bool -> bool = "logseq_gtk_window_controls_available"
+external gtk3_metrics : unit -> (int * int * int * int) option = "logseq_gtk_window_controls_geometry"
+external gtk3_set_dark : bool -> unit = "logseq_gtk_window_controls_set_dark"
+
+external gtk3_control_image :
+  int -> int * int * float -> bool * bool * bool * bool -> bytes option
+  = "logseq_gtk_window_control"
+external window_control_generation : unit -> int = "logseq_gtk_window_control_generation"
+
+let control_cache = Hashtbl.create 32
+let seen_control_generation = ref (-1)
+
+let window_controls_dark = ref false
+
+let window_control_metrics ~dark =
+  window_controls_dark := dark;
+  if gtk3_controls_available ~dark then
+    Option.map (fun (width, height, gap, margin) ->
+      { Window_chrome.width; height; gap; margin }) (gtk3_metrics ())
+  else None
+
+let set_window_controls_dark dark =
+  if !window_controls_dark <> dark then begin
+    window_controls_dark := dark;
+    Hashtbl.clear control_cache;
+    gtk3_set_dark dark
+  end
+
+let refresh_window_control_style () = Hashtbl.clear control_cache
+
+let window_control_image = gtk3_control_image
+
+let window_control_role = function
+  | "app:window-control-minimize" -> Some 0
+  | "app:window-control-maximize" -> Some 1
+  | "app:window-control-close" -> Some 2
+  | "app:window-control-restore" -> Some 3
+  | _ -> None
+
+let control_image_of ~hooks ~window_focused store scale id role w h =
+  let generation = window_control_generation () in
+  if !seen_control_generation <> generation then begin
+    seen_control_generation := generation;
+    Hashtbl.clear control_cache
+  end;
+  Option.bind (Lui_store.parent store id) (fun button ->
+    let state = Lui_paint.effective_state hooks store button in
+    let state = state.hovered, state.pressed, state.focused && state.focus_visible, window_focused () in
+    let geometry = w, h, scale in
+    let key = role, geometry, state in
+    match Hashtbl.find_opt control_cache key with
+    | Some result -> result
+    | None ->
+        let result =
+          window_control_image role geometry state
+          |> Option.map (fun pixels -> Lui_scene.new_image ~w ~h pixels) in
+        Hashtbl.replace control_cache key result;
+        result)
+
+let svg_image_of ~hooks ~window_focused store scale id r : Lui_scene.image option =
   match icon_name store id with
   | None -> None
-  | Some name -> (
+  | Some name ->
+    let w = max 1 (int_of_float (Float.ceil (r.Lui_scene.w *. scale)))
+    and h = max 1 (int_of_float (Float.ceil (r.Lui_scene.h *. scale))) in
+    match window_control_role name with
+    | Some role ->
+        (* The host layout rectangle is already in device pixels. *)
+        let w = max 1 (int_of_float (Float.ceil r.Lui_scene.w))
+        and h = max 1 (int_of_float (Float.ceil r.Lui_scene.h)) in
+        control_image_of ~hooks ~window_focused store scale id role w h
+    | None ->
       match svg_of name with
       | None -> None
       | Some src0 ->
         let color = effective_fg hooks store id in
-        let w =
-          max 1 (int_of_float (Float.ceil (r.Lui_scene.w *. scale)))
-        and h =
-          max 1 (int_of_float (Float.ceil (r.Lui_scene.h *. scale)))
-        in
         let key = (name, w, h, color) in
         match Hashtbl.find cache key with
         | hit -> hit
@@ -159,7 +222,7 @@ let svg_image_of ~hooks store scale id r : Lui_scene.image option =
             | Error _ -> None
           in
           Hashtbl.replace cache key rendered;
-          rendered)
+          rendered
 
 (* Mounted nodes retain their image. A separately bounded resource cache
    avoids decoding small shared assets again when a surface remounts. *)
@@ -225,9 +288,9 @@ let file_image path =
       end;
       image
 
-let image_of ~hooks store scale id r =
+let image_of ~hooks ?(window_focused = fun () -> true) store scale id r =
   prune_file_images store;
-  if Lui_store.kind store id <> "file-image" then svg_image_of ~hooks store scale id r
+  if Lui_store.kind store id <> "file-image" then svg_image_of ~hooks ~window_focused store scale id r
   else
     match Lui_store.string_prop store id "path" with
     | None -> None

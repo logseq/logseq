@@ -106,6 +106,7 @@ val advance_frame :
   Lui_window.Ui.t -> Lui_host.t -> now:float -> reduced_motion:bool -> unit
 val apply_event_batch :
   Lui_host.t -> Lui_protocol.event -> Lui_protocol.patch_batch -> bool
+val paints_window_control_face : Lui_store.t -> int -> bool
 val prepare_paint : Lui_window.Ui.t -> Lui_host.t -> unit
 val has_attribute : string -> string -> bool
 val titlebar_node : Lui_store.t -> int -> bool

@@ -352,14 +352,18 @@ let apply_event_batch host event batch =
   in
   Lui_host.apply_batch ~animate_resize:(not direct_resize) host batch
 
+let paints_window_control_face store id =
+  Lui_query.data_attr store id "data-window-control-face" = Some "true"
+
 let prepare_paint ui host =
   let store = Lui_host.store host in
   let hard, soft = Lui_window.Ui.paint_hints ui store in
   (* Crossing a row's padding changes its hover state even when the pointer
-     never touches the labels and icons that inherit its foreground. *)
+     never touches the labels and icons that inherit its foreground. Window
+     controls also paint their parent's press and focus state in the child. *)
   let repaint = Lui_host.note_paint host in
   Hashtbl.iter (fun id () ->
-    if Lui_store.mem_prop store id "hover-foreground" then
+    if Lui_store.mem_prop store id "hover-foreground" || paints_window_control_face store id then
       Lui_store.iter_preorder ~root:id store repaint
     else repaint id) hard;
   let rec mark_direct_boxed parent =
@@ -408,6 +412,7 @@ let window_control store id =
   match Lui_store.kind store id with
   | "button" | "slider" -> true
   | _ -> Lui_store.bool_prop store id "press-enabled" || Lui_store.bool_prop store id "pointer-capture"
+         || prop_has_attribute store id "data-window-no-drag" "data-attrs"
 
 module Node_ids = Set.Make (Int)
 module Node_map = Map.Make (Int)

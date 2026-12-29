@@ -45,6 +45,9 @@ val drag_regions :
   store:Lui_store.t ->
   rect_of:(Host_interaction.Node_ids.elt -> Lui_scene.rect) ->
   scale:float -> blocked:Lui_scene.rect list -> float array
+val corner_radius : int
+val corner_mask : radius:int -> window_size:int * int -> int -> int -> Lui_scene.op list
+
 val install : Sdl3.T.window -> 'a -> unit
 val dispose : Sdl3.T.window -> unit
 module Sdl = Lui_sdl3

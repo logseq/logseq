@@ -100,6 +100,13 @@ are a separate question and depend on the intended distribution and
 jurisdictions.
 [GStreamer licensing](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/licensing.html) · [FFmpeg legal](https://ffmpeg.org/legal.html)
 
+## Window decorations
+
+SDL owns the window. On GNOME Wayland, Logseq places the window controls
+alongside the workspace tabs and follows the GNOME button layout. Settings
+shows only the close control when present. Quick Capture, other desktops
+and sessions without client decorations keep SDL's decoration negotiation.
+
 ## Global Quick Capture
 
 Bind `/absolute/path/to/bin/LogseqNative --quick-capture` in your desktop's

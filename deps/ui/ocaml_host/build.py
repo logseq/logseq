@@ -248,7 +248,8 @@ def bundle_linux_decor(libraries, resources, env):
     shutil.copy2(runtime / "libdecor-0.so.0", libraries)
     plugins = libraries / "libdecor/plugins-1"
     plugins.mkdir(parents=True)
-    shutil.copy2(runtime / "libdecor/plugins-1/libdecor-cairo.so", plugins)
+    for backend in ("gtk", "cairo"):
+        shutil.copy2(runtime / f"libdecor/plugins-1/libdecor-{backend}.so", plugins)
     # SDL loads libdecor dynamically, outside the executable's RUNPATH.
     sdl.chmod(sdl.stat().st_mode | 0o200)
     run("patchelf", "--set-rpath", "$ORIGIN", sdl, env=env)

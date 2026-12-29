@@ -42,6 +42,10 @@
 #if defined(__linux__)
 #include <jpeglib.h>
 #include <gio/gio.h>
+#include <gtk/gtk.h>
+#include <GL/gl.h>
+#include <linux/input-event-codes.h>
+#include <wayland-client.h>
 #include <lcms2.h>
 #include <png.h>
 #include <setjmp.h>
@@ -863,6 +867,7 @@ typedef struct {
   SDL_ThreadID thread;
   int watching;
   int repainting;
+  bool client_decorated;
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
   double webview_x, webview_y;
@@ -1058,6 +1063,7 @@ static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
   const LogseqWindowState *state = userdata;
 
   const Uint64 flags = SDL_GetWindowFlags(window);
+  if (state->client_decorated && (flags & SDL_WINDOW_FULLSCREEN)) return SDL_HITTEST_NORMAL;
   if ((flags & SDL_WINDOW_RESIZABLE) && !(flags & SDL_WINDOW_MAXIMIZED) &&
       !(flags & SDL_WINDOW_FULLSCREEN)) {
     int width = 0, height = 0;
@@ -1090,6 +1096,8 @@ static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
   }
   return SDL_HITTEST_NORMAL;
 }
+
+#include "gnome_window.h"
 
 CAMLprim value logseq_native_test_client_hit(value id, value x, value y) {
   SDL_Window *window = SDL_GetWindowFromID(Int_val(id));
@@ -1127,11 +1135,14 @@ CAMLprim value logseq_native_drag_regions(value id, value regions) {
   if (!SDL_SetWindowHitTest(window, NULL, NULL))
     caml_failwith(SDL_GetError());
 #else
-  if (SDL_SetWindowHitTest(window, count ? logseq_hit_test : NULL,
-                          count ? state : NULL) == false)
+  if (SDL_SetWindowHitTest(window, (count || state->client_decorated) ? logseq_hit_test : NULL,
+                          (count || state->client_decorated) ? state : NULL) == false) {
+#if !defined(__linux__)
     caml_failwith(SDL_GetError());
 #endif
-  if (!count && !state->watching) {
+  }
+#endif
+  if (!count && !state->watching && !state->client_decorated) {
 #if defined(__APPLE__)
     logseq_cancel_titlebar_drag(state);
 #endif
@@ -4950,7 +4961,7 @@ CAMLprim value logseq_has_chooser_schema(value unit_v) {
 }
 
 CAMLprim value logseq_pump_settings(value unit_v) {
-  if (gnome_settings) g_main_context_iteration(NULL, FALSE);
+  if (gnome_settings || gnome_wm_settings) g_main_context_iteration(NULL, FALSE);
   return Val_unit;
 }
 
@@ -4971,6 +4982,8 @@ static GSettings *gnome_interface_settings(void) {
   return settings;
 }
 #endif
+
+#include "gtk_window_controls.h"
 
 CAMLprim value logseq_gnome_prefers_dark(value unit_v) {
 #if defined(__linux__)
@@ -7024,6 +7037,20 @@ static void logseq_cpu_presenter_remove(LogseqCpuPresenter *target) {
   free(target);
 }
 
+static SDL_Texture *logseq_cpu_texture(SDL_Renderer *renderer, int width, int height) {
+  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_TEXTUREACCESS_STREAMING, width, height);
+  /* The raster already contains the composited premultiplied frame.
+     Copy it into transparent window buffers without blending a second time. */
+  SDL_Window *window = SDL_GetRenderWindow(renderer);
+  if (texture && window && (SDL_GetWindowFlags(window) & SDL_WINDOW_TRANSPARENT) &&
+      !SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE)) {
+    SDL_DestroyTexture(texture);
+    return NULL;
+  }
+  return texture;
+}
+
 CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, value h_v) {
   CAMLparam3(window_id_v, w_v, h_v);
   int window_id = Int_val(window_id_v);
@@ -7038,8 +7065,7 @@ CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, 
 
   SDL_Renderer *renderer = SDL_CreateRenderer(window, "software");
   if (!renderer) CAMLreturn(logseq_cpu_sdl_error("create renderer"));
-  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-    SDL_TEXTUREACCESS_STREAMING, width, height);
+  SDL_Texture *texture = logseq_cpu_texture(renderer, width, height);
   if (!texture) {
     SDL_DestroyRenderer(renderer);
     CAMLreturn(logseq_cpu_sdl_error("create texture"));
@@ -7070,8 +7096,7 @@ CAMLprim value logseq_native_cpu_presenter_resize(value window_id_v, value w_v, 
   if (!presenter) caml_invalid_argument("CPU presenter resize requires a live presenter");
   if (presenter->width == width && presenter->height == height) CAMLreturn(Val_none);
 
-  SDL_Texture *texture = SDL_CreateTexture(presenter->renderer, SDL_PIXELFORMAT_ARGB8888,
-    SDL_TEXTUREACCESS_STREAMING, width, height);
+  SDL_Texture *texture = logseq_cpu_texture(presenter->renderer, width, height);
   if (!texture) CAMLreturn(logseq_cpu_sdl_error("resize texture"));
   SDL_DestroyTexture(presenter->texture);
   presenter->texture = texture;

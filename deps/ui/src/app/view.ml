@@ -40,7 +40,7 @@ let with_shell shell _context model_source _send : t =
 
 let view context model send = with_shell Chrome.shell context model send
 
-let settings context model send =
+let settings ~window_view context model send =
   let shell ms =
     Lui_elements.scoped (fun ctx ->
       Dialogs_state.ensure ctx;
@@ -49,7 +49,7 @@ let settings context model send =
         (stack ~key:"settings-window"
            [ reactive ~equal:(fun (a : Model.t) b -> a.phase = b.phase)
                (fun (m : Model.t) -> match m.phase with
-                | Booting | Ready -> Settings_page.window ms
+                | Booting | Ready -> window_view ms
                 | Failed message -> text ~value:message []) ms
            ; Chrome.overlays ms ]))
   in

@@ -61,6 +61,8 @@ val random_uuid : unit -> string
 val set_window_size : float -> float -> unit
 val inner_width : unit -> float
 val inner_height : unit -> float
+val set_titlebar_right : float -> unit
+val titlebar_right_signal : scheduler:Signal.scheduler -> scope:Signal.scope -> int Signal.signal
 val set_titlebar_left : float -> unit
 val titlebar_left_signal :
   scheduler:Signal.scheduler -> scope:Signal.scope -> int Signal.signal

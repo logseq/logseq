@@ -167,9 +167,11 @@ Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
 Little CMS, libwebp-dev, libffi, and GMP. The bundle includes libjpeg-turbo,
 Little CMS and WebP and uses `patchelf` to locate them relative to the executable.
+Install the GTK 3 development headers (`libgtk-3-dev` on Debian and Ubuntu)
+when building the Linux host.
 For Wayland window controls, install `libdecor-0-dev` before building SDL3
-and `libdecor-0-plugin-1-cairo` before packaging. Rebuild cached SDL3
-if it was compiled without libdecor support.
+and both `libdecor-0-plugin-1-gtk` and `libdecor-0-plugin-1-cairo` before
+packaging. Rebuild cached SDL3 if it was compiled without libdecor support.
 Linux packaging also requires `libgtk-3-common` and `libglib2.0-bin` to
 compile the GTK 3 file chooser schema for systems that lack it.
 For a custom build, set `LIBJPEG_LICENSE_FILE`, `LCMS2_LICENSE_FILE` or

@@ -207,24 +207,26 @@ let set_window_size w h =
 let inner_width () = !width_ref
 let inner_height () = !height_ref
 
-let titlebar_left = ref 0
-let titlebar_listeners : (int, int -> unit) Hashtbl.t = Hashtbl.create 2
-let titlebar_listener_id = ref 0
+let inset_channel () =
+  let current = ref 0 and next_id = ref 0 in
+  let listeners = Hashtbl.create 2 in
+  let set value =
+    let value = int_of_float (Float.ceil value) in
+    if value <> !current then begin
+      current := value;
+      Hashtbl.iter (fun _ notify -> notify value) listeners
+    end in
+  let signal ~scheduler ~scope =
+    let state = Signal.state scheduler !current in
+    incr next_id;
+    let id = !next_id in
+    Hashtbl.add listeners id (Signal.set state);
+    Signal.on_dispose scope (fun () -> Hashtbl.remove listeners id);
+    Signal.own_signal scope (Signal.value state) in
+  set, signal
 
-let set_titlebar_left left =
-  let left = int_of_float (Float.ceil left) in
-  if left <> !titlebar_left then begin
-    titlebar_left := left;
-    Hashtbl.iter (fun _ notify -> notify left) titlebar_listeners
-  end
-
-let titlebar_left_signal ~scheduler ~scope =
-  let state = Signal.state scheduler !titlebar_left in
-  incr titlebar_listener_id;
-  let id = !titlebar_listener_id in
-  Hashtbl.add titlebar_listeners id (Signal.set state);
-  Signal.on_dispose scope (fun () -> Hashtbl.remove titlebar_listeners id);
-  Signal.own_signal scope (Signal.value state)
+let set_titlebar_left, titlebar_left_signal = inset_channel ()
+let set_titlebar_right, titlebar_right_signal = inset_channel ()
 
 (* set by the native host: perform a dom-op / open-url / clipboard *)
 let disconnected _ _ = invalid_arg "Native host is disconnected"

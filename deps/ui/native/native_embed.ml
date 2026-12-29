@@ -740,7 +740,13 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
     let view = match window with
       | Quick_capture _ -> View.quick_capture
       | Settings _ -> fun context model send ->
-          Chrome.localized (fun () -> View.settings context model send)
+          let window_view ms =
+            let height = Ui_components.window_header_height in
+            let content = Settings_page.window ~decorate_titlebar:Window_chrome.reserve_right ms in
+            match Window_chrome.view ~height with
+            | [] -> content
+            | controls -> Lui_elements.stack (content :: controls) in
+          Chrome.localized (fun () -> View.settings ~window_view context model send)
       | Main -> View.view in
     Lui_app.create_with_extensions ~virtual_capabilities backend registry Model.initial
       Update.apply view

@@ -86,6 +86,45 @@ let drag_regions ~candidates ~store ~rect_of ~scale ~blocked =
   Array.of_list (List.concat_map (encode 0.) blockers
     @ List.concat_map (encode 1.) !headers)
 
+(* Erase the corners after painting so the coverage applies to the whole
+   composited frame, including elements with their own nested clips. *)
+let corner_radius = 12
+
+let corner_mask ~radius ~window_size:(logical_w, logical_h) width height =
+  let scaled_radius logical drawable =
+    Float.min (float drawable /. 2.) (float radius *. float drawable /. float logical) in
+  let rx = scaled_radius logical_w width and ry = scaled_radius logical_h height in
+  let outside x y =
+    let dx = (rx -. Float.min rx x) /. rx and dy = (ry -. Float.min ry y) /. ry in
+    dx *. dx +. dy *. dy > 1. in
+  let holes = ref [] in
+  let erase x y w opacity =
+    let add x y =
+      holes := Lui_scene.Hole
+        { hrect = Lui_scene.rect (float x) (float y) (float w) 1.;
+          hradii = (0., 0., 0., 0.); hcontinuous = false; hopacity = opacity }
+        :: !holes in
+    add x y; add (width - x - w) y;
+    add x (height - y - 1); add (width - x - w) (height - y - 1) in
+  for y = 0 to min (height / 2) (int_of_float (Float.ceil ry)) - 1 do
+    let x = ref 0 in
+    let bottom = float (y + 1) in
+    while outside (float (!x + 1)) bottom do incr x done;
+    if !x > 0 then erase 0 y !x 1.;
+    while outside (float !x) (float y) do
+      let count = ref 0 in
+      for row = 0 to 3 do
+        for col = 0 to 3 do
+          let sample n i = float n +. (float i +. 0.5) /. 4. in
+          if outside (sample !x col) (sample y row) then incr count
+        done
+      done;
+      if !count > 0 then erase !x y 1 (float !count /. 16.);
+      incr x
+    done
+  done;
+  !holes
+
 let install window repaint =
   Callback.register "logseq_native_expose" repaint;
   watch_expose (Lui_sdl3.get_window_id window) true

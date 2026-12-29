@@ -752,11 +752,12 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
       [ Ui_components.Prop.overflow `hidden
       ; Ui_components.Prop.position `relative ]
       (row ~key ~accessibility_identifier:key
-         ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
+         ~cross:`center ~height:26 ~corner_radius:13
          ~border_width:1
          ~border_color:(if active then Ui_theme.Semantic.active_tab_border else "hsl(var(--foreground) / 0.09)")
          ~max_width:window.limit ~shrink:0. ~min_width:48
          ~data_attrs:["data-tooltip", label; "data-workspace-id", string_of_int w.ws_id;
+                      "data-window-no-drag", "true";
                       "tabindex", "-1"; "aria-current", (if active then "page" else "false")]
          ~background:(if active then surface else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered_tab (Some w.ws_id))
@@ -768,7 +769,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
               whole pointer sequence to itself and the button's press would
               never complete *)
            Ui_components.with_props [Ui_components.Prop.position `relative]
-           (row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0
+           (row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0 ~padding_horizontal:10
              ~gap:(if paired then 4 else 0)
              ~pointer_capture:true
              ~on_pointer_down:(fun (d : pointer_detail) ->

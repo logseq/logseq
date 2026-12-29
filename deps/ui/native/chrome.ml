@@ -268,6 +268,9 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
       | _ -> hidden) local_repo auth)
 
 let topbar ~inset (ms : Model.t Signal.signal) : t =
+  scoped (fun ctx ->
+  let right = Host.titlebar_right_signal
+    ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
@@ -289,7 +292,9 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
-            ; Layout_view.split_controls ms ]) ]
+            ; Layout_view.split_controls ms ])
+      ; Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive Fun.id right)
+          (box ~key:"head-trailing" ~shrink:0. []) ])
 
 let performance_bar_height = 29
 
@@ -658,7 +663,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
             (topbar ~inset:workspace_inset ms)
         ; workspace_controls ms st ~window_inset:inset ~workspace_inset ]) in
   (stack ~key:"shell-content"
-    [ Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
+    ([ Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
         (column ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0 ~gap:0
            [ row ~key:"panes" ~grow:1. ~min_height:0 ~cross:`stretch
                (if pdf_popout then
@@ -675,8 +680,9 @@ let shell_contents (ms : Model.t Signal.signal) : t =
                   [if_ ~test:(reactive Option.is_none pdf_tab) pdf;
                    workspace ();
                    Host_metrics.panel ()])
-           ; performance_bar () ])
-    ; overlays ms
+           ; performance_bar () ]) ]
+    @ Window_chrome.view ~height:header_height
+    @ [ overlays ms
     ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
         ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width
@@ -690,7 +696,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
               match m.route with
               | Model.Not_found _ -> not_found_page
               | _ -> spacer ~key:"nf-none" []) ms
-    ]))
+    ])))
 
 (* Reconcile the mounted interface after dictionary loading while retaining
    the reducer, graph worker, editor sessions and dock state. *)

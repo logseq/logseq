@@ -1620,9 +1620,7 @@ let () =
       Unix.putenv "LIBDECOR_PLUGIN_DIR" (Unix.realpath plugins)
   end;
   let poll_theme = if linux then Omarchy_theme.start () else fun _ -> false in
-  let gnome = linux && Option.fold ~none:false
-    ~some:(fun desktop -> List.mem "GNOME" (String.split_on_char ':' desktop))
-    (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
+  let gnome = linux && Linux_decoration.is_gnome (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
   let sdl_prefers_dark () =
     Omarchy_theme.prefers_dark (fun () ->
       let theme = Sdl3.Sdl.SystemTheme.get () in
@@ -1656,12 +1654,6 @@ let () =
   in
   (* Load shared preferences before the initialization domain reads them. *)
   let content_zoom = ref (Platform_native.content_zoom ()) in
-  let initial_patches =
-    if accessory then Host_requests.start_accessory initialize
-    else
-      let domain = Domain.spawn initialize in
-      fun () -> Domain.join domain
-  in
   if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
@@ -1678,10 +1670,24 @@ let () =
     (Sdl.gl_set_attribute Sdl.Gl.context_profile_mask
        Sdl.Gl.context_profile_core);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
+  let wayland = linux && Native_window.is_wayland () in
+  let gnome_layout =
+    Option.bind
+      (Linux_decoration.layout ~gnome ~wayland ~eligible:(not capture_window)
+         Linux_decoration.button_layout)
+      (fun layout ->
+        let dark =
+          match Platform_native.theme_mode () with
+          | "system" -> sdl_prefers_dark ()
+          | mode -> mode = "dark" in
+        Option.map (fun metrics -> layout, metrics) (Host_icons.window_control_metrics ~dark)) in
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
     let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 || offscreen_test || Settings_window.accessory then Sdl.Window.(base + hidden) else base in
+               else if Sys.win32 || offscreen_test || Settings_window.accessory || Option.is_some gnome_layout
+               then Sdl.Window.(base + hidden) else base in
+    let base = if Option.is_some gnome_layout then
+        Sdl.Window.(base + Sdl3.Sdl.window_transparent) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1736,6 +1742,32 @@ let () =
         None
     end else None
   in
+  if Option.is_some gnome_layout then Sdl.show_window !win;
+  let window_id = Sdl.get_window_id !win in
+  let csd_layout =
+    Option.bind gnome_layout (fun layout ->
+      if Linux_decoration.enable window_id then Some layout else None) in
+  let window_actions = Queue.create () in
+  let window_flags () = Sdl3.Categories.Video.Window.get_flags !win in
+  let has_window_flag flags flag = Int64.logand flags flag <> 0L in
+  let window_focused () =
+    if Option.is_some csd_layout then Linux_decoration.decoration_active window_id
+    else has_window_flag (window_flags ()) Sdl3.Sdl.window_input_focus in
+  let chrome_state () : Window_chrome.state =
+    let flags = window_flags () in
+    { maximized = has_window_flag flags Sdl3.Sdl.window_maximized;
+      fullscreen = has_window_flag flags Sdl3.Sdl.window_fullscreen } in
+  Option.iter (fun (layout, metrics) ->
+    Window_chrome.install ~layout ~metrics ~close_only:Settings_window.is_child ~dispatch:(fun action -> Queue.push action window_actions)
+      (chrome_state ())) csd_layout;
+  let chrome_state_sent = ref (chrome_state ()) in
+  let swap_window () = Sdl.gl_swap_window !win in
+  let initial_patches =
+    if accessory then Host_requests.start_accessory initialize
+    else
+      let domain = Domain.spawn initialize in
+      fun () -> Domain.join domain
+  in
   if capture_window then style_quick_capture (Sdl.get_window_id !win);
   (* Use the shell's existing 640px breakpoint as a conservative physical
      desktop floor for SDL window coordinates, paired with the existing
@@ -1784,7 +1816,6 @@ let () =
     <> 0L
   in
   let video_owns_window_fullscreen = ref false in
-  let wayland = linux && Native_window.is_wayland () in
   let restore_windowed_geometry () =
     let width, height = !windowed_size in
     (match Sdl3.Categories.Video.Window.set_size !win width height with
@@ -2084,10 +2115,16 @@ let () =
                       | None -> []
                     in
                     let video = !paint_video_corner () in
+                    let rounded_window =
+                      if Option.is_none csd_layout then None else
+                      let dark = Theme_vars.current_dark () in
+                      let radius = Linux_decoration.update_shadow window_id Native_window.corner_radius
+                          dark 0 None in
+                      if radius > 0 then Some (!window_size, radius) else None in
                     let key =
                       (video <> [], s.Lui_scene.width, s.Lui_scene.height, !overlay_viewport (),
                        metrics.panel_open, overlay_generation (),
-                       !Theme_vars.generation, caret)
+                       !Theme_vars.generation, caret, rounded_window)
                     in
                     (match !cached_overlay with
                      | Some (body_ops, body_glyphs, previous, ops, glyphs, width)
@@ -2126,7 +2163,12 @@ let () =
                                cached_theme_below := Some (theme_key, ops);
                                ops
                          in
-                         s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ video @ !paint_metrics s;
+                         let corners = match rounded_window with
+                           | Some (window_size, radius) ->
+                               Native_window.corner_mask ~radius ~window_size s.Lui_scene.width s.Lui_scene.height
+                           | None -> [] in
+                         s.Lui_scene.ops <-
+                           below @ s.Lui_scene.ops @ caret @ video @ !paint_metrics s @ corners;
                          if overlay_has_glyphs then Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
@@ -2599,7 +2641,7 @@ let () =
             ~keyboard:(Ui.keyboard_input ui) ~hovered:(Ui.hovered ui) id (Ui.state_of ui store id) in
         (* Keyboard focus reveals hover actions. Only draw a ring when
            the button provides one explicitly. *)
-        if state.focus_visible then
+        if state.focus_visible && not (Host_interaction.paints_window_control_face store id) then
           match Lui_store.kind store id with
           | "button" | "toggle-button" ->
               (match Lui_store.string_prop store id "focus-shadow" with
@@ -2791,14 +2833,14 @@ let () =
                  | None -> r
                in
                if Lui_store.kind (Lui_host.store h) id="image" then Host_images.image_of images id
-               else Host_icons.image_of ~hooks (Lui_host.store h) !scale_cell id r
+               else Host_icons.image_of ~hooks ~window_focused (Lui_host.store h) !scale_cell id r
              | None -> None);
         image_in =
           (fun id r ->
              match !host_cell with
              | Some h ->
                if Lui_store.kind (Lui_host.store h) id="image" then Host_images.image_of images id
-               else Host_icons.image_of ~hooks (Lui_host.store h) !scale_cell id r
+               else Host_icons.image_of ~hooks ~window_focused (Lui_host.store h) !scale_cell id r
              | None -> None);
         shadow_of =
           (fun name ->
@@ -6896,6 +6938,11 @@ let () =
          | _ -> ());
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
+           if Option.is_some csd_layout then begin
+             Host_icons.refresh_window_control_style ();
+             Lui_host.invalidate_paint host;
+             host_req_repaint := true
+           end;
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
@@ -6924,6 +6971,10 @@ let () =
            when event.window_id = Sdl.get_window_id !win ->
            window_has_focus := (focus = Focus_gained);
            code_editor_window_focused := (focus = Focus_gained);
+           if Option.is_some csd_layout then begin
+             Lui_host.invalidate_paint host;
+             host_req_repaint := true
+           end;
            Logseq_codemirror.sync_window_focus ()
          | _ -> ());
         (match event.kind with
@@ -8249,7 +8300,11 @@ let () =
     actions <> []
   in
   (* Host_requests env: the dom-op/platform-request sink. *)
-  native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
+  let sync_window_theme () =
+    let dark = Theme_vars.current_dark () in
+    native_menu_theme dark;
+    if Option.is_some csd_layout then Host_icons.set_window_controls_dark dark in
+  sync_window_theme ();
   let theme_gen_seen = ref !Theme_vars.generation in
   Host_requests.install ?test_dir:(Option.map (fun t -> t.Host_test_control.dir) test_control)
     { Host_requests.store;
@@ -8732,7 +8787,7 @@ let () =
     (* Hit geometry, viewport bookkeeping and cursor state do not feed the
        pixels just rendered. Publish them after the swap so structural input
        reaches the screen before paying this metadata cost. *)
-    if !gl_live_cell && not !uncovered then Sdl.gl_swap_window !win;
+    if !gl_live_cell && not !uncovered then swap_window ();
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
@@ -9090,6 +9145,29 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
+    Option.iter (fun _ ->
+      Option.iter (fun layout -> Host.enqueue (fun () -> Window_chrome.set_layout layout))
+        (Linux_decoration.changed_layout ());
+      if Linux_decoration.take_double_click window_id then
+        Queue.push Window_chrome.Toggle_maximize window_actions;
+      let open Sdl3.Categories.Video in
+      Queue.iter (fun action ->
+        let flags = window_flags () in
+        if not (has_window_flag flags Sdl3.Sdl.window_fullscreen) then
+          let result = match action with
+            | Window_chrome.Minimize_window -> Window.minimize !win
+            | Toggle_maximize ->
+                if has_window_flag flags Sdl3.Sdl.window_maximized
+                then Window.restore !win else Window.maximize !win in
+          match result with
+          | Ok () -> ()
+          | Error (`Msg message) -> warn "Window control failed: %s" message) window_actions;
+      Queue.clear window_actions;
+      let state = chrome_state () in
+      if state <> !chrome_state_sent then begin
+        chrome_state_sent := state;
+        Host.enqueue (fun () -> Window_chrome.set_state state)
+      end) csd_layout;
     if mac_main_window then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
@@ -9361,7 +9439,7 @@ let () =
     end;
     if !Theme_vars.generation <> !theme_gen_seen then begin
       theme_gen_seen := !Theme_vars.generation;
-      native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
+      sync_window_theme ();
       Host_images.refresh_math images (Lui_host.store host);
       Lui_host.invalidate_paint host;
       Lui_host.invalidate_layout host;
@@ -9509,7 +9587,7 @@ let () =
          still takes precedence whenever the app has visual changes. *)
       last_render := perf_s ();
       ignore (renderer_live.Lui_host.render (Lui_host.scene host));
-      if !gl_live_cell then Sdl.gl_swap_window !win
+      if !gl_live_cell then swap_window ()
     end;
     if !a11y_due && not input_frame_due then begin
       resume_a11y := None;
@@ -9751,6 +9829,7 @@ let () =
   Option.iter close_out metrics_log;
   Settings_window.close ();
   Option.iter (fun (_, close) -> close ()) capture_service;
+  if Option.is_some csd_layout then Linux_decoration.disable window_id;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();

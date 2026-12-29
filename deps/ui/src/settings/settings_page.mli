@@ -58,7 +58,7 @@ module Account_settings :
   end
 val nav_items : unit -> (string * string * string * string) list
 val view : Model.t Signal.signal -> Lui_elements.t
-val window : Model.t Signal.signal -> Lui_elements.t
+val window : ?decorate_titlebar:(Lui_elements.t -> Lui_elements.t) -> Model.t Signal.signal -> Lui_elements.t
 val modal_body : Model.t Signal.signal -> Lui_elements.t
 val appearance_body : Model.t Signal.signal -> Lui_elements.t
 val appearance_rows : Lui_ui.ui_context -> Lui_elements.t list
