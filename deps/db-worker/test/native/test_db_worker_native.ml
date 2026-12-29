@@ -2545,7 +2545,8 @@ let test_handle_event_does_not_block_on_slow_sse_write () =
     [ { Db_worker_node.sink_id = -4201
       ; native_graph = false
       ; write
-      ; close = (fun () -> ()) } ];
+      ; close = (fun () -> ())
+      ; write_state = None } ];
   Fun.protect
     ~finally:(fun () ->
       Atomic.set release_write true;

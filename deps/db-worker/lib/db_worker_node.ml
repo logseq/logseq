@@ -40,26 +40,28 @@ let ready : bool ref = ref false
 (* *sse-clients — a sink record rather than a bare Http_server.res so
    tests can inject a fake client (cljs rebinds #js {:write ...}; res
    is abstract in the spec). *)
-type sse_sink =
-  { sink_id : int
-  ; native_graph : bool
-  ; write : string -> unit
-  ; close : unit -> unit }
-
 (* Native socket writes apply backpressure to their caller. Browser and
    Node event delivery do not: a slow or paused client must not block a
    transaction commit that is only broadcasting a state update. Queue SSE
    frames per sink and drain them through the platform timer instead. *)
 type sse_write_state =
   { sse_write : string -> unit
-  ; sse_queue : (string * string) Queue.t
+  ; sse_close : unit -> unit
+  ; sse_queue : (string * string * int) Queue.t
   ; sse_mu : Mutex.t
   ; mutable sse_draining : bool
   ; mutable sse_closed : bool
+  ; mutable sse_queued_bytes : int
   }
 
-let sse_write_states : (int, sse_write_state) Hashtbl.t = Hashtbl.create 7
-let sse_write_states_mu = Mutex.create ()
+type sse_sink =
+  { sink_id : int
+  ; native_graph : bool
+  ; write : string -> unit
+  ; close : unit -> unit
+  ; mutable write_state : sse_write_state option }
+
+let sse_write_state_mu = Mutex.create ()
 
 let sse_clients : sse_sink list ref = ref []
 (* Native HTTP handlers and the parent watcher run on separate threads.
@@ -293,37 +295,45 @@ let sse_event_message type_ payload =
     "data: " ^ event ^ "\n\n"
   else native_sse_event_message type_ payload
 
-let sse_write_state (sink : sse_sink) : sse_write_state =
-  Mutex.protect sse_write_states_mu (fun () ->
-      match Hashtbl.find_opt sse_write_states sink.sink_id with
-      | Some state -> state
-      | None ->
-          let state =
-            { sse_write = sink.write
-            ; sse_queue = Queue.create ()
-            ; sse_mu = Mutex.create ()
-            ; sse_draining = false
-            ; sse_closed = false
-            }
-          in
-          Hashtbl.add sse_write_states sink.sink_id state;
-          state)
+let max_sse_queued_bytes = 8 * 1024 * 1024
 
-let close_sse_write_state sink_id =
-  let state =
-    Mutex.protect sse_write_states_mu (fun () ->
-        match Hashtbl.find_opt sse_write_states sink_id with
-        | Some state ->
-            Hashtbl.remove sse_write_states sink_id;
-            Some state
-        | None -> None)
-  in
-  match state with
-  | Some state ->
-      Mutex.protect state.sse_mu (fun () ->
+let sse_frame_bytes type_ payload =
+  String.length type_ + String.length payload + 64
+
+let make_sse_write_state write close =
+  { sse_write = write
+  ; sse_close = close
+  ; sse_queue = Queue.create ()
+  ; sse_mu = Mutex.create ()
+  ; sse_draining = false
+  ; sse_closed = false
+  ; sse_queued_bytes = 0
+  }
+
+let sse_write_state (sink : sse_sink) : sse_write_state =
+  match sink.write_state with
+  | Some state -> state
+  | None ->
+      Mutex.protect sse_write_state_mu (fun () ->
+          match sink.write_state with
+          | Some state -> state
+          | None ->
+              let state = make_sse_write_state sink.write sink.close in
+              sink.write_state <- Some state;
+              state)
+
+let close_sse_write_state state =
+  let close =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed then false
+        else begin
           state.sse_closed <- true;
-          Queue.clear state.sse_queue)
-  | None -> ()
+          Queue.clear state.sse_queue;
+          state.sse_queued_bytes <- 0;
+          true
+        end)
+  in
+  if close then try state.sse_close () with _ -> ()
 
 let rec drain_sse_write_state state =
   let item =
@@ -332,35 +342,60 @@ let rec drain_sse_write_state state =
           state.sse_draining <- false;
           None
         end
-        else Some (Queue.pop state.sse_queue))
+        else begin
+          let type_, payload, bytes as item = Queue.pop state.sse_queue in
+          state.sse_queued_bytes <- state.sse_queued_bytes - bytes;
+          Some item
+        end)
   in
   match item with
   | None -> ()
-  | Some (type_, payload) ->
+  | Some (type_, payload, _bytes) ->
       let message = sse_event_message type_ payload in
       (try state.sse_write message
        with _ ->
-         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ]);
+         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ];
+         close_sse_write_state state);
       drain_sse_write_state state
 
 let enqueue_sse_write state type_ payload =
-  let schedule =
+  let bytes = sse_frame_bytes type_ payload in
+  let schedule, overflow =
     Mutex.protect state.sse_mu (fun () ->
-        if state.sse_closed then false
+        if state.sse_closed then false, false
+        else if state.sse_queued_bytes > 0
+                && state.sse_queued_bytes + bytes > max_sse_queued_bytes
+        then begin
+          state.sse_closed <- true;
+          Queue.clear state.sse_queue;
+          state.sse_queued_bytes <- 0;
+          false, true
+        end
         else begin
-          Queue.add (type_, payload) state.sse_queue;
-          if state.sse_draining then false
+          Queue.add (type_, payload, bytes) state.sse_queue;
+          state.sse_queued_bytes <- state.sse_queued_bytes + bytes;
+          if state.sse_draining then false, false
           else begin
             state.sse_draining <- true;
-            true
+            true, false
           end
         end)
   in
-  if schedule then
+  if overflow then begin
+    Worker_log.warn "sse-write-queue-overflow" [];
+    ignore (Timers.set_timeout 0 (fun () -> close_sse_write_state state))
+  end
+  else if schedule then
     try ignore (Timers.set_timeout 0 (fun () -> drain_sse_write_state state))
     with exn ->
       Mutex.protect state.sse_mu (fun () -> state.sse_draining <- false);
       raise exn
+
+let write_sse_sync sink type_ payload =
+  let message = sse_event_message type_ payload in
+  try sink.write message
+  with _ ->
+    Worker_log.error "sse-write-failed" [ ("source", "handle-event") ]
 
 let handle_event (type_ : string) (payload : string) : unit =
   if Sys.backend_type = Other "Melange" then begin
@@ -384,9 +419,12 @@ let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : 
          [ "Content-Type", "text/event-stream"
          ; "Cache-Control", "no-cache"
          ; "Connection", "keep-alive" ]);
+  let write = Http_server.write res in
+  let close () = Http_server.res_end res in
   let sink =
-    { sink_id = fresh_sse_sink_id (); native_graph; write = Http_server.write res
-    ; close = (fun () -> Http_server.res_end res) }
+    { sink_id = fresh_sse_sink_id (); native_graph; write
+    ; close
+    ; write_state = Some (make_sse_write_state write close) }
   in
   let admitted =
     !with_clients (fun () ->
@@ -415,7 +453,7 @@ let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : 
         (match !keepalive_id with
          | Some t -> Timers.clear t
          | None -> ());
-        close_sse_write_state sink.sink_id;
+        Option.iter close_sse_write_state sink.write_state;
         ignore (!with_clients (fun () ->
             sse_clients := List.filter (fun s -> s != sink) !sse_clients;
             true)));
@@ -981,7 +1019,7 @@ let quiesce_runtime () : unit =
   stopping := true;
   List.iter
     (fun s ->
-       close_sse_write_state s.sink_id;
+       Option.iter close_sse_write_state s.write_state;
        try s.close () with _ -> ())
     !sse_clients;
   sse_clients := []
