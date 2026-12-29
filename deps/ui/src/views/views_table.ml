@@ -1201,7 +1201,7 @@ let hide_column inst (c : V.column) =
   set_column_hidden inst c true
 
 let simple_column_menu_items inst (c : V.column) =
-  sort_menu_items inst c
+  (if sortable c then sort_menu_items inst c else [])
   @ (if hideable_column c then
        [ P.MItem ((I.t "view.table/hide-in-view"), fun () -> hide_column inst c) ]
      else [])
@@ -1483,7 +1483,7 @@ let header_cell ~start_resize ?(preview = false) ?rows ?start_drag ?drag_pointer
             | Some anchor -> open_property_menu inst ~anchor c p
             | None -> ())
         | None ->
-            if sortable c then
+            if sortable c || hideable_column c then
               match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
               | Some anchor ->
                   ignore
