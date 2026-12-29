@@ -67,9 +67,12 @@ let id_ref_at s start =
 let find_id_ref s pos =
   let n = String.length s in
   let rec loop i =
-    if i + id_ref_width > n then None
-    else if id_ref_at s i then Some (i, i + id_ref_width)
-    else loop (i + 1)
+    match String.index_from_opt s i '[' with
+    | None -> None
+    | Some open_pos ->
+        if open_pos + id_ref_width > n then None
+        else if id_ref_at s open_pos then Some (open_pos, open_pos + id_ref_width)
+        else loop (open_pos + 1)
   in
   if pos >= n then None else loop pos
 
@@ -293,7 +296,7 @@ let rewrite_title_refs_direct ~preserve_bracketed_tags content entries =
 let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
     ?(page_title = fun _entity raw_title -> raw_title)
     (content : string) (refs : entity list) : string =
-  if not (Regexp.test id_ref_re content) then content
+  if find_id_ref content 0 = None then content
   else
     (* Most title references share the same class tag entities. Memoize the
        class check for this rewrite instead of re-reading db/ident for every
