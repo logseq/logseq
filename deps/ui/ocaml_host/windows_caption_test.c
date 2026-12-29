@@ -9,32 +9,17 @@ static SDL_HitTestResult SDLCALL drag(SDL_Window *window, const SDL_Point *p, vo
   return p->y < 48 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 
-static void paint(SDL_Window *window, SDL_Renderer *renderer, HWND hwnd, int variant) {
-  SDL_Surface *surface = SDL_GetWindowSurface(window);
-  SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, surface->w, surface->h);
-  Uint32 *pixels = SDL_malloc(surface->w * surface->h * 4);
-  for (int j=0; j < surface->w * surface->h; j++) pixels[j] = 0xfffafafa;
-  SDL_UpdateTexture(tex, NULL, pixels, surface->w * 4);
-  SDL_free(pixels);
-  for (int i = 0; i < 30; i++) {
+static void paint(SDL_Renderer *renderer, HWND hwnd) {
+  for (int i = 0; i < 24; i++) {
     SDL_PumpEvents();
-    SDL_RenderTexture(renderer,tex,NULL,NULL);
-    SDL_FlushRenderer(renderer);
     SIZE size;
-    if (caption_bounds(hwnd, &size)) {
-      if (i == 29) printf("format %s pixel %x\n", SDL_GetPixelFormatName(surface->format), *(Uint32*)surface->pixels);
-      for(int y = 0; y < 48; y++) {
-        Uint32 *row = (Uint32*)((char*)surface->pixels + surface->pitch*y);
-        for(int x = 0; x < surface->w; x++) {
-          if (variant == 1 || variant == 2) row[x] |= 0xff000000;
-          if (variant == 2 && x >= surface->w - size.cx && y < size.cy) row[x] = 0;
-        }
-      }
-    }
+    SDL_SetRenderDrawColor(renderer, 250, 250, 250, 255);
+    SDL_RenderClear(renderer);
+    if (caption_bounds(hwnd, &size) && !reveal_caption(renderer, size.cx, size.cy))
+      exit(1);
     SDL_RenderPresent(renderer);
     SDL_Delay(20);
   }
-  SDL_DestroyTexture(tex);
 }
 
 static void snapshot(HWND hwnd, const char *path) {
@@ -84,6 +69,19 @@ static bool check_buttons(HWND hwnd) {
   return ok;
 }
 
+static void click_button(HWND hwnd, int index) {
+  RECT r = caption_info(hwnd).rgrect[index];
+  POINT p = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+  if (WindowFromPoint(p) != hwnd) exit(1);
+  SetCursorPos(p.x, p.y);
+  SDL_PumpEvents();
+  INPUT clicks[2] = {0};
+  clicks[0].type = clicks[1].type = INPUT_MOUSE;
+  clicks[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+  clicks[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+  if (SendInput(2, clicks, sizeof(INPUT)) != 2) exit(1);
+}
+
 int main(void) {
   if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
   SDL_Window *window = SDL_CreateWindow("Logseq", 680, 360,
@@ -96,22 +94,30 @@ int main(void) {
   HWND hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
   if (!hwnd || !install_caption(hwnd)) return 1;
   SDL_ShowWindow(window);
-  bool ok = true;
-  for(int i=0;i<3;i++) {
-    printf("variant %d\n",i);
-    paint(window,renderer,hwnd,i);
-    char path[64];
-    snprintf(path, sizeof(path), "caption-window-%d.bmp", i);
-    snapshot(hwnd, path);
-    ok = check_buttons(hwnd) && ok;
-    SDL_MaximizeWindow(window);
-    paint(window,renderer,hwnd,i);
-    snprintf(path, sizeof(path), "caption-max-%d.bmp", i);
-    snapshot(hwnd, path);
-    ok = check_buttons(hwnd) && ok;
-    SDL_RestoreWindow(window);
-    paint(window,renderer,hwnd,i);
-  }
+  paint(renderer, hwnd);
+  snapshot(hwnd, "caption-window.bmp");
+  bool ok = check_buttons(hwnd);
+  click_button(hwnd, 3);
+  paint(renderer, hwnd);
+  printf("Maximized %d\n", IsZoomed(hwnd));
+  ok = check_buttons(hwnd) && IsZoomed(hwnd) && ok;
+  snapshot(hwnd, "caption-max.bmp");
+  click_button(hwnd, 3);
+  paint(renderer, hwnd);
+  printf("Restored %d\n", !IsZoomed(hwnd));
+  ok = check_buttons(hwnd) && !IsZoomed(hwnd) && ok;
+  click_button(hwnd, 2);
+  SDL_Delay(250);
+  SDL_PumpEvents();
+  printf("Minimized %d\n", IsIconic(hwnd));
+  ok = IsIconic(hwnd) && ok;
+  SDL_RestoreWindow(window);
+  paint(renderer, hwnd);
+  click_button(hwnd, 5);
+  SDL_Delay(250);
+  SDL_PumpEvents();
+  printf("Close requested %d\n", SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED));
+  ok = SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED) && ok;
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
   SDL_Quit();
