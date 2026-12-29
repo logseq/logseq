@@ -2964,6 +2964,72 @@
                           (is false (str error))))
                (p/finally done)))))
 
+(deftest collapse-one-level-collapses-unrendered-blocks
+  (async done
+         (let [top-uuid #uuid "22222222-2222-2222-2222-222222222222"
+               mid-uuid #uuid "33333333-3333-3333-3333-333333333333"
+               leaf-uuid #uuid "44444444-4444-4444-4444-444444444444"
+               collapsed (atom [])]
+           (-> (try
+                 (p/with-redefs [util/stop (constantly nil)
+                                 state/editing? (constantly false)
+                                 state/selection? (constantly false)
+                                 ;; Deepest collapsable level is offscreen: no DOM node.
+                                 editor/block-node-for-id (constantly nil)
+                                 editor/<all-blocks-with-level
+                                 (fn [_opts]
+                                   (p/resolved
+                                    [{:block/uuid top-uuid :block/level 1 :block.temp/has-children? true}
+                                     {:block/uuid mid-uuid :block/level 2 :block.temp/has-children? true}
+                                     {:block/uuid leaf-uuid :block/level 3}]))
+                                 editor/set-blocks-collapsed! (fn [block-ids _value]
+                                                                (swap! collapsed into block-ids))
+                                 state/set-collapsed-block! (fn [& _] nil)]
+                   (editor/collapse! nil)
+                   (p/delay 20))
+                 (catch :default e
+                   (p/rejected e)))
+               (p/then (fn [_]
+                         (is (= [mid-uuid] @collapsed)
+                             "Collapse one level uses the fetched block data, not the DOM, to decide what is collapsable")))
+               (p/catch (fn [error]
+                          (is false (str error))))
+               (p/finally done)))))
+
+(deftest collapse-one-level-skips-already-collapsed-blocks
+  (async done
+         (let [top-uuid #uuid "55555555-5555-5555-5555-555555555555"
+               folded-uuid #uuid "66666666-6666-6666-6666-666666666666"
+               leaf-uuid #uuid "77777777-7777-7777-7777-777777777777"
+               collapsed (atom [])]
+           (-> (try
+                 (p/with-redefs [util/stop (constantly nil)
+                                 state/editing? (constantly false)
+                                 state/selection? (constantly false)
+                                 editor/block-node-for-id (constantly nil)
+                                 ;; The deepest level holds a block that is already collapsed
+                                 ;; (its children are omitted) next to a leaf.
+                                 editor/<all-blocks-with-level
+                                 (fn [_opts]
+                                   (p/resolved
+                                    [{:block/uuid top-uuid :block/level 1 :block.temp/has-children? true}
+                                     {:block/uuid folded-uuid :block/level 2 :block.temp/has-children? true
+                                      :block/collapsed? true}
+                                     {:block/uuid leaf-uuid :block/level 2}]))
+                                 editor/set-blocks-collapsed! (fn [block-ids _value]
+                                                                (swap! collapsed into block-ids))
+                                 state/set-collapsed-block! (fn [& _] nil)]
+                   (editor/collapse! nil)
+                   (p/delay 20))
+                 (catch :default e
+                   (p/rejected e)))
+               (p/then (fn [_]
+                         (is (= [top-uuid] @collapsed)
+                             "Collapse one level skips blocks that are already collapsed and moves up a level")))
+               (p/catch (fn [error]
+                          (is false (str error))))
+               (p/finally done)))))
+
 (defn- <expand-unselected-block-ids
   [blocks]
   (let [expanded (atom [])]
@@ -2972,8 +3038,8 @@
                         state/selection? (constantly false)
                         editor/<all-blocks-with-level (fn [_]
                                                         (p/resolved blocks))
-                        editor/expand-block! (fn [block-id & _]
-                                               (swap! expanded conj block-id))]
+                        editor/set-blocks-collapsed! (fn [block-ids _value]
+                                                       (swap! expanded into block-ids))]
           (editor/expand! nil))
         (p/then (fn [_] @expanded)))))
 
