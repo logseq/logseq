@@ -1,6 +1,4 @@
-#include <stdbool.h>
 #include <stdio.h>
-#include <SDL3/SDL.h>
 #include "windows_caption.h"
 
 static SDL_HitTestResult SDLCALL drag(SDL_Window *window, const SDL_Point *p, void *data) {
