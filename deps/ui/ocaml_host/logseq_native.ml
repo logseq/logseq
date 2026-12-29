@@ -7422,6 +7422,8 @@ let () =
         x, y
       in
       match action with
+      | Sdl.Touch.Mouse event ->
+          ignore (handle_event ~injected:false (Sdl.Event.of_event event))
       | Sdl.Touch.Tap { x; y } ->
           let x, y = move x y in
           let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
