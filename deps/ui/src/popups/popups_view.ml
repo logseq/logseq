@@ -626,30 +626,77 @@ let dismiss_cm st cm =
   S.restore_cm_focus ();
   close_cm_with ~keep_selection:cm.S.multi st
 
+let cm_target_blocks (st : S.t) =
+  match (S.get st).S.cm with
+  | Some cm ->
+      let uuids =
+        if cm.S.multi then Editor_actions.selected_uuids ()
+        else [ cm.S.block_id ]
+      in
+      List.filter_map Editor_state.find uuids
+  | None -> []
+;;
+
+let uniform_block_value f blocks =
+  match blocks with
+  | [] -> None
+  | first :: rest ->
+      let value = f first in
+      if List.for_all (fun b -> f b = value) rest then Some value else None
+;;
+
+let cm_color_state st =
+  uniform_block_value (fun (b : Model.block) -> b.Model.block_bg_color)
+    (cm_target_blocks st)
+;;
+
+let cm_heading_state st =
+  uniform_block_value (fun (b : Model.block) -> b.Model.block_heading)
+    (cm_target_blocks st)
+;;
+
+let cm_heading_selected current value =
+  match current with
+  | None -> false
+  | Some current -> (
+      match value, current with
+      | "auto", Some `Auto -> true
+      | "none", None -> true
+      | _, Some (`Level level) -> int_of_string_opt value = Some level
+      | _ -> false)
+;;
+
 let cm_color_row (st : S.t) : t =
   (* tailwind <color>-500 paints the web swatch dot; the --color-*
      vars aren't defined on the native host so the concrete values
      carry the same paint *)
+  let current = cm_color_state st in
   let swatch c =
     let hex = S.color_hex c in
-    Ui_components.color_swatch ~key:("color-" ^ c) ~size:30
-      ~style_class:"ls-cm-swatch" ~background:"transparent"
-      ~label:(U.t ("color/" ^ c))
-      ~on_press:(fun _ -> run_cm_color st c)
-      [ box ~key:"bg" ~style_class:"heading-bg" ~width:20 ~height:20
-          ~corner_radius:9999 ~background:hex [] ]
+    Ui_components.with_props
+      [ Ui_components.Prop.selected_background "var(--lx-select-active-bg)" ]
+      (Ui_components.color_swatch ~key:("color-" ^ c) ~size:30
+         ~style_class:"ls-cm-swatch" ~background:"transparent"
+         ~label:(U.t ("color/" ^ c))
+         ~selected:(current = Some (Some c))
+         ~on_press:(fun _ -> run_cm_color st c)
+         [ box ~key:"bg" ~style_class:"heading-bg" ~width:20 ~height:20
+             ~corner_radius:9999 ~background:hex [] ])
   in
   let remove =
-    Ui_components.color_swatch ~key:"color-rm" ~size:30
-      ~style_class:"ls-cm-swatch" ~background:"transparent"
-      ~label:(U.t "ui/remove-background")
-      ~on_press:(fun _ -> run_cm_color st "")
-      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:20
-          ~height:20 ~corner_radius:9999 ~main:`center ~cross:`center
-          ~border_width:1
-          ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
-          [ box ~key:"line" ~width:8 ~height:1 ~corner_radius:1
-              ~background:"var(--lx-gray-09, hsl(var(--foreground)))" [] ] ]
+    Ui_components.with_props
+      [ Ui_components.Prop.selected_background "var(--lx-select-active-bg)" ]
+      (Ui_components.color_swatch ~key:"color-rm" ~size:30
+         ~style_class:"ls-cm-swatch" ~background:"transparent"
+         ~label:(U.t "ui/remove-background")
+         ~selected:(current = Some None)
+         ~on_press:(fun _ -> run_cm_color st "")
+         [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:20
+             ~height:20 ~corner_radius:9999 ~main:`center ~cross:`center
+             ~border_width:1
+             ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
+             [ box ~key:"line" ~width:8 ~height:1 ~corner_radius:1
+                 ~background:"var(--lx-gray-09, hsl(var(--foreground)))" [] ] ])
   in
   row ~key:"colors" ~style_class:"ls-cm-colors" ~main:`space_between
     ~cross:`center ~padding_vertical:1 ~padding_horizontal:8
@@ -661,22 +708,25 @@ let cm_color_row (st : S.t) : t =
 (* shui button :ghost :icon + to-heading-button; the ghost/size styles
    live in lui-overlay.css (to-heading-button). The cljs menu-heading
    literal-comma class quirk is dropped — it is unreachable CSS *)
-let cm_heading_btn (st : S.t) key title value icn : t =
+let cm_heading_btn (st : S.t) current key title value icn : t =
   Ui_components.with_props
-    [ Ui_components.Prop.cursor `pointer ]
+    [ Ui_components.Prop.cursor `pointer
+    ; Ui_components.Prop.selected_background "var(--lx-select-active-bg)" ]
     (Ui_components.button ~text:"" ~key ~variant:`ghost ~main:`center ~cross:`center ~padding_horizontal:4 ~width:30 ~height:30
        ~style_class:"ls-cm-heading-btn"
        ~label:title
+       ~selected:(cm_heading_selected current value)
        ~on_press:(fun _ -> run_cm_heading st value)
        [ icn ])
 ;;
 
 (* ui.cljs menu-heading: h-1..h-6 font icons, h-auto/heading-off ext icons *)
 let cm_heading_row (st : S.t) : t =
+  let current = cm_heading_state st in
   let hs =
     List.init 6 (fun i ->
         let n = string_of_int (i + 1) in
-        cm_heading_btn st ("h-" ^ n) (U.tf "editor/heading" [ n ]) n
+        cm_heading_btn st current ("h-" ^ n) (U.tf "editor/heading" [ n ]) n
           (icon ~key:"ic" ~name:(Icons.name_ref ("h-" ^ n)) ~point_size:18
              ~style_class:"ui__icon" []))
   in
@@ -688,10 +738,10 @@ let cm_heading_row (st : S.t) : t =
     [ row ~key:"headings-row" ~style_class:"ls-cm-headings-row"
         ~main:`space_between ~cross:`center ~grow:1.
         (hs
-        @ [ cm_heading_btn st "h-auto" (U.t "editor/auto-heading") "auto"
+        @ [ cm_heading_btn st current "h-auto" (U.t "editor/auto-heading") "auto"
               (icon ~key:"ic" ~name:(Icons.name_ref "h-auto") ~point_size:18
                  ~style_class:"ui__icon" [])
-          ; cm_heading_btn st "h-rm" (U.t "editor/remove-heading")
+          ; cm_heading_btn st current "h-rm" (U.t "editor/remove-heading")
               "none"
               (icon ~key:"ic" ~name:(Icons.name_ref "heading-off") ~point_size:18
                  ~style_class:"ui__icon" []) ]) ]
@@ -957,21 +1007,28 @@ let cm_component_menu (st : S.t) : t =
             ~icon:(Icons.name_ref (if picker = S.Picker_emoji then "mood-smile" else "palette"))
             ~on_press:(fun _ -> choose_picker picker) []
       | S.Ci_colors ->
+          let current = cm_color_state st in
           submenu key (U.t "property.built-in/background-color")
             (List.map (fun color ->
                Ui_components.dropdown_menu_item ~key:color ~text:(U.t ("color/" ^ color))
+                 ~selected:(current = Some (Some color))
                  ~on_press:(fun _ -> run_cm_color st color) []) S.colors
              @ [ Ui_components.dropdown_menu_item ~key:"remove" ~text:(U.t "ui/remove-background")
+                   ~selected:(current = Some None)
                    ~on_press:(fun _ -> run_cm_color st "") [] ])
       | S.Ci_headings ->
+          let current = cm_heading_state st in
           submenu key (U.t "property.built-in/heading")
             (List.init 6 (fun i ->
                let heading = string_of_int (i + 1) in
                Ui_components.dropdown_menu_item ~key:heading ~text:(U.tf "editor/heading" [heading])
+                 ~selected:(cm_heading_selected current heading)
                  ~on_press:(fun _ -> run_cm_heading st heading) [])
              @ [ Ui_components.dropdown_menu_item ~key:"auto" ~text:(U.t "editor/auto-heading")
+                   ~selected:(cm_heading_selected current "auto")
                    ~on_press:(fun _ -> run_cm_heading st "auto") []
                ; Ui_components.dropdown_menu_item ~key:"remove" ~text:(U.t "editor/remove-heading")
+                   ~selected:(cm_heading_selected current "none")
                    ~on_press:(fun _ -> run_cm_heading st "none") [] ]))
       items
   in
