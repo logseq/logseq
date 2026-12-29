@@ -229,6 +229,111 @@ let () =
     (Ds_wire.edn_of_query_form (QueryFormVector q')
      = "[:find ?b :in $ ?x % :where [?b :a ?x]]")
 
+(* ---- direct query helper boundaries ---- *)
+
+let () =
+  check "name-of-form strips keyword namespace"
+    (Db_query_dsl.name_of_form (QueryFormKeyword "block/created-at")
+     = "created-at");
+  check "name-of-form strips symbol namespace"
+    (Db_query_dsl.name_of_form (QueryFormSymbol "user.property/status")
+     = "status");
+  check "name-of-form keeps unqualified name"
+    (Db_query_dsl.name_of_form (QueryFormString "title") = "title");
+  check "between rewrite prefixes date offsets"
+    (Db_query_dsl.between_rewrite "(between ?b -7d today)"
+     = "(between ?b :-7d today)")
+
+(* ---- dispatcher/wire serialization boundaries ---- *)
+
+let () =
+  check "dispatcher preserves query timeout message"
+    (Dispatcher.exn_message (Datascript.Query_timeout "too slow") = "too slow");
+  check "dispatcher preserves invalid argument message"
+    (Dispatcher.exn_message (Invalid_argument "bad input") = "bad input");
+  check "dispatcher preserves failure message"
+    (Dispatcher.exn_message (Failure "failed input") = "failed input");
+  check "iso-of-ms epoch"
+    (Ds_wire.iso_of_ms 0L = "1970-01-01T00:00:00.000Z");
+  check "iso-of-ms modern timestamp"
+    (Ds_wire.iso_of_ms 1704164645123L = "2024-01-02T03:04:05.123Z");
+  check "iso-of-ms far-future timestamp"
+    (Ds_wire.iso_of_ms 13569563045123L = "2400-01-02T03:04:05.123Z");
+  let schema =
+    Datascript.schema_of_edn_string
+      "{:block/parent {:db/valueType :db.type/ref :db/isComponent true} :block/uuid {:db/unique :db.unique/identity}}"
+  in
+  let roundtrip = Ds_wire.schema_of_transit (Ds_wire.transit_of_schema schema) in
+  let parent_attr = List.assoc "block/parent" roundtrip in
+  let uuid_attr = List.assoc "block/uuid" roundtrip in
+  check "schema transit preserves component flag" parent_attr.is_component;
+  check "schema transit does not invent component flags"
+    (not uuid_attr.is_component);
+  check "schema transit preserves unique identity"
+    (uuid_attr.unique = Some Datascript.Identity);
+  Worker_state.set_state_at_path
+    (Wire.Keyword "mutation-test/state-key") (Wire.String "state-value");
+  check "worker state keeps qualified keyword keys"
+    (Worker_state.state_get "mutation-test/state-key"
+     = Some (Wire.String "state-value"));
+  let _task, resolver = Db_worker_effect.wait () in
+  Worker_state.ui_request_put "mutation-test-ui-request" resolver
+    (Wire.String "test-action");
+  check "ui request take returns registered request"
+    (match Worker_state.ui_request_take "mutation-test-ui-request" with
+     | Some (_, action) -> action = Wire.String "test-action"
+     | None -> false);
+  check "ui request take consumes registered request"
+    (Worker_state.ui_request_take "mutation-test-ui-request" = None);
+  Dispatcher.register "mutation-test/echo-arg-count"
+    (fun args -> Db_worker_effect.pure (Wire.Int (List.length args)));
+  let echo_result =
+    await
+      (Dispatcher.invoke_transit "mutation-test/echo-arg-count"
+         (Transit_codec.to_string (Wire.Array [ Wire.Int 1; Wire.Int 2 ])))
+  in
+  check "dispatcher decodes transit array arguments"
+    (Transit_codec.of_string echo_result = Wire.Int 2);
+  let has_endpoint_error since endpoint entries =
+    List.exists
+      (fun (e : Worker_log.entry) ->
+        e.message = "api/error"
+        && List.assoc_opt "endpoint" e.fields = Some endpoint)
+      (List.filteri (fun i _ -> i >= since) entries)
+  in
+  let before_sync = List.length (Worker_log.entries ()) in
+  Dispatcher.register "mutation-test/sync-error"
+    (fun _ -> raise (Failure "sync boom"));
+  (try
+     ignore
+       (await
+          (Dispatcher.invoke_transit "mutation-test/sync-error"
+             (Transit_codec.to_string (Wire.Array []))))
+   with Failure _ -> ());
+  check "dispatcher logs synchronous endpoint errors"
+    (has_endpoint_error before_sync "mutation-test/sync-error"
+       (Worker_log.entries ()));
+  let before_async = List.length (Worker_log.entries ()) in
+  Dispatcher.register "mutation-test/async-error"
+    (fun _ -> Db_worker_effect.error (Failure "async boom"));
+  ignore
+    (await
+       (Dispatcher.invoke_transit "mutation-test/async-error"
+          (Transit_codec.to_string (Wire.Array []))));
+  check "dispatcher logs asynchronous endpoint errors"
+    (has_endpoint_error before_async "mutation-test/async-error"
+       (Worker_log.entries ()));
+  let wal_repo = "mutation-test/wal-checkpoint" in
+  let sqlite = Sqlite.open_db ~path:":memory:" in
+  Worker_state.set_sqlite_conn wal_repo sqlite;
+  Wal_checkpoint.enable sqlite ~with_graph_access:(fun f -> f ());
+  check "wal checkpoint test registration active"
+    (Wal_checkpoint.find sqlite <> None);
+  Worker_state.drop_sqlite_conn wal_repo;
+  check "dropping db conn disables wal checkpoint"
+    (Wal_checkpoint.find sqlite = None);
+  Sqlite.close sqlite
+
 (* ---- db fixture for db-inputs + endpoint tests ---- *)
 
 let conn =
@@ -239,6 +344,29 @@ let conn =
   conn
 
 let db = Datascript.db conn
+
+let () =
+  let built =
+    Db_query_dsl.build_property_two_arg db
+      (Parser.read_edn "(property :logseq.property/status \"Todo\")")
+      true
+  in
+  check "private ref property uses ref-property rule"
+    (built.brules = [ "private-ref-property" ]);
+  let b1_id =
+    match entity db (Lookup_ref ("block/uuid", Uuid uuid_b1)) with
+    | Some e -> e.id
+    | None -> -1
+  in
+  check "entity-of-arg accepts integer ids"
+    (Endpoint_property.entity_of_arg db (Wire.Int b1_id) <> None);
+  check "entity-of-arg accepts int64 ids"
+    (Endpoint_property.entity_of_arg db (Wire.Int64 (Int64.of_int b1_id)) <> None);
+  check "entity-of-arg accepts int64 db/id map values"
+    (Endpoint_property.entity_of_arg db
+       (Wire.Map
+          [ (Wire.keyword "db/id", Wire.Int64 (Int64.of_int b1_id)) ])
+     <> None)
 
 (* ---- db-inputs/resolve-input (mirroring inputs_test.cljs) ---- *)
 
@@ -308,6 +436,21 @@ let () =
     await (Dispatcher.invoke_transit name (Transit_codec.to_string (Wire.Array args)))
   in
   let kw s = Wire.Keyword s in
+
+  (* validate-block-tag returns an explicit success boolean for a valid tag. *)
+  (match entity db (Lookup_ref ("block/uuid", Uuid uuid_b1)),
+         entity db (Ident "logseq.class/Tag") with
+   | Some block, Some tag ->
+       let res =
+         invoke "thread-api/validate-block-tag"
+           [ Wire.String repo; Wire.Int block.id; Wire.Int tag.id ]
+       in
+       (match Transit_codec.of_string res with
+        | Wire.Map fields ->
+            check "validate-block-tag valid contract"
+              (Wire.get "valid?" (Wire.Map fields) = Some (Wire.Bool true))
+        | _ -> check "validate-block-tag valid contract" false)
+   | _ -> check "validate-block-tag fixture entities exist" false);
 
   (* query-dsl-query: block-content *)
   let res =

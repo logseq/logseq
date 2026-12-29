@@ -1168,6 +1168,19 @@ let test_cards_query_includes_classes_extending_card () =
 let empty_ctx : Db_inputs.context =
   { current_block_uuid = None; current_page_fn = (fun () -> None) }
 
+let test_input_time_dispatch_edges () =
+  List.iter
+    (fun (input, expected) ->
+      check ("today-time dispatch " ^ input)
+        (Db_inputs.match_today_time input = expected))
+    [ "today-start", true; "today-end", true; "today-12", true
+    ; "today-123", false; "today-1234", true; "today-12345", false
+    ; "today-123456", true; "today-123456789", true; "x-today-12", false ];
+  check "offset time units parse HHMM"
+    (Db_inputs.get_ts_units "+" "1330" = (13, 30, 0, 0));
+  check "offset time units parse HHMMSSmmm"
+    (Db_inputs.get_ts_units "+" "133045123" = (13, 30, 45, 123))
+
 (* (deftest resolve-input-for-page-and-block-inputs ...) *)
 let test_resolve_input_for_page_and_block_inputs () =
   let conn =
@@ -1387,6 +1400,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "ref-property-rule" `Quick test_ref_property_rule;
     Alcotest.test_case "property-rule" `Quick test_property_rule;
     Alcotest.test_case "tags-test" `Quick test_tags;
+    Alcotest.test_case "input-time-dispatch-edges" `Quick test_input_time_dispatch_edges;
     Alcotest.test_case "resolve-input-for-page-and-block-inputs" `Quick test_resolve_input_for_page_and_block_inputs;
     Alcotest.test_case "resolve-input-for-journal-date-inputs" `Quick test_resolve_input_for_journal_date_inputs;
     Alcotest.test_case "resolve-input-for-query-page" `Quick test_resolve_input_for_query_page;

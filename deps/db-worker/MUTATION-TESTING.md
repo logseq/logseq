@@ -30,7 +30,8 @@ analysis runs rather than routine development.
 Useful options:
 
 ```text
---test test/test_query_native.exe   native test executable (default)
+--test TARGET                       replace the default test plan with one native executable
+--test-args ARGS                    shell-like arguments for --test
 --max-mutants N                     cap the deterministic mutant selection
 --seed N                            instrumentation seed (default: 42)
 --mut-rate N                        mutation opportunity percentage (default: 50)
@@ -39,9 +40,18 @@ Useful options:
 --no-diff                           omit surviving-mutant diffs from the report
 ```
 
-`test/test_query_native.exe` is the default because it is fast enough for
-Mutaml runner's fixed 20-second per-mutant timeout. Broader executables such as
-`test/test_worker_native.exe` currently exceed that timeout on this codebase.
+The default test plan combines fast native coverage:
+
+- `test/test_query_native.exe`
+- `test/native/test_db_native.exe` groups `query-dsl`, `common`, `frontend`, and `endpoint`
+- selected fast `db-core` endpoint/wire cases from `test/native/test_db_native.exe`
+- `test/native/test_common_native.exe`
+
+The script writes a generated shell wrapper inside the shadow directory and
+passes that single wrapper to `mutaml-runner`, so Mutaml's fixed 20-second
+per-mutant timeout applies to the whole plan rather than only the first command.
+Broader executables such as `test/test_worker_native.exe` still exceed that
+timeout on this codebase.
 
 ## Output
 

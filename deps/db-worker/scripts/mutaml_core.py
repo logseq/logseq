@@ -29,6 +29,23 @@ SHADOW_ROOT = Path(
 BUILD_CONTEXT = SHADOW_ROOT / "_build" / "default"
 COPY_DIRS = ("lib", "spec", "test", "vendor", "scripts", "sci")
 SHADOW_MARKER = ".logseq-mutaml-shadow"
+DEFAULT_TEST_PLAN = [
+    ("test/test_query_native.exe", []),
+    (
+        "test/native/test_db_native.exe",
+        ["test", "^(query-dsl|common|frontend|endpoint)$", "--color=never"],
+    ),
+    (
+        "test/native/test_db_native.exe",
+        [
+            "test",
+            "^db-core$",
+            "23,81-82,87-88,151-152,156-158",
+            "--color=never",
+        ],
+    ),
+    ("test/native/test_common_native.exe", ["--color=never"]),
+]
 
 
 def eprint(*args: object) -> None:
@@ -227,8 +244,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--test",
-        default="test/test_query_native.exe",
-        help="native test executable target inside the shadow project",
+        help="replace the default fast test plan with one native executable target inside the shadow project",
+    )
+    parser.add_argument(
+        "--test-args",
+        default="",
+        help="shell-like arguments passed to --test",
     )
     parser.add_argument(
         "--max-mutants",
@@ -273,10 +294,22 @@ def main(argv: list[str]) -> int:
     if args.max_mutants is not None and args.max_mutants < 1:
         eprint("--max-mutants must be positive")
         return 2
-    target = Path(args.test)
-    if target.is_absolute() or ".." in target.parts or target.suffix != ".exe":
-        eprint("--test must be a relative native .exe target inside the shadow project")
+    try:
+        custom_test_args = shlex.split(args.test_args)
+    except ValueError as error:
+        eprint(f"invalid --test-args: {error}")
         return 2
+    if args.test is None:
+        if custom_test_args:
+            eprint("--test-args requires --test")
+            return 2
+        test_plan = DEFAULT_TEST_PLAN
+    else:
+        target = Path(args.test)
+        if target.is_absolute() or ".." in target.parts or target.suffix != ".exe":
+            eprint("--test must be a relative native .exe target inside the shadow project")
+            return 2
+        test_plan = [(args.test, custom_test_args)]
 
     try:
         check_mutaml_install(args.opam_switch)
@@ -285,6 +318,7 @@ def main(argv: list[str]) -> int:
         env["DUNE_CACHE"] = "disabled"
         env["MUTAML_SEED"] = str(args.seed)
         env["MUTAML_MUT_RATE"] = str(args.mut_rate)
+        build_targets = list(dict.fromkeys(target for target, _ in test_plan))
         run(
             [
                 "opam",
@@ -293,7 +327,7 @@ def main(argv: list[str]) -> int:
                 "--",
                 "dune",
                 "build",
-                str(target),
+                *build_targets,
                 "--instrument-with",
                 "mutaml",
             ],
@@ -305,10 +339,18 @@ def main(argv: list[str]) -> int:
         if args.build_only or mutant_count == 0:
             return 0
 
-        exe = BUILD_CONTEXT / target
-        if not exe.exists():
-            raise RuntimeError(f"built test executable not found: {exe}")
-        exe_text = str(exe)
+        wrapper_lines = ["#!/bin/sh", "set -e"]
+        for target, test_args in test_plan:
+            exe = BUILD_CONTEXT / target
+            if not exe.exists():
+                raise RuntimeError(f"built test executable not found: {exe}")
+            wrapper_lines.append(
+                " ".join(shlex.quote(part) for part in [str(exe), *test_args])
+            )
+        test_wrapper = SHADOW_ROOT / "mutaml-test-plan.sh"
+        test_wrapper.write_text("\n".join(wrapper_lines) + "\n")
+        test_wrapper.chmod(0o755)
+        exe_text = str(test_wrapper)
         if not args.skip_baseline:
             baseline_env = os.environ.copy()
             baseline_env.pop("MUTAML_MUTANT", None)
@@ -326,6 +368,7 @@ def main(argv: list[str]) -> int:
         report_json.unlink(missing_ok=True)
         if mutations_dir.exists():
             shutil.rmtree(mutations_dir)
+        test_command = shlex.quote(exe_text)
         run(
             [
                 "opam",
@@ -335,7 +378,7 @@ def main(argv: list[str]) -> int:
                 "mutaml-runner",
                 "--build-context",
                 str(BUILD_CONTEXT),
-                shlex.quote(exe_text),
+                test_command,
             ],
             cwd=DB_WORKER_ROOT,
         )
