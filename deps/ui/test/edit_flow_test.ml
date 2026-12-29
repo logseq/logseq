@@ -2492,6 +2492,21 @@ let embed_projection host_uuid target_uuid target_title =
   let embedded_scope = Outliner_projection.embedded_scope ~scope:"main" embed in
   embed, displayed, embedded_scope
 
+let test_title_down_into_embed (h : host) =
+  let* () = settle h 40 in
+  let link, displayed, scope = embed_projection "placement" "embedded" "linked text" in
+  stage_page h [link];
+  reset_editor ();
+  let unregister = S.register_block_source ~scope ~kind:S.Outliner (fun () -> [displayed]) in
+  let owner = Property_navigation.owner ~scope:"main" ~container:"p" in
+  check "Down from the title targets the displayed embed occurrence"
+    (Editor_actions.title_target ~horizontal:false owner =
+      Some (Property_navigation.Field {scope; uuid = "embedded"}));
+  check "Right at the title end does not enter a body block"
+    (Editor_actions.title_target ~horizontal:true owner = None);
+  unregister ();
+  Js.Promise.resolve ()
+
 let test_draft_selection_restoration (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -7957,6 +7972,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
   let* () = test_comments_area_arrow_navigation h in
+  let* () = test_title_down_into_embed h in
   let* () = test_draft_selection_restoration h in
   let* () = test_comment_selection_targets h in
   let* () = test_comment_current_context h in
