@@ -280,6 +280,11 @@
   gap: 0.25rem;
 }
 
+/* Keyboard focus keeps the menu highlight without the pointer warning. */
+.ui__dropdown-menu-item[data-page-action="delete"]:focus-within:not(:hover) {
+  --lui-current-hover-fg: currentColor;
+}
+
 /* menu item internals — cljs keeps labels on one line (menu sizes to
    content); LUI's flex shrink would wrap two-word labels. The kind emits
    .lui-menu-item-label; .menu-item-label remains for imperative markup */
