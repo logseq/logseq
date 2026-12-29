@@ -342,6 +342,8 @@ val embedded_occurrence_scope :
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val local_asset_file : string -> Model.block -> string option
 val find : String.t -> Model.block option
+val is_source_block : Model.block -> bool
+val bind_edit_markup : Signal.scope -> 'a Signal.signal -> unit
 type occurrence_registry = {
   source : editing option Signal.signal;
   listeners : (string, (unit -> unit) list) Hashtbl.t;

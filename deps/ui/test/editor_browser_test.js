@@ -1606,14 +1606,29 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(reopened.getValue() === source, {phase: 'reopen', value: reopened.getValue()});
     escape(reopened); await pause(450);
   });
-  await test('Review follow-up: math source preserves whitespace and literal references', async () => {
-    const {blocks} = await fixture(['']);
-    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', block: blocks[0].uuid, from: 0, to: 0}}));
+  const editMathBlock = async () => {
+    const {blocks: [block]} = await fixture(['']);
+    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', block: block.uuid, from: 0, to: 0}}));
     await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
+    return block;
+  };
+  await test('Math keeps fullwidth brackets literal during selection and composition', async () => {
+    const block = await editMathBlock();
+    insert('x');
+    key('ArrowLeft', {shiftKey: true});
+    insert('【');
+    assert(text() === '【', {phase: 'replace selection', value: text()});
+    composition('start'); composition('update', '【'); composition('end', '【');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '【【');
+    assert(text() === '【【' && !document.querySelector('[role=dialog]'), {value: text()});
+    key('Escape');
+  });
+  await test('Review follow-up: math source preserves whitespace and literal references', async () => {
+    const block = await editMathBlock();
     const source = '# a [[not a page]] 中😀\n  #literal [[second ref]]\n';
     insert(source);
-    await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
-    const saved = await logseq.api.get_block(blocks[0].uuid);
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
+    const saved = await logseq.api.get_block(block.uuid);
     assert(saved.content === source, {phase: 'autosave', saved, value: text()});
     assert(text() === source, {phase: 'raw source rendering', value: text()});
     assert(!surface().querySelector('.ed-page-ref, .ed-tag-ref, .ed-block-ref'),
@@ -1624,18 +1639,18 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await pause(100);
     assert(!document.querySelector('[role=dialog]'), {phase: 'slash autocomplete'});
     key('Backspace');
-    await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
     key('Escape');
     await wait(() => {
-      const rendered = document.querySelector('#block-content-' + blocks[0].uuid + ' .latex');
+      const rendered = document.querySelector('#block-content-' + block.uuid + ' .latex');
       return rendered && !rendered.querySelector('.opacity-0');
     });
-    const rendered = document.querySelector('#block-content-' + blocks[0].uuid + ' .latex');
+    const rendered = document.querySelector('#block-content-' + block.uuid + ' .latex');
     assert(!rendered.querySelector('.katex-error'),
       {phase: 'invalid math fallback', html: rendered.innerHTML.slice(0, 500)});
     assert(rendered.textContent === source,
       {phase: 'invalid math raw source', text: rendered.textContent, source});
-    assert((await logseq.api.get_block(blocks[0].uuid)).content === source, {phase: 'exit'});
+    assert((await logseq.api.get_block(block.uuid)).content === source, {phase: 'exit'});
   });
   await test('Review follow-up: search input owns copy and cut with block selection', async () => {
     const {blocks} = await fixture(['must remain']); key('Escape'); await pause(100);

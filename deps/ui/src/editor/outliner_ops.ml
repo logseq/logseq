@@ -174,10 +174,7 @@ let strip_markdown_heading s lvl =
   let after = i + lvl + 1 in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
-let is_source_block (block : Model.block) =
-  match block.block_display_type with
-  | Some ("code" | "math") -> true
-  | _ -> false
+let is_source_block = S.is_source_block
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 

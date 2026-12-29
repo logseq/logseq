@@ -1102,79 +1102,36 @@ let find uuid =
                find_in (Quick_add_state.value ()).Quick_add_state.blocks
                  uuid)
 
-let markup_of_display_type = function
-  | Some ("code" | "math") -> false
-  | _ -> true
-
-let edit_markup_for_uuid uuid =
-  match find uuid with
-  | Some b -> markup_of_display_type b.Model.block_display_type
-  | None -> true
-
-let edit_markup_watch :
-    (Model.t Signal.signal * Signal.subscription) option ref =
-  ref None
-
-let quick_edit_markup_watch :
-    (Quick_add_state.t Signal.signal * Signal.subscription) option ref =
-  ref None
+let is_source_block (block : Model.block) =
+  match block.block_display_type with
+  | Some ("code" | "math") -> true
+  | _ -> false
 
 let sync_edit_markup () =
-  if ready () then
-    match (value ()).editing with
-    | Some e ->
-        let markup =
-          match find e.uuid with
-          | Some b -> markup_of_display_type b.Model.block_display_type
-          | None -> e.model.Edit_model.markup
-        in
-        if e.model.Edit_model.markup <> markup then begin
-          set (fun st ->
-              match st.editing with
-              | Some current when current.uuid = e.uuid && current.epoch == e.epoch ->
-                  let model = Edit_model.set_markup current.model markup in
-                  if model == current.model then st
-                  else { st with editing = Some (with_model current model) }
-              | _ -> st);
-          !edit_markup_changed e.uuid
-        end
-    | None -> ()
-
-let watch_edit_markup_source source =
-  Signal.subscribe ~emit_initial:false source (fun _ ->
-      (* Model observers run while the graph is settling. Queue the
-         editor rebuild as an effect for the next stabilization round. *)
-      Signal.enqueue_effect (Signal.signal_owner source) sync_edit_markup)
-
-let install_quick_edit_markup_watch () =
-  if Quick_add_state.ready () then
-    let source = Quick_add_state.signal () in
-    match !quick_edit_markup_watch with
-    | Some (current, _) when current == source -> ()
-    | previous ->
-        Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
-        quick_edit_markup_watch := Some (source, watch_edit_markup_source source)
-
-let install_edit_markup_watch () =
-  (* Standalone Quick Capture has no underlying route reload; its block
-     tree publishes only through Quick_add_state. *)
-  install_quick_edit_markup_watch ();
-  match !Runtime.model_source with
+  match editing () with
   | None -> ()
-  | Some source -> (
-      match !edit_markup_watch with
-      | Some (current, _) when current == source -> ()
-      | previous ->
-          Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
-          edit_markup_watch := Some (source, watch_edit_markup_source source))
+  | Some e ->
+      match find e.uuid with
+      | None -> ()
+      | Some block ->
+          let model = Edit_model.set_markup e.model (not (is_source_block block)) in
+          if model != e.model then begin
+            set (fun st -> { st with editing = Some (with_model e model) });
+            !edit_markup_changed e.uuid
+          end
+
+let bind_edit_markup scope source =
+  let refresh () = if not (Signal.scope_is_disposed scope) then sync_edit_markup () in
+  ignore (Signal.own scope (Signal.subscribe ~emit_initial:false source (fun _ ->
+    Signal.enqueue_effect (Signal.signal_owner source) refresh)))
 
 let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
     ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
-  install_edit_markup_watch ();
+  let markup = not (Option.exists is_source_block (find uuid)) in
   Editor_sink.invalidate uuid;
   let model =
     Edit_model.select
-      (Edit_model.create ~markup:(edit_markup_for_uuid uuid) ~units:edit_units buffer)
+      (Edit_model.create ~markup ~units:edit_units buffer)
       ~anchor:caret ~focus:caret
   in
   { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return

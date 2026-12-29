@@ -2246,7 +2246,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
-          when (text = {js|【|js} || text = {js|（|js})
+          when m0.Edit_model.markup && (text = {js|【|js} || text = {js|（|js})
                && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
             let lo, hi = A.sel_span_of m0 in
             if String.trim (String.sub m0.source lo (hi - lo)) = "" then
