@@ -922,9 +922,48 @@ test('pane shortcuts restore the latest edit on an immediate round trip', () => 
   }
 }, { prepare }));
 
+test('pane shortcuts restore the embedded occurrence instead of its source row', () => withHost(async fixture => {
+  const { send, key, state } = await splitEditor(fixture);
+  const { repo, journals: [journal] } = await state();
+  const { block, insert } = outlineFixture(send, repo);
+  const source = { uuid: randomUUID() };
+  await insert({ uuid: journal.uuid }, [block(source, 'Source text')]);
+  const { wire } = await send('invoke', {
+    name: 'thread-api/get-blocks', args: [repo, [{ map: [[{ kw: 'id' }, source]] }]],
+  });
+  const field = (obj, name) => obj.map.find(([key]) => key.kw === name)[1];
+  const host = { uuid: randomUUID() };
+  const link = block(host, '');
+  link.map.push(['block/link', field(field(wire[0], 'block'), 'db/id')]);
+  await insert({ uuid: journal.uuid }, [link]);
+  await fixture.restart();
+  const row = await waitFor('embed before the original row', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    const rows = nodes.filter(n => n.text === 'Source text');
+    return rows.length === 2 && rows[0];
+  });
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('editing the embed', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope.includes(host.uuid) && editing;
+  });
+  await send('wait');
+  await key('Left');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  await key('Right', [mod, 'Alt']);
+  await waitFor('same embedded row', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope === editor.scope && editing.uuid === source.uuid && editing.caret === editor.caret - 1;
+  });
+  await send('wait');
+  await send('type', { text: 'X' });
+  await waitFor('typing in the embed', 5000, async () => (await state()).editing?.text === 'Source texXt');
+}, { prepare }));
+
 test('block zoom, zoom out and history back keep typing in the active pane', () => withHost(async fixture => {
   const { send, state, key, edit } = await splitEditor(fixture);
-  const uuid = await edit(3, '  world');
+  const uuid = await edit(3, '  # world');
   const zoomed = '/page/' + uuid;
   for (const [shortcut, modifier, entering, text] of [
     ['Right', 'Alt', true, 'worlXd'], ['Left', 'Alt', false, 'worlXXd'],
@@ -971,6 +1010,10 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   await send('navigate', { path: '#/page/Contents' });
   // The rows of the journal stay on screen until the page has loaded.
   await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
+  // Use the same URL as the split search result, including the page UUID.
+  const path = '#/page/' + (await send('state')).page.uuid;
+  await send('navigate', { path });
+  await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
   const add = await waitFor('empty page', 5000, async () => (await visible()).find(n => n.parentBlockUuid));
   await send('click', { target: { id: add.id } });
   for (const text of ['one', 'two']) {
@@ -1010,11 +1053,20 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   });
   await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
   await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  const right = (await visible()).find(n => n.text === 'one' && n.rect.x >= left.rect.x + left.rect.width);
+  await send('click', { target: { id: right.id } });
+  await waitFor('same block on the right', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-3' && editing.uuid === editor.uuid;
+  });
+  await send('type', { text: 'B' });
   await send('key', { key: 'Left', modifiers: [mod, 'Alt'] });
   await waitFor('same page in original pane', 5000, async () => {
     const { editing } = await send('state');
     return editing?.scope === editor.scope && editing.uuid === editor.uuid && editing.caret === editor.caret;
   });
+  await send('type', { text: 'X' });
+  await waitFor('both edits kept', 5000, async () => (await send('state')).editing?.text === 'oneXB');
 }));
 
 test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {

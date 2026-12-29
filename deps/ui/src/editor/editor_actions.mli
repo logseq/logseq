@@ -261,9 +261,9 @@ val quick_add_busy : bool ref
 val quick_add_blocks_to_today : unit -> unit
 val quick_add : unit -> unit
 val zoom_to : string -> unit
-val edit_after_navigation : ?caret:int -> string -> unit
+val edit_after_navigation : ?scope:string -> ?caret:int -> string -> unit
 val has_pending_zoom : unit -> bool
-val consume_pending_zoom : unit -> (string * int) option
+val consume_pending_zoom : unit -> (string * int * string option) option
 val zoom_out : unit -> unit
 val trigger_asset_upload : unit -> unit
 type asset_upload = {

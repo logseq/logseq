@@ -320,17 +320,20 @@ let keyboard_focus st positions offset =
       Layout_state.workspace_token (), Option.map (fun (leaf : L.leaf) -> leaf.payload)
         (L.find_leaf_in layout id) in
     (match Editor_state.editing () with
-     | Some e when e.scope = Layout_state.editing_scope source && not (Editor_state.is_draft e) ->
+     | Some e when Editor_state.selection_owner_scope e.scope = Layout_state.editing_scope source
+                   && not (Editor_state.is_draft e) ->
          let caret = Editor_actions.committed_caret e in
-         Hashtbl.replace positions source (document source, e.uuid, caret);
+         Hashtbl.replace positions source (document source, e.scope, e.uuid, caret);
          Editor_actions.flush_edit ()
      (* A second shortcut can cancel a navigation before its editor opens. *)
      | None when not leaving_displayed -> ()
      | _ -> Hashtbl.remove positions source);
     match Hashtbl.find_opt positions target with
-    | Some (owner, uuid, caret) when owner = document target ->
-        if navigating then Editor_actions.edit_after_navigation ~caret uuid
-        else Editor_actions.enter_edit ~scope:(Layout_state.editing_scope target) uuid caret;
+    | Some (owner, scope, uuid, caret) when owner = document target ->
+        Editor_actions.edit_after_navigation ~scope ~caret uuid;
+        (* Identical URLs produce no hash event. Use the same save barrier
+           and authoritative document load as a normal pane change. *)
+        if not navigating then Router.resolve ~record_history:false ();
         true
     | _ -> false in
   Layout_state.focus_pane_offset st offset ~switch
