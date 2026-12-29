@@ -419,6 +419,13 @@ external mouse_down : mouse -> unit Js.Promise.t = "down" [@@mel.send]
 
 external mouse_up : mouse -> unit Js.Promise.t = "up" [@@mel.send]
 
+external mouse_click_opts :
+  mouse -> float -> float -> 'opts Js.t -> unit Js.Promise.t = "click"
+[@@mel.send]
+
+let mouse_click ?(button = "left") mouse x y =
+  mouse_click_opts mouse x y [%mel.obj { button }]
+
 external locator_drag_to :
   locator -> locator -> 'opts Js.t -> unit Js.Promise.t = "dragTo" [@@mel.send]
 

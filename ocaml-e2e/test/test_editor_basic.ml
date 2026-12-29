@@ -56,7 +56,7 @@ let open_block_context_menu env =
   let* () = Util.exit_edit env in
   let* () =
     Pw.click_right env
-      "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
+      "#main-content-container .ls-block:not(.block-add-button) a.block-control"
   in
   Pw.wait_for env ".ls-context-menu-content"
 
@@ -68,6 +68,7 @@ let () =
     Fixtures.with_page_open (fun env ->
       let* () = Fixtures.new_logseq_page env in
       let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 640; height = 620}] in
+      let* () = open_left_sidebar env in
       let* () = open_block_context_menu env in
       let check_picker label =
         let item = "[role='menuitem']:has-text('" ^ label ^ "')" in
@@ -76,15 +77,18 @@ let () =
         let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
         let* fits = Pw.eval_on_element env item {|
           item => {
-            const trigger = item.getBoundingClientRect();
             const picker = document.querySelector('.ls-icon-picker');
             const panel = picker.getBoundingClientRect();
+            const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
             const cells = [...picker.querySelectorAll('.ls-emoji-preview')].slice(0, 9);
-            return (panel.bottom <= trigger.top || panel.top >= trigger.bottom) &&
+            const firstRow = cells.filter(cell =>
+              cell.getBoundingClientRect().top === cells[0]?.getBoundingClientRect().top);
+            const horizontalSideLane = panel.right <= menu.left || panel.left >= menu.right;
+            return (picker.dataset.side === 'left' || picker.dataset.side === 'right') &&
+              horizontalSideLane &&
               panel.left >= 0 && panel.right <= innerWidth &&
-              panel.top >= 0 && panel.bottom <= innerHeight && cells.length === 9 &&
-              cells.every(cell => cell.getBoundingClientRect().top === cells[0].getBoundingClientRect().top) &&
-              [picker.querySelector('input'), ...cells].every(control => {
+              panel.top >= 0 && panel.bottom <= innerHeight && firstRow.length >= 4 &&
+              [picker.querySelector('input'), ...firstRow].every(control => {
                 const rect = control.getBoundingClientRect();
                 const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
                 return rect.left >= panel.left && rect.right <= panel.right && control.contains(hit);
@@ -111,6 +115,124 @@ let () =
       let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
       let* () = K.esc env in
       Pw.wait_for_hidden env ".ls-context-menu-content"))
+
+let () =
+  Fest.Promise.test "block-context-menu-icon-picker-keeps-color-control-in-minimal-side-lane" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 390; height = 620}] in
+      let* left_open = Pw.visible env "#left-sidebar.is-open" in
+      let* () =
+        if not left_open then Js.Promise.resolve ()
+        else
+          let* () = Pw.click env "#left-menu" in
+          Pw.wait_for_hidden env "#left-sidebar.is-open"
+      in
+      let* () = B.new_blocks env [ "centered narrow menu" ] in
+      let* () = Util.exit_edit env in
+      let block = Pw.q env "#main-content-container .ls-block[data-block-title='centered narrow menu']" in
+      let* box = Playwright.bounding_box block in
+      let y =
+        match Js.Nullable.toOption box with
+        | Some box -> Playwright.box_y box +. (Playwright.box_height box /. 2.)
+        | None -> 100.
+      in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_click ~button:"right" mouse 195. y in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = Pw.click env "[role='menuitem']:has-text('Set icon')" in
+      let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+      let* usable = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          const color = picker.querySelector('.color-picker');
+          const input = picker.querySelector('input');
+          const cell = picker.querySelector('.ls-emoji-preview');
+          const disjoint = panel.right <= menu.left || panel.left >= menu.right;
+          const inside = rect => rect.left >= panel.left && rect.right <= panel.right &&
+            rect.top >= panel.top && rect.bottom <= panel.bottom;
+          const hit = control => {
+            const rect = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(
+              rect.x + rect.width / 2, rect.y + rect.height / 2));
+          };
+          const trigger = picker.querySelector('.category-trigger');
+          return (picker.dataset.side === 'left' || picker.dataset.side === 'right') &&
+            disjoint && color && inside(color.getBoundingClientRect()) && hit(color) &&
+            trigger && inside(trigger.getBoundingClientRect()) && hit(trigger) &&
+            input && inside(input.getBoundingClientRect()) &&
+            cell && inside(cell.getBoundingClientRect()) && hit(cell);
+        }|} in
+      Fest.deep_equal usable true Fest.expect;
+      (* Header chrome precedes the search input and result grid in focus
+         order, so keyboard users can reach and operate the compact category
+         control instead of walking every grid cell. *)
+      let* () = Pw.press env "Shift+Tab" in
+      let* (color_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('color-picker') && !!document.querySelector('.ls-icon-picker')"
+      in
+      Fest.deep_equal color_focused true Fest.expect;
+      let* () = Pw.press env "Shift+Tab" in
+      let* (trigger_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('category-trigger') && !!document.querySelector('.ls-icon-picker')"
+      in
+      Fest.deep_equal trigger_focused true Fest.expect;
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.press_all env [ "Tab"; "Tab"; "Tab" ] in
+      let* (icon_option_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('cat-opt-icon') && !!document.querySelector('.category-options')"
+      in
+      Fest.deep_equal icon_option_focused true Fest.expect;
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-cell" in
+      let* (keyboard_icons_only : bool) =
+        Pw.eval_js env
+          "(() => { const picker = document.querySelector('.ls-icon-picker'); return !!picker && !picker.querySelector('.ls-emoji-preview') && !!picker.querySelector('.ls-emoji-cell'); })()"
+      in
+      Fest.deep_equal keyboard_icons_only true Fest.expect;
+      (* one-column lane: the compact category trigger switches inventory
+         from All to Icons to Emojis through the same tab state transition *)
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* popup_clear = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          const strip = document.querySelector('.category-options');
+          const rect = strip.getBoundingClientRect();
+          const overlaps_menu = rect.left < menu.right && rect.right > menu.left &&
+            rect.top < menu.bottom && rect.bottom > menu.top;
+          return !overlaps_menu && rect.width <= panel.width + 8 &&
+            rect.left >= panel.left && rect.right <= panel.right + 1;
+        }|} in
+      Fest.deep_equal popup_clear true Fest.expect;
+      let* () = Pw.click env ".category-options .cat-opt-icon" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-cell" in
+      let* icons_only = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => !picker.querySelector('.ls-emoji-preview') &&
+          !!picker.querySelector('.ls-emoji-cell')|} in
+      Fest.deep_equal icons_only true Fest.expect;
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.click env ".category-options .cat-opt-emoji" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+      let* emojis_only = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => !picker.querySelector('.ls-emoji-cell') &&
+          !!picker.querySelector('.ls-emoji-preview')|} in
+      Fest.deep_equal emojis_only true Fest.expect;
+      (* color control stays operable on the emoji-switched lanes *)
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.click env ".category-options .cat-opt-all" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+      let* () = Pw.click env ".ls-icon-picker .color-picker" in
+      Pw.wait_for env ".color-picker-presets"))
 
 let open_page_context_menu env =
   let* () = Util.exit_edit env in

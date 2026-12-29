@@ -1124,6 +1124,7 @@
  :icon/search-all "Search all"
  :icon/search-emojis "Search emojis"
  :icon/search-icons "Search icons"
+ :icon/select-category "Select category"
  :icon/select-color "Select icon color"
  :icon/tab-all "All"
  :icon/tab-emojis "Emojis"
