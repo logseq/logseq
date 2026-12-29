@@ -4334,7 +4334,10 @@ let run_views ~registry ~profile ~finish =
         let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler ~kind
           ~feature:"all-pages" ~owner:Wire.Nil in
         instance:=Some inst;
-        Views_state.update inst (fun s -> {s with view_uuid=view.vu;views=[view;other];filters});
+        (* A query is its own view: it has a view entity but no view list. *)
+        let views=match kind with Views_state.KQuery _ -> [] | _ -> [view;other] in
+        Views_state.update inst (fun s ->
+          {s with view_uuid=view.vu;view_ent=Some view;views;filters});
         Lui_elements.column [Views_head.render_head inst;Views_head.filters_row inst])) in
       S.flush session;
       f session (Option.get !instance);
@@ -4348,8 +4351,16 @@ let run_views ~registry ~profile ~finish =
         check ("filter row visibility follows the view title: " ^ title) (shown session=expected)))
       ["",true;I18n.t "view/all",true;"Journals",false];
     List.iter (fun kind -> with_view kind named (fun session _ ->
-      check "reference sections and queries always show their filters" (shown session)))
-      Views_state.[KLinkedRefs;KUnlinkedRefs;KQuery {block_uuid="q"}];
+      check "reference sections always show their filters" (shown session)))
+      Views_state.[KLinkedRefs;KUnlinkedRefs];
+    List.iter (fun (title,expected) ->
+      with_view (Views_state.KQuery {block_uuid="named"}) (view "named" title) (fun session inst ->
+        check ("query filter row visibility follows the query title: " ^ title)
+          (shown session=expected);
+        S.press session (button session inst).M.id;S.flush session;
+        check "the filter button folds a query's filter row"
+          (shown session<>expected && (Views_state.get inst).filters=filters)))
+      ["",true;"Open work",false];
     with_view Views_state.KAllPages named (fun session inst ->
       let update f=Views_state.update inst f;S.flush session in
       let counts ()=List.exists (fun node -> M.string_prop node "text"=Some "1") (nodes session) in
