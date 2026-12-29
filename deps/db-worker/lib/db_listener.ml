@@ -557,12 +557,83 @@ let listen_db_checksum repo conn =
                 !update_checksum repo r)))
 
 (* built-in deferred listeners — mirror queues jobs with debounce *)
+
+module Markdown_mirror_listener_map = Map.Make (String)
+
+let markdown_mirror_listener_states =
+  Atomic.make Markdown_mirror_listener_map.empty
+
+let update_markdown_mirror_listener_states f =
+  let rec loop () =
+    let current = Atomic.get markdown_mirror_listener_states in
+    match f current with
+    | `No_update result -> result
+    | `Update (updated, result) ->
+        if Atomic.compare_and_set markdown_mirror_listener_states current updated
+        then result
+        else loop ()
+  in
+  loop ()
+
+let enqueue_markdown_mirror_listener repo (r : tx_report) =
+  update_markdown_mirror_listener_states (fun current ->
+      match Markdown_mirror_listener_map.find_opt repo current with
+      | None ->
+          `Update (Markdown_mirror_listener_map.add repo [ r ] current, true)
+      | Some pending_rev ->
+          `Update
+            ( Markdown_mirror_listener_map.add repo (r :: pending_rev) current
+            , false ))
+
+type markdown_mirror_listener_batch =
+  | Markdown_mirror_reports of tx_report list
+  | Markdown_mirror_empty
+
+let take_markdown_mirror_listener_batch repo =
+  update_markdown_mirror_listener_states (fun current ->
+      match Markdown_mirror_listener_map.find_opt repo current with
+      | None -> `No_update Markdown_mirror_empty
+      | Some [] ->
+          `Update
+            ( Markdown_mirror_listener_map.remove repo current
+            , Markdown_mirror_empty )
+      | Some pending_rev ->
+          `Update
+            ( Markdown_mirror_listener_map.add repo [] current
+            , Markdown_mirror_reports (List.rev pending_rev) ))
+
+let run_markdown_mirror_listener_report repo (r : tx_report) =
+  try
+    Db_worker_effect.async (fun () ->
+        Db_worker_effect.map (fun _ -> ())
+          (Markdown_mirror.handle_tx_report repo r
+             { Markdown_mirror.default_opts with defer = true }))
+  with e ->
+    Worker_log.error "markdown-mirror/listener-failed"
+      [ ("repo", repo); ("error", Printexc.to_string e) ]
+
+let rec schedule_markdown_mirror_listener_drain repo =
+  ignore (Timers.set_timeout 0 (fun () -> drain_markdown_mirror_listener repo))
+
+and drain_markdown_mirror_listener repo =
+  match take_markdown_mirror_listener_batch repo with
+  | Markdown_mirror_empty -> ()
+  | Markdown_mirror_reports reports ->
+      List.iter (run_markdown_mirror_listener_report repo) reports;
+      (* Reports can arrive while this batch is being reduced to mirror jobs.
+         Schedule one trailing drain so those reports are not stranded. *)
+      schedule_markdown_mirror_listener_drain repo
+
+let markdown_mirror_listener repo (r : tx_report) =
+  (* cljs defers the mirror handler with p/do!. Native Db_worker_effect.async
+     executes synchronously, so queue the immutable report and reduce it on a
+     platform timer instead. The per-repo queue preserves transaction order
+     and prevents overlapping drains when timer callbacks use native threads. *)
+  if enqueue_markdown_mirror_listener repo r then
+    schedule_markdown_mirror_listener_drain repo
+
 let register_markdown_mirror_listener () =
-  register "markdown-mirror" (fun repo r ->
-      Db_worker_effect.async (fun () ->
-          Db_worker_effect.map (fun _ -> ())
-            (Markdown_mirror.handle_tx_report repo r
-               { Markdown_mirror.default_opts with defer = true })))
+  register "markdown-mirror" markdown_mirror_listener
 
 (* cljs platform/post-message! :capture-error {:error msg :payload data
    :extra extra} — delivered to the owning client. *)

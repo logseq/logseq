@@ -26,6 +26,9 @@ external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 external native_titlebar_blend : unit -> unit
   = "logseq_native_titlebar_blend"
 
+external install_windows_caption : int -> unit = "logseq_install_windows_caption"
+external windows_caption_size : int -> bool -> (int * int) option = "logseq_windows_caption_size"
+
 external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 
 (* Align the macOS window buttons with the app header and read the
@@ -1545,7 +1548,10 @@ let () =
             Toast.error (I18n.t "ui/save-changes-error"));
       window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
     end in
-  if custom_titlebar then Chrome.set_window_controls ~maximized:(Some false);
+  let windows_caption = custom_titlebar && Sys.win32 in
+  let caption_pixels = ref (0, 0) in
+  if custom_titlebar then
+    Chrome.set_window_controls (Some (if windows_caption then Native {width=0; height=0} else Drawn false));
   if Host_platform.platform_code = 4 then begin
     if capture_window then begin
       (match Capture_service.try_lock_editor () with
@@ -1730,6 +1736,7 @@ let () =
       and y = read Sdl3.T.Rect.y_ + top + max 0 ((usable_h - top - bottom - h) / 2) in
       sdl_ok (Window.set_position !win x y)
     end;
+    if windows_caption then install_windows_caption (Sdl.get_window_id !win);
     Sdl.show_window !win
   end;
   let metal =
@@ -1923,7 +1930,7 @@ let () =
                        img.Lui_raster.Image.pix stride))
                dirty;
            let upload_done = perf_s () in
-           Native_window.cpu_presenter_present window_id;
+           Native_window.cpu_presenter_present window_id !caption_pixels;
            let presented = perf_s () in
            Renderer_metrics.record_phase metrics Raster
              ((raster_done -. started) *. 1000.);
@@ -2046,6 +2053,15 @@ let () =
                     Lui_host.render =
                       (fun s ->
                          Lui_gl.render gl s;
+                         let w, h = !caption_pixels in
+                         if w > 0 then begin
+                           let module Gl = Tgl3.Gl in
+                           Gl.enable Gl.scissor_test;
+                           Gl.scissor (s.width - w) (s.height - h) w h;
+                           Gl.clear_color 0. 0. 0. 0.;
+                           Gl.clear Gl.color_buffer_bit;
+                           Gl.disable Gl.scissor_test
+                         end;
                          Bytes.empty) }
                 , true, None )
               | Error m ->
@@ -3392,13 +3408,29 @@ let () =
   in
   let last_titlebar_insets = ref None in
   let last_maximized = ref false in
+  let last_caption = ref None in
   let emit_titlebar_insets () =
-    if custom_titlebar then begin
+    if windows_caption then begin
+      let flags = Sdl3.Categories.Video.Window.get_flags !win in
+      let dark = !Theme_vars.mode = Lui_theme.Dark in
+      let key = (Int64.logand flags Sdl3.Sdl.(Int64.logor window_fullscreen window_maximized),
+                 !window_size, !scale_cell, !display_scale_cell, dark) in
+      if !last_caption <> Some key then begin
+        let size = if window_is_fullscreen () then Some (0, 0)
+          else windows_caption_size (Sdl.get_window_id !win) dark in
+        Option.iter (fun ((w, h) as pixels) ->
+          last_caption := Some key;
+          caption_pixels := pixels;
+          let length n = int_of_float (Float.ceil (window_to_layout (float n))) in
+          let width = length w and height = length h in
+          Host.enqueue (fun () -> Chrome.set_window_controls (Some (Native {width; height})))) size
+      end
+    end else if custom_titlebar then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let maximized = Int64.logand flags Sdl3.Sdl.window_maximized <> 0L in
       if maximized <> !last_maximized then begin
         last_maximized := maximized;
-        Host.enqueue (fun () -> Chrome.set_window_controls ~maximized:(Some maximized))
+        Host.enqueue (fun () -> Chrome.set_window_controls (Some (Drawn maximized)))
       end
     end else if Host_platform.is_macos then begin
       let height, left, right =
@@ -6973,6 +7005,9 @@ let () =
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
+         | Sdl.Event.Window ((Restored | Shown), _, _)
+           when windows_caption && event.window_id = Sdl.get_window_id !win ->
+           last_caption := None
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
            scrollbar_drag := None;
