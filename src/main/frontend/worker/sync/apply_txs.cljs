@@ -340,10 +340,11 @@
             :pending? true
             :failed? false
             :outliner-op outliner-op
-            :undo-redo (cond
-                         (:undo? tx-meta) :undo
-                         (:redo? tx-meta) :redo
-                         :else :none)
+            :undo-redo (or (:db-sync/undo-redo tx-meta)
+                           (cond
+                             (:undo? tx-meta) :undo
+                             (:redo? tx-meta) :redo
+                             :else :none))
             :forward-outliner-ops forward-outliner-ops
             :inverse-outliner-ops inverse-outliner-ops
             :inferred-outliner-ops? inferred-outliner-ops?'
@@ -1774,6 +1775,8 @@
           tx-meta (cond-> {:outliner-op :rebase
                            :original-outliner-op (:outliner-op local-tx)
                            :db-sync/rebased-local? true
+                           ;; A second pull can arrive before the rebased queue uploads.
+                           :db-sync/undo-redo (:db-sync/undo-redo local-tx)
                            ;; Keep stable tx-id across rebases so one logical pending op
                            ;; doesn't fan out into duplicated pending rows.
                            :db-sync/tx-id (:tx-id local-tx)

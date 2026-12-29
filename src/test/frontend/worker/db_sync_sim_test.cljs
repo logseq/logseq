@@ -2284,6 +2284,17 @@
               (is (empty? (sync-apply/pending-txs repo)))
               (is (= (:t @server) (client-op/get-local-tx repo))))))))))
 
+(defn- pull-before-disconnect! [server client]
+  ;; The client receives a pull but loses the connection before its upload.
+  (let [repo (:repo client)
+        history #(mapv (juxt :tx-id :db-sync/undo-redo) (sync-apply/pending-txs repo))
+        before (history)]
+    (is (seq before))
+    (with-redefs [server-upload! (constantly {:accepted? false})]
+      (is (sync-client! server client)))
+    (is (= (:t @server) (client-op/get-local-tx repo)))
+    (is (= before (history)) "replaying a pending action preserves its identity and direction")))
+
 (defn- exercise-stale-delete! [seed kind]
   (let [rng (make-rng seed)
         gen #(rng-uuid rng)
@@ -2303,8 +2314,9 @@
     (let [[a b c :as clients] (offline-clients @db)
           order (if (zero? (rand-int! rng 2)) [b c a] [c b a])
           history (rand-int! rng 3)
+          interrupted? (zero? (rand-int! rng 2))
           roots (cond-> [(first chain)] (= kind :both) (conj other))]
-      (fault-log! "stale-delete" seed kind (count chain) (:repo (first order)) history)
+      (fault-log! "stale-delete" seed kind (count chain) (:repo (first order)) history interrupted?)
       (with-test-repos (into {} (map (juxt :repo identity) clients))
         (fn []
           (doseq [{:keys [repo]} clients] (client-op/update-local-tx repo 0))
@@ -2317,6 +2329,10 @@
             (undo-redo/redo repo-a)
             (is (nil? (block (:conn a) leaf))))
           (create-block! (:conn a) (block (:conn a) page) "after delete" later)
+          (when interrupted?
+            (create-block! (:conn b) (block (:conn b) page) "unrelated" (gen))
+            (with-redefs [server-upload! worker-upload!] (sync-loop! server [b]))
+            (pull-before-disconnect! server a))
           (when (not= kind :insert) (update-title! (:conn b) leaf "edited offline"))
           (when (not= kind :edit)
             (create-block! (:conn c) (block (:conn c) leaf) "added offline" added))
@@ -2419,7 +2435,7 @@
         (when (.-open (:ops-conn @a)) (.close (:ops-conn @a)))
         (.rmSync fs dir #js {:recursive true :force true})))))
 
-(defn- exercise-delete-history! [kind history {:keys [server db a b block root leaf sibling restart!]}]
+(defn- exercise-delete-history! [kind history interrupted? {:keys [server db a b block root leaf sibling restart!]}]
   (let [blocked? (not (#{:local :moved-out} kind))
         retained? (or blocked? (= history :undo))
         failed (if blocked? (if (= history :redo) 2 1) 0)]
@@ -2432,6 +2448,10 @@
     (when (= history :redo)
       (undo-redo/redo repo-a)
       (is (nil? (block (:conn @a) root))))
+    (when interrupted?
+      (update-title! (:conn b) sibling "first pull")
+      (sync-loop! server [b])
+      (pull-before-disconnect! server @a))
     (restart!)
     (let [initial (user-facts @db)]
       (remote-subtree-change! (:conn b) kind leaf sibling)
@@ -2460,9 +2480,10 @@
 
 (deftest offline-delete-local-history-and-restart-test
   (doseq [kind [:local :edit :insert :moved-in :moved-out :fold :property :tag]
-          history [:delete :undo :redo]]
-    (testing (str kind " " history)
-      (with-delete-clients (partial exercise-delete-history! kind history)))))
+          history [:delete :undo :redo]
+          interrupted? [false true]]
+    (testing (str kind " " history " interrupted=" interrupted?)
+      (with-delete-clients (partial exercise-delete-history! kind history interrupted?)))))
 
 (deftest committed-delete-keeps-offline-writes-in-failed-history-test
   (doseq [kind [:edit :insert]]
