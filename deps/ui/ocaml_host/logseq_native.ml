@@ -1634,6 +1634,8 @@ let () =
      font system. *)
   Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
   Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
+  Terminal_pane.set_clipboard_io
+    ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write;
   let linux = Host_platform.platform_code = 4 in
   (* Wayland loads its decoration plugin during SDL video initialization. *)
   if linux && Sys.getenv_opt "LIBDECOR_PLUGIN_DIR" = None then begin
