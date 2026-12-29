@@ -957,6 +957,23 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (1,Popover); CreateNode (2,DropdownMenu); CreateNode (3,MenuItem);
+     CreateNode (4,Text); InsertChild (1,2,0); InsertChild (2,3,0);
+     InsertChild (1,4,1)];
+  let parent = Lui_scene.rect 0. 0. 100. 40.
+  and menu = Lui_scene.rect 0. 40. 100. 80. in
+  let rect_of = function 1 -> parent | 2 -> menu | _ -> Lui_scene.rect 0. 0. 0. 0. in
+  let clip = Host_interaction.clip_to_scroll_ancestors ~store ~rect_of in
+  check "In-flow content remains clipped by its popover"
+    (Lui_scene.rect_empty (clip 4 menu));
+  check "A promoted menu escapes its ancestor popover's clip" (clip 2 menu = menu);
+  check "A promoted menu's own clip still applies to its items"
+    (clip 3 (Lui_scene.rect 0. 0. 100. 120.) = menu);
+  print_endline "native promoted popup clipping: OK"
+
+let () =
+  let store = Lui_store.create () in
   List.iter (Lui_store.apply_op store) [CreateNode (1,Column);
     CreateNode (2,Text); CreateNode (3,Column); CreateNode (4,Text);
     CreateNode (5,Text); CreateNode (6,Column);

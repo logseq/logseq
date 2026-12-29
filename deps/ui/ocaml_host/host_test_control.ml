@@ -418,7 +418,13 @@ let tick server ~now ~run ~expire =
                over. Refresh the idle deadline only after bytes make progress;
                an EAGAIN write must not keep a stuck reader alive forever. *)
             if sent > 0 then client.deadline <- now +. write_idle_timeout;
-            if offset + sent = String.length data then close server client
+            if offset + sent = String.length data then begin
+              (* A worker spawned during accept can inherit the socket before
+                 close-on-exec is set. Signal EOF while it still holds its copy. *)
+              (try Unix.shutdown client.fd Unix.SHUTDOWN_SEND with
+               | Unix.Unix_error (Unix.ENOTCONN, _, _) -> ());
+              close server client
+            end
             else client.stage <- Writing (data, offset + sent)
           end in
     try

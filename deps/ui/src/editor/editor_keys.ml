@@ -973,9 +973,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | ";" when primary && not shift ->
             A.toggle_children_collapse ();
             m
-        | "," when primary && not shift ->
-            A.zoom_out ();
-            m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
             A.copy_embed uuid;
@@ -1638,15 +1635,6 @@ let on_normal_key ev =
       | ";" when mods ev && not shift ->
           ev.Ui_services.prevent_default ();
           A.toggle_children_collapse ()
-      | "," when mods ev && not shift ->
-          (* the keymap gives mod+, to ui/toggle-settings outside editing
-             (editor/zoom-out's mod+, is block-editing-only) — toggles the
-             settings dialog like the cmdk dispatch *)
-          ev.Ui_services.prevent_default ();
-          if not (Settings_state.consume_menu_open_shortcut ()) then
-            if Dialogs_state.is_open "settings" then
-              Dialogs_state.close_named "settings"
-            else Dialogs_state.open_ "settings"
       | "z" when mods ev ->
           ev.Ui_services.prevent_default ();
           if shift then A.redo () else A.undo ()

@@ -145,7 +145,7 @@
 
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login
+ (modules logseq_native theme_scene settings_window capture_service capture_login
    host_deep_link host_quick_capture pane_driver_host)
  (libraries core_sidebar_native mtime.clock.os tgls.tgl3 ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
    core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
@@ -185,7 +185,7 @@
 (library
  (name logseq_native_host_services)
  (wrapped false)
- (modules host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_video host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
+ (modules host_test_control host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_video host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
  (libraries lui lui.ax lui.plugin_fetch lui.shell ocaml-signal
    logseq_ui_native logseq_ocaml_host_platform logseq_native_entry
    logseq_native_interaction decompress.de decompress.zl lui.image lui.resource lui.input lui.sdl3 sdl3 lui.host lui.window lui.paint lui.scene lui.store
@@ -196,6 +196,12 @@
  (modules host_export_svg_test)
  (libraries logseq_ui_native
    logseq_native_host_services logseq_native_entry))
+
+(test
+ (name host_test_control_test)
+ (modules host_test_control_test)
+ (libraries logseq_native_host_services unix)
+ (enabled_if (or (= %{system} macosx) (= %{system} linux))))
 
 (test
  (name host_requests_test)
