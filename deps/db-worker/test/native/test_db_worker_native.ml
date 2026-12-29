@@ -2530,6 +2530,44 @@ let test_backup_compacts_snapshot () =
         check "backup compacts the snapshot without mutating live storage"
           (after = before && count_kvs_rows snapshot_db < before)))
 
+let test_handle_event_does_not_block_on_slow_sse_write () =
+  let previous_clients = !Db_worker_node.sse_clients in
+  let release_write = Atomic.make false in
+  let writes = Atomic.make [] in
+  let write message =
+    let deadline = Unix.gettimeofday () +. 0.1 in
+    while (not (Atomic.get release_write)) && Unix.gettimeofday () < deadline do
+      ignore (Unix.select [] [] [] 0.001)
+    done;
+    Atomic.set writes (Atomic.get writes @ [ message ])
+  in
+  Db_worker_node.sse_clients :=
+    [ { Db_worker_node.sink_id = -4201
+      ; native_graph = false
+      ; write
+      ; close = (fun () -> ()) } ];
+  Fun.protect
+    ~finally:(fun () ->
+      Atomic.set release_write true;
+      Db_worker_node.sse_clients := previous_clients)
+    (fun () ->
+      let started = Unix.gettimeofday () in
+      Db_worker_node.handle_event "kind-one" "first";
+      Db_worker_node.handle_event "kind-two" "second";
+      let elapsed_ms = (Unix.gettimeofday () -. started) *. 1000. in
+      Atomic.set release_write true;
+      let wait_deadline = Unix.gettimeofday () +. 0.5 in
+      while Atomic.get writes = [] && Unix.gettimeofday () < wait_deadline do
+        ignore (Unix.select [] [] [] 0.001)
+      done;
+      Alcotest.(check bool) "slow SSE write stays off the producer" true (elapsed_ms < 50.);
+      let expected kind payload =
+        Printf.sprintf "data: {\"type\":\"%s\",\"payload\":\"%s\"}\n\n" kind payload
+      in
+      Alcotest.(check (list string)) "events are eventually written in order"
+        [ expected "kind-one" "first"; expected "kind-two" "second" ]
+        (Atomic.get writes))
+
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
@@ -2676,4 +2714,6 @@ let cases : unit Alcotest.test_case list =
       "thread-api-release-access-handles-closes-import-state-and-pauses-vfs-test"
       `Quick test_release_access_handles
   ; Alcotest.test_case "search-blocks-decodes-node-picker-scope-test"
-      `Quick test_search_blocks_decodes_node_picker_scope ]
+      `Quick test_search_blocks_decodes_node_picker_scope
+  ; Alcotest.test_case "handle-event-does-not-block-on-slow-sse-write" `Quick
+      test_handle_event_does_not_block_on_slow_sse_write ]
