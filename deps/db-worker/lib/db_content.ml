@@ -28,7 +28,7 @@ let contains_page_ref_without_nested s =
     if pos >= n then false
     else
       match s.[pos] with
-      | '[' -> find_open pos
+      | '[' -> find_open (pos - 1)
       | ']' ->
           if pos > open_pos + 2 && pos + 1 < n && s.[pos + 1] = ']' then true
           else find_open (pos + 1)
