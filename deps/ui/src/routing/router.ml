@@ -1102,7 +1102,12 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
     | _ -> sidebar_page in
   let displayed = Runtime.route () in
-  if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
+  (* Router.init starts listening before the boot graph connection exists.
+     Until Boot_graph_ready the hash itself is the pending navigation state;
+     boot then re-reads that final hash when resolving the initial route.
+     Do not issue graph reads for the empty pre-boot repo. *)
+  if (Runtime.model ()).Model.phase = Model.Booting then ()
+  else if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
       ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
       !pending_navigation
   then ()
