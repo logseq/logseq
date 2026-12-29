@@ -4518,9 +4518,11 @@ let test_migrate_repairs_journals ~minor () =
   let db = Datascript.db conn in
   let version = Option.get (Datascript.entity db (Ident "logseq.kv/schema-version")) in
   check "migration preserves the configured formatter" (Ldb.journal_title_format db = "dd.MM.yyyy");
-  check "migration advances to 65.40"
+  check "migration advances to 65.41"
     (Option.map Db_schema.parse_schema_version (Ldb.value version "kv/value")
-     = Some (Db_schema.parse_schema_version (String "65.40")));
+     = Some (Db_schema.parse_schema_version (String "65.41")));
+  check "migration adds the long-form property"
+    (Datascript.entity db (Ident "logseq.property/long-form?") <> None);
   let check_page uuid title name =
     let page = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))) in
     check ("retains correct journal title and name for " ^ uuid)

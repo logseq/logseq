@@ -294,6 +294,14 @@ let test_ensure_current_master_seed_after_reload () =
   let entity_ids db =
     datoms db Eavt () |> List.of_seq |> List.map (fun d -> d.e)
     |> List.sort_uniq Int.compare in
+  (* Built-in properties added after the fixture's schema are created once. *)
+  let fixture_ids = entity_ids (db_of conn) in
+  ignore (Db_migrate.ensure_built_in_data_exists conn);
+  let added = List.filter (fun id -> not (List.mem id fixture_ids))
+    (entity_ids (db_of conn)) in
+  let long_form = Option.get (entity (db_of conn) (Ident "logseq.property/long-form?")) in
+  Alcotest.(check (list int)) "ensuring a Master seed adds only newer built-in properties"
+    [ long_form.id ] added;
   let ids = entity_ids (db_of conn) in
   let ensure conn =
     ignore (Db_migrate.ensure_built_in_data_exists conn);

@@ -575,6 +575,17 @@ let test_decode () =
   (* block/name fallback when block/title missing *)
   let w2 = Wire.Map [ (Wire.kw "block/name", Wire.String "nm") ] in
   eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title;
+  check "a block is not long-form by default" (not b.block_long_form);
+  check "logseq.property/long-form? marks a long-form block"
+    (Decode.block_of_wire
+       (Wire.Map [ (Wire.kw "block/title", Wire.String "scene")
+                 ; (Wire.kw "logseq.property/long-form?", Wire.Bool true) ])).block_long_form;
+  check "route info long-form? marks a long-form page"
+    (match Decode.page_of_route_info
+             (Wire.Map [ (Wire.kw "page-title", Wire.String "Scene")
+                       ; (Wire.kw "long-form?", Wire.Bool true) ]) with
+     | Some page -> page.Model.page_long_form
+     | None -> false);
   (* Linked-reference rows use the same embed projection as page
      outlines. Static rows must project nested embed descendants too;
      otherwise the empty synthetic link row renders as a blank bullet. *)

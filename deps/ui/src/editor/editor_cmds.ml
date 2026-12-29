@@ -142,6 +142,21 @@ let toggle_numbered_list uuids =
         end;
         Js.Promise.resolve ())
 
+(* A long-form block shows everything below it as paragraphs. Toggle the
+   whole selection together: all on unless every block is already on. *)
+let toggle_long_form uuids =
+  let prop = "logseq.property/long-form?" in
+  match (Runtime.model ()).Model.repo, uuids with
+  | None, _ | _, [] -> ()
+  | Some graph, _ ->
+      ignore (let* blocks = get_blocks graph uuids in
+        if graph = repo () && List.length blocks = List.length uuids then begin
+          let long_form block = W.get block prop = Some (W.Bool true) in
+          apply_soft [if List.for_all long_form blocks then batch_remove uuids prop
+                      else batch_set uuids prop (W.Bool true)]
+        end;
+        Js.Promise.resolve ())
+
 (* Cycle each block from its own current status. Group identical writes so
    the whole selection produces a single transaction and undo entry. *)
 let cycle_todos uuids =
@@ -315,6 +330,9 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
               Handled)
           | "toggle-numbered-list" ->
               toggle_numbered_list targets;
+              Handled
+          | "toggle-long-form" ->
+              toggle_long_form targets;
               Handled
           | "make-flashcard" ->
               ignore

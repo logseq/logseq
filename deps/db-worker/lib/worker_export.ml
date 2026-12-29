@@ -86,7 +86,11 @@ let tree_opts_of_value (v : value) : Export_file.tree_opts =
   ; heading_to_list =
       (match Sqlite_build.bm_get_opt m "heading-to-list?" with
        | Some v -> Sqlite_build.truthy v
-       | None -> false) }
+       | None -> false)
+  ; max_level =
+      (match Sqlite_build.bm_get_opt m "max-level" with
+       | Some (Int64 n) when n > 0L -> Datascript.Util.int64_to_int n
+       | _ -> None) }
 
 (* cljs get-all-page->content — alias of common-file/get-all-page->content.
    cljs passes options through as the export context map. *)
@@ -322,6 +326,22 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   let format_string = function Keyword f | String f -> f | _ -> "markdown" in
   match format_type with
   | Format_markdown ->
+      (* "Max depth" is applied while walking the outline, where a block's
+         level is known. Applying it after the text is re-parsed would also
+         drop long-form paragraphs, which the parser reads as part of the
+         list item above them. *)
+      let max_level =
+        match Clj_value.get_in options_v [ "other-options"; "keep-only-level<=N" ] with
+        | Int64 _ as n -> n
+        | _ -> Nil
+      in
+      let opts_v, options_v =
+        if max_level = Nil then (opts_v, options_v)
+        else
+          ( Clj_value.map_assoc opts_v "max-level" max_level
+          , Clj_value.assoc_in options_v [ "other-options"; "keep-only-level<=N" ]
+              (Keyword "all") )
+      in
       let export_data =
         get_blocks_export_data db root_block_uuids_or_page_uuid opts_v
           content_config_v

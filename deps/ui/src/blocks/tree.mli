@@ -59,6 +59,7 @@ val block_row_sig :
   ?page_title:string ->
   ?setup:row_setup ->
   ?inherited_query:string option Signal.signal ->
+  ?inherited_long_form:bool Signal.signal ->
   ?threading:Plugin_protocol.bullet_threading_config Signal.signal ->
   ?active_chain:string list Signal.signal ->
   ?wide_order_gutter:bool Signal.signal ->
@@ -78,10 +79,11 @@ val projected_block_row :
   library:bool ->
   depth_signal:int Signal.signal ->
   inherited_query_signal:string option Signal.signal ->
+  inherited_long_form_signal:bool Signal.signal ->
   threading:Plugin_protocol.bullet_threading_config Signal.signal ->
   active_chain:string list Signal.signal ->
   source:Model.block Signal.signal -> Lui_elements.t
 val contains_sub : string -> string -> bool
 val threading_inputs : Signal.scheduler -> Plugin_protocol.bullet_threading_config Signal.signal * string list Signal.signal
-val child_list : ?setup:row_setup -> ?inherited_query:string option Signal.signal -> depth:int -> editable:bool -> library:bool -> virtualize:bool -> string -> S.String_set.elt -> Model.block Signal.signal -> Lui_elements.t
+val child_list : ?setup:row_setup -> ?inherited_query:string option Signal.signal -> ?inherited_long_form:bool Signal.signal -> depth:int -> editable:bool -> library:bool -> virtualize:bool -> string -> S.String_set.elt -> Model.block Signal.signal -> Lui_elements.t
 val content_el : ?page_title:string -> ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) -> ?highlight:string -> mirror:string option Signal.signal -> live:[`Plain | `Rich of string | `Stored] -> scope:string -> editable:bool -> string -> Model.block -> Lui_elements.t

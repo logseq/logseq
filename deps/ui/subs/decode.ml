@@ -391,6 +391,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_tags = tag_titles
   ; block_display_type = prop_label w "logseq.property.node/display-type"
   ; block_order_list = order_list
+  ; block_long_form = Wire.get w "logseq.property/long-form?" = Some (Wire.Bool true)
   ; block_order_index =
       (match order_list with Some _ -> Some order_index | None -> None)
   ; block_order_marker = order_marker
@@ -689,6 +690,13 @@ let decode_page ~route (w : Wire.t) : Model.page option =
         ; page_db_collapsable = db_collapsable_of_wire w
         ; page_recycled
         ; page_can_restore
+        ; page_long_form =
+            (match
+               ( Wire.get w "logseq.property/long-form?"
+               , Wire.get w "long-form?" )
+             with
+             | Some (Wire.Bool true), _ | _, Some (Wire.Bool true) -> true
+             | _ -> false)
         }
   | _ -> None
 

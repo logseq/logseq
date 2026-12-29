@@ -213,6 +213,7 @@ type t =
   ; redo : unit -> unit
   ; quick_add : unit -> unit
   ; toggle_own_list : string list -> unit
+  ; toggle_long_form : string list -> unit (* [] = the current page *)
   ; add_comment : unit -> unit
   ; ensure_comments : repo:string -> uuids:string list -> unit
     (* -- misc app effects -------------------------------------------------------- *)

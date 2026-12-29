@@ -39,6 +39,7 @@ type block =
   ; block_tags : string list (* resolved tag titles, for .block-tags *)
   ; block_display_type : string option (* logseq.property.node/display-type *)
   ; block_order_list : string option (* logseq.property/order-list-type *)
+  ; block_long_form : bool (* logseq.property/long-form? *)
   ; block_order_index : int option (* 1-based position among list siblings *)
   ; block_order_marker : string option (* alphabetic or Roman marker from the worker *)
   ; block_order : string option
@@ -179,6 +180,7 @@ type page =
     (* cljs ldb/recycled? — soft-deleted pages stay on route and show
        :page/moved-to-recycle instead of the outliner *)
   ; page_can_restore : bool
+  ; page_long_form : bool (* logseq.property/long-form? *)
   }
 
 type phase =

@@ -940,6 +940,8 @@ let resolve_page_tags ?(refresh_title=false) repo (page : Model.page) : Model.pa
     ; page_recycled
     ; page_can_restore
     ; page_parents
+    ; page_long_form =
+        Wire.get w "logseq.property/long-form?" = Some (Wire.Bool true)
     }
 
 (* block zoom: the route root is a block, not a page — refetch it via

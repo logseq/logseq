@@ -71,6 +71,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_asset_align = None
   ; block_display_type = None
   ; block_order_list = None
+  ; block_long_form = false
   ; block_order_index = None
   ; block_order_marker = None
   ; block_order = None
@@ -97,6 +98,7 @@ let page blocks : Model.page =
   ; page_db_collapsable = false
   ; page_recycled = false
   ; page_can_restore = false
+  ; page_long_form = false
   ; page_db_id = None
   ; page_is_tag = false
   ; page_is_property = false

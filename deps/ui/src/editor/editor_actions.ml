@@ -2753,6 +2753,22 @@ let move_selection_focus up =
 
 (* ---- block structure ops ---- *)
 
+(* Long-form text reads as paragraphs, so Tab must not nest one paragraph
+   inside another. A block is long-form when it, an ancestor or its page
+   is marked long-form. *)
+let rec long_form_at ?(depth = 0) ~scope uuid =
+  let own = match S.find uuid with Some b -> b.Model.block_long_form | None -> false in
+  own
+  || depth < 64
+     && (match S.find_parent_in_scope ~scope uuid with
+         | Some (Some { Model.block_uuid = Some parent; _ }, _) ->
+             long_form_at ~depth:(depth + 1) ~scope parent
+         | Some (Some p, _) -> p.Model.block_long_form
+         | _ -> (
+             match (Runtime.model ()).Model.route_page with
+             | Some page -> page.Model.page_long_form
+             | None -> false))
+
 let indent_or_outdent ~indent =
   let sel = S.selected () in
   let uuids =
@@ -2767,6 +2783,12 @@ let indent_or_outdent ~indent =
         else snapshot.uuids
   in
   let uuids = List.filter (within_focused_root ~outdent:(not indent)) uuids
+  in
+  let uuids =
+    if indent then
+      let scope = S.interaction_scope () in
+      List.filter (fun u -> not (long_form_at ~scope u)) uuids
+    else uuids
   in
   match uuids with
   | [] -> ()

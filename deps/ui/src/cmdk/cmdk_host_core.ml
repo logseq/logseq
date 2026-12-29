@@ -355,6 +355,12 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; redo = Editor_actions.redo
   ; quick_add = Editor_actions.quick_add
   ; toggle_own_list = Editor_cmds.toggle_numbered_list
+  ; toggle_long_form = (function
+      | [] -> (match (Runtime.model ()).Model.route_page with
+          | Some { Model.page_uuid = Some uuid; page_long_form; _ } ->
+              ignore (Page_ops.set_long_form uuid (not page_long_form))
+          | _ -> ())
+      | uuids -> Editor_cmds.toggle_long_form uuids)
   ; ensure_comments =
       (fun ~repo ~uuids ->
         if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)

@@ -377,7 +377,9 @@ let keep_only_level_n (coll : block_ast list) (n : int) : block_ast list =
           in
           if level_ok then go true (ast :: acc) rest else go false acc rest
   in
-  go false [] coll
+  (* Text before the first list item sits at the top level, like the
+     plain paragraphs long-form export writes, so the depth limit keeps it. *)
+  go true [] coll
 
 (* ---------------- inline transformers ---------------- *)
 

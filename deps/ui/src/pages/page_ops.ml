@@ -188,6 +188,13 @@ let set_public uuid value =
   if repo () = graph then reload ();
   Js.Promise.resolve ()
 
+let set_long_form uuid value =
+  let graph = repo () in
+  let* _ = Properties_data.set_block_property ~block_uuid:uuid
+    ~ident:"logseq.property/long-form?" ~value:(Wire.Bool value) in
+  if repo () = graph then reload ();
+  Js.Promise.resolve ()
+
 let rename uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else

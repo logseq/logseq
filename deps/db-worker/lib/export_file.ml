@@ -34,7 +34,11 @@ type tree_opts =
   ; open_blocks_only : bool
   ; heading_to_list : bool
   ; include_properties : bool
-  ; include_fenced_tags : bool }
+  ; include_fenced_tags : bool
+  ; max_level : int option
+    (* Markdown "Max depth": outline blocks below this level are left out.
+       Long-form paragraphs are flat text, so they always stay. *)
+  }
 
 let default_tree_opts =
   { init_level = None
@@ -43,7 +47,8 @@ let default_tree_opts =
   ; open_blocks_only = false
   ; heading_to_list = false
   ; include_properties = true
-  ; include_fenced_tags = true }
+  ; include_fenced_tags = true
+  ; max_level = None }
 
 (* Logical export tree used by structured formats. Markdown export remains a
    serialization of this tree, but OPML/HTML must not recover the tree by
@@ -747,11 +752,36 @@ and export_occurrence (host : entity) (opts : tree_opts) ancestors =
   let ancestors = Db_reference.IdSet.add host.id (Db_reference.IdSet.add e.id ancestors) in
   e, opts, descendants, ancestors
 
-and node_to_lines db host level ~(opts : tree_opts) ~(ctx : context) ~ancestors : string list =
+(* Long-form prose exports as plain paragraphs: no dash, no indent, no
+   properties, and a blank line before each paragraph, so Markdown readers
+   and word processors see ordinary paragraphs. Long-form applies to a
+   block marked long-form, everything under it, and every block of a page
+   marked long-form. *)
+and is_long_form (e : entity) = Ldb.value e "logseq.property/long-form?" = Some (Bool true)
+
+and inside_long_form (e : entity) =
+  let rec up depth e =
+    depth < 256
+    && (match Ldb.ref_ent e "block/parent" with
+        | Some parent -> is_long_form parent || up (depth + 1) parent
+        | None -> false)
+  in
+  up 0 e
+
+and prose_paragraph db (e : entity) level ~(opts : tree_opts) (ctx : context) =
+  "\n" ^ Unicode.trim (logical_block_content db e level ~opts ctx)
+
+and node_to_lines ?(prose = false) db host level ~(opts : tree_opts) ~(ctx : context) ~ancestors
+    : string list =
   let e, opts, children, ancestors = export_occurrence host opts ancestors in
   let page = is_page_node e in
+  let prose = prose || is_long_form e in
+  match opts.max_level with
+  | Some n when level > n && not (prose || page) -> []
+  | _ ->
   let content =
-    if page && not opts.link && opts.include_page_properties then
+    if prose && not page then Some (prose_paragraph db e level ~opts ctx)
+    else if page && not opts.link && opts.include_page_properties then
       (if opts.include_properties then block_properties_content db ~ancestors e 0 ~opts ctx
        else None)
     else if page && not opts.link then None
@@ -772,20 +802,37 @@ and node_to_lines db host level ~(opts : tree_opts) ~(ctx : context) ~ancestors 
     ; heading_to_list = false
     ; include_properties = opts.include_properties
     ; include_fenced_tags = opts.include_fenced_tags
+    ; max_level = opts.max_level
     }
   in
   (match content with Some c -> [ c ] | None -> [])
   @ List.concat_map
       (fun c ->
-         node_to_lines db c (level + 1) ~opts:child_opts ~ctx ~ancestors)
+         node_to_lines ~prose db c (level + 1) ~opts:child_opts ~ctx ~ancestors)
       children
 
 and tree_to_file_content db (root : entity) ~(opts : tree_opts) ~(ctx : context)
     : string =
   let level = Option.value opts.init_level ~default:1 in
+  (* Max depth counts from the first exported row: a page's own row is not
+     exported, so its children are depth 1 whatever level they print at. *)
+  let opts =
+    let first_row = if is_page_node root && not opts.link then level + 1 else level in
+    { opts with max_level = Option.map (fun n -> n + first_row - 1) opts.max_level }
+  in
   (* cljs (remove nil?) — keeps "" and whitespace lines *)
-  node_to_lines db root level ~opts ~ctx ~ancestors:Db_reference.IdSet.empty
-  |> String.concat "\n"
+  let lines =
+    node_to_lines ~prose:(inside_long_form root) db root level ~opts ~ctx
+      ~ancestors:Db_reference.IdSet.empty
+  in
+  (* A long-form paragraph carries its separating blank line in front;
+     the first one has nothing to separate from. *)
+  let lines = match lines with
+    | first :: rest when String.length first > 0 && first.[0] = '\n' ->
+        String.sub first 1 (String.length first - 1) :: rest
+    | lines -> lines
+  in
+  String.concat "\n" lines
 
 (* block->content — entity's subtree rendered as markdown. *)
 and block_to_content db ~block_uuid ~(opts : tree_opts) ~(ctx : context) : string =
@@ -825,6 +872,7 @@ let rec structured_node db host level ~(opts : tree_opts) ~(ctx : context) ~ance
     ; heading_to_list = false
     ; include_properties = opts.include_properties
     ; include_fenced_tags = opts.include_fenced_tags
+    ; max_level = opts.max_level
     }
   in
   { export_content
@@ -864,6 +912,7 @@ and structured_property_value_node db property (v : value) level
         ; heading_to_list = false
         ; include_properties = opts.include_properties
         ; include_fenced_tags = opts.include_fenced_tags
+        ; max_level = opts.max_level
         }
       in
       let children =

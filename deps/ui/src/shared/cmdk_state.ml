@@ -2059,6 +2059,9 @@ and run_command st repo (cid : string) =
   | "editor/toggle-number-list" ->
       close st;
       st.svs.Svs.toggle_own_list (st.svs.Svs.selected_uuids ())
+  | "editor/toggle-long-form" ->
+      close st;
+      st.svs.Svs.toggle_long_form (st.svs.Svs.selected_uuids ())
   | "ui/toggle-brackets" ->
       close st;
       st.svs.Svs.config_toggle "ui/show-brackets?" true

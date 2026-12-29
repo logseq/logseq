@@ -318,7 +318,8 @@ let schema_version_updates : (string * update_spec) list =
   ; "65.39", update
       ~fix:("backfill-journal-created-at", backfill_journal_created_at) ()
   ; "65.40", update
-      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) () ]
+      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
+  ; "65.41", update ~properties:[ "logseq.property/long-form?" ] () ]
 
 (* cljs (sqlite-create-graph/build-db-initial-data config-content) restricted
    to what ensure-built-in-data-exists! consumes: the seed entity maps

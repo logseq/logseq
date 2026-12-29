@@ -725,7 +725,8 @@ let fetch_block_zoom ?publish_collapsed ~current ~source_repo uuid =
         ; page_parents
         ; page_db_collapsable = b.block_db_collapsable
         ; page_recycled = false
-        ; page_can_restore = false })
+        ; page_can_restore = false
+        ; page_long_form = b.block_long_form })
   | _ -> Js.Promise.resolve None
 
 let finish_zoom_edit ~scope (page : Model.page) =

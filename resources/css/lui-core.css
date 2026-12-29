@@ -2360,3 +2360,11 @@ a.tag {
   overflow: hidden;
   pointer-events: none;
 }
+
+/* Long-form prose: book-style first-line indent and relaxed line spacing.
+   The native host has no stylesheet; it gets paragraph spacing from the
+   row's typed padding instead. */
+.block-main-container[data-long-form='true'] .block-content-wrapper {
+  text-indent: 1.5em;
+  line-height: 1.7;
+}

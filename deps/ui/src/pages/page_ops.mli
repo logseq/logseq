@@ -11,6 +11,7 @@ val open_ref_in_new_window :
 val cloud_graph : sync_server:string option -> string -> bool
 val copy_url : ?block:bool -> string option -> unit
 val set_public : string -> bool -> unit Js.Promise.t
+val set_long_form : string -> bool -> unit Js.Promise.t
 val rename : string -> string -> unit Js.Promise.t
 val restore_recycled : string -> string -> unit Js.Promise.t
 val delete : string -> unit Js.Promise.t
