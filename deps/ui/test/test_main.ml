@@ -7428,7 +7428,6 @@ let test_scoped_keyboard_selection () =
         [["linked"; "between"]; ["linked"; "between"; "target"]])
 
 let test_page_delta_cyclic_embed_source ~finish =
-  Page_delta.reset ();
   let donor_shell =
     {(block "donor" "Donor") with Model.block_db_id = Some 42}
   in
@@ -7475,30 +7474,36 @@ let test_page_delta_cyclic_embed_source ~finish =
     ; fill_embeds = (fun bs -> Ui_task.resolve bs)
     ; merge_collapsed = (fun _ _ -> ())
     ; refresh_page_fields = (fun p -> Ui_task.resolve p) } in
-  let complete outcome =
-    (match outcome with
-     | Page_delta.Applied page' ->
-         let rec find uuid blocks =
-           List.find_map (fun (b : Model.block) ->
-             if b.block_uuid = Some uuid then Some b else find uuid b.block_children)
-             blocks in
-         let moved = Option.bind (find "anchor" page'.Model.page_blocks)
-           (fun anchor -> find "parent" anchor.Model.block_children) in
-         let embedded_host = Option.bind moved (fun parent ->
-           find "host" parent.Model.block_children) in
-         check "Undo moves the structural parent out of a cyclic embed"
-           (match embedded_host with
-            | Some host -> host.Model.block_embed_children <> []
-            | None -> false)
-     | Page_delta.Unchanged | Page_delta.Failed ->
-         check "Cyclic embed undo delta applies to its page" false);
+  let restored blocks =
+    let find uuid = List.find_opt (fun b -> b.Model.block_uuid = Some uuid) in
+    let find_child uuid b = find uuid b.Model.block_children in
+    let moved = Option.bind (find "anchor" blocks) (find_child "parent") in
+    match Option.bind moved (find_child "host") with
+    | Some {Model.block_embed_children = [linked]; _} ->
+        linked.block_uuid = Some "donor" && linked.block_children = []
+    | _ -> false in
+  let roots = [donor; anchor] in
+  let outer = {(block "outer" "") with Model.block_link = Some 43;
+    block_embed_children = roots} in
+  let apply blocks =
+    Page_delta.reset ();
+    Page_delta.apply_to_page ~strict:false helpers (page blocks) delta in
+  let ( let* ) = Ui_task.bind in
+  ignore (
+    let* direct = apply roots in
+    check "Undo moves the structural parent out of a cyclic embed"
+      (match direct with
+       | Page_delta.Applied p -> restored p.Model.page_blocks
+       | _ -> false);
+    let* embedded = apply [outer] in
+    check "Undo restores the donor when the whole page is embedded"
+      (match embedded with
+       | Page_delta.Applied {Model.page_blocks = [outer]; _} ->
+           restored outer.Model.block_embed_children
+       | _ -> false);
     Page_delta.reset ();
     finish ();
-    Ui_task.resolve () in
-  ignore (Ui_task.bind
-    (Page_delta.apply_to_page ~strict:false helpers
-       (page [donor; anchor]) delta)
-    complete)
+    Ui_task.resolve ())
 
 let test_embedded_undo ~finish =
   let module S = Editor_state in
