@@ -409,7 +409,12 @@ let handle_event (type_ : string) (payload : string) : unit =
   end
   else
     List.iter
-      (fun sink -> enqueue_sse_write (sse_write_state sink) type_ payload)
+      (fun sink ->
+         (* Graph deletion must reach sibling windows before this daemon
+            exits; it is rare, small, and intentionally keeps the previous
+            synchronous delivery semantics. *)
+         if type_ = "local-graph-gone" then write_sse_sync sink type_ payload
+         else enqueue_sse_write (sse_write_state sink) type_ payload)
       !sse_clients
 
 let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : unit =
