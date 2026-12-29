@@ -1141,12 +1141,9 @@ let install_edit_markup_watch () =
           Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
           let sub =
             Signal.subscribe ~emit_initial:false source (fun _ ->
-                (* Model observers run inside signal stabilization; rebuild the
-                   editor state after that turn instead of reentering it. *)
-                ignore
-                  (Ui_task.bind (Ui_task.resolve ()) (fun () ->
-                       sync_edit_markup ();
-                       Ui_task.resolve ())))
+                (* Model observers run while the graph is settling. Queue the
+                   editor rebuild as an effect for the next stabilization round. *)
+                Signal.enqueue_effect (Signal.signal_owner source) sync_edit_markup)
           in
           edit_markup_watch := Some (source, sub))
 
