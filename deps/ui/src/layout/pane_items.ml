@@ -103,7 +103,12 @@ let item_of_payload repo payload : Pane_document.t option Js.Promise.t =
 (* Each mounted document owns its request. Removing the entry invalidates
    late results even if a graph reuses the same leaf id and payload. *)
 type load_state = Idle | Loading_item | Refresh_pending
-type document = { repo : string; payload : L.payload; mutable state : load_state }
+type document =
+  { repo : string
+  ; payload : L.payload
+  ; mutable state : load_state
+  ; mutable pending_rows : (Model.block list * Model.block list) option
+  }
 
 let documents : (L.id, document) Hashtbl.t = Hashtbl.create 8
 
@@ -193,22 +198,54 @@ let rec same_outline_row (base : Model.block) (pane : Model.block) =
    ; block_children = pane.block_children
    } = pane && List.equal same_outline_row base.block_children pane.block_children)
 
-(* Only the focused outline is on the edit path. Independent views
-   continue to reconcile through their own worker subscriptions. *)
-let publish_pane_blocks st ~base (page : Model.page) =
-  let id = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
-  match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
-  | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
-      let doc = Hashtbl.find documents id in
-      (* An independent read can already include a remote transaction
-         that the route has yet to splice. Preserve those newer rows. *)
-      if not (List.equal same_outline_row base.Model.page_blocks !(src.blocks)) then
-        refresh st id doc
-      else begin
-        if doc.state <> Idle then doc.state <- Refresh_pending;
-        publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) page.page_blocks)
-      end
-  | _ -> ()
+let publish_rows id doc src blocks =
+  if doc.state <> Idle then doc.state <- Refresh_pending;
+  publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) blocks)
+
+(* A full read may have already delivered the edit, or a newer remote
+   change. Only reuse rows when the previous outline still matches. *)
+let update_rows st id doc src ~base blocks =
+  if List.equal same_outline_row base !(src.blocks) then
+    publish_rows id doc src blocks
+  else if List.equal same_outline_row blocks !(src.blocks) then begin
+    (* A title save can update the pane before its delta arrives. Protect
+       that snapshot from an older read even though it already matches. *)
+    if doc.state <> Idle then publish_rows id doc src !(src.blocks)
+  end else refresh st id doc
+
+(* Keep one pending update per mounted document. Removing the document
+   drops the work, even if the same pane ID is reused before paint. *)
+let publish_pane_blocks st =
+  let scheduled = ref false in
+  let flush () =
+    scheduled := false;
+    Runtime.publish_together (fun () ->
+      Hashtbl.iter (fun id doc ->
+        match doc.pending_rows, Hashtbl.find_opt leaf_sources id with
+        | Some (base, blocks), Some src when src.repo = Runtime.repo () ->
+            doc.pending_rows <- None;
+            update_rows st id doc src ~base blocks
+        | _ -> ()) documents) in
+  fun ~base:(page_before : Model.page) (page : Model.page) ->
+    let focused = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
+    let base = page_before.page_blocks and blocks = page.page_blocks in
+    Hashtbl.iter (fun id doc ->
+      match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
+      | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
+          if id = focused then begin
+            doc.pending_rows <- None;
+            update_rows st id doc src ~base blocks
+          end else begin
+            let start = match doc.pending_rows with
+              | Some (start, previous) when previous == base -> start
+              | _ -> base in
+            doc.pending_rows <- Some (start, blocks);
+            if not !scheduled then begin
+              scheduled := true;
+              Ui_services.after_paint flush
+            end
+          end
+      | _ -> ()) documents
 
 let independent = function
   | L.Plugin _ | L.Browser _ | L.Terminal _ -> true
@@ -235,7 +272,7 @@ let ensure_loads st layout =
     List.iter (fun (leaf : L.leaf) ->
       let id = leaf.leaf_id in
       if not (Hashtbl.mem documents id) then begin
-        let doc = { repo; payload = leaf.payload; state = Idle } in
+        let doc = { repo; payload = leaf.payload; state = Idle; pending_rows = None } in
         Hashtbl.add documents id doc;
         match Hashtbl.find_opt prepared (repo, leaf.payload) with
         | Some it -> install st id doc it
