@@ -1606,19 +1606,22 @@ let filter_button inst : toolbar_el =
   let id = "vfilter-" ^ string_of_int inst.V.id in
   let counted (s : V.vstate) = V.filters_collapsible inst && s.V.filters <> [] in
   Ui_components.toolbar_button ~text:"" ~variant:`ghost ~size:`sm
-    ~label:(I.t "view.filter/filter") ~accessibility_identifier:id
+    ~label:(reactive (fun s ->
+      if counted s then I.t1 "view.filter/filter-count" (string_of_int (List.length s.V.filters))
+      else I.t "view.filter/filter") (sig_of inst))
+    ~accessibility_identifier:id
     ~data_attrs:(reactive (fun s ->
       ("data-tooltip", "")
       :: (if counted s then ["aria-expanded", string_of_bool (V.filters_shown inst s)] else []))
       (sig_of inst))
     ~min_width:24 ~height:24 ~min_height:24 ~padding:0 ~gap:2 ~main:`center ~cross:`center
     ~foreground:(reactive (fun s ->
-      if counted s then Ui_theme.Semantic.accent else "hsl(var(--muted-foreground))") (sig_of inst))
+      if counted s then Ui_theme.Semantic.accent else Ui_theme.Semantic.text_muted) (sig_of inst))
     ~on_press:(fun _ ->
-      let s = V.get inst in
-      if counted s then
-        V.update inst (fun s -> { s with V.filters_open = Some (not (V.filters_shown inst s)) })
-      else Option.iter (filter_popup inst) (Ui_services.dom_by_id id))
+      if not (P.close_if_anchor_open id) then
+        if counted (V.get inst) then
+          V.update inst (fun s -> { s with V.filters_open = Some (not (V.filters_shown inst s)) })
+        else Option.iter (filter_popup inst) (Ui_services.dom_by_id id))
     [ icon ~name:(Icons.name_ref "filter") ~point_size:18 []
     ; if_ ~test:(reactive counted (sig_of inst))
         (text ~font_size:"0.75rem" ~font_weight:500
