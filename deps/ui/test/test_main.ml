@@ -7514,6 +7514,27 @@ let test_page_delta_cyclic_embed_source ~finish =
         [outer; direct_embed] in
     let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
         [direct_embed; outer] in
+    (* Each projection of the same parent cuts a different link. *)
+    let projection link =
+      let linked uuid target =
+        let children = if target = link then [] else [block uuid "Linked"] in
+        {(block ("link-" ^ uuid) "") with Model.block_link = Some target;
+          block_embed_children = children} in
+      let copy = {parent with Model.block_children = [linked "a" 50; linked "b" 51]} in
+      let source = {donor_shell with Model.block_children = [copy]} in
+      {(block (string_of_int link) "") with Model.block_link = Some link;
+        block_embed_children = [source; anchor]} in
+    let* both = apply [projection 50; projection 51] in
+    let visible (root : Model.block) =
+      match root.block_embed_children with
+      | [_; {block_children = [moved]; _}] ->
+          List.concat_map (fun b -> b.Model.block_embed_children) moved.block_children
+          |> List.map (fun b -> b.Model.block_uuid)
+      | _ -> [] in
+    check "Each destination restores links outside its own cycle"
+      (match both with
+       | Page_delta.Applied p -> List.map visible p.Model.page_blocks = [[Some "b"]; [Some "a"]]
+       | _ -> false);
     Page_delta.reset ();
     finish ();
     Ui_task.resolve ())
