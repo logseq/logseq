@@ -961,6 +961,19 @@ test('pane shortcuts restore the embedded occurrence instead of its source row',
   await waitFor('typing in the embed', 5000, async () => (await state()).editing?.text === 'Source texXt');
 }, { prepare }));
 
+test('native shortcuts ignore legacy UI state when global bindings are missing', () => withHost(async fixture => {
+  const state = () => request(fixture, 'state');
+  await waitFor('journal', 15000, async () => (await state()).journalsStatus === 'loaded');
+  const open = (await state()).leftSidebarOpen;
+  await request(fixture, 'key', { key: 'F9' });
+  await request(fixture, 'wait');
+  assert.equal((await state()).leftSidebarOpen, open);
+}, { prepare(dir) {
+  writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+    'ls-shortcuts': '{:ui/toggle-left-sidebar ["f9"]}',
+  }));
+} }));
+
 test('block zoom, zoom out and history back keep typing in the active pane', () => withHost(async fixture => {
   const { send, state, key, edit } = await splitEditor(fixture);
   const uuid = await edit(3, '  # world');
@@ -978,10 +991,9 @@ test('block zoom, zoom out and history back keep typing in the active pane', () 
   }
 }, { prepare(dir) {
   prepare(dir);
-  const file = join(dir, 'state', 'ui-state.json');
-  const settings = JSON.parse(readFileSync(file, 'utf8'));
-  settings['ls-shortcuts'] = '{:editor/zoom-in "alt+right" :editor/zoom-out "alt+left"}';
-  writeFileSync(file, JSON.stringify(settings));
+  const config = join(dir, '.logseq', 'config');
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, 'config.edn'), '{:shortcuts {:editor/zoom-in "alt+right" :editor/zoom-out "alt+left"}}');
 } }));
 
 test('native-split-create-page', () => withHost(async fixture => {
