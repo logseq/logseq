@@ -556,6 +556,8 @@ external pfs_write_unlocked :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
   "writeFile" [@@mel.send]
 
+external pfs_flush : pfs -> unit Js.Promise.t = "flush" [@@mel.send]
+
 external request_asset_lock :
   string -> (Js.Json.t -> 'a Js.Promise.t [@u]) -> 'a Js.Promise.t =
   "request" [@@mel.scope "navigator.locks"]
@@ -563,7 +565,11 @@ external request_asset_lock :
 (* Coordinate uploads with the worker's create-only sync downloads. *)
 let pfs_with_writer pfs path f =
   request_asset_lock ("logseq-asset:" ^ Filename.basename path)
-    (fun [@u] _ -> f (pfs_write_unlocked pfs path))
+    (fun [@u] _ ->
+      f (fun payload ->
+        let* () = pfs_write_unlocked pfs path payload in
+        (* Persist the LightningFS directory entry before releasing the asset lock. *)
+        pfs_flush pfs))
 
 let pfs_write_file pfs path payload =
   pfs_with_writer pfs path (fun write -> write payload)

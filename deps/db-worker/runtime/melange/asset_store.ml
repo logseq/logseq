@@ -28,6 +28,8 @@ external pfs_write
   -> Js.Typed_array.Uint8Array.t
   -> unit Js.Promise.t = "writeFile" [@@mel.send]
 
+external pfs_flush : pfs -> unit Js.Promise.t = "flush" [@@mel.send]
+
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
   [@@mel.send]
 
@@ -146,8 +148,13 @@ let browser_write ~exclusive ~repo ~name payload =
       in
       available >>= fun create ->
       if not create then Db_worker_effect.pure false
-      else Db_worker_effect.map (fun () -> true)
-          (task_of_promise (pfs_write pfs file_path (U8a.of_string payload))))
+      else
+        task_of_promise (pfs_write pfs file_path (U8a.of_string payload)) >>= fun () ->
+        (* LightningFS writes bytes immediately but only schedules the
+           metadata superblock through a debounce. Do not report the asset
+           write complete until that metadata is durable. *)
+        Db_worker_effect.map (fun () -> true)
+          (task_of_promise (pfs_flush pfs)))
 
 let write_bytes ~repo ~name payload =
   if is_browser () then
