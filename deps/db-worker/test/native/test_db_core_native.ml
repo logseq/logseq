@@ -6108,6 +6108,51 @@ let edn_wire (s : string) : Wire.t =
 (* Incremental sqlite.build EDN imports must use the same transaction-scoped
    search-index listener path as ordinary edits. The sqlite rows are the
    persisted index backing both live queries and page search across reloads. *)
+let test_close_with_pending_search_listener_invalidates_index () =
+  let repo = fresh_repo () in
+  let path = Filename.temp_file "search-close" ".sqlite" in
+  let search_db = Sqlite.open_db ~path in
+  Search_index.create_tables_and_triggers search_db;
+  Sqlite.exec search_db
+    ~sql:(Printf.sprintf "PRAGMA user_version = %d" Endpoint_search.search_db_version)
+    ~bind:[||];
+  Worker_state.set_sqlite_conn_of repo Worker_state.Search search_db;
+  let callbacks = Queue.create () in
+  let timer () = { Native_test_hooks.cancelled = false } in
+  Native_test_hooks.install_timers
+    ~set_timeout:(fun _ callback ->
+      Queue.push callback callbacks;
+      timer ())
+    ~set_interval:(fun _ _ -> timer ());
+  let cleanup () =
+    Native_test_hooks.restore_timers ();
+    Worker_state.drop_sqlite_conn_of repo Worker_state.Search;
+    Worker_state.drop_datascript_conn repo;
+    List.iter
+      (fun suffix ->
+         try Sys.remove (path ^ suffix) with Sys_error _ -> ())
+      [ ""; "-wal"; "-shm" ]
+  in
+  Fun.protect ~finally:cleanup (fun () ->
+      let conn = create_conn () in
+      Worker_state.set_datascript_conn repo conn;
+      Db_listener.listen_db_changes repo conn ~handler_keys:[ "search" ];
+      ignore
+        (transact_maps conn
+           [ [ "db/id", Int64 (-1)
+             ; "block/uuid", Uuid "11111111-1111-4111-8111-000000000099"
+             ; "block/title", Str "pending close index" ] ]);
+      check "search listener work is pending" (not (Queue.is_empty callbacks));
+      ignore (api "close-db" [ Wire.String repo ]);
+      let verify_db = Sqlite.open_db ~path in
+      let version =
+        match Sqlite.query verify_db ~sql:"PRAGMA user_version" ~bind:[||] with
+        | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
+        | _ -> -1
+      in
+      Sqlite.close verify_db;
+      check "pending close invalidates the persisted search index" (version = 0))
+
 let test_batch_import_edn_updates_search_index () =
   let repo = fresh_repo () in
   with_search_db repo (fun () ->
@@ -7159,6 +7204,8 @@ let cases =
       test_search_upsert_and_fallback
   ; Alcotest.test_case "batch-import-edn-updates-search-index" `Quick
       test_batch_import_edn_updates_search_index
+  ; Alcotest.test_case "close-with-pending-search-listener-invalidates-index" `Quick
+      test_close_with_pending_search_listener_invalidates_index
   ; Alcotest.test_case "search-blocks-falls-back-to-query-when-search-index-misses-test" `Quick
       test_search_blocks_falls_back
   ; Alcotest.test_case "db-sync-get-all-block-conflicts-groups-by-block-test" `Quick

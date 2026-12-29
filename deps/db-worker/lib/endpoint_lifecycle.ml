@@ -734,6 +734,7 @@ let close_db_aux repo =
          | None -> None)
       [ Worker_state.Db; Worker_state.Search; Worker_state.Client_ops ]
   in
+  attempt (fun () -> Endpoint_search.discard_search_listener_work repo);
   List.iter
     (fun (_, db) ->
        attempt (fun () ->

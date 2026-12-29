@@ -1230,6 +1230,20 @@ let take_search_listener_batch repo =
             ( Search_listener_map.add repo [] current
             , Search_listener_reports (List.rev pending_rev) ))
 
+let discard_search_listener_work repo =
+  let had_work =
+    update_search_listener_states (fun current ->
+        if Search_listener_map.mem repo current then
+          `Update (Search_listener_map.remove repo current, true)
+        else `No_update false)
+  in
+  if had_work then begin
+    (match Worker_state.sqlite_conn_of repo Worker_state.Search with
+     | Some db -> Search_index.truncate_table db
+     | None -> ());
+    Search_index.truncate_vector_index (Worker_state.vector_index repo)
+  end
+
 let run_search_listener_report repo (r : tx_report) : unit E.t =
   try
     let meta k =
