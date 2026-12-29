@@ -49,7 +49,7 @@ let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
 let failed_index_sql =
-  "create index if not exists idx_client_ops_failed on client_ops(kind, failed)    where kind = 'tx' and failed = 1"
+  "create index if not exists idx_client_ops_failed on client_ops(kind, failed) where kind = 'tx' and failed = 1"
 
 let asset_index_sql =
   "create index if not exists idx_client_ops_asset_uuid on client_ops(kind, asset_uuid)"
