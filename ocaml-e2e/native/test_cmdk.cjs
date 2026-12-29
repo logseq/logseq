@@ -2236,7 +2236,6 @@ function capturePixels(fixture) {
     for (const suffix of ['', '.context', '.bgra']) rmSync(scene + suffix, { force: true });
     process.kill(fixture.hostPid, 'SIGUSR1');
     await waitFor('captured frame', 5000, () => existsSync(scene + '.bgra'));
-    await delay(50);
     return readFileSync(scene + '.bgra');
   };
   return pixels;
