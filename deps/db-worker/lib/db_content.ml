@@ -11,6 +11,31 @@ let id_ref_re =
 (* page-ref/page-ref-without-nested-re *)
 let page_ref_without_nested_re = Regexp.compile "\\[\\[([^\\[\\]]+)\\]\\]"
 
+(* page-ref/page-ref-without-nested-re as a linear ASCII scan. Brackets are
+   single-byte ASCII, so scanning UTF-8 bytes cannot split a scalar. *)
+let contains_page_ref_without_nested s =
+  let n = String.length s in
+  let rec find_open i =
+    if i + 5 > n then false
+    else
+      match String.index_from_opt s i '[' with
+      | None -> false
+      | Some open_pos ->
+          if open_pos + 1 < n && s.[open_pos + 1] = '[' then
+            scan_content open_pos (open_pos + 2)
+          else find_open (open_pos + 1)
+  and scan_content open_pos pos =
+    if pos >= n then false
+    else
+      match s.[pos] with
+      | '[' -> find_open pos
+      | ']' ->
+          if pos > open_pos + 2 && pos + 1 < n && s.[pos + 1] = ']' then true
+          else find_open (pos + 1)
+      | _ -> scan_content open_pos (pos + 1)
+  in
+  find_open 0
+
 let page_ref s = "[[" ^ s ^ "]]"
 
 let lowercase_hex_digit c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
@@ -138,7 +163,7 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
 let title_ref_sort_key title =
   match title with
   | None -> (0, "")
-  | Some t -> ((if Regexp.test page_ref_without_nested_re t then 1 else 0), t)
+  | Some t -> ((if contains_page_ref_without_nested t then 1 else 0), t)
 
 let compare_title_ref_keys (n1, t1) (n2, t2) =
   if n1 <> n2 then compare n2 n1 else compare t2 t1
@@ -571,7 +596,7 @@ let sort_ref_maps (refs : (attr * value) list list) : (attr * value) list list =
   let key m =
     match ref_map_string m "block/title" with
     | None -> (0, "")
-    | Some t -> ((if Regexp.test page_ref_without_nested_re t then 1 else 0), t)
+    | Some t -> ((if contains_page_ref_without_nested t then 1 else 0), t)
   in
   List.sort
     (fun a b ->
