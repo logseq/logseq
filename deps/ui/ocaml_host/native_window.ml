@@ -68,12 +68,13 @@ let request_text_input ?(secure = false) input enabled =
 let hold_pointer input held = input.held <- held; sync_text_input input
 
 let drag_regions ~candidates ~store ~rect_of ~scale ~blocked =
-  let headers = ref [] and controls = ref blocked in
+  let headers = ref [] and controls = ref blocked and buttons = ref [] in
   Host_interaction.Node_ids.iter (fun id ->
     let rect = rect_of id in
     if rect.Lui_scene.w > 0. && rect.h > 0. && not (Lui_store.inert_in_chain store id) then begin
       if Host_interaction.titlebar_node store id then headers := rect :: !headers;
-      if Host_interaction.window_control store id then controls := rect :: !controls
+      if Host_interaction.paints_window_control_face store id then buttons := rect :: !buttons
+      else if Host_interaction.window_control store id then controls := rect :: !controls
     end) candidates;
   let intersects (a : Lui_scene.rect) (b : Lui_scene.rect) =
     a.x < b.x +. b.w && b.x < a.x +. a.w && a.y < b.y +. b.h && b.y < a.y +. a.h in
@@ -83,7 +84,8 @@ let drag_regions ~candidates ~store ~rect_of ~scale ~blocked =
   (* Only overlap with a draggable region can make a control relevant to
      native window hit testing. Body controls otherwise follow SDL's default. *)
   let blockers = List.filter (fun rect -> List.exists (intersects rect) !headers) !controls in
-  Array.of_list (List.concat_map (encode 0.) blockers
+  Array.of_list (List.concat_map (encode 2.) !buttons
+    @ List.concat_map (encode 0.) blockers
     @ List.concat_map (encode 1.) !headers)
 
 (* Erase the corners after painting so the coverage applies to the whole

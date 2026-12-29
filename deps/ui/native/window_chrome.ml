@@ -12,7 +12,7 @@ let settings_layout layout =
     right = List.filter (( = ) Close) layout.right }
 
 type config = {
-  metrics : metrics;
+  mutable metrics : metrics;
   close_only : bool;
   mutable layout : layout;
   dispatch : action -> unit;
@@ -41,12 +41,22 @@ let install ~metrics ~close_only ~layout ~dispatch state =
   config := Some installed;
   update_insets installed
 
+let publish config =
+  update_insets config;
+  List.iter (fun update -> update config.layout config.state) config.updates
+
+let set_metrics metrics =
+  Option.iter (fun config ->
+    if config.metrics <> metrics then begin
+      config.metrics <- metrics;
+      publish config
+    end) !config
+
 let set_state state =
   Option.iter (fun config ->
     if config.state <> state then begin
       config.state <- state;
-      update_insets config;
-      List.iter (fun update -> update config.layout state) config.updates
+      publish config
     end) !config
 
 let set_layout layout =
@@ -54,29 +64,27 @@ let set_layout layout =
     let layout = if config.close_only then settings_layout layout else layout in
     if config.layout <> layout then begin
       config.layout <- layout;
-      update_insets config;
-      List.iter (fun update -> update layout config.state) config.updates
+      publish config
     end) !config
 
 let view ~height =
   match !config with
   | None -> []
   | Some config ->
-    let metrics = config.metrics in
     (* Separate overlays keep the application toolbar in the hit-test path. *)
     let group key edge side =
       scoped (fun ctx ->
           let scheduler = ctx.Lui_ui.ui_scheduler in
           let current = Signal.state scheduler config.state in
-          let buttons = Signal.state scheduler (side config.layout) in
+          let buttons = Signal.state scheduler (side config.layout, config.metrics) in
           let update layout state =
             Signal.set current state;
-            Signal.set buttons (side layout) in
+            Signal.set buttons (side layout, config.metrics) in
           config.updates <- update :: config.updates;
           Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
             config.updates <- List.filter (fun registered -> registered != update) config.updates);
           let state = Signal.value current in
-          let control role =
+          let control metrics role =
             let key, face, label, press = match role with
               | Minimize -> "minimize", (fun _ -> "window-control-minimize"),
                             (fun _ -> "window/minimize"), (fun () -> config.dispatch Minimize_window)
@@ -101,18 +109,20 @@ let view ~height =
           in
           if_ ~test:(reactive (fun state -> not state.fullscreen) state)
             (reactive ~equal:( = ) (function
-              | [] -> Logseq_el.nothing
-              | buttons ->
+              | [], _ -> Logseq_el.nothing
+              | buttons, metrics ->
+                  (* Keep oversized artwork and its hit target within the header. *)
+                  let metrics = { metrics with height = min height metrics.height } in
                   Ui_components.with_props
                     [ Ui_components.Prop.position `absolute
                     ; Ui_components.Prop.inset_top 0.
                     ; Ui_components.Prop.z_index 4
-                    ; edge ]
+                    ; edge (float metrics.margin) ]
                     (row ~key ~width:(group_width metrics (List.length buttons)) ~height ~gap:metrics.gap
-                       ~cross:`center (List.map control buttons))) (Signal.value buttons)))
+                       ~cross:`center (List.map (control metrics) buttons))) (Signal.value buttons)))
     in
-    [group "left-controls" (Ui_components.Prop.inset_left (float metrics.margin)) (fun layout -> layout.left);
-     group "right-controls" (Ui_components.Prop.inset_right (float metrics.margin)) (fun layout -> layout.right)]
+    [group "left-controls" Ui_components.Prop.inset_left (fun layout -> layout.left);
+     group "right-controls" Ui_components.Prop.inset_right (fun layout -> layout.right)]
 
 let reserve_right header =
   match !config with

@@ -13,5 +13,5 @@ val svgs : (string, string) Hashtbl.t
 val cache : (string * int * int * Lui_scene.color option, Lui_scene.image option) Hashtbl.t
 val icon_name : Lui_store.t -> int -> string option
 val window_control_metrics : dark:bool -> Window_chrome.metrics option
-val set_window_controls_dark : bool -> unit
+val set_window_controls_dark : bool -> bool
 val refresh_window_control_style : unit -> unit

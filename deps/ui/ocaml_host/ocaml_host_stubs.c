@@ -1064,6 +1064,16 @@ static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
 
   const Uint64 flags = SDL_GetWindowFlags(window);
   if (state->client_decorated && (flags & SDL_WINDOW_FULLSCREEN)) return SDL_HITTEST_NORMAL;
+  /* Native_window.drag_regions puts explicit CSD buttons first (kind 2).
+     Only those rectangles take precedence over the resize border. */
+  if (state->client_decorated) {
+    for (size_t i = 0; i < state->count && state->regions[i] == 2.0; i += 5) {
+      const double *r = state->regions + i;
+      if (point->x >= r[1] && point->y >= r[2] &&
+          point->x < r[1] + r[3] && point->y < r[2] + r[4])
+        return SDL_HITTEST_NORMAL;
+    }
+  }
   if ((flags & SDL_WINDOW_RESIZABLE) && !(flags & SDL_WINDOW_MAXIMIZED) &&
       !(flags & SDL_WINDOW_FULLSCREEN)) {
     int width = 0, height = 0;

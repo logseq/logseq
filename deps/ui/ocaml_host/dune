@@ -274,7 +274,7 @@
 (test
  (name linux_decoration_test)
  (modules linux_decoration_test)
- (libraries logseq_native_entry logseq_ui_native lui.layout lui.raster))
+ (libraries logseq_native_entry logseq_ui_native lui lui.host lui.store lui.window lui.scene lui.layout lui.raster))
 
 (test
  (name native_window_test)

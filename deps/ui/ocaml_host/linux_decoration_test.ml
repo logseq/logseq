@@ -84,6 +84,17 @@ let () =
     click_button "window-maximize";
     check "Both window control groups handle presses"
       (!window_actions = [Toggle_maximize; Minimize_window]);
+    Window_chrome.set_metrics { width = 66; height = 54; gap = 21; margin = 16 };
+    refresh ();
+    let rect identifier =
+      let id = Option.get (Lui_store.find_identifier (A.store surface) identifier) in
+      W.Rects.get (A.rects surface) id in
+    let left = rect "window-minimize" and right = rect "window-maximize" in
+    check "Live metrics move both groups and fit tall buttons into the header"
+      (left.x = 16. && right.x = 318. && right.w = 66. && right.y = 0. && right.h = 48.);
+    click 320. 2.;
+    check "The new upper edge accepts presses" (List.length !window_actions = 3);
+    Window_chrome.set_metrics { width = 34; height = 34; gap = 3; margin = 7 };
     Window_chrome.set_state { maximized = false; fullscreen = true };
     refresh ();
     let visible identifier =

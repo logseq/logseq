@@ -58,16 +58,25 @@ static void titlebar_pointer_button(void *data, struct wl_pointer *pointer, uint
                                     uint32_t time, uint32_t button, uint32_t button_state) {
   LogseqWaylandSeat *seat = data;
   LogseqWaylandTitlebar *titlebar = seat->titlebar;
-  if (button != BTN_LEFT) {
-    if (button_state == WL_POINTER_BUTTON_STATE_PRESSED) seat->have_click = false;
-    return;
-  }
-  seat->decorating = false;
+  if (button == BTN_LEFT) seat->decorating = false;
   if (button_state != WL_POINTER_BUTTON_STATE_PRESSED) return;
   SDL_HitTestResult hit = seat->focused
       ? logseq_hit_test(titlebar->window, &seat->point,
                        logseq_get_window_data(titlebar->window, logseq_window_key))
       : SDL_HITTEST_NORMAL;
+  if (button != BTN_LEFT) {
+    seat->have_click = false;
+    if (button == BTN_RIGHT && hit == SDL_HITTEST_DRAGGABLE) {
+      struct wl_proxy *toplevel = SDL_GetPointerProperty(SDL_GetWindowProperties(titlebar->window),
+          SDL_PROP_WINDOW_WAYLAND_XDG_TOPLEVEL_POINTER, NULL);
+      /* SDL owns the xdg-shell proxy. Use the stable v1 request with the
+         same seat and serial that delivered this secondary press. */
+      enum { XDG_TOPLEVEL_SHOW_WINDOW_MENU = 4 };
+      if (toplevel) wl_proxy_marshal(toplevel, XDG_TOPLEVEL_SHOW_WINDOW_MENU,
+                                    seat->seat, serial, seat->point.x, seat->point.y);
+    }
+    return;
+  }
   /* Mutter temporarily withdraws keyboard focus during its move/resize
      grab. Preserve the active decoration until the pointer returns. */
   seat->decorating = hit != SDL_HITTEST_NORMAL;

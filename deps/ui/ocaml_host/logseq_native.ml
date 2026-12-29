@@ -1760,6 +1760,9 @@ let () =
   Option.iter (fun (layout, metrics) ->
     Window_chrome.install ~layout ~metrics ~close_only:Settings_window.is_child ~dispatch:(fun action -> Queue.push action window_actions)
       (chrome_state ())) csd_layout;
+  let refresh_control_metrics dark =
+    Option.iter (fun metrics -> Host.enqueue (fun () -> Window_chrome.set_metrics metrics))
+      (Host_icons.window_control_metrics ~dark) in
   let chrome_state_sent = ref (chrome_state ()) in
   let swap_window () = Sdl.gl_swap_window !win in
   let initial_patches =
@@ -6979,6 +6982,7 @@ let () =
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
            if Option.is_some csd_layout then begin
              Host_icons.refresh_window_control_style ();
+             refresh_control_metrics (Theme_vars.current_dark ());
              Lui_host.invalidate_paint host;
              host_req_repaint := true
            end;
@@ -8351,7 +8355,8 @@ let () =
   let sync_window_theme () =
     let dark = Theme_vars.current_dark () in
     native_menu_theme dark;
-    if Option.is_some csd_layout then Host_icons.set_window_controls_dark dark in
+    if Option.is_some csd_layout && Host_icons.set_window_controls_dark dark then
+      refresh_control_metrics dark in
   sync_window_theme ();
   let theme_gen_seen = ref !Theme_vars.generation in
   Host_requests.install ?test_dir:(Option.map (fun t -> t.Host_test_control.dir) test_control)

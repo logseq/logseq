@@ -157,6 +157,7 @@ let window_control_metrics ~dark =
         Printf.eprintf "Window controls: GTK 4/libadwaita helper\n%!";
       native
   | None when gtk3_controls_available ~dark ->
+      gtk3_set_dark dark;
       Option.map (fun (width, height, gap, margin) ->
         { Window_chrome.width; height; gap; margin }) (gtk3_metrics ())
   | None -> None
@@ -165,8 +166,9 @@ let set_window_controls_dark dark =
   if !window_controls_dark <> dark then begin
     window_controls_dark := dark;
     Hashtbl.clear control_cache;
-    gtk3_set_dark dark
-  end
+    gtk3_set_dark dark;
+    true
+  end else false
 
 let refresh_window_control_style () =
   Hashtbl.clear control_cache;
