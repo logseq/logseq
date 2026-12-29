@@ -20,6 +20,20 @@ let entries_by_id = lazy (
 let emoji_id_valid (id : string) : bool =
   Hashtbl.mem (Lazy.force entries_by_id) id
 
+let aliases_by_id = lazy (
+  let entries = Hashtbl.create (Array.length Emoji_mart_data.aliases) in
+  Array.iter (fun (alias, canonical) -> Hashtbl.replace entries alias canonical)
+    Emoji_mart_data.aliases;
+  entries)
+
+(* Inline shortcodes accept canonical mart ids plus emoji-mart aliases;
+   resolve aliases so both web and native render the same glyph. *)
+let emoji_shortcode_id (id : string) : string option =
+  if emoji_id_valid id then Some id
+  else match Hashtbl.find_opt (Lazy.force aliases_by_id) id with
+    | Some canonical when emoji_id_valid canonical -> Some canonical
+    | _ -> None
+
 let emoji_char (id : string) : string option =
   match Hashtbl.find_opt (Lazy.force entries_by_id) id with
   | Some (_, _, ch, _) -> Some ch

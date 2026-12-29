@@ -6499,7 +6499,16 @@ let () =
   in
   let vertical_wheel = ref false in
   let fast_journals = ref false in
+  let swallow_option_text = ref false in
   let handle_input ?key_name input =
+    (match input with
+     | Input.Key_down (key, mods, _) ->
+         swallow_option_text :=
+           Host_platform.is_macos
+           && Host_interaction.code_block_leave_chord key mods
+           && Logseq_codemirror.navigates (Ui.focused ui)
+           && (current_ime ()).Lui_ime.marked_text = ""
+     | _ -> ());
     (if Sys.win32 then match input with
      | Input.Move _ when !scrollbar_drag <> None || !window_drag <> None -> ()
      | Input.Move (x, y) | Input.Button_down (x, y, Input.Left, _, _)
@@ -6526,6 +6535,10 @@ let () =
          if dismissed then invalidate_component_paint ()
      | _ -> ());
     match input with
+    | Input.Text_input _ when !swallow_option_text ->
+        swallow_option_text := false;
+        on_component_input ();
+        []
     | Input.Key_down (Input.Escape, mods, false)
       when (capture_window || Settings_window.is_child) && mods = Input.mods_none
            && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
