@@ -162,8 +162,8 @@ let graph_e2ee repo =
       Sync_deps.require "graph_e2ee" Sync_deps.graph_e2ee (Datascript.Conn.db conn)
   | None -> false
 
-let projection_aes_key_if_needed repo rows =
-  if rows = [] || not (graph_e2ee repo) then Db_worker_effect.pure None
+let projection_aes_key_if_needed repo =
+  if not (graph_e2ee repo) then Db_worker_effect.pure None
   else
     Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None
     >>= fun aes_key_wire ->
@@ -406,9 +406,8 @@ let chunks_of size values =
   in
   List.rev (loop 0 [])
 
-let prepare_rows repo guard rows =
-  guard () >>= fun () ->
-  projection_aes_key_if_needed repo rows >>= fun aes_key ->
+let prepare_rows repo guard key rows =
+  (if rows = [] then Db_worker_effect.pure None else Lazy.force key) >>= fun aes_key ->
   decrypt_projection_rows rows aes_key >>= fun rows ->
   guard () >>= fun () ->
   rehydrate_large_titles_in_projection_rows repo rows aes_key
@@ -419,19 +418,23 @@ let hydrate repo ~page_uuid ~head =
   let refs_key = projection_refs_meta_key page_uuid in
   let after = int_meta db (resume_key page_uuid) in
   let previous = read_uuid_set db refs_key in
-  let rec pages cursor expected batches =
-    fetch_page_projection_page repo ~page_uuid ~after:cursor
-    >>= fun (rows, boundary, next) ->
+  let key = lazy (projection_aes_key_if_needed repo) in
+  let fetch after = fetch_page_projection_page repo ~page_uuid ~after in
+  let rec pages request expected batches =
+    request >>= fun (rows, boundary, next) ->
     if boundary.head <> head || Option.fold ~none:false ~some:(( <> ) boundary) expected then
       Db_worker_effect.error (Failure "History changed during pagination")
     else
-      prepare_rows repo guard rows >>= fun rows ->
+      guard () >>= fun () ->
+      (* Keep at most one request ahead while decrypting the current page. *)
+      let pending = Option.map fetch next in
+      prepare_rows repo guard key rows >>= fun rows ->
       let batches = rows :: batches in
-      match next with
-      | Some cursor -> pages cursor (Some boundary) batches
+      match pending with
+      | Some next_page -> pages next_page (Some boundary) batches
       | None -> Db_worker_effect.pure (boundary, batches)
   in
-  pages after None [] >>= fun (boundary, page_batches) ->
+  pages (fetch after) None [] >>= fun (boundary, page_batches) ->
   guard () >>= fun () ->
   let seen = Hashtbl.create 64 in
   let discover refs =
@@ -453,7 +456,8 @@ let hydrate repo ~page_uuid ~head =
             if observed <> boundary then
               Db_worker_effect.error (Failure "History changed during reference hydration")
             else
-              prepare_rows repo guard rows >>= fun rows ->
+              guard () >>= fun () ->
+              prepare_rows repo guard key rows >>= fun rows ->
               let added = discover (List.concat_map nested_refs rows) in
               Db_worker_effect.pure (rows :: batches, List.rev_append added pending))
           (batches, []) (chunks_of 128 uuids)
@@ -464,13 +468,22 @@ let hydrate repo ~page_uuid ~head =
   guard () >>= fun () ->
   let resume = if boundary.open_version = 0 then head else boundary.open_version - 1 in
   Sqlite.transaction db (fun () ->
-      List.iter (List.iter (History_temporal.insert_server_row db)) (List.rev batches);
+      (* Eleven bindings per state row. Keep each statement under 999 variables. *)
+      List.iter
+        (fun batch ->
+          List.iter
+            (fun chunk ->
+              History_temporal.insert_state_rows_txn db ~source:History_store.source_server
+                (List.map History_temporal.server_row chunk))
+            (chunks_of 80 batch))
+        (List.rev batches);
       write_uuid_set db refs_key (List.of_seq (Hashtbl.to_seq_keys seen));
       Sync_client_op.set_meta db (resume_key page_uuid) (string_of_int resume);
       Sync_client_op.set_meta db (projection_meta_key page_uuid) (string_of_int head);
       History_store.prune_entity_versions_through_txn db ~source:History_store.source_server
         ~version:boundary.retention_before);
-  History_temporal.invalidate_caches ();
+  (* Projection edges changed, but the immutable live DB used for reference discovery did not. *)
+  History_temporal.invalidate_candidates ();
   Db_worker_effect.pure ()
 
 let projection_inflight = Hashtbl.create 8

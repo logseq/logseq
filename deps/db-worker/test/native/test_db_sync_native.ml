@@ -4028,7 +4028,39 @@ let test_temporal_projection_paginated_hydration_and_reset () =
       check "reset clears history_page_entity" (count_rows "history_page_entity" = 0);
       check "reset clears history_parent_child" (count_rows "history_parent_child" = 0);
       check "reset clears history-* meta watermarks"
-        (Sync_client_op.get_meta client_db ("history-page-projection/" ^ page_uuid) = None))
+        (Sync_client_op.get_meta client_db ("history-page-projection/" ^ page_uuid) = None);
+      let lookups = ref 0 in
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key :=
+        Some (fun _ _ -> incr lookups; Db_worker_effect.pure (Wire.String "test-key"));
+      Sync_deps.decrypt_text_value :=
+        Some (fun _ text -> Db_worker_effect.pure text);
+      with_pages (fun _ -> page false 3 []) (fun () -> await_unit (load ()));
+      check "empty history needs no key lookup" (!lookups = 0);
+      Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      let labels = List.init 173 (fun n -> Printf.sprintf "item-%03d" n) in
+      let many =
+        step_one :: List.mapi
+          (fun n label ->
+            row 1 (block_eid + 100 + n) (fresh_uuid ()) label (Printf.sprintf "c%03d" n))
+          labels
+      in
+      with_pages
+        (fun _ -> page false 3 (many @ [ {|{"version":2,"eid":42}|} ]))
+        (fun () -> ignore (await_error (load ())));
+      check "a malformed final row rolls back all earlier writes and the cursor"
+        (cursor () = None &&
+         Sync_client_op.row client_db "select 1 from history_entity_version limit 1" [] = None);
+      lookups := 0;
+      with_pages
+        (fun req ->
+          if String.ends_with ~suffix:"after=0" req.url then page true 1 many
+          else page false 3 [ final ])
+        (fun () -> await_unit (load ()));
+      check "encrypted history uses one key lookup for all pages" (!lookups = 1);
+      check "a large retry preserves outline order across writes and checkpoint changes"
+        (titles_at 1 = "step-1" :: labels && titles_at 3 = "final" :: labels))
 
 (* cljs redefs of flush-pending! + enqueue-asset-sync! shared by the
    hello tests *)

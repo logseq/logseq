@@ -80,50 +80,55 @@ let json_string_array values =
   Buffer.add_char buf ']';
   Buffer.contents buf
 
-let insert_state_sql =
+let values_sql count placeholders =
+  if count = 1 then placeholders
+  else String.concat "," (List.init count (fun _ -> placeholders))
+
+let insert_state_sql count =
   "insert into history_entity_version "
   ^ "(source, version, eid, uuid, deleted, page_uuid, parent_uuid, "
   ^ "title, block_order, outline_excluded, payload) "
-  ^ "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+  ^ "values " ^ values_sql count "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" ^ " "
   ^ "on conflict(source, version, uuid) do update set "
   ^ "eid = excluded.eid, deleted = excluded.deleted, "
   ^ "page_uuid = excluded.page_uuid, parent_uuid = excluded.parent_uuid, "
   ^ "title = excluded.title, block_order = excluded.block_order, "
   ^ "outline_excluded = excluded.outline_excluded, payload = excluded.payload"
 
-let insert_page_edge_sql =
-  "insert or ignore into history_page_entity (source, page_uuid, uuid) values (?, ?, ?)"
+let state_values source row =
+  [ Sqlite.Text source
+  ; Sqlite.Integer (Int64.of_int row.state_version)
+  ; Sqlite.Integer (Int64.of_int row.state_eid)
+  ; Sqlite.Text row.state_uuid
+  ; sql_bool row.state_deleted
+  ; sql_text_opt row.state_page_uuid
+  ; sql_text_opt row.state_parent_uuid
+  ; sql_text_opt row.state_title
+  ; sql_text_opt row.state_order
+  ; sql_bool row.state_outline_excluded
+  ; sql_payload row.state_payload ]
 
-let insert_parent_edge_sql =
-  "insert or ignore into history_parent_child (source, parent_uuid, child_uuid) values (?, ?, ?)"
+let insert_state_rows_txn db ~source rows =
+  let edges sql key =
+    let values =
+      List.filter_map
+        (fun row ->
+          match key row with
+          | Some uuid when uuid <> "" ->
+              Some [ Sqlite.Text source; Sqlite.Text uuid; Sqlite.Text row.state_uuid ]
+          | _ -> None)
+        rows
+    in
+    if values <> [] then
+      Sync_client_op.run db (sql ^ values_sql (List.length values) "(?, ?, ?)") (List.concat values)
+  in
+  Sync_client_op.run db (insert_state_sql (List.length rows)) (List.concat_map (state_values source) rows);
+  edges "insert or ignore into history_page_entity (source, page_uuid, uuid) values "
+    (fun row -> row.state_page_uuid);
+  edges "insert or ignore into history_parent_child (source, parent_uuid, child_uuid) values "
+    (fun row -> row.state_parent_uuid)
 
-let insert_state_row_txn db ~source (row : state_row) =
-  Sync_client_op.run db insert_state_sql
-    [ Sqlite.Text source
-    ; Sqlite.Integer (Int64.of_int row.state_version)
-    ; Sqlite.Integer (Int64.of_int row.state_eid)
-    ; Sqlite.Text row.state_uuid
-    ; sql_bool row.state_deleted
-    ; sql_text_opt row.state_page_uuid
-    ; sql_text_opt row.state_parent_uuid
-    ; sql_text_opt row.state_title
-    ; sql_text_opt row.state_order
-    ; sql_bool row.state_outline_excluded
-    ; sql_payload row.state_payload ];
-  (match row.state_page_uuid with
-   | Some page_uuid when page_uuid <> "" ->
-       Sync_client_op.run db insert_page_edge_sql
-         [ Sqlite.Text source
-         ; Sqlite.Text page_uuid
-         ; Sqlite.Text row.state_uuid ]
-   | _ -> ());
-  match row.state_parent_uuid with
-  | Some parent_uuid when parent_uuid <> "" ->
-      Sync_client_op.run db insert_parent_edge_sql
-        [ Sqlite.Text source
-        ; Sqlite.Text parent_uuid
-        ; Sqlite.Text row.state_uuid ]
-  | _ -> ()
+let insert_state_row_txn db ~source row = insert_state_rows_txn db ~source [ row ]
 
 let entity_uuid (ent : entity) =
   match Ldb.value ent "block/uuid" with
@@ -457,26 +462,23 @@ let wire_bool key w =
   | Some (Wire.Float n) -> n <> 0.
   | _ -> false
 
-let insert_server_row db w =
+let server_row w =
   match wire_int_opt "version" w, wire_int_opt "eid" w, wire_string_opt "uuid" w with
   | Some version, Some eid, Some uuid ->
-      let row =
-        { state_version = version
-        ; state_eid = eid
-        ; state_uuid = uuid
-        ; state_deleted = wire_bool "deleted" w
-        ; state_page_uuid = wire_string_opt "page-uuid" w
-        ; state_parent_uuid = wire_string_opt "parent-uuid" w
-        ; state_title = wire_string_opt "title" w
-        ; state_order = wire_string_opt "block-order" w
-        ; state_outline_excluded = wire_bool "outline-excluded" w
-        ; state_payload =
-            (match wire_string_opt "payload" w with
-             | Some payload -> Encoded_payload payload
-             | None -> No_payload)
-        }
-      in
-      insert_state_row_txn db ~source:History_store.source_server row
+      { state_version = version
+      ; state_eid = eid
+      ; state_uuid = uuid
+      ; state_deleted = wire_bool "deleted" w
+      ; state_page_uuid = wire_string_opt "page-uuid" w
+      ; state_parent_uuid = wire_string_opt "parent-uuid" w
+      ; state_title = wire_string_opt "title" w
+      ; state_order = wire_string_opt "block-order" w
+      ; state_outline_excluded = wire_bool "outline-excluded" w
+      ; state_payload =
+          (match wire_string_opt "payload" w with
+           | Some payload -> Encoded_payload payload
+           | None -> No_payload)
+      }
   | _ -> invalid_arg "Invalid page history projection row"
 
 let current_state_rows_uncached (db : db) ~page_eid : state_row list =
@@ -601,10 +603,12 @@ let candidate_uuids repo ~source ~page_uuid ~cache_epoch current_rows =
         :: List.filteri (fun index _ -> index < candidate_cache_size - 1) !candidate_cache;
       values
 
+let invalidate_candidates () = candidate_cache := []
+
 let invalidate_caches () =
   Hashtbl.clear payload_cache;
   current_rows_cache := None;
-  candidate_cache := []
+  invalidate_candidates ()
 
 let boundary_columns =
   "s.version, s.eid, s.uuid, s.deleted, s.page_uuid, s.parent_uuid, "
