@@ -242,7 +242,11 @@ let () =
     (Db_query_dsl.name_of_form (QueryFormString "title") = "title");
   check "between rewrite prefixes date offsets"
     (Db_query_dsl.between_rewrite "(between ?b -7d today)"
-     = "(between ?b :-7d today)")
+     = "(between ?b :-7d today)");
+  check "between rewrite preserves quoted text"
+    (Db_query_dsl.between_rewrite
+       "(and \"(between -7d today)\" (between ?b -7d today))"
+     = "(and \"(between -7d today)\" (between ?b :-7d today))")
 
 (* ---- dispatcher/wire serialization boundaries ---- *)
 
