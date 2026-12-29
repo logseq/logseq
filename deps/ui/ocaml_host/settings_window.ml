@@ -59,7 +59,8 @@ let refresh_config repo =
 
 let notify event = Printf.printf "settings:%s\n%!" event
 let recording = ref false
-let activation_requested = ref false
+let last_frame = ref 0
+let activation_frame = ref None
 let presented_reported = ref false
 
 let report_recording ~focused =
@@ -71,10 +72,12 @@ let report_recording ~focused =
 
 let report_frame ~focused ~frame =
   report_recording ~focused;
-  if is_child && !activation_requested && frame >= 2 && not !presented_reported then begin
-    presented_reported := true;
-    notify "presented"
-  end
+  last_frame := frame;
+  match !activation_frame with
+  | Some start when is_child && frame >= start + 2 && not !presented_reported ->
+      presented_reported := true;
+      notify "presented"
+  | _ -> ()
 
 let disconnect child =
   if !current = Some child then begin
@@ -185,7 +188,7 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
       else None in
     let visit tab =
       Option.iter Host.clear_timeout expiry;
-      activation_requested := true;
+      activation_frame := Some !last_frame;
       Daemon_client.boot_mark "settings requested";
       Option.iter (fun name ->
         if (Runtime.model ()).Model.phase = Model.Ready then Settings_state.set_tab name
