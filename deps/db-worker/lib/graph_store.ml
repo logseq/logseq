@@ -165,12 +165,12 @@ let storage db =
   in
   (* PSS's weak cache drops nodes as soon as a cursor releases them, so
      routine bounded seeks otherwise pay SQLite plus Transit decoding again
-     for the same hot index nodes. Keep a small byte-bounded strong cache of
+     for the same hot index nodes. Keep a byte-bounded strong cache of
      immutable node payloads here. Append-only storage makes entries stable;
      deletes and same-address writes invalidate explicitly. Encoded bytes are
      a conservative proxy for the decoded payload size, and eviction removes
      a batch so the ordering scan is amortized. *)
-  let node_cache_max_bytes = 16 * 1024 * 1024 in
+  let node_cache_max_bytes = 64 * 1024 * 1024 in
   let node_cache_target_bytes = (node_cache_max_bytes / 4) * 3 in
   let node_cache = Hashtbl.create 256 in
   let node_cache_bytes = ref 0 in
