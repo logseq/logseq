@@ -1242,6 +1242,27 @@ let terminal_result_publishable result =
   then true
   else status_is "completed-with-errors" && persisted && validation_passed
 
+(* An unacknowledged create-only import target must not stay Ready in this
+   worker: the normal open fast path would otherwise return that in-memory
+   partial conn before lifecycle cleanup can run.  Drop the datascript conn
+   before the full close so even a close failure cannot re-expose it through
+   the Ready short-circuit. *)
+let close_pending_import_graph_resources repo : unit Eff.t =
+  Import_lifecycle.pending repo >>= fun pending ->
+  if not pending then Eff.pure ()
+  else begin
+    Worker_state.drop_datascript_conn repo;
+    try
+      !Worker_state.close_graph_resources_fn repo;
+      Eff.pure ()
+    with exn -> Eff.error exn
+  end
+
+let close_unpublishable_import_then_release repo : unit Eff.t =
+  Eff.finally
+    (close_pending_import_graph_resources repo)
+    (fun () -> Import_lifecycle.release repo)
+
 (* ---- <import-file-graph! ---- *)
 
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
@@ -1378,20 +1399,25 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
              (* Scan-cache adoption writes the database snapshot synchronously
                 before producing this terminal result.  Publish only the
                 outcomes the importer accepts; validation failures stay
-                pending so rollback or post-crash cleanup cannot expose them. *)
+                pending so rollback or post-crash cleanup cannot expose them.
+                Non-publishable terminals must also retire this worker's Ready
+                conn before the lifecycle lock can make regular creation
+                eligible again. *)
              (if terminal_result_publishable result then
                 Import_lifecycle.clear_pending repo
-              else Eff.pure ())
-             >>= fun () ->
-             Import_lifecycle.release repo >>= fun () -> Eff.pure result)
+                >>= fun () -> Import_lifecycle.release repo
+              else close_unpublishable_import_then_release repo)
+             >>= fun () -> Eff.pure result)
        in
        let run =
          Eff.catch run (fun error ->
              (* A failed/cancelled attempt can never resume: browser file
-                handles are owned by the importing page.  Release the
-                cross-worker reclamation lock immediately; the pending
-                marker remains so list/open cleanup can retire the storage. *)
-             Import_lifecycle.release repo >>= fun () -> Eff.error error)
+                handles are owned by the importing page.  Retire the in-memory
+                target before releasing the cross-worker reclamation lock; the
+                pending marker remains so list/open cleanup can retire the
+                storage. *)
+             close_unpublishable_import_then_release repo
+             >>= fun () -> Eff.error error)
        in
        Eff.finally run (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"

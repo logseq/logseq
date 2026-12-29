@@ -801,14 +801,24 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
           Db_worker_effect.error
             (Failure "Graph creation is already in progress for this graph")
         else
-          let clear_orphaned_marker =
-            (* The pre-pool orphan exists only in browser OPFS: non-browser
-               markers live inside the graph directory, so graph enumeration
-               never misses them.  Keeping the clear browser-only also avoids
-               weakening the conservative non-browser cross-process semantics. *)
-            if Runtime_env.kind () = Runtime_env.Browser_worker then
-              Import_lifecycle.clear_pending repo
-            else Db_worker_effect.pure ()
+          let settle_interrupted_import =
+            (* With the browser lifecycle lock held, a pending marker can only
+               belong to an unacknowledged interrupted import.  Retire its
+               storage before clearing the durable marker so the regular graph
+               cannot adopt partial import content.  Non-browser runtimes have
+               no cross-process lock authority, so the same marker remains a
+               fail-fast barrier instead of a deletion decision. *)
+            Db_worker_effect.bind (Import_lifecycle.pending repo) (fun pending ->
+                if not pending then Db_worker_effect.pure ()
+                else if Runtime_env.kind () = Runtime_env.Browser_worker then
+                  Db_worker_effect.bind (Sqlite.db_exists ~repo) (fun storage_exists ->
+                      Db_worker_effect.bind
+                        (if storage_exists then remove_interrupted_import_storage repo
+                         else Db_worker_effect.pure ())
+                        (fun () -> Import_lifecycle.clear_pending repo))
+                else
+                  Db_worker_effect.error
+                    (Failure "Cannot create a graph over an interrupted directory import"))
           in
           (* Attach the release before constructing or running any storage
              work.  Even a synchronous construction failure or a marker
@@ -820,7 +830,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
           in
           (try
              Db_worker_effect.on_any
-               (clear_orphaned_marker >>= fun () ->
+               (settle_interrupted_import >>= fun () ->
                 initialize_db_impl ~ensure_open ~before_restore ~fresh_creation args)
                (fun value -> Db_worker_effect.wakeup work_resolver value)
                (fun exn -> Db_worker_effect.reject work_resolver exn)

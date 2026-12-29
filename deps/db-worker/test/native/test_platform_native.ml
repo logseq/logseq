@@ -692,6 +692,38 @@ let test_regular_graph_creation_excludes_and_releases_import_lock () =
               check "settled regular creation releases lifecycle lock" reacquired;
               if reacquired then await (Import_lifecycle.release repo))))
 
+let test_regular_graph_creation_rejects_pending_marker_native () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_regular-pending-native" in
+          await (Import_lifecycle.mark_pending repo);
+          let rejected =
+            try
+              ignore
+                (await
+                   (Dispatcher.invoke "thread-api/create-or-open-db"
+                      [ Wire.String repo
+                      ; Wire.Map [ Wire.Keyword "config", Wire.String "{}" ] ]));
+              false
+            with
+            | Failure message ->
+                message = "Cannot create a graph over an interrupted directory import"
+            | _ -> false
+          in
+          check "pending marker rejects native regular creation" rejected;
+          check "native pending marker is not cleared"
+            (await (Import_lifecycle.pending repo));
+          let graph_dir =
+            match Graph_dir.repo_to_encoded_graph_dir_name repo with
+            | Some dir -> Filename.concat root dir
+            | None -> failwith "cannot encode repo"
+          in
+          check "rejected creation does not create the database"
+            (not (Sys.file_exists (Filename.concat graph_dir "db.sqlite")));
+          let reacquired = await (Import_lifecycle.acquire repo) in
+          check "rejected creation releases lifecycle lock" reacquired;
+          if reacquired then await (Import_lifecycle.release repo)))
+
 (* (deftest remove-vfs-clears-graph-resources ...) — cljs installs an
    OPFS SAH pool and calls (:remove-vfs! storage) on it; the observable
    contract is "the repo dir's entries are gone". Native remove_vfs
@@ -862,6 +894,8 @@ let cases =
     , test_import_reclaim_rechecks_pending_before_delete
     ; "regular-graph-creation-excludes-and-releases-import-lock"
     , test_regular_graph_creation_excludes_and_releases_import_lock
+    ; "regular-graph-creation-rejects-pending-marker-native"
+    , test_regular_graph_creation_rejects_pending_marker_native
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
