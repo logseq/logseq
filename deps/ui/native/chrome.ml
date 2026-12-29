@@ -284,7 +284,8 @@ let window_padding = 8
 let tab_min_width = 50
 let actions_padding = 6
 let inline_min_width =
-  let page_actions = 2 * button_size + actions_padding in
+  (* Reserve Home, More and Split so navigation doesn't change the frame layout. *)
+  let page_actions = 3 * button_size + actions_padding in
   let window_buttons = drag_gap + 3 * button_size + window_padding in
   float_of_int (tab_min_width + page_actions + window_buttons)
 
