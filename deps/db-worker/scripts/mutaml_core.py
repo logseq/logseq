@@ -150,7 +150,7 @@ def mutation_entries() -> list[str]:
         if entry and entry not in seen and (BUILD_CONTEXT / entry).exists():
             entries.append(entry)
             seen.add(entry)
-    return entries
+    return sorted(entries)
 
 
 def write_selected_mutations(modules: list[str], max_mutants: int | None) -> tuple[int, int]:
@@ -300,7 +300,12 @@ def main(argv: list[str]) -> int:
             raise RuntimeError(f"built test executable not found: {exe}")
         exe_text = str(exe)
         if not args.skip_baseline:
-            baseline = subprocess.run([exe_text], cwd=DB_WORKER_ROOT, check=False)
+            baseline_env = os.environ.copy()
+            baseline_env.pop("MUTAML_MUTANT", None)
+            baseline_env["PWD"] = str(DB_WORKER_ROOT)
+            baseline = subprocess.run(
+                [exe_text], cwd=DB_WORKER_ROOT, env=baseline_env, check=False
+            )
             if baseline.returncode != 0:
                 raise RuntimeError(
                     f"unmutated baseline test failed with exit code {baseline.returncode}; not running mutants"

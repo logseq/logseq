@@ -22,7 +22,7 @@ test-analysis tool rather than a build dependency.
 python3 scripts/mutaml_core.py db_query_dsl --max-mutants 5 --no-diff
 ```
 
-The first positional arguments are core module names. Both `db_query_dsl` and
+Positional arguments are core module names. Both `db_query_dsl` and
 `lib/db_query_dsl.ml` are accepted. Omit module names to run every instrumented
 core module; that can produce thousands of mutants and is intended for long
 analysis runs rather than routine development.
@@ -62,7 +62,9 @@ Dune language 3.2 still preserves them. `scripts/mutaml_core.py` therefore
 creates a temporary native-only copy of the worker outside the Dune project,
 rewrites only the generated copy to `(lang dune 3.2)`, builds it with
 `--instrument-with mutaml`, and runs the report from the real source tree. The
-shadow copy is disposable and the normal Dune 3.23 build is unchanged.
+shadow copy is disposable and the normal Dune 3.23 build is unchanged. It is
+stored in `~/.cache/logseq-db-worker-mutaml-shadow` by default; set
+`LOGSEQ_MUTAML_SHADOW` to use another directory outside the repository.
 
 Do not run mutation testing by invoking `dune build --instrument-with mutaml`
 directly in the real project: compilation may be instrumented, but current Dune
