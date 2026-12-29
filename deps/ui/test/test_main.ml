@@ -2627,6 +2627,72 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
+let test_cmdk_search_completion ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
+  let scheduler = Signal.scheduler () in
+  let searches = ref [] in
+  let page = wmap [ "block/uuid", Wire.Uuid "match"
+                  ; "block/title", Wire.String "Needle result"
+                  ; "page?", Wire.Bool true ] in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; set_timeout = (fun f _ -> f ())
+    ; reset_search_scroll = (fun () -> ())
+    ; invoke = (fun name args ->
+        match name, args with
+        | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+            Ui_task.resolve (Wire.Array [page])
+        | "thread-api/search-blocks", [_; Wire.String q; _] ->
+            searches := q :: !searches;
+            (match q with
+             | "missing" -> failwith "dispatch failed"
+             | "needle" -> Ui_task.reject (Failure "search failed")
+             | _ ->
+                 let model = Runtime.model () in
+                 Runtime.read_model := (fun () ->
+                     { model with context_revision = model.context_revision + 1 });
+                 Ui_task.resolve (Wire.Array [page]))
+        | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let has_create v =
+    Array.exists (fun (it : C.item) ->
+        match it.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+      (C.flat_items v)
+  in
+  let opens_match v =
+    Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+    = Some (C.Open_page "match")
+  in
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "missing";
+  C.run_highlighted st;
+  settle (fun () ->
+      let v = C.get st in
+      check "Dispatch failure settles without creating or replaying Enter"
+        (v.open_ && v.results_query = "missing" && not (has_create v)
+         && !(st.pending_enter) = None);
+      C.on_input st "needle";
+      settle (fun () ->
+          let v = C.get st in
+          check "A rejected full search retains the matching page and hides creation"
+            (v.results_query = "needle" && opens_match v && not (has_create v));
+          C.on_input st "Need";
+          settle (fun () ->
+              let v = C.get st in
+              check "A context update during search still publishes the current match"
+                (v.results_query = "Need" && opens_match v && has_create v);
+              check "Each query dispatches one full search"
+                (List.rev !searches = ["missing"; "needle"; "Need"]);
+              Runtime.read_model := previous_model;
+              C.services_ref := previous_services;
+              Signal.stabilize scheduler;
+              finish ())))
+
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -9269,6 +9335,7 @@ let () =
     ; test_cards_retry
     ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
+    ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url
