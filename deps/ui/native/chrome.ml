@@ -271,33 +271,33 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
             transfer
       | _ -> hidden) local_repo auth)
 
-let maximized = ref None
-let maximize_state = ref None
+type window_controls = Drawn of bool | Native of {width : int; height : int}
 
-let set_window_controls ~maximized:value =
-  maximized := value;
-  Option.iter (fun enlarged ->
-    Option.iter (fun state -> Signal.set state enlarged) !maximize_state) value
+let controls = ref None
+let controls_state = ref None
+
+let set_window_controls value =
+  controls := value;
+  Option.iter (fun buttons ->
+    Option.iter (fun state -> Signal.set state buttons) !controls_state) value
 
 let window_padding = 8
 let tab_min_width = 50
 let actions_padding = 6
 let divider_width = 1
-let inline_min_width =
+let controls_row_height buttons available =
   (* Reserve Home, More and Split so navigation doesn't change the frame layout. *)
-  let page_actions = 3 * button_size in
-  let divider = 2 * window_padding + divider_width in
-  let window_buttons = 3 * button_size + window_padding in
-  float_of_int (tab_min_width + page_actions + divider + window_buttons)
+  let actions = 3 * button_size in
+  let width, height = match buttons with
+    | Native r -> r.width, r.height
+    | Drawn _ -> 3 * button_size + 3 * window_padding + divider_width, header_height in
+  if height > header_height || available < float_of_int (tab_min_width + actions + width)
+  then height else 0
 
-let window_controls ~inline =
-  Lui_elements.scoped (fun ctx ->
-    let state = Signal.state ctx.ui_scheduler (Option.get !maximized) in
-    maximize_state := Some state;
-    Signal.on_dispose ctx.ui_scope (fun () ->
-      match !maximize_state with
-      | Some active when active == state -> maximize_state := None
-      | _ -> ());
+let window_controls ~inline buttons =
+  reactive (function
+  | Native r -> box ~key:"caption-space" ~width:r.width ~shrink:0. []
+  | Drawn enlarged ->
     let control name icon_name press =
       icon_btn ~key:("window-" ^ name) ~icon_name ~label:(I18n.t ("window/" ^ name)) press in
     row ~key:"window-controls" ~cross:`center ~shrink:0. ~margin_right:window_padding
@@ -306,25 +306,28 @@ let window_controls ~inline =
              ~margin_left:(window_padding - actions_padding) ~margin_right:window_padding []
          else Logseq_el.nothing)
       ; control "minimize" "minus" (fun () -> Platform.request_host "window-minimize" "")
-      ; reactive (fun enlarged ->
-          if enlarged then control "restore" "copy" (fun () -> Platform.request_host "window-restore" "")
-          else control "maximize" "square" (fun () -> Platform.request_host "window-maximize" ""))
-          (Signal.value state)
-      ; control "close" "x" Host.request_window_close ])
+      ; (if enlarged then control "restore" "copy" (fun () -> Platform.request_host "window-restore" "")
+         else control "maximize" "square" (fun () -> Platform.request_host "window-maximize" ""))
+      ; control "close" "x" Host.request_window_close ]) buttons
+
+type toolbar_controls = {
+  buttons : window_controls Signal.signal;
+  available : float Signal.state;
+  row_height : int Signal.signal;
+}
 
 let topbar ?separate_controls ~inset (ms : Model.t Signal.signal) : t =
   let toolbar items =
     match separate_controls with
     | None -> items
-    | Some state ->
+    | Some {buttons; available; row_height} ->
         let measure (frame : Lui_event_payloads.frame) =
-          let narrow = frame.width < inline_min_width in
-          if narrow <> Signal.get_state state then Runtime.signal_set state narrow in
+          if frame.width <> Signal.get_state available then Runtime.signal_set available frame.width in
         [row ~key:"toolbar-space" ~accessibility_identifier:"toolbar-space"
            ~width:0 ~min_width:0 ~grow:1. ~cross:`center ~on_frame:measure
            [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
                (row ~width:0 ~min_width:0 ~grow:1. ~cross:`center items)
-           ; if_ ~test:(reactive not (Signal.value state)) (window_controls ~inline:true) ]]
+           ; if_ ~test:(reactive ((=) 0) row_height) (window_controls ~inline:true buttons) ]]
   in
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
@@ -690,21 +693,29 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     if pdf_popout then Logseq_el.own context (Signal.map (fun left -> left + pdf_controls_width) inset)
     else inset in
   let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
-  let separate_controls = Option.map (fun _ -> Signal.state context.ui_scheduler false) !maximized in
+  let separate_controls = Option.map (fun initial ->
+    let state = Signal.state context.ui_scheduler initial in
+    controls_state := Some state;
+    Signal.on_dispose context.ui_scope (fun () ->
+      match !controls_state with
+      | Some active when active == state -> controls_state := None
+      | _ -> ());
+    let buttons = Signal.value state in
+    let available = Signal.state context.ui_scheduler infinity in
+    let row_height = Logseq_el.own context (Signal.map2 controls_row_height buttons (Signal.value available)) in
+    {buttons; available; row_height}) !controls in
   (* Fixed sidebar elements are positioned relative to the window, outside the panes. *)
-  let floating_left = match separate_controls with
-    | None -> Signal.constant context.ui_scheduler 0
-    | Some state -> Logseq_el.own context
-        (Signal.map2 (fun narrow width -> if narrow && width < 640. then header_height else 0)
-           (Signal.value state) (Sidebar.viewport_width st)) in
-  let titlebar = match separate_controls with
-    | None -> []
-    | Some state ->
-        [if_ ~test:(Signal.value state)
+  let floating_left, titlebar = match separate_controls with
+    | None -> Signal.constant context.ui_scheduler 0, []
+    | Some {buttons; row_height; _} ->
+        let top = Logseq_el.own context
+          (Signal.map2 (fun height width -> if width < 640. then height else 0)
+             row_height (Sidebar.viewport_width st)) in
+        top, [if_ ~test:(reactive ((<) 0) row_height)
            (Ui_components.with_props [Ui_components.Prop.position `relative; Ui_components.Prop.z_index 31]
-             (row ~key:"window-titlebar" ~main:`end_ ~cross:`center
-                ~height:header_height ~min_height:header_height ~shrink:0.
-                ~data_attrs:["data-window-titlebar", "true"] [window_controls ~inline:false]))] in
+             (Ui_parts.int_prop Lui_protocol.MinHeight ~value:(reactive Fun.id row_height)
+                (row ~key:"window-titlebar" ~main:`end_ ~cross:`center ~shrink:0.
+                   ~data_attrs:["data-window-titlebar", "true"] [window_controls ~inline:false buttons])))] in
   let workspace () =
     (* An inline PDF already separates the workspace from the system window buttons. *)
     let workspace_inset = Logseq_el.own context
