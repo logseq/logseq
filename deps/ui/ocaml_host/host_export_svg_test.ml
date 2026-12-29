@@ -32,7 +32,7 @@ let () =
                      { label = "node"; on_press = 1; variant = Ghost; icon = None;
                        children =
                          [| Column
-                              { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
+                              { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
                                 width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
