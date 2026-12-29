@@ -46,16 +46,29 @@ type sse_sink =
   ; write : string -> unit
   ; close : unit -> unit }
 
+(* Native socket writes apply backpressure to their caller. Browser and
+   Node event delivery do not: a slow or paused client must not block a
+   transaction commit that is only broadcasting a state update. Queue SSE
+   frames per sink and drain them through the platform timer instead. *)
+type sse_write_state =
+  { sse_write : string -> unit
+  ; sse_queue : (string * string) Queue.t
+  ; sse_mu : Mutex.t
+  ; mutable sse_draining : bool
+  ; mutable sse_closed : bool
+  }
+
+let sse_write_states : (int, sse_write_state) Hashtbl.t = Hashtbl.create 7
+let sse_write_states_mu = Mutex.create ()
+
 let sse_clients : sse_sink list ref = ref []
 (* Native HTTP handlers and the parent watcher run on separate threads.
    The Node runtime already serializes these callbacks. *)
 let with_clients : ((unit -> bool) -> bool) ref = ref (fun f -> f ())
 
-let next_sse_sink_id = ref 0
+let next_sse_sink_id = Atomic.make 0
 
-let fresh_sse_sink_id () =
-  incr next_sse_sink_id;
-  !next_sse_sink_id
+let fresh_sse_sink_id () = Atomic.fetch_and_add next_sse_sink_id 1 + 1
 let server_list_file : string option ref = ref None
 let admission : Graph_lifecycle.runtime option ref = ref None
 let platform_ref : platform option ref = ref None
@@ -280,14 +293,89 @@ let sse_event_message type_ payload =
     "data: " ^ event ^ "\n\n"
   else native_sse_event_message type_ payload
 
-let handle_event (type_ : string) (payload : string) : unit =
-  let message = sse_event_message type_ payload in
-  List.iter
-    (fun sink ->
-       try sink.write message
+let sse_write_state (sink : sse_sink) : sse_write_state =
+  Mutex.protect sse_write_states_mu (fun () ->
+      match Hashtbl.find_opt sse_write_states sink.sink_id with
+      | Some state -> state
+      | None ->
+          let state =
+            { sse_write = sink.write
+            ; sse_queue = Queue.create ()
+            ; sse_mu = Mutex.create ()
+            ; sse_draining = false
+            ; sse_closed = false
+            }
+          in
+          Hashtbl.add sse_write_states sink.sink_id state;
+          state)
+
+let close_sse_write_state sink_id =
+  let state =
+    Mutex.protect sse_write_states_mu (fun () ->
+        match Hashtbl.find_opt sse_write_states sink_id with
+        | Some state ->
+            Hashtbl.remove sse_write_states sink_id;
+            Some state
+        | None -> None)
+  in
+  match state with
+  | Some state ->
+      Mutex.protect state.sse_mu (fun () ->
+          state.sse_closed <- true;
+          Queue.clear state.sse_queue)
+  | None -> ()
+
+let rec drain_sse_write_state state =
+  let item =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed || Queue.is_empty state.sse_queue then begin
+          state.sse_draining <- false;
+          None
+        end
+        else Some (Queue.pop state.sse_queue))
+  in
+  match item with
+  | None -> ()
+  | Some (type_, payload) ->
+      let message = sse_event_message type_ payload in
+      (try state.sse_write message
        with _ ->
-         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ])
-    !sse_clients
+         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ]);
+      drain_sse_write_state state
+
+let enqueue_sse_write state type_ payload =
+  let schedule =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed then false
+        else begin
+          Queue.add (type_, payload) state.sse_queue;
+          if state.sse_draining then false
+          else begin
+            state.sse_draining <- true;
+            true
+          end
+        end)
+  in
+  if schedule then
+    try ignore (Timers.set_timeout 0 (fun () -> drain_sse_write_state state))
+    with exn ->
+      Mutex.protect state.sse_mu (fun () -> state.sse_draining <- false);
+      raise exn
+
+let handle_event (type_ : string) (payload : string) : unit =
+  if Sys.backend_type = Other "Melange" then begin
+    let message = sse_event_message type_ payload in
+    List.iter
+      (fun sink ->
+         try sink.write message
+         with _ ->
+           Worker_log.error "sse-write-failed" [ ("source", "handle-event") ])
+      !sse_clients
+  end
+  else
+    List.iter
+      (fun sink -> enqueue_sse_write (sse_write_state sink) type_ payload)
+      !sse_clients
 
 let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : unit =
   Http_server.write_head res ~status:200
@@ -327,6 +415,7 @@ let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : 
         (match !keepalive_id with
          | Some t -> Timers.clear t
          | None -> ());
+        close_sse_write_state sink.sink_id;
         ignore (!with_clients (fun () ->
             sse_clients := List.filter (fun s -> s != sink) !sse_clients;
             true)));
@@ -890,7 +979,11 @@ let close_server (server : Http_server.server) : bool E.t =
 let quiesce_runtime () : unit =
   ready := false;
   stopping := true;
-  List.iter (fun s -> try s.close () with _ -> ()) !sse_clients;
+  List.iter
+    (fun s ->
+       close_sse_write_state s.sink_id;
+       try s.close () with _ -> ())
+    !sse_clients;
   sse_clients := []
 
 (* make-stop! — memoized stop: drains in-flight requests, closes the
