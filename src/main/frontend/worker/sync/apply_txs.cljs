@@ -1751,6 +1751,16 @@
           :when (and eid (not= (get original v) (block-delete-state current eid)))]
     (invalid-rebase-op! :delete-blocks {:reason :remote-change :block/uuid v})))
 
+(defn- missing-restore-blocks
+  [db [op [blocks] :as entry]]
+  ;; An undo can follow a blocked delete, or only part of the original tree
+  ;; may have been removed. Never reinsert a live block from an old snapshot.
+  (if (= op :insert-blocks)
+    (let [missing (filterv #(not (d/entid db [:block/uuid (:block/uuid %)])) blocks)]
+      (when (seq missing)
+        (assoc-in entry [1 0] missing)))
+    entry))
+
 (defn- rebase-local-op!
   [delete-bases conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
@@ -1790,7 +1800,10 @@
                  (if order-repair?
                    (reapply-order-repair! conn (:tx local-tx))
                    (let [db-before-replay @conn]
-                     (doseq [op forward-ops']
+                     (doseq [op (if (and (= :undo (:db-sync/undo-redo local-tx))
+                                         (some #(= :delete-blocks (first %)) inverse-ops))
+                                  (keep (partial missing-restore-blocks db-before-replay) forward-ops')
+                                  forward-ops')]
                        (replay-canonical-outliner-op! conn op rebase-db-before))
                      (when-let [original (get delete-bases (:tx-id local-tx))]
                        (check-replayed-deletes! original db-before-replay @*datoms))
