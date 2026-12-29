@@ -18774,6 +18774,12 @@ let () = with_test_entry (fun () ->
       (press ~mods:chord (W.Input.Other 14) = ["ArrowUp"]
        && press ~mods:chord (W.Input.Other 13) = ["ArrowDown"]
        && W.Ui.shadow ui = "ab\ncd");
+    List.iter (fun (arrow, caret) ->
+      place 0;
+      for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;
+      check "Arrows collapse a selection that touches both code block edges"
+        (press arrow = [] && W.Ui.caret ui = caret && W.Ui.sel_anchor ui = caret))
+      [ W.Input.Arrow_left, 0; W.Input.Arrow_right, 5 ];
     place 5;
     check "Down and Right at the end of a code block leave it downwards"
       (press W.Input.Arrow_down = ["ArrowDown"] && press W.Input.Arrow_right = ["ArrowDown"]));

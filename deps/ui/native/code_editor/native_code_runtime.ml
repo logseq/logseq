@@ -542,8 +542,9 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     let selection = State.Editor_selection.main (State.Editor_state.selection state) in
     let anchor = State.Selection_range.anchor selection in
     let head = State.Selection_range.head selection in
-    if up then min anchor head = 0
-    else max anchor head = State.Text.length (State.Editor_state.doc state)
+    (* A selection collapses before the caret can leave the block. *)
+    anchor = head
+    && head = if up then 0 else State.Text.length (State.Editor_state.doc state)
   in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
