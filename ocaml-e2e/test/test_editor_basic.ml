@@ -158,12 +158,49 @@ let () =
             return control.contains(document.elementFromPoint(
               rect.x + rect.width / 2, rect.y + rect.height / 2));
           };
+          const trigger = picker.querySelector('.category-trigger');
           return (picker.dataset.side === 'left' || picker.dataset.side === 'right') &&
             disjoint && color && inside(color.getBoundingClientRect()) && hit(color) &&
+            trigger && inside(trigger.getBoundingClientRect()) && hit(trigger) &&
             input && inside(input.getBoundingClientRect()) &&
             cell && inside(cell.getBoundingClientRect()) && hit(cell);
         }|} in
       Fest.deep_equal usable true Fest.expect;
+      (* one-column lane: the compact category trigger switches inventory
+         from All to Icons to Emojis through the same tab state transition *)
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* popup_clear = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          const strip = document.querySelector('.category-options');
+          const rect = strip.getBoundingClientRect();
+          const overlaps_menu = rect.left < menu.right && rect.right > menu.left &&
+            rect.top < menu.bottom && rect.bottom > menu.top;
+          return !overlaps_menu && rect.width <= panel.width + 8 &&
+            rect.left >= panel.left && rect.right <= panel.right + 1;
+        }|} in
+      Fest.deep_equal popup_clear true Fest.expect;
+      let* () = Pw.click env ".category-options .cat-opt-icon" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-cell" in
+      let* icons_only = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => !picker.querySelector('.ls-emoji-preview') &&
+          !!picker.querySelector('.ls-emoji-cell')|} in
+      Fest.deep_equal icons_only true Fest.expect;
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.click env ".category-options .cat-opt-emoji" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+      let* emojis_only = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => !picker.querySelector('.ls-emoji-cell') &&
+          !!picker.querySelector('.ls-emoji-preview')|} in
+      Fest.deep_equal emojis_only true Fest.expect;
+      (* color control stays operable on the emoji-switched lanes *)
+      let* () = Pw.click env ".ls-icon-picker .category-trigger" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.click env ".category-options .cat-opt-all" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
       let* () = Pw.click env ".ls-icon-picker .color-picker" in
       Pw.wait_for env ".color-picker-presets"))
 

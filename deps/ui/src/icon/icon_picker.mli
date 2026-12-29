@@ -16,6 +16,7 @@ type pstate = {
   emoji_results : (string * string) list;
   reset : int;
   pal_open : bool;
+  cat_open : bool;
   preset : string option;
 }
 val picker_width : int
