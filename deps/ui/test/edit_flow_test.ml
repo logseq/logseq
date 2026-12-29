@@ -1966,7 +1966,7 @@ let test_keyboard_context_menu (h : host) =
   Popups_state.restore_cm_focus ();
   Popups_state.close_cm popup;
   Popups_state.active := previous_popup;
-  let* () = settle h 40 in
+  let* () = h.wait_ms 40 in
   check "dismissing a multi-block context menu preserves both selected blocks"
     (A.selected_uuids () = [ "b1"; "b2" ]);
   A.clear_selection ();
