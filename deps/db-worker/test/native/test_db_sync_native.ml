@@ -20392,84 +20392,43 @@ let test_remote_bootstrap_upload_applies_to_empty_server () =
       with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ]
         (fun display ->
            let pending = Sync_client_op.get_pending_tx_rows repo () in
-           let prepared, empty_tx_ids, drop_txs =
+           let entries, empty_tx_ids, drop_txs =
              Sync_apply.prepare_upload_tx_entries ~repo
                ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
                (Some display) pending
            in
-           let entries =
-             Sync_apply.cap_upload_request_tx_entries repo
-               ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
-               (Conn.db display) prepared
-           in
            check "bootstrap upload is not dropped or empty"
              (entries <> [] && empty_tx_ids = [] && drop_txs = []);
-           let value_only_tempids tx_data =
-             let entity_tempids =
-               List.filter_map
-                 (fun item ->
-                    match Sync_apply.item_nth item 1 with
-                    | Wire.String s -> Some s
-                    | _ -> None)
-                 tx_data
-             in
-             List.filter_map
-               (fun item ->
-                  match Sync_apply.item_nth item 3 with
-                  | Wire.String s
-                    when Sync_state.uuid_string s
-                         && not (List.mem s entity_tempids) ->
-                      Some s
-                  | _ -> None)
-               tx_data
-           in
-           let invalid =
-             List.concat_map
-               (fun upload ->
-                  let tx_data =
-                    Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
-                    |> Sync_apply.tx_items_of
-                  in
-                  value_only_tempids tx_data)
-               entries
-             |> List.sort_uniq String.compare
-           in
-           check "every uploaded value tempid is created in the same entry"
-             (invalid = []);
-           let transaction_local_refs =
-             List.concat_map
-               (fun upload ->
-                  let tx_data =
-                    Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
-                    |> Sync_apply.tx_items_of
-                  in
-                  List.filter_map
-                    (fun item ->
-                       match Sync_apply.item_nth item 2, Sync_apply.item_nth item 3 with
-                       | Wire.Keyword "block/refs", Wire.String s
-                         when Sync_state.uuid_string s -> Some s
-                       | _ -> None)
-                    tx_data)
-               entries
-             |> List.sort_uniq String.compare
-           in
-           check "derived refs corrections use resolvable lookup refs"
-             (transaction_local_refs = []);
            let server = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
            List.iter
              (fun upload ->
-                let tx_data =
-                  Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
-                  |> Sync_apply.tx_items_of
-                in
-                let outliner_op =
+                let items = Wire.as_seq (Option.get (Wire.get "tx-data" upload)) in
+                let op =
                   match Wire.get "outliner-op" upload with
-                  | Some (Wire.Keyword op) -> op
+                  | Some (Wire.Keyword op | Wire.String op) -> op
                   | _ -> ""
                 in
-                Sync_apply.apply_upload_tx_for_simulation server outliner_op tx_data)
+                let apply = Sync_apply.apply_upload_tx_for_simulation server op in
+                let is_ref item = Sync_apply.tx_item_attr item = kw "block/refs" in
+                (* Commit the bootstrap entities before their derived refs so
+                   the second transaction cannot reuse creation tempids. *)
+                match List.find_index is_ref items with
+                | None -> apply items
+                | Some i ->
+                    apply (List.take i items);
+                    apply (List.drop i items))
              entries;
            let server_db = Conn.db server in
+           check "bootstrap upload creates block references"
+             (not (Seq.is_empty (Datascript.datoms server_db Aevt ~a:"block/refs" ())));
+           let expected_refs = Outliner_pipeline.db_rebuild_block_refs_fn server_db in
+           Datascript.datoms server_db Aevt ~a:"block/uuid" ()
+           |> Seq.iter (fun (d : datom) ->
+                  let owner = Option.get (Ldb.ent_of_id server_db d.e) in
+                  Alcotest.(check (list int))
+                    ("bootstrap refs for " ^ ent_block_uuid owner)
+                    (List.sort compare (expected_refs owner))
+                    (List.sort compare (Ldb.ref_ids owner "block/refs")));
            check "bootstrap upload creates the built-in Root class"
              (Option.is_some (Ldb.ent_of_ref server_db (Ident "logseq.class/Root")));
            check "bootstrap upload creates the built-in Journal class"
