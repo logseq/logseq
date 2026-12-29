@@ -26,8 +26,8 @@ external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 external native_titlebar_blend : unit -> unit
   = "logseq_native_titlebar_blend"
 
-external install_windows_caption : int -> bool = "logseq_install_windows_caption"
-external windows_caption_size : int -> bool -> (int * int * int) option -> (int * int) option = "logseq_windows_caption_size"
+external install_windows_caption : int -> unit = "logseq_install_windows_caption"
+external windows_caption_size : int -> bool -> (int * int) option = "logseq_windows_caption_size"
 
 external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 
@@ -1715,7 +1715,6 @@ let () =
             (flags (not prefer_metal && not software_window && not use_cocoa))))
   in
   Daemon_client.boot_mark "window created";
-  let windows_caption = windows_caption && install_windows_caption (Sdl.get_window_id !win) in
   if Sys.win32 then begin
     let open Sdl3.Categories.Video in
     let scale = Window.get_display_scale !win in
@@ -1738,6 +1737,7 @@ let () =
       and y = read Sdl3.T.Rect.y_ + top + max 0 ((usable_h - top - bottom - h) / 2) in
       sdl_ok (Window.set_position !win x y)
     end;
+    if windows_caption then install_windows_caption (Sdl.get_window_id !win);
     Sdl.show_window !win
   end;
   let metal =
@@ -3416,19 +3416,17 @@ let () =
     Ui.set_scale ui scale
   in
   let last_titlebar_insets = ref None in
-  let last_maximized = ref None in
+  let last_maximized = ref false in
   let last_caption = ref None in
   let emit_titlebar_insets () =
     if windows_caption then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let dark = !Theme_vars.mode = Lui_theme.Dark in
-      let rgb = Option.map (fun (bg : Lui_theme.color) -> bg.r, bg.g, bg.b)
-        (Theme_vars.color_of (Chrome.current_caption_background ())) in
       let key = (Int64.logand flags Sdl3.Sdl.(Int64.logor window_fullscreen window_maximized),
-                 !window_size, !scale_cell, !display_scale_cell, dark, rgb) in
+                 !window_size, !scale_cell, !display_scale_cell, dark) in
       if !last_caption <> Some key then begin
         let size = if window_is_fullscreen () then Some (0, 0)
-          else windows_caption_size (Sdl.get_window_id !win) dark rgb in
+          else windows_caption_size (Sdl.get_window_id !win) dark in
         Option.iter (fun ((w, h) as pixels) ->
           last_caption := Some key;
           caption_pixels := pixels;
@@ -3439,8 +3437,8 @@ let () =
     end else if custom_titlebar then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let maximized = Int64.logand flags Sdl3.Sdl.window_maximized <> 0L in
-      if Some maximized <> !last_maximized then begin
-        last_maximized := Some maximized;
+      if maximized <> !last_maximized then begin
+        last_maximized := maximized;
         Host.enqueue (fun () -> Chrome.set_window_controls (Some (Drawn maximized)))
       end
     end else if Host_platform.is_macos then begin
@@ -4780,30 +4778,12 @@ let () =
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in
-  (* Drawn caption buttons are window actions, not backdrop presses. *)
-  let caption_press = ref None in
-  let caption_target x y =
-    List.find_opt (fun id ->
-      match Lui_store.string_prop store id "accessibility-identifier" with
-      | Some ("window-minimize" | "window-maximize" | "window-restore" | "window-close") -> true
-      | _ -> false) (dom_hit_path ~x ~y ())
-  in
   let consume_backdrop_input = function
-    | Input.Button_up (x, y, Input.Left, _) when Option.is_some !caption_press ->
-        let pressed = !caption_press in
-        caption_press := None;
-        Option.iter (fun id ->
-          if caption_target x y = Some id then apply_action (Dispatch (Lui_protocol.Press id))) pressed;
-        true
     | Input.Button_down (x, y, Input.Left, _, _) when Ui.overlay_top ui <> 0 ->
-        let caption = if custom_titlebar && not windows_caption then caption_target x y else None in
         let backdrop =
-          match caption, Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
+          match Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
                   store ~open_menu:(Ui.open_menu ui) with
-          | Some id, Some _ ->
-              caption_press := Some id;
-              None
-          | _, Some (modal, _, _)
+          | Some (modal, _, _)
             when Lui_query.data_attr store modal "data-dismiss-on-backdrop" = Some "true"
                  && (match dom_hit_path ~x ~y () with
                      | target :: _ -> not (Lui_query.in_scope store ~scope:modal target)
@@ -4813,7 +4793,7 @@ let () =
         in
         backdrop_pressed := Option.is_some backdrop;
         Option.iter (fun modal -> apply_action (Dispatch (Lui_protocol.Dismiss modal))) backdrop;
-        !backdrop_pressed || Option.is_some !caption_press
+        !backdrop_pressed
     | Input.Button_up (_, _, Input.Left, _) when !backdrop_pressed ->
         backdrop_pressed := false;
         true
@@ -7259,7 +7239,6 @@ let () =
            edge_scroll_stop ();
            fold_press := None;
            backdrop_pressed := false;
-           caption_press := None;
            cancel_captured_pointer ();
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window

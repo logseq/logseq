@@ -850,35 +850,24 @@ static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
 CAMLprim value logseq_install_windows_caption(value id_v) {
 #if defined(_WIN32)
   HWND hwnd = logseq_window_hwnd(Int_val(id_v));
-  /* Older DWM versions always expose a solid system strip. Use the
-     existing in-app controls on those systems. */
-  COLORREF color = DWMWA_COLOR_DEFAULT;
-  if (hwnd && FAILED(DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &color, sizeof(color))))
-    return Val_false;
   if (!hwnd || !install_caption(hwnd))
     caml_failwith("Cannot install Windows caption buttons");
 #else
   (void)id_v;
   caml_failwith("Windows caption buttons require Windows");
 #endif
-  return Val_true;
+  return Val_unit;
 }
 
-CAMLprim value logseq_windows_caption_size(value id_v, value dark_v, value rgb_v) {
+CAMLprim value logseq_windows_caption_size(value id_v, value dark_v) {
 #if defined(_WIN32)
-  CAMLparam3(id_v, dark_v, rgb_v);
+  CAMLparam2(id_v, dark_v);
   CAMLlocal1(pair);
   HWND hwnd = logseq_window_hwnd(Int_val(id_v));
   SIZE size;
   if (!caption_bounds(hwnd, &size)) CAMLreturn(Val_none);
   BOOL dark = Bool_val(dark_v);
   DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-  COLORREF color = DWMWA_COLOR_DEFAULT;
-  if (Is_some(rgb_v)) {
-    value rgb = Some_val(rgb_v);
-    color = RGB(Int_val(Field(rgb, 0)), Int_val(Field(rgb, 1)), Int_val(Field(rgb, 2)));
-  }
-  DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &color, sizeof(color));
   pair = caml_alloc_tuple(2);
   Store_field(pair, 0, Val_long(size.cx));
   Store_field(pair, 1, Val_long(size.cy));
@@ -886,7 +875,6 @@ CAMLprim value logseq_windows_caption_size(value id_v, value dark_v, value rgb_v
 #else
   (void)id_v;
   (void)dark_v;
-  (void)rgb_v;
   caml_failwith("Windows caption buttons require Windows");
 #endif
 }

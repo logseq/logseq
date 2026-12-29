@@ -273,9 +273,6 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
 
 type window_controls = Drawn of bool | Native of {width : int; height : int}
 
-let caption_background = Atomic.make "var(--ls-primary-background-color, background)"
-let current_caption_background () = Atomic.get caption_background
-
 let controls = ref None
 let controls_state = ref None
 
@@ -568,12 +565,6 @@ let main_scroll (ms : Model.t Signal.signal) : t =
 (* The detail column contains the page and its document event carrier. *)
 let detail_column ~pdf_tab (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
-  let background = Layout_view.header_background ms in
-  (match !controls with
-   | Some (Native _) ->
-       ignore (Signal.own context.ui_scope
-         (Signal.subscribe ~emit_initial:true background (Atomic.set caption_background)))
-   | _ -> ());
   let transfer = Graphs_ops.transfer_signal ~scheduler:context.ui_scheduler in
   let uploading = function Some (Graphs_ops.Uploading _) -> true | _ -> false in
   (Ui_parts.class_signal ms
@@ -587,7 +578,7 @@ let detail_column ~pdf_tab (ms : Model.t Signal.signal) : t =
          Logseq_el.carrier
        ; hidden_chrome ms
        ; box ~key:"head-space" ~height:header_height ~min_height:header_height
-           ~background_signal:background
+           ~background_signal:(Layout_view.header_background ms)
            ~transition:"background-color 200ms ease" []
        ; reactive ~equal:(fun a b -> uploading a = uploading b)
            (fun transfer ->
