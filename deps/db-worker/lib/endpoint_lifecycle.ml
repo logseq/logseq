@@ -736,6 +736,7 @@ let close_db_aux repo =
   in
   attempt (fun () -> Endpoint_search.clear_search_index_builds repo);
   attempt (fun () -> Endpoint_search.discard_search_listener_work repo);
+  attempt (fun () -> Endpoint_search.invalidate_inflight_vector_index_work repo);
   List.iter
     (fun (_, db) ->
        attempt (fun () ->
