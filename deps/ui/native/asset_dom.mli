@@ -5,6 +5,7 @@ type prepared_asset = {
   checksum : string;
   stage : unit -> bool Js.Promise.t;
   write : name:string -> unit Js.Promise.t;
+  repair : name:string -> bool Js.Promise.t;
   release : unit -> unit;
 }
 val prepare_path_asset :

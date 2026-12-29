@@ -154,18 +154,21 @@ let clear_repo_urls ~repo =
 let on_asset_written : (repo:string -> name:string -> unit) ref =
   ref (fun ~repo:_ ~name:_ -> ())
 
-let write_asset ~repo ~name ~u8 =
+let with_asset_writer ~repo ~name f =
   match Js.Undefined.toOption window_pfs with
-  | None ->
-      Js.Promise.reject (Failure "window.pfs is not available")
+  | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      (* parent of the full path, not just the assets root: plugin asset
-         files can live in subdirectories (boards/x.ext) *)
-      let* () = Platform.pfs_ensure_dir p (Filename.dirname (asset_path repo name)) in
-      let* () = Platform.pfs_write_file p (asset_path repo name) u8 in
-      invalidate (cache_key repo name);
-      !on_asset_written ~repo ~name;
-      Js.Promise.resolve ()
+      let path = asset_path repo name in
+      let* () = Platform.pfs_ensure_dir p (Filename.dirname path) in
+      Platform.pfs_with_writer p path (fun write ->
+        f (fun u8 ->
+          let* () = write u8 in
+          invalidate (cache_key repo name);
+          !on_asset_written ~repo ~name;
+          Js.Promise.resolve ()))
+
+let write_asset ~repo ~name ~u8 =
+  with_asset_writer ~repo ~name (fun write -> write u8)
 
 let desktop_assets repo args =
   let request = Transit.to_string (Wire.Array (Wire.String repo :: args)) in
@@ -294,6 +297,26 @@ let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
       (Js.Typed_array.Uint8Array.unsafe_get d i)
   done;
   Js.Promise.resolve (Buffer.contents b)
+
+let repair_asset ~repo ~name ~checksum ~u8 =
+  with_asset_writer ~repo ~name (fun write ->
+    let path = asset_path repo name in
+    let* existing =
+      (let* current = read_asset ~repo ~name in Js.Promise.resolve (Some current))
+      |> Js.Promise.catch (fun error ->
+          match Js.Json.decodeString (error_value error) with
+          | Some message when message = "ENOENT: " ^ path -> Js.Promise.resolve None
+          | _ ->
+              Ui_services.log_error ("Could not inspect asset for repair", error);
+              Js.Promise.reject (Failure "Could not inspect asset for repair"))
+    in
+    match existing with
+    | Some current ->
+        let* digest = sha256_hex current in
+        Js.Promise.resolve (digest = checksum)
+    | None ->
+        let* () = write u8 in
+        Js.Promise.resolve true)
 
 (* resolved object URL for assets/<uuid>.<ext>; extension drives the Blob
    MIME so <img> can decode it *)

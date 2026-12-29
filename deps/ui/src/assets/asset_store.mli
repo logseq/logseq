@@ -29,6 +29,9 @@ val on_asset_written : (repo:string -> name:string -> unit) ref
 val write_asset :
   repo:string ->
   name:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
+val repair_asset :
+  repo:string -> name:string -> checksum:string ->
+  u8:Js.Typed_array.Uint8Array.t -> bool Js.Promise.t
 val write_asset_path :
   repo:string ->
   path:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t

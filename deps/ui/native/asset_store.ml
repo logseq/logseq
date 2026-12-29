@@ -119,7 +119,10 @@ let make_url (_ : Webapi.Blob.t) : string = ""
 
 let write_asset ~repo ~name ~u8 =
   let path = asset_path repo name in
-  Platform_native.write_atomic_file path ".asset-" (Bytes.unsafe_to_string u8);
+  Daemon_client.mkdir_p (Filename.dirname path);
+  let oc = open_out_bin path in
+  output_bytes oc u8;
+  close_out oc;
   Js.Promise.resolve ()
 
 let write_asset_path ~repo ~path ~u8 =

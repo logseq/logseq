@@ -210,19 +210,14 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
 
-(* A checksum hit means the selected bytes are authoritative for the
-   content-addressed asset. Write them under the existing asset UUID as well:
-   if an interrupted upload or crash lost/partially wrote the payload, the
-   user's natural retry (uploading the same file again) repairs the canonical
-   file instead of only inserting another reference. *)
-let repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~u8 =
+let repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 =
   if asset_type = "" then Js.Promise.resolve ()
   else
-    let* () =
-      A.write_asset ~repo:upload.Editor_actions.upload_repo
-        ~name:(uuid ^ "." ^ asset_type) ~u8
+    let* ready =
+      A.repair_asset ~repo:upload.Editor_actions.upload_repo
+        ~name:(uuid ^ "." ^ asset_type) ~checksum ~u8
     in
-    ignore
+    if ready then ignore
       (Runtime.invoke2 "thread-api/db-sync-retry-asset-upload"
          (W.String upload.Editor_actions.upload_repo) (W.String uuid)
        |> Js.Promise.catch (fun error ->
@@ -254,10 +249,10 @@ let asset_of_file ~upload ~idx ~collected f =
       Js.Promise.resolve None
     else find_by_checksum ~upload checksum (function
       | Some (uuid, _, asset_type) when Option.is_some upload.upload_property ->
-          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~u8 in
+          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 in
           Js.Promise.resolve (Some (W.Uuid uuid))
       | Some (uuid, t, asset_type) ->
-          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~u8 in
+          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 in
           if Editor_actions.asset_upload_current upload then
             Toast.warning (I18n.asset_already_exists t uuid);
           (* cljs existing-asset-ref-block: duplicate uploads still insert a
