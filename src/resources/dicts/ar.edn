@@ -689,6 +689,8 @@
  :graph/removed "تمت إزالة الرسم البياني «{1}»"
  :graph/removed-and-redirecting "تمت إزالة الرسم البياني «{1}». جارٍ التحويل إلى الرسم البياني «{2}»"
  :graph/removed-from-sync "تمت إزالة الرسم من المزامنة"
+ :graph/settings "إعدادات الرسم البياني"
+ :graph/settings-saved-per-graph "تُحفظ لكل رسم بياني"
  :graph/shared-graphs "الرسوم المشتركة"
  :graph/updated-switching "تم تحديث الرسم. جارٍ التبديل..."
  :graph/use-sync-beta "استخدم Logseq Sync (اختبار بيتا)"
@@ -930,6 +932,7 @@
  :mobile.settings/github "GitHub"
  :mobile.settings/report-bug "الإبلاغ عن خطأ"
  :mobile.settings/revision "المراجعة"
+ :mobile.settings/tabs "علامات التبويب"
  :mobile.settings/theme "السمة"
  :mobile.settings/version "الإصدار"
 
@@ -1540,6 +1543,7 @@
  :settings/features "الميزات"
  :settings/general "عام"
  :settings/keymap "الاختصارات"
+ :settings/personal-access-tokens "رموز الوصول الشخصية"
  :settings/plugins "إعدادات الإضافات"
 
  :settings.account/storage-usage "{1} جيجابايت من أصل {2} جيجابايت من مساحة التخزين ({3})"
@@ -1577,8 +1581,16 @@
  :settings.features/home-default-page "الصفحة الرئيسية الافتراضية"
  :settings.features/home-default-page-update-success "تم تحديث الصفحة الافتراضية"
  :settings.features/login-prompt "سجل الدخول للمزامنة"
+ :settings.features/markdown-mirror "مرآة Markdown"
+ :settings.features/markdown-mirror-desc "يكتب نسخة Markdown مشتقة من الصفحات المعدّلة إلى مجلد mirror/markdown الخاص بالرسم البياني. لسطح المكتب فقط."
+ :settings.features/markdown-mirror-regenerate "إعادة إنشاء مرآة ماركداون"
+ :settings.features/markdown-mirror-regenerate-error "فشل إعادة إنشاء مرآة Markdown: {1}"
+ :settings.features/markdown-mirror-regenerate-success "تمت إعادة إنشاء مرآة Markdown"
  :settings.features/page-not-found "الصفحة «{1}» غير موجودة بعد. الرجاء إنشاء تلك الصفحة أولاً، ثم حاول مرة أخرى."
  :settings.features/plugin-system "نظام الإضافات"
+ :settings.features/semantic-search "البحث الدلالي"
+ :settings.features/semantic-search-desc "تضمين المطابقات الدلالية في نتائج البحث. متاح على أجهزة macOS بمعالجات Apple silicon."
+ :settings.features/semantic-search-python3-missing "ثبّت Python 3 لتفعيل البحث الدلالي."
 
  :settings.general/accent-color "لون التمييز"
  :settings.general/accent-color-alert "قد يؤدي اختيار لون تمييز إلى تجاوز أي سمة اخترتها."
@@ -1614,6 +1626,13 @@
  :settings.sync-server/url "URL خادم المزامنة"
  :settings.sync-server/url-desc "عيّن URL مخصصًا لخادم مزامنة HTTPS للمزامنة المستضافة ذاتيًا. سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط. اتركه فارغًا لاستخدام Logseq Sync الرسمي."
  :settings.sync-server/url-invalid-error "يجب أن يبدأ URL بـ https:// أو http://"
+
+ :settings-page/publish-server-url "URL خادم النشر"
+ :settings-page/publish-server-url-cleared "تم مسح URL خادم النشر. سيتم استخدام Logseq Publish الرسمي."
+ :settings-page/publish-server-url-default "Logseq Publish"
+ :settings-page/publish-server-url-desc "عيّن URL مخصصًا لخادم نشر HTTPS لنشر الصفحات المفردة المستضاف ذاتيًا. سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط. اتركه فارغًا لاستخدام خدمة Logseq Publish الرسمية."
+ :settings-page/publish-server-url-reset "إعادة التعيين للافتراضي"
+ :settings-page/publish-server-url-saved "تم حفظ URL خادم النشر."
 
  :shell/input-command-title "إدخال الأمر"
 
