@@ -31,7 +31,6 @@ let select_el ctx ~key ~label ~value ~options ~on_change =
     Signal.set open_st false;
     Runtime.flush ()
   in
-  let label = I18n.t label in
   column ~key:(key ^ "-w") ~min_width:0 ~gap:5
        [ text ~value:label ~font_size:"13px" ~foreground:muted []
        ; select ~key ~label ~min_width:0 ~height:32
@@ -61,7 +60,7 @@ let select_el ctx ~key ~label ~value ~options ~on_change =
        ]
 
 let indent_select ctx =
-  select_el ctx ~key:"export-indent" ~label:"export/indent-style-label"
+  select_el ctx ~key:"export-indent" ~label:(I18n.t "export/indent-style-label")
     ~value:(fun st -> st.S.indent_style)
     ~options:
       [ ("dashes", I18n.t "export/indent-style-dashes")
@@ -72,7 +71,7 @@ let indent_select ctx =
       P.opt_change st (fun s -> { s with indent_style = v }))
 
 let level_select ctx =
-  select_el ctx ~key:"export-level" ~label:"export/level-lte"
+  select_el ctx ~key:"export-level" ~label:(I18n.t "export/level-lte")
     ~value:(fun st ->
       match st.S.level_lte with None -> "all" | Some n -> string_of_int n)
     ~options:

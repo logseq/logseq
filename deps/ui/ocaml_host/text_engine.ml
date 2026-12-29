@@ -214,6 +214,13 @@ let inactive_editing_layout_cache_bytes = 512 * 1024
 let active_editing_layout_cache_bytes = 8 * 1024 * 1024
 let editing_layout_node_cap = 128
 
+(* Shaped caret layouts can be two orders of magnitude larger than their
+   source. Above this size an inactive per-editor budget cannot retain even
+   one current layout, so immutable long editor lines would otherwise be
+   reshaped on every paint. Shared static cache memory is already bounded,
+   while small rapidly changing input text keeps per-editor locality. *)
+let shared_inactive_editing_layout_min_bytes = 2048
+
 let editing_layout_cache active_input =
   Lui_text.Cache.create
     ~max_total_layout_bytes:(if active_input then active_editing_layout_cache_bytes
@@ -429,7 +436,7 @@ let finish_batch t store =
     t.font_cache.last_font <- None;
     t.font_cache.font_stamp <- Some (store, rev, theme)
 
-let layout_cache t id =
+let layout_cache_for_text t id text_len =
   let store = t.store () in
   let store_revision = Lui_store.revision store in
   if store_revision <> t.layout_revision then begin
@@ -438,28 +445,31 @@ let layout_cache t id =
       if Lui_store.mem store node && editable_text store node then Some cached else None)
       t.editing_layouts
   end;
-  if editable_text store id then
-    let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
+  if editable_text store id then begin
     let active_input = id = t.input_node && id <> 0 in
-    match Int_tbl.find t.editing_layouts id with
-    | entry ->
-      touch_editing_layout t entry;
-      set_editing_input entry active_input;
-      if entry.node_revision <> node_revision then begin
-        Lui_text.Cache.clear entry.cache;
-        entry.node_revision <- node_revision
-      end;
-      entry.cache
-    | exception Not_found ->
-      let entry =
-        { cache = editing_layout_cache active_input;
-          node_revision; last_used = 0; active_input }
-      in
-      touch_editing_layout t entry;
-      Int_tbl.add t.editing_layouts id entry;
-      enforce_editing_layout_cap t;
-      entry.cache
-  else t.layouts
+    if (not active_input) && text_len >= shared_inactive_editing_layout_min_bytes then
+      t.layouts
+    else
+      let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
+      match Int_tbl.find t.editing_layouts id with
+      | entry ->
+        touch_editing_layout t entry;
+        set_editing_input entry active_input;
+        if entry.node_revision <> node_revision then begin
+          Lui_text.Cache.clear entry.cache;
+          entry.node_revision <- node_revision
+        end;
+        entry.cache
+      | exception Not_found ->
+        let entry =
+          { cache = editing_layout_cache active_input;
+            node_revision; last_used = 0; active_input }
+        in
+        touch_editing_layout t entry;
+        Int_tbl.add t.editing_layouts id entry;
+        enforce_editing_layout_cap t;
+        entry.cache
+  end else t.layouts
 
 (* ---- font + text prop plumbing ---- *)
 
@@ -1295,7 +1305,7 @@ let flow_body t id =
         | "text",_,_ when Lui_store.string_prop store node "white-space"=Some "nowrap" ->
           Option.map (fun text ->
             let font=cached_font t store node in
-            let layout=Lui_text.Cache.layout (layout_cache t node) font text
+            let layout=Lui_text.Cache.layout (layout_cache_for_text t node (String.length text)) font text
               ~caret_units:false ?line_height:(cached_line_height t store node) in
             let border=Option.value (num_prop store node "border-width") ~default:0. in
             layout.lay_width+.padding.tp_pad_left+.padding.tp_pad_right+.2.*.border,
@@ -1443,7 +1453,10 @@ let shaped_flow_detail t id offered =
     let line_height = cached_line_height t store id in
     let font = cached_font t store id in
     let max_lines = Option.map int_of_float (num_prop store id "line-clamp") in
-    let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
+    let layout_cache =
+      layout_cache_for_text t id (String.length (Lui_text.span_text body.flow_spans))
+    in
+    let layout=Lui_text.Cache.layout_spans layout_cache ~width
       ?line_height:(if title then None else line_height)
       ?max_lines font body.flow_spans in
     let layout =
@@ -1713,7 +1726,7 @@ let layout_string t store id ~width ~display_only s =
   if display_only && String.length s > 2048 && is_code_editor store id then
     Lui_text.layout ~caret_units:false ~width ?line_height font s
   else
-    Lui_text.Cache.layout (layout_cache t id) ~width ?line_height
+    Lui_text.Cache.layout (layout_cache_for_text t id (String.length s)) ~width ?line_height
       ~caret_units:(not display_only) font s
 
 let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =

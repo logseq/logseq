@@ -4,6 +4,8 @@
 #include <caml/fail.h>
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
+#include <pthread.h>
+#include <string.h>
 #include <time.h>
 #include "quickjs.h"
 
@@ -27,23 +29,128 @@ static struct custom_operations sci_ops = {
     .fixed_length = custom_fixed_length_default
 };
 
-static value copy_string(JSContext *ctx, JSValue v) {
-    CAMLparam0();
+/* SCI nests deep native frames. System threads get 512 KiB of stack on
+   macOS, so JavaScript runs on its own thread, above the QuickJS limit. */
+#define JS_STACK_LIMIT (2 * 1024 * 1024)
+#define JS_THREAD_STACK (4 * 1024 * 1024)
+
+enum turn { RUNNING, LOOKUP, FINISHED };
+
+/* One synchronous call. The OCaml thread keeps its domain lock and waits,
+   so OCaml strings stay in place while the JavaScript thread reads them. */
+struct call {
+    JSContext *ctx;
+    void (*body)(struct call *);
+    const char *input;
+    size_t input_len;
+    pthread_mutex_t mutex;
+    pthread_cond_t changed;
+    enum turn turn;
+    double deadline;
+    int64_t eid;
+    const char *attr;
+    size_t attr_len;
+    const char *reply;
+    size_t reply_len;
+    int failed;
+    const char *output;
+    size_t output_len;
+};
+
+static void pass_turn(struct call *call, enum turn turn) {
+    pthread_mutex_lock(&call->mutex);
+    call->turn = turn;
+    pthread_cond_signal(&call->changed);
+    pthread_mutex_unlock(&call->mutex);
+}
+
+static enum turn await_turn(struct call *call, int running) {
+    pthread_mutex_lock(&call->mutex);
+    while ((call->turn == RUNNING) != running) pthread_cond_wait(&call->changed, &call->mutex);
+    enum turn turn = call->turn;
+    pthread_mutex_unlock(&call->mutex);
+    return turn;
+}
+
+static void finish(struct call *call, JSValue result) {
+    JSContext *ctx = call->ctx;
+    call->failed = JS_IsException(result);
+    if (call->failed) {
+        JSValue ex = JS_GetException(ctx);
+        result = JS_GetPropertyStr(ctx, ex, "message");
+        JS_FreeValue(ctx, ex);
+    }
+    call->output = JS_ToCStringLen(ctx, &call->output_len, result);
+    JS_FreeValue(ctx, result);
+}
+
+static void *js_thread(void *arg) {
+    struct call *call = arg;
+    JS_UpdateStackTop(JS_GetRuntime(call->ctx));
+    call->body(call);
+    pass_turn(call, FINISHED);
+    return NULL;
+}
+
+static double thread_cpu(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+static value run_call(struct call *call, value lookup) {
+    CAMLparam1(lookup);
     CAMLlocal1(out);
-    size_t len;
-    const char *text = JS_ToCStringLen(ctx, &len, v);
-    JS_FreeValue(ctx, v);
-    if (!text) caml_failwith("Could not read SCI result");
-    out = caml_alloc_initialized_string(len, text);
-    JS_FreeCString(ctx, text);
+    CAMLlocalresult(reply);
+    pthread_t thread;
+    pthread_attr_t options;
+    int error = pthread_mutex_init(&call->mutex, NULL);
+    if (error) caml_failwith(strerror(error));
+    error = pthread_cond_init(&call->changed, NULL);
+    if (error) goto destroy_mutex;
+    error = pthread_attr_init(&options);
+    if (error) goto destroy_cond;
+    error = pthread_attr_setstacksize(&options, JS_THREAD_STACK);
+    if (!error) error = pthread_create(&thread, &options, js_thread, call);
+    pthread_attr_destroy(&options);
+    if (!error) {
+        while (await_turn(call, 0) == LOOKUP) {
+            double started = thread_cpu();
+            call->reply = NULL;
+            if (!caml_result_is_exception(reply))
+                reply = caml_callback_res(lookup, Val_int(call->eid));
+            if (!caml_result_is_exception(reply)) {
+                value lookup_reply = caml_get_value_or_raise(reply);
+                if (Is_some(lookup_reply)) {
+                    value reply_value = Some_val(lookup_reply);
+                    call->reply = String_val(reply_value);
+                    call->reply_len = caml_string_length(reply_value);
+                }
+            }
+            call->deadline -= thread_cpu() - started;
+            pass_turn(call, RUNNING);
+        }
+        pthread_join(thread, NULL);
+    }
+destroy_cond:
+    pthread_cond_destroy(&call->changed);
+destroy_mutex:
+    pthread_mutex_destroy(&call->mutex);
+    if (error) caml_failwith(strerror(error));
+    if (caml_result_is_exception(reply)) {
+        if (call->output) JS_FreeCString(call->ctx, call->output);
+        caml_get_value_or_raise(reply);
+    }
+    if (!call->output) caml_failwith("Could not read SCI result");
+    out = caml_alloc_initialized_string(call->output_len, call->output);
+    JS_FreeCString(call->ctx, call->output);
+    if (call->failed) caml_failwith_value(out);
     CAMLreturn(out);
 }
 
-static void raise_js(JSContext *ctx) {
-    JSValue ex = JS_GetException(ctx);
-    JSValue msg = JS_GetPropertyStr(ctx, ex, "message");
-    JS_FreeValue(ctx, ex);
-    caml_failwith_value(copy_string(ctx, msg));
+static void load_source(struct call *call) {
+    finish(call, JS_Eval(call->ctx, call->input, call->input_len, "query_sci.js",
+                         JS_EVAL_TYPE_GLOBAL));
 }
 
 CAMLprim value logseq_sci_create(value source) {
@@ -54,65 +161,61 @@ CAMLprim value logseq_sci_create(value source) {
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) caml_raise_out_of_memory();
     JS_SetMemoryLimit(rt, 128 * 1024 * 1024);
-    JS_SetMaxStackSize(rt, 2 * 1024 * 1024);
+    JS_SetMaxStackSize(rt, JS_STACK_LIMIT);
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
         JS_FreeRuntime(rt);
         caml_raise_out_of_memory();
     }
     *(JSContext **)Data_custom_val(handle) = ctx;
-    JSValue result = JS_Eval(ctx, String_val(source), caml_string_length(source),
-                             "query_sci.js", JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(result)) raise_js(ctx);
-    JS_FreeValue(ctx, result);
+    struct call call = { .ctx = ctx, .body = load_source, .input = String_val(source),
+                         .input_len = caml_string_length(source) };
+    run_call(&call, Val_unit);
     CAMLreturn(handle);
 }
 
-static JSValue lookup_attr(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
-    CAMLparam0();
-    CAMLlocal2(attr, result);
-    value *lookup = JS_GetContextOpaque(ctx);
-    int64_t eid;
-    if (!lookup || argc != 2 || JS_ToInt64(ctx, &eid, args[0]) < 0 || !JS_IsString(args[1]))
-        CAMLreturnT(JSValue, JS_ThrowTypeError(ctx, "Invalid SCI entity lookup"));
-    size_t len;
-    const char *name = JS_ToCStringLen(ctx, &len, args[1]);
-    if (!name) CAMLreturnT(JSValue, JS_EXCEPTION);
-    attr = caml_alloc_initialized_string(len, name);
-    JS_FreeCString(ctx, name);
-    result = caml_callback2_exn(*lookup, Val_int(eid), attr);
-    if (Is_exception_result(result))
-        CAMLreturnT(JSValue, JS_ThrowInternalError(ctx, "SCI entity lookup failed"));
-    CAMLreturnT(JSValue, JS_NewStringLen(ctx, String_val(result), caml_string_length(result)));
+CAMLprim value logseq_sci_current_attr(value handle) {
+    CAMLparam1(handle);
+    JSContext *ctx = *(JSContext **)Data_custom_val(handle);
+    struct call *call = ctx ? JS_GetContextOpaque(ctx) : NULL;
+    if (!call || !call->attr) caml_invalid_argument("No active SCI entity lookup");
+    CAMLreturn(caml_alloc_initialized_string(call->attr_len, call->attr));
 }
 
-static double thread_cpu(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
-    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+static JSValue lookup_attr(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
+    struct call *call = JS_GetContextOpaque(ctx);
+    if (!call || argc != 2 || JS_ToInt64(ctx, &call->eid, args[0]) < 0 || !JS_IsString(args[1]))
+        return JS_ThrowTypeError(ctx, "Invalid SCI entity lookup");
+    call->attr = JS_ToCStringLen(ctx, &call->attr_len, args[1]);
+    if (!call->attr) return JS_EXCEPTION;
+    pass_turn(call, LOOKUP);
+    await_turn(call, 1);
+    JS_FreeCString(ctx, call->attr);
+    if (!call->reply) return JS_ThrowInternalError(ctx, "SCI entity lookup failed");
+    return JS_NewStringLen(ctx, call->reply, call->reply_len);
 }
 
 static int expired(JSRuntime *rt, void *opaque) {
-    return thread_cpu() > *(double *)opaque;
+    return thread_cpu() > ((struct call *)opaque)->deadline;
 }
 
-CAMLprim value logseq_sci_eval(value handle, value payload, value lookup) {
-    CAMLparam3(handle, payload, lookup);
-    JSContext *ctx = *(JSContext **)Data_custom_val(handle);
+static void eval_payload(struct call *call) {
+    JSContext *ctx = call->ctx;
     JSRuntime *rt = JS_GetRuntime(ctx);
-    JS_UpdateStackTop(rt);
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, "logseqSci");
     JS_FreeValue(ctx, global);
-    if (JS_IsException(fn)) raise_js(ctx);
+    if (JS_IsException(fn)) {
+        finish(call, fn);
+        return;
+    }
     JSValue args[] = {
-        JS_NewStringLen(ctx, String_val(payload), caml_string_length(payload)),
+        JS_NewStringLen(ctx, call->input, call->input_len),
         JS_NewCFunction(ctx, lookup_attr, "lookup", 2)
     };
-    double deadline = thread_cpu() + 2.0;
-    JS_SetInterruptHandler(rt, expired, &deadline);
-    /* The only host capability borrows a GC root for this synchronous call. */
-    JS_SetContextOpaque(ctx, &lookup);
+    call->deadline = thread_cpu() + 2.0;
+    JS_SetInterruptHandler(rt, expired, call);
+    JS_SetContextOpaque(ctx, call);
     JSValue result = JS_IsException(args[0]) || JS_IsException(args[1]) ? JS_EXCEPTION
         : JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
     JS_SetContextOpaque(ctx, NULL);
@@ -120,6 +223,12 @@ CAMLprim value logseq_sci_eval(value handle, value payload, value lookup) {
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
-    if (JS_IsException(result)) raise_js(ctx);
-    CAMLreturn(copy_string(ctx, result));
+    finish(call, result);
+}
+
+CAMLprim value logseq_sci_eval(value handle, value payload, value lookup) {
+    CAMLparam3(handle, payload, lookup);
+    struct call call = { .ctx = *(JSContext **)Data_custom_val(handle), .body = eval_payload,
+                         .input = String_val(payload), .input_len = caml_string_length(payload) };
+    CAMLreturn(run_call(&call, lookup));
 }

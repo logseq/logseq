@@ -3,6 +3,7 @@ module Lui_text = Host_platform.Text
 open Lui_protocol
 
 let () =
+  Native_plugins.install (Lui_extension.registry ());
   Native_code_runtime.install ();
   Option.iter (fun dir -> Host_platform.register_font_directories [dir])
     (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
@@ -5109,8 +5110,11 @@ let () = with_test_entry (fun () ->
   let initial = {Model.initial with left_sidebar_open=true} in
   let page = {initial with route=Model.Page "tab-position"} in
   Host.set_titlebar_left 80.;
+  let previous_source = !Runtime.model_source in
   let app = Lui_app.create_with_extensions backend registry page
-      (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
+      (fun _ next -> next) (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Chrome.shell model) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
   let layout = Lui_layout.create () in
@@ -5618,6 +5622,7 @@ let () = with_test_entry (fun () ->
   check "Returning from a PDF restores history above Search"
     ((bounds "nav-fwd").x = (bounds "search-button").x);
   ignore (Lui_app.dispose app);
+  Runtime.model_source := previous_source;
   Host.set_titlebar_left 0.;
   print_endline "native shell resize bounds: OK")
 
@@ -6984,9 +6989,13 @@ let () = with_test_entry (fun () ->
        Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.org/map.png"]) in
   prime uuid "Trail map" 220 140;
   prime tiny "Marker" 16 16;
+  let untitled = ["10000000-0000-4000-8000-000000000128"; "10000000-0000-4000-8000-000000000129"] in
+  List.iter (fun id -> prime id "" 220 140) untitled;
   let formatted editable =
     Render.title ~editable ~heading:2 source
     @ Render.title ~editable ~heading:2 ("Map\n" ^ source)
+    @ Render.title ~editable ("> " ^ source)
+    @ Render.title ~editable ("> Map: " ^ source)
     @ Render.title ~editable ("Map: **^^<i>" ^ source ^ "</i>^^**")
     @ Render.title ~editable (source ^ "{{video https://example.org/tour.mp4}}") in
   let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
@@ -6999,7 +7008,8 @@ let () = with_test_entry (fun () ->
          @ Render.title ~editable:false source
          @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]")
          @ [Lui_elements.column ~accessibility_identifier:"editable-formatted" (formatted true);
-            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)])) in
+            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)]
+         @ List.map (Render_inline.page_ref ~asset_reference:Editor_reference ~refs:[] ~self:owner) untitled)) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.read_model := previous_read;
@@ -7028,13 +7038,14 @@ let () = with_test_entry (fun () ->
     let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
     let named name id = Lui_store.string_prop store id "text" = Some name in
     let count pred items = List.length (List.filter pred items) in
-    check "Editable headings, heading bodies, nested formatting and video segments keep image controls"
-      (count editable images = 4 && count editable menus = 4);
-    check "Only the whole image heading receives a caption"
-      (count (fun id -> editable id && named "Trail map" id) nodes = 1);
+    check "Untitled images have distinct filenames when editing references"
+      (List.for_all (fun id -> List.exists (named ("[[" ^ id ^ ".png]]")) nodes) untitled);
+    check "Editable headings, quotes, nested formatting and video segments keep image controls"
+      (count editable images = 6 && count editable menus = 6);
+    check "Image references never duplicate the original asset caption"
+      (not (List.exists (named "Trail map") nodes));
     check "Read-only formatted references stay previews"
-      (count readonly images = 4 && count readonly menus = 0
-       && not (List.exists (fun id -> readonly id && named "Trail map" id) nodes));
+      (count readonly images = 6 && count readonly menus = 0);
     let images = List.filter regular images and menus = List.filter regular menus in
     check "Standalone and mixed references have menus, read-only previews do not"
       (List.length images = 3 && List.length menus = 2);
@@ -7053,19 +7064,17 @@ let () = with_test_entry (fun () ->
       (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
     check "The reference cannot delete the original image"
       (not (List.exists (named (I18n.t "asset/delete")) nodes));
-    let captions = List.filter (fun id -> regular id && named "Trail map" id) nodes in
-    check "Only the editable standalone reference adds a caption" (List.length captions = 1);
-    let caption = List.hd captions in
-    check "An image-only reference keeps its caption below the preview"
-      ((rect caption).y >= image.y +. image.h);
+    let content = Option.get (Lui_store.find_identifier store ("block-content-" ^ owner)) in
+    check "An image-only block leaves an edit target below the lightbox"
+      ((rect content).y +. (rect content).h > image.y +. image.h);
     let click id =
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
       ignore (Lui_app.flush app) in
     click (List.hd images);
     check "The lightbox target does not edit the reference" (Editor_state.editing () = None);
-    click caption;
-    check "The caption edits the containing block and preserves its reference"
+    click content;
+    check "Clicking outside the image edits the containing block and preserves its reference"
       (Option.exists (fun e -> e.Editor_state.uuid = owner && e.model.source = source) (Editor_state.editing ()));
     print_endline "native image reference editing and controls: OK"))
 
@@ -8360,6 +8369,19 @@ let () =
   focus 0 3.;
   check "Blurred editor kept its focused layout" (next != layout 129 text);
   print_endline "native focused editor layout retention: OK"
+
+let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateNode (1, Textarea));
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout text = (Text_engine.input_layout engine 1 rect text).shaped in
+  let text = String.make 3000 'x' in
+  let first = layout text in
+  check "Large inactive editable text reshapes every paint"
+    (first == layout text);
+  print_endline "native large inactive editor layout cache: OK"
 
 let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
@@ -11227,6 +11249,7 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
   and previous_send= !Runtime.app_send and previous_flush= !Runtime.app_flush
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
@@ -11237,6 +11260,7 @@ let () = with_test_entry (fun () ->
   and previous_refresh=Runtime.hooks.refresh_after_ops
   and previous_properties=Runtime.hooks.refresh_property_areas in
   Fun.protect ~finally:(fun () ->
+    Runtime.model_source := previous_source;
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
     Runtime.app_send:=previous_send;Runtime.app_flush:=previous_flush;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
@@ -11277,6 +11301,7 @@ let () = with_test_entry (fun () ->
           | Action.Title_edit_done | Action.Title_edit_start -> Update.update model action
           | _ -> model)
         (fun context ms _ -> let open Lui_elements in
+          Runtime.model_source := Some ms;
           Editor_state.ensure context;
           column [reactive (fun model -> Page.page_title_el model page) ms]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -11379,10 +11404,12 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_model= !Runtime.read_model and previous_worker= !Runtime.worker
   and previous_flush= !Runtime.app_flush and previous_editor= !Editor_state.st
   and previous_fields= !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () -> Runtime.read_model:=previous_model;Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.app_flush:=previous_flush;Editor_state.st:=previous_editor;
     Editor_state.field_sigs_opt:=previous_fields) (fun () ->
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
@@ -11402,7 +11429,8 @@ let () = with_test_entry (fun () ->
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
       let app=Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
-        registry model (fun value () -> value) (fun _ _ _ ->
+        registry model (fun value () -> value) (fun _ ms _ ->
+          Runtime.model_source := Some ms;
           Lui_elements.column ~gap:32 ~padding_horizontal:40
             ([Page.page_title_el model page] @ if icon then
               [Page.page_tabs_el model; Page.object_tabs_el ~key_prefix:"tabs-pane" page]
@@ -17508,6 +17536,7 @@ let () = with_test_entry (fun () ->
   let class_wire = map ["db/id",Wire.Int 7;"block/uuid",Wire.Uuid "class-page";
     "block/title",Wire.String "Fixture class"] in
   let page = {(Option.get (Decode.page_of_summary class_wire)) with Model.page_is_tag=true} in
+  let previous_source = !Runtime.model_source in
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_send = !Runtime.app_send and previous_flush = !Runtime.app_flush
   and previous_page = !Subs_state.current_page and previous_route = !Subs_state.current_route in
@@ -17523,7 +17552,7 @@ let () = with_test_entry (fun () ->
       | "thread-api/get-block-property-areas" -> map ["areas", Wire.Map []; "properties", Wire.Map []]
       | "thread-api/get-blocks" -> Wire.Array (List.map (fun entity -> map ["block",entity])
           [class_wire;map ["db/id",Wire.Int 8;"block/title",Wire.String "Other tag"]])
-      | "thread-api/get-case-page" -> class_wire
+      | "thread-api/get-case-page" | "thread-api/get-page-route-info" -> class_wire
       | "thread-api/get-render-snapshots" -> map []
       | "thread-api/get-display-properties" ->
           Wire.Map [Wire.Keyword "full-properties", Wire.List []]
@@ -17531,6 +17560,7 @@ let () = with_test_entry (fun () ->
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.read_model:=previous_model;Runtime.app_send:=previous_send;
     Runtime.app_flush:=previous_flush;Subs_state.current_page:=previous_page;
     Subs_state.current_route:=previous_route;Page_delta.reset ()) (fun () ->
@@ -17549,7 +17579,9 @@ let () = with_test_entry (fun () ->
     let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost)) registry
       {Model.initial with repo=Some "class-fixture";route=Model.Page "class-page";
         route_page=Some page} Update.apply
-      (fun _ model _ -> Page.page_view_ms model) in
+      (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Page.page_view_ms model) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       Runtime.read_model:=(fun () -> Lui_app.model app);
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));

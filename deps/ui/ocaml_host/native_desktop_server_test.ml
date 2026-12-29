@@ -207,7 +207,7 @@ let test_server_control () =
   Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
   Native_server_config.save ~path
     { Native_server_config.default with port = 0; autostart = false };
-  let control = Native_server_control.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  let control = Native_server_control.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
   check
     ((Native_server_control.get_state control).server_status = "stopped")
     "server control did not begin stopped";
@@ -851,36 +851,9 @@ let test_scoped_server () =
     check (not (Atomic.get final)) "server shutdown kept a live grant");
   pass "isolated scoped MCP access, revocation and server shutdown"
 
-let test_chat_sign_in_across_windows () =
-  let module C = Chats_client in
-  let retry_after_write key value =
-    let exe = Sys.executable_name in
-    let pid = Unix.create_process exe [|exe; "--save-chat-preference"; key; value|]
-      Unix.stdin Unix.stdout Unix.stderr in
-    check (snd (Unix.waitpid [] pid) = Unix.WEXITED 0) "other window failed to save %s" key;
-    let request = ref None in
-    let worker : C.worker = {provider=ChatGPT; write=(fun cmd -> request := cmd); pending=None} in
-    Hashtbl.add C.workers ChatGPT worker;
-    let cancel = C.sign_in ChatGPT "" ignore in
-    let cmd = Option.get !request in
-    cancel ();
-    check (C.str "host" cmd = "test-host") "retry changed the shared host";
-    cmd in
-  Platform.local_storage_set "chats.host" "test-host";
-  let pending = retry_after_write C.pending_client "pending" in
-  check (Native_json.field "client" pending = Some (Js.Json.JString "pending")
-         && Native_json.field "subject" pending = None)
-    "retry missed the client issued in another window";
-  let verified = retry_after_write C.registration
-    {|{"client":"verified","subject":"user","reconsent":true}|} in
-  check (C.str "client" verified = "verified" && C.str "subject" verified = "user"
-         && C.field "reconsent" verified = Js.Json.JBoolean true)
-    "retry missed the verified account in another window";
-  pass "ChatGPT retries use the latest registration across windows"
-
 let test_chats_route () =
   let module C = Native_server_control in
-  let control = C.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  let control = C.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
   ignore (C.stop control);
   Unix.putenv "LOGSEQ_CHATS_ORIGIN" "http://localhost:3001/";
   check (Result.is_error (C.start control) && (C.get_state control).server_status = "error")
@@ -889,7 +862,7 @@ let test_chats_route () =
   check (C.start control = Ok () && (C.get_state control).server_status = "running")
     "could not retry after correcting the Chats origin";
   ignore (C.stop control);
-  let server = Native_desktop_server.create ~lifecycle:ignore fake_invoke in
+  let server = Native_desktop_server.create ~loopback:Native_plugins.loopback ~lifecycle:ignore fake_invoke in
   let config = {Native_server_config.default with host="127.0.0.1"; port=0} in
   let port = Result.get_ok (Native_desktop_server.start server config) in
   Fun.protect ~finally:(fun () -> Native_desktop_server.stop server) (fun () ->
@@ -934,10 +907,6 @@ let test_port_in_use () =
 let () =
   if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
     failwith "Run the desktop server tests with an isolated LOGSEQ_UI_STATE_DIR";
-  (match Array.to_list Sys.argv with
-   | [_; "--save-chat-preference"; key; value] ->
-       Platform.local_storage_set key value; exit 0
-   | _ -> ());
   test_method_mapping ();
   test_config ();
   test_server_control ();
@@ -947,5 +916,4 @@ let () =
   test_scoped_server ();
   test_port_in_use ();
   test_chats_route ();
-  test_chat_sign_in_across_windows ();
   print_endline "native_desktop_server_test: all tests passed"

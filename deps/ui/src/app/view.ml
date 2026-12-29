@@ -1,3 +1,4 @@
+module Sidebar = Installed_plugins.Sidebar
 (* Root view: shell + current route page. The view builds once; model
    changes flow through signal-driven props and reactive children. *)
 
@@ -44,7 +45,7 @@ let settings context model send =
   let shell ms =
     Lui_elements.scoped (fun ctx ->
       Dialogs_state.ensure ctx;
-      ignore (Sidebar_state.ensure ms);
+      ignore (Sidebar.ensure ms);
       Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
         (stack ~key:"settings-window"
            [ reactive ~equal:(fun (a : Model.t) b -> a.phase = b.phase)

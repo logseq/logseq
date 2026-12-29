@@ -1,3 +1,4 @@
+module Layout = Installed_plugins.Layout
 open Lui_elements
 module L = Layout_model
 
@@ -24,8 +25,8 @@ let slot ms ~off active =
 let render ms ~main_content : t =
   slot ms ~off:main_content (fun ctx ->
     Pane_items.init ctx.Layout_plugin.state;
-    Workspace_layout.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
+    Layout.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
 
-let main_tab_strip ms = slot ms ~off:(box ~display:`none []) Workspace_layout.render_tab_strip
-let split_controls ms = slot ms ~off:(box ~display:`none []) Workspace_layout.render_split_controls
-let header_background ms = Workspace_layout.header_background (context ms)
+let main_tab_strip ms = slot ms ~off:(box ~display:`none []) Layout.render_tab_strip
+let split_controls ms = slot ms ~off:(box ~display:`none []) Layout.render_split_controls
+let header_background ms = Layout.header_background (context ms)

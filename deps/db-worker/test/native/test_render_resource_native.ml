@@ -4316,6 +4316,36 @@ let test_query_view_error_preserves_rows () =
          && Wire.get "view" result.value = None
      | _ -> false)
 
+(* Requests run on system threads, which have a 512 KiB stack on macOS.
+   The native frames of a nested comprehension need more than that. *)
+let test_query_view_on_request_thread () =
+  let conn, _ = render_resource_fixture () in
+  let db = db_of conn in
+  let evaluate view =
+    let result = ref None in
+    let resource_key =
+      wkey [ kw "query"
+           ; Wire.Map
+               [ kw "kind", kw "datalog"
+               ; kw "query", wire_of_edn
+                   "[:find ?title ?day :where [?b :block/title ?title] [(= ?title \"Jan 2nd, 2020\")] [?b :block/journal-day ?day]]"
+               ; kw "view-edn", Wire.String view ] ]
+    in
+    Thread.join (Thread.create (fun () ->
+      result := Some (call_resource db resource_key)) ());
+    (Option.get !result).value
+  in
+  check "nested for renders on a request thread"
+    (Option.fold ~none:false
+       ~some:(wire_eq (wire_of_edn {|[:table [[:tr [[:td "Jan 2nd, 2020"] [:td "20200102"]]]]]|}))
+       (Wire.get "view"
+          (evaluate "(fn [rows] [:table (for [r rows] [:tr (for [c r] [:td (str c)])])])")));
+  check "unbounded recursion is a view error"
+    (match Wire.get "view-error"
+             (evaluate "(fn [_] (letfn [(f [n] (inc (f n)))] (f 0)))") with
+     | Some (Wire.String message) -> message <> ""
+     | _ -> false)
+
 let test_query_resource_renders_partial_block_pulls_as_blocks () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -4619,6 +4649,20 @@ let test_view_and_query_resources_reject_non_data_contracts () =
     [ wkey [ kw "query"; Wire.Map [kw "kind", kw "dsl"; kw "query-fn", wire_entity_tag] ]
     ; wkey [ kw "view-data"; wu (u "view-a"); Wire.Map [kw "filters", wire_entity_tag] ] ]
 
+let test_sci_entity_lookup_failure_recovers_in_same_runtime () =
+  let source = "(fn [rows] (mapv :block/title rows))" in
+  let run entity_attr = Edn_eval.apply_edn ~entity_attr source [wire_entity_tag] in
+  let failed_attr = ref None in
+  expect_thrown "raising entity lookup fails" (fun () ->
+    run (fun _ attr ->
+      failed_attr := Some attr;
+      failwith "lookup failed"));
+  check "raising lookup ran" (!failed_attr = Some "block/title");
+  let recovered =
+    run (fun _ attr -> Datascript.String ("recovered " ^ attr))
+  in
+  check "entity evaluation recovers in the same runtime"
+    (wire_eq recovered (Wire.Array [Wire.String "recovered block/title"]))
 
 let test_block_sync_conflicts_resource_owned_by_sync_state_provider () =
   let conn, u = render_resource_fixture () in
@@ -5180,6 +5224,8 @@ let cases : unit Alcotest.test_case list =
       test_query_view_uses_normalized_rows
   ; Alcotest.test_case "query-view-skips-empty-results" `Quick
       test_query_view_skips_empty_results
+  ; Alcotest.test_case "query-view-on-request-thread" `Quick
+      test_query_view_on_request_thread
   ; Alcotest.test_case "query-view-error-preserves-rows" `Quick
       test_query_view_error_preserves_rows
   ; Alcotest.test_case "query-resource-renders-partial-block-pulls-as-blocks-test" `Quick
@@ -5200,6 +5246,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_samples_only_visible_block_results
   ; Alcotest.test_case "view-and-query-resources-reject-non-data-contracts-test" `Quick
       test_view_and_query_resources_reject_non_data_contracts
+  ; Alcotest.test_case "sci-entity-lookup-failure-recovers-in-same-runtime-test" `Quick
+      test_sci_entity_lookup_failure_recovers_in_same_runtime
   ; Alcotest.test_case "block-sync-conflicts-resource-is-owned-by-the-sync-state-provider-test" `Quick
       test_block_sync_conflicts_resource_owned_by_sync_state_provider
   ; Alcotest.test_case "render-resource-dispatch-rejects-unknown-and-malformed-keys-test" `Quick
