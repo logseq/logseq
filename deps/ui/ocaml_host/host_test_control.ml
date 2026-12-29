@@ -321,7 +321,7 @@ let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true |
    release an active drag before its final step. *)
 let commands_conflict active cmd =
   match active, cmd with
-  | Invoke _, Invoke _ | Drag _, (Drag _ | Click _) -> true
+  | Invoke _, Invoke _ | Drag _, (Drag _ | Click _) | Rtc _, Rtc _ -> true
   | _ -> false
 
 let exclusive_conflict server cmd =
@@ -370,6 +370,7 @@ let tick server ~now ~run ~expire =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke (_, _, timeout, _, _) -> timeout
+                  | Rtc _ -> write_idle_timeout
                   | Drag { steps; hold_ms; _ } ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
@@ -403,6 +404,8 @@ let tick server ~now ~run ~expire =
            | None when now >= deadline ->
                let message = match cmd with
                  | Wait (_, Some _, _) -> "Command palette results did not settle for the requested query"
+                 | Rtc true -> "RTC start did not complete"
+                 | Rtc false -> "RTC stop did not complete"
                  | _ -> "Host did not become idle" in
                expire cmd;
                error client now "timeout" message; advance ()

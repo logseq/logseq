@@ -4,6 +4,7 @@ let open_channel receive =
   fun cmd -> dispatch (Option.map Native_json.yojson_of_js cmd)
 
 let base64 = Platform.base64_encode
+let refresh_preferences () = Platform.with_state_lock Platform.reload_state_unlocked
 let pairing = None
 let unavailable = "network"
 

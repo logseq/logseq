@@ -62,7 +62,6 @@ type t = {
   rel_journal_day : int -> int;
   shift_journal_day : int -> int -> int;
   journal_title_of_day : int -> string;
-  search_revision : unit -> int * string option * bool;
   repo : unit -> string option;
   route_is_page : unit -> bool;
   route_is_block_zoom : unit -> bool;

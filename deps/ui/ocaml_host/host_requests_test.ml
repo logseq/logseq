@@ -3520,6 +3520,16 @@ let () =
       Host_requests.flush_pending_focus ~restore_editor:true;
       check "Idle focus recovery undid a manual scroll"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      let reveal_end () =
+        Host_requests.dom_op env "scroll-into-view" {|{"ref":{"node-id":2},"edge":"end"}|} in
+      reveal_end ();
+      check "Revealing the last row includes space after the editor"
+        (Lui_window.Ui.scroll_offset ui 1 = 400.);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
+      Hashtbl.replace rects 2 (Lui_scene.rect 0. 200. 800. 40.);
+      reveal_end ();
+      check "A tall footer must not push the target out of view"
+        (Lui_window.Ui.scroll_offset ui 1 = 0.);
       Lui_window.Ui.set_focused ui store 0;
       Host_requests.flush_pending_focus ~restore_editor:false;
       check "A mounted editor reclaimed focus from the browser"
@@ -7565,7 +7575,7 @@ let () = with_test_entry (fun () ->
         Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun id -> !keep = Some id)
           ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
-          ~reveal:(fun id ->
+          ~reveal:(fun (id, _) ->
             incr reveals;
             offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
@@ -8350,6 +8360,19 @@ let () =
   focus 0 3.;
   check "Blurred editor kept its focused layout" (next != layout 129 text);
   print_endline "native focused editor layout retention: OK"
+
+let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateNode (1, Textarea));
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout text = (Text_engine.input_layout engine 1 rect text).shaped in
+  let text = String.make 3000 'x' in
+  let first = layout text in
+  check "Large inactive editable text reshapes every paint"
+    (first == layout text);
+  print_endline "native large inactive editor layout cache: OK"
 
 let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
@@ -11198,6 +11221,23 @@ let () = with_test_entry (fun () ->
   print_endline "native table geometry and paint parity: OK")
 
 let () = with_test_entry (fun () ->
+  let scope = Signal.scope "title-picker" and commits = ref 0 in
+  let previous_click = !Platform.last_click_ms in
+  Fun.protect ~finally:(fun () ->
+    Signal.dispose_scope scope;
+    Platform.last_click_ms := previous_click) (fun () ->
+    Page_ops.register_title_commit ~scope ~editor_id:"title-editor"
+      (fun () -> incr commits; Js.Promise.resolve true);
+    let click attrs =
+      Platform.last_click_ms := neg_infinity;
+      Platform.emit_event "click" (Js.Json.JObject
+        ["target", Js.Json.JObject ["attrs", Js.Json.JObject attrs]]) in
+    click ["data-editor-popup-ref", Js.Json.JString "page-search-hashtag"];
+    check "Clicking the tag picker padding keeps the title draft open" (!commits = 0);
+    click [];
+    check "Clicking outside the title and picker commits once" (!commits = 1)))
+
+let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
   let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
@@ -11548,6 +11588,8 @@ let () = with_test_entry (fun () ->
             Js.Promise.resolve (map ["slots", Wire.Map slots])
         | "thread-api/get-class-properties",_ | "thread-api/get-all-properties",_
         | "thread-api/pull-many",_ -> Js.Promise.resolve (Wire.Array [])
+        | "thread-api/get-block-parents", [_; Wire.List [Wire.Keyword "block/uuid"; Wire.Uuid uuid]; _]
+          when Some uuid = !inserted -> Js.Promise.resolve (Wire.List [])
         | _ -> failwith ("Unexpected New object fixture request: " ^ method_));
         on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
       let host=Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
@@ -18694,6 +18736,138 @@ let () = with_test_entry (fun () ->
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"code-navigation" ~value:"ab\ncd" ~source_role:"block"
+           ~on_event:(fun ~name ~value:_ ~key ->
+             if String.starts_with ~prefix:"navigate-" name then
+               keys := (name, Option.get key) :: !keys)
+           ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let press ?(mods = W.Input.mods_none) key =
+      keys := [];
+      ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false)));
+      !keys in
+    let shift = { W.Input.mods_none with shift = true } in
+    let chord = { shift with alt = true } in
+    let place offset =
+      for _ = 1 to 5 do ignore (press W.Input.Arrow_left) done;
+      for _ = 1 to offset do ignore (press W.Input.Arrow_right) done;
+      check "Code navigation test places the caret" (W.Ui.caret ui = offset) in
+    place 0;
+    check "Up and Left at the start of a code block leave it upwards"
+      (press W.Input.Arrow_up = ["navigate-up", ""]
+       && press W.Input.Arrow_left = ["navigate-up", ""]);
+    check "Shift-arrows at a code block boundary stay in the block"
+      (press ~mods:shift W.Input.Arrow_up = []);
+    place 3;
+    check "Arrows inside a code block stay in the block"
+      (press W.Input.Arrow_left = [] && press W.Input.Arrow_right = []
+       && press W.Input.Arrow_up = []);
+    place 3;
+    check "Alt-Shift-K and Alt-Shift-J leave a code block from any caret position"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", ""]
+       && press ~mods:chord (W.Input.Other 13) = ["navigate-down", ""]
+       && W.Ui.shadow ui = "ab\ncd");
+    place 4;
+    check "Leaving a code block reports the text before the caret on its line"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", "c"]);
+    List.iter (fun (arrow, caret) ->
+      place 0;
+      for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;
+      check "Arrows collapse a selection that touches both code block edges"
+        (press arrow = [] && W.Ui.caret ui = caret && W.Ui.sel_anchor ui = caret))
+      [ W.Input.Arrow_left, 0; W.Input.Arrow_right, 5 ];
+    place 5;
+    check "Down and Right at the end of a code block leave it downwards"
+      (press W.Input.Arrow_down = ["navigate-down", "cd"]
+       && press W.Input.Arrow_right = ["navigate-down", "cd"]));
+  print_endline "native code block boundary navigation: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let on_event ~name ~value:_ ~key:_ =
+    if name = "key" || String.starts_with ~prefix:"navigate-" name then
+      keys := name :: !keys in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.column
+        [ Logseq_codemirror.cm ~uuid:"block-code" ~value:"a" ~source_role:"block" ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"query-code" ~value:"a" ~source_role:"query-code"
+            ~on_event ()
+        ; Logseq_codemirror.file_editor ~uuid:"file-code" ~value:"a" ()
+        ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let nodes = List.filter (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    check "Only block code editors navigate between blocks"
+      (List.map Logseq_codemirror.navigates nodes = [true; false; false]);
+    let chord = { W.Input.mods_none with alt = true; shift = true } in
+    List.iter (fun node ->
+      W.Ui.set_focused ui store node;
+      List.iter (fun (key, mods) ->
+        ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))))
+        [ W.Input.Other 14, chord; W.Input.Other 13, chord
+        ; W.Input.Arrow_up, W.Input.mods_none; W.Input.Arrow_down, W.Input.mods_none ])
+      (List.tl nodes);
+    check "Query and file code editors send no navigation keys" (!keys = []));
+  print_endline "native code navigation ownership: OK")
+
+let () = with_test_entry (fun () ->
+  Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+  let block uuid title = Model.empty_block ~uuid ~title ~is_page:false in
+  let blocks = [ block "above" "h\xc3\xa9llo"; block "code" ""; block "below" "abcdef" ] in
+  let scope = "code-column" in
+  let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> blocks) in
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "code-column" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous_model; unregister ()) (fun () ->
+    let caret_after name =
+      Editor_state.set (fun st ->
+        { st with Editor_state.editing = None; selection_scope = scope });
+      Code_mirror.on_native_event "code" ~name ~value:None ~key:(Some "cd");
+      Host.drain ();
+      Option.map (fun edit -> edit.Editor_state.uuid, edit.model.caret)
+        (Editor_state.editing ()) in
+    check "Leaving a code block upwards keeps the code editor's column"
+      (caret_after "navigate-up" = Some ("above", 3));
+    check "Leaving a code block downwards keeps the code editor's column"
+      (caret_after "navigate-down" = Some ("below", 2)));
+  print_endline "native code navigation column: OK")
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in

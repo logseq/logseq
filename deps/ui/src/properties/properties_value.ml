@@ -2011,7 +2011,7 @@ let positioned_icon_target row icons =
         (* A group can contain several status colors. Keep each glyph's own color. *)
         [ P.opacity 0.7; P.hover_opacity 1. ]
     | `Single (id, size, empty) ->
-        let rest, hover = Option.value (Icons.status_colors id)
+        let rest, hover = Option.value (Icons.choice_colors id)
           ~default:("var(--lx-gray-11, var(--rx-gray-11))", "var(--lx-gray-12, var(--rx-gray-12))") in
         (* Right-side rows have only a 2px gap. Keep the target clear of adjacent glyphs. *)
         let max_inset = if D.row_position row = "block-right" then 1 else 3 in

@@ -465,7 +465,7 @@ let restore_selection_snapshot (snapshot : S.selection_snapshot) =
 
 let projected_rows ~scope =
   let scope = S.selection_owner_scope scope in
-  let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
+  let main_scope = Outline_viewport_state.scope_of_route (Runtime.route ()) in
   if scope <> main_scope then None else
   let model = Runtime.model () in
   let rows = match Outline_viewport_state.current_rows model with
@@ -2714,7 +2714,9 @@ let select_footer ~scope owner =
 let navigation_scope () =
   let scope = S.selection_scope () in
   if scope = "main" || S.is_pane_scope scope then
-    Option.value (!S.focused_pane_scope ()) ~default:scope
+    match !S.focused_pane_scope () with
+    | Some pane -> pane
+    | None -> Outline_viewport_state.scope_of_route (Runtime.route ())
   else scope
 
 let initial_selection_available () =
@@ -4875,6 +4877,10 @@ let boundary_position ~up (m : Edit_model.t) =
 let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position origin =
   let module N = Property_navigation in
   let edit ~scope ~field uuid =
+    (* Reveal the destination before replacing the current editor so the
+       next frame already includes the new focus. *)
+    if Platform.desktop && vertical_navigation && Option.is_some (focused_outliner_root scope) then
+      !(S.scroll_key_into_view) uuid;
     enter_edit_at ~vertical_navigation ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
   let title () =

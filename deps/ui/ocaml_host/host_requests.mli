@@ -100,6 +100,9 @@ val ed_ctx : env -> string -> ed_ctx option
 val pending_focus : (string * bool) list ref
 val try_set_input_focus : env -> string -> bool -> bool
 val handle : ?keyboard_focus:bool -> string -> unit
+val scroll_into_view :
+  rect_of:(int -> Lui_scene.rect) -> Lui_window.Ui.t -> Lui_store.t ->
+  int * [ `Start | `End ] option -> Lui_window.action list
 val dom_op : ?keyboard_focus:bool -> env -> string -> string -> unit
 val laid_out_editor_caret : ?ime:Lui_ime.state -> env -> Lui_scene.rect option
 val model_caret_rect : env -> ed_ctx -> int -> float * float * float

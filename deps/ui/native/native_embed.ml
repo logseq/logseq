@@ -1129,7 +1129,7 @@ let pane_drop_target layout (leaf : Layout_model.leaf) hit =
     | _ -> None
   else
     match Pane_items.find_item leaf.leaf_id with
-    | Some item when Option.for_all editable item.page -> document item.uuid
+    | Some item when editable item.page -> document item.uuid
     | None when leaf.payload = Home -> journals ()
     | _ -> None
 

@@ -2940,6 +2940,72 @@ let subs_crossed : int list ref = ref []
 let subs_order : [ `First | `Second | `Third | `Fourth ] list ref =
   ref []
 
+let test_busy_echo route_page =
+  let hooks = Option.get !Subs.hooks in
+  let timer = ref None and observed = ref [] in
+  let reloaded = ref false and published = ref false and resynced = ref false in
+  Subs.install_hooks
+    { hooks with
+      ui_busy = (fun ~now:_ ~last_fire:_ -> true)
+    ; schedule = (fun f -> timer := Some f)
+    ; reload = (fun () -> reloaded := true)
+    ; publish_page = (fun _ -> published := true)
+    ; resync_editing = (fun () -> resynced := true) };
+  let fire () =
+    let f = Option.get !timer in
+    timer := None;
+    Subs.reload_first_ms := Float.neg_infinity;
+    f ()
+  in
+  let subscription = Subs_state.on_sync (fun keys -> observed := keys :: !observed) in
+  let key = Subs_state.watch_key_uuid "entity" "d1" in
+  let echo = subs_delta ~affected:[key] 42 [subs_canon "d1" "old"] in
+  let broadcast delta = Subs.on_db_changes (W.Map [W.Keyword "delta", delta]) in
+  let journals = !Subs_state.current_journals in
+  Subs_state.current_page := None;
+  Subs_state.current_journals := [];
+  Page_delta.note_applied 42;
+  broadcast echo;
+  fire ();
+  check "a busy echo without a mounted route only invalidates subscribers"
+    (!observed = [[key]] && not !reloaded && not !resynced);
+  observed := [];
+  reloaded := false;
+  let waits name add =
+    broadcast echo;
+    add ();
+    fire ();
+    check name (Option.is_some !timer && !observed = [] && not !reloaded);
+    Subs.clear_pending_deltas ()
+  in
+  waits "a mixed batch waits for the editor" (fun () -> broadcast (subs_delta 43 []));
+  waits "an incomplete echo waits for the editor"
+    (fun () -> broadcast (W.Map [W.Keyword "rev", W.Int 42]));
+  waits "a missing delta keeps the reload behind the editor guard"
+    (fun () -> Subs.on_db_changes (W.Map []));
+  waits "a template echo waits for editor resync"
+    (fun () -> Subs.on_db_changes
+      (W.Map [W.Keyword "delta", echo;
+              W.Keyword "tx-meta", W.Map [W.Keyword "outliner-op", W.Keyword "apply-template"]]));
+  waits "a deferred save keeps its echo behind the editor guard"
+    (fun () -> Page_delta.stash_deferred (subs_delta 43 []));
+  ignore (Page_delta.drain_deferred ());
+  (* A full load clears the applied revisions before the held queue opens. *)
+  Subs_state.current_page := Some (page [block "d1" "old"]);
+  broadcast echo;
+  fire ();
+  check "an undo echo refreshes subscribers without waiting for the apply queue"
+    (!observed = [[key]] && Option.is_none !timer);
+  Page_delta.reset ();
+  Subs_state.current_page := Some route_page;
+  ignore
+    (Page_delta.with_apply_queue (fun () ->
+         check "a queued echo cannot overwrite a freshly loaded page" (not !published);
+         Ui_task.resolve ()));
+  Subs_state.current_journals := journals;
+  Subs_state.off_sync subscription;
+  Subs.install_hooks hooks
+
 let test_subs_pipeline_setup () =
   subs_publishes := [];
   subs_journal_publishes := 0;
@@ -2982,10 +3048,11 @@ let test_subs_pipeline_setup () =
     (Page_delta.with_apply_queue (fun () ->
          subs_order := !subs_order @ [ `Fourth ];
          Ui_task.resolve ()));
+  let route_page = page [ block "d1" "first"; block "d2" "second" ] in
+  test_busy_echo route_page;
   release_gate ();
   (* The route has already applied a local save. Its broadcast still
      invalidates another mounted view that watches the updated block. *)
-  let route_page = page [ block "d1" "first"; block "d2" "second" ] in
   Subs_state.current_page := Some route_page;
   let key = Subs_state.watch_key_uuid "entity" "d1" in
   let echo = subs_delta ~affected:[key] 1 [subs_canon "d1" "first"] in

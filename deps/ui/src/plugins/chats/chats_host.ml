@@ -11,6 +11,7 @@ external base64 : string -> string = "btoa"
 let code = ref ""
 let pairing = Some code
 let unavailable = "bridge"
+let refresh_preferences () = ()
 (* Authenticate the local service before releasing any queued request. *)
 let proofs : string -> string -> string -> string array Js.Promise.t =
   [%mel.raw {|
