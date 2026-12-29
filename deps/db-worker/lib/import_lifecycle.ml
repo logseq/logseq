@@ -96,6 +96,17 @@ let pending repo : bool E.t = File_sys.exists (marker_path repo)
 let abandon repo : unit E.t =
   clear_pending repo >>= fun () -> release repo
 
+(* Re-check the durable marker while the import lock is held.  The first
+   pending check happens before lock acquisition, so a publishable import
+   can finish and clear its marker in between; deleting without this
+   second check would remove the completed graph. *)
+let delete_if_still_pending repo delete_storage : bool E.t =
+  pending repo >>= fun still_pending ->
+  if not still_pending then E.pure false
+  else
+    delete_storage () >>= fun () ->
+    clear_pending repo >>= fun () -> E.pure true
+
 (* Delete [delete_storage] only while holding the import lock.  A live
    importer releases that lock only after either removing the pending
    marker (success) or terminating its import attempt (failure), so a
@@ -113,6 +124,4 @@ let reclaim_if_idle repo delete_storage : bool E.t =
       (fun lock ->
          match lock with
          | None -> E.pure false
-         | Some _ ->
-             delete_storage () >>= fun () ->
-             clear_pending repo >>= fun () -> E.pure true)
+         | Some _ -> delete_if_still_pending repo delete_storage)

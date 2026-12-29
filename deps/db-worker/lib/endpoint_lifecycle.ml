@@ -471,7 +471,7 @@ let remove_created_graph_storage ~preserve repo =
               [ graph_db; graph_db ^ "-shm"; graph_db ^ "-wal"; graph_db ^ "-journal"
               ; Filename.concat dir "client-ops-"; Filename.concat dir "search" ]))
 
-let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
+let initialize_db_impl ~ensure_open ~before_restore ~fresh_creation args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -779,6 +779,54 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
         Db_worker_effect.bind (prepare_fresh_storage repo) start
       else start []
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
+
+(* A config-carrying open is the graph-creation boundary used by the UI.
+   File imports have their own create-only lifecycle and must stay
+   exclusive from this reservation so they never acquire the same lock
+   twice. *)
+let regular_graph_creation_intent opts =
+  Wire.get "config" opts <> None
+  && not (file_graph_import_creation_opts opts)
+
+let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
+  match args with
+  | Wire.String repo :: opts_rest ->
+      let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
+      if not (regular_graph_creation_intent opts) then
+        initialize_db_impl ~ensure_open ~before_restore ~fresh_creation args
+      else
+        let open Db_worker_effect.Infix in
+        Import_lifecycle.acquire repo >>= fun acquired ->
+        if not acquired then
+          Db_worker_effect.error
+            (Failure "Graph creation is already in progress for this graph")
+        else
+          let clear_orphaned_marker =
+            (* The pre-pool orphan exists only in browser OPFS: non-browser
+               markers live inside the graph directory, so graph enumeration
+               never misses them.  Keeping the clear browser-only also avoids
+               weakening the conservative non-browser cross-process semantics. *)
+            if Runtime_env.kind () = Runtime_env.Browser_worker then
+              Import_lifecycle.clear_pending repo
+            else Db_worker_effect.pure ()
+          in
+          (* Attach the release before constructing or running any storage
+             work.  Even a synchronous construction failure or a marker
+             storage failure therefore settles through this finally and
+             cannot strand the per-graph lifecycle lock. *)
+          let work, work_resolver = Db_worker_effect.wait () in
+          let tracked =
+            Db_worker_effect.finally work (fun () -> Import_lifecycle.release repo)
+          in
+          (try
+             Db_worker_effect.on_any
+               (clear_orphaned_marker >>= fun () ->
+                initialize_db_impl ~ensure_open ~before_restore ~fresh_creation args)
+               (fun value -> Db_worker_effect.wakeup work_resolver value)
+               (fun exn -> Db_worker_effect.reject work_resolver exn)
+           with exn -> Db_worker_effect.reject work_resolver exn);
+          tracked
+  | _ -> initialize_db_impl ~ensure_open ~before_restore ~fresh_creation args
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import
    state, clear the client-ops cleanup timer, drop all per-repo state.

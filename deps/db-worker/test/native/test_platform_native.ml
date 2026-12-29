@@ -635,6 +635,63 @@ let test_list_db_filters_interrupted_file_graph_import () =
           check "unprovable native storage is left untouched"
             (Sys.file_exists interrupted_dir)))
 
+let test_import_reclaim_rechecks_pending_before_delete () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_completed-before-reclaim" in
+          let deleted = ref false in
+          let delete_storage () =
+            deleted := true;
+            Db_worker_effect.pure ()
+          in
+          (* This is the state after a publishable import clears its marker
+             and releases the lifecycle lock.  The locked reclamation helper
+             must observe that terminal state instead of acting on the stale
+             pre-lock pending check. *)
+          check "cleared terminal marker stops reclamation"
+            (not (await (Import_lifecycle.delete_if_still_pending repo delete_storage)));
+          check "cleared terminal storage is not deleted" (not !deleted);
+          await (Import_lifecycle.mark_pending repo);
+          check "still-pending storage is reclaimed"
+            (await (Import_lifecycle.delete_if_still_pending repo delete_storage));
+          check "still-pending delete callback ran" !deleted;
+          check "reclaimed marker is removed"
+            (not (await (Import_lifecycle.pending repo)))))
+
+let test_regular_graph_creation_excludes_and_releases_import_lock () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_regular-lifecycle" in
+          let create () =
+            await
+              (Dispatcher.invoke "thread-api/create-or-open-db"
+                 [ Wire.String repo
+                 ; Wire.Map [ Wire.Keyword "config", Wire.String "{}" ] ])
+          in
+          Fun.protect
+            ~finally:(fun () ->
+              (try ignore (await (Dispatcher.invoke "thread-api/close-db" [ Wire.String repo ]))
+               with _ -> ());
+              ignore (await (Import_lifecycle.release repo)))
+            (fun () ->
+              check "test acquires lifecycle lock"
+                (await (Import_lifecycle.acquire repo));
+              let rejected =
+                try
+                  ignore (create ());
+                  false
+                with
+                | Failure message ->
+                    message = "Graph creation is already in progress for this graph"
+                | _ -> false
+              in
+              check "held lifecycle lock rejects regular creation" rejected;
+              await (Import_lifecycle.release repo);
+              ignore (create ());
+              let reacquired = await (Import_lifecycle.acquire repo) in
+              check "settled regular creation releases lifecycle lock" reacquired;
+              if reacquired then await (Import_lifecycle.release repo))))
+
 (* (deftest remove-vfs-clears-graph-resources ...) — cljs installs an
    OPFS SAH pool and calls (:remove-vfs! storage) on it; the observable
    contract is "the repo dir's entries are gone". Native remove_vfs
@@ -801,6 +858,10 @@ let cases =
     , test_storage_list_graphs_ignores_backup_root
     ; "list-db-filters-interrupted-file-graph-import"
     , test_list_db_filters_interrupted_file_graph_import
+    ; "import-reclaim-rechecks-pending-before-delete"
+    , test_import_reclaim_rechecks_pending_before_delete
+    ; "regular-graph-creation-excludes-and-releases-import-lock"
+    , test_regular_graph_creation_excludes_and_releases_import_lock
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
