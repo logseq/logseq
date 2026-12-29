@@ -19,7 +19,7 @@
  (name logseq_plugin_quickjs)
  (wrapped false)
  (modes native)
- (libraries logseq_ui_contracts logseq_ui_shared)
+ (libraries logseq_ui_contracts (re_export logseq_ui_shared))
  (c_library_flags (:include math_flags.sexp))
  (foreign_stubs
   (language c)

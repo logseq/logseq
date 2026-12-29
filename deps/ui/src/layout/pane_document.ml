@@ -9,7 +9,7 @@ type t =
   ; uuid : string option
   ; title : string
   ; blocks : Model.block list
-  ; page : Model.page option
+  ; page : Model.page
   }
 
 let of_page (page : Model.page) =
@@ -17,7 +17,7 @@ let of_page (page : Model.page) =
   ; uuid = page.page_uuid
   ; title = page.page_title
   ; blocks = page.page_blocks
-  ; page = Some page
+  ; page
   }
 
 (* Panes do not follow the route. Opening one often changes it, and that must
@@ -44,34 +44,9 @@ let load_page repo target =
       Js.Promise.resolve (Some (of_page page))
 
 let load_block repo uuid =
-  (* A pane always shows the children of its root, also when it is folded. *)
-  let* wire =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
-      (Wire.Array
-         [ Wire.Map
-             [ Wire.String "id", Wire.Uuid uuid
-             ; Wire.String "opts", Wire.Map
-                 [ Wire.Keyword "children?", Wire.Bool true
-                 ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ]) in
-  match Wire.elems wire with
-  | [ pair ] ->
-      let nested = match Decode.nest_get_blocks pair with
-        | Some _ as nested -> nested
-        | None -> Wire.block_of_pair pair in
-      (match nested with
-       | Some (Wire.Map _ as wire) ->
-           let block = Decode.block_of_wire wire in
-           let current () = Runtime.repo () = repo in
-           let folded = ref Editor_state.String_set.empty in
-           let* blocks = Outliner_ops.fill_embed_children ~current repo
-               (Option.to_list block.Model.block_db_id) folded [ block ] in
-           let* blocks = Outliner_ops.resolve_block_tags_for (Some repo) blocks in
-           merge_folds ~current !folded;
-           Js.Promise.resolve
-             (Some { kind = Block; uuid = Some uuid; title = block.block_title
-                   ; blocks; page = None })
-       | _ -> Js.Promise.resolve None)
-  | _ -> Js.Promise.resolve None
+  let current () = Runtime.repo () = repo in
+  let* page = Router.fetch_block_zoom ~current ~source_repo:repo ~publish_collapsed:merge_folds uuid in
+  Js.Promise.resolve (Option.map (fun page -> { (of_page page) with kind = Block }) page)
 
 (* pull of the entity; a "page" is tagged logseq.class/* — blocks have a
    :block/page ref back to their page. *)
@@ -120,11 +95,11 @@ let refresh repo document =
 let same_frame a b =
   let frame document =
     { document with blocks = []
-    ; page = Option.map (fun page -> { page with Model.page_blocks = [] }) document.page } in
+    ; page = { document.page with Model.page_blocks = [] } } in
   a == b || frame a = frame b
 
 let affected_by affected =
-  if Sidebar_state.page_set_hits affected then Fun.const true
+  if Page_navigation.page_set_hits affected then Fun.const true
   else begin
     let changed = Hashtbl.create (List.length affected) in
     List.iter (function
@@ -137,5 +112,6 @@ let affected_by affected =
       || List.exists block_hits block.block_embed_children in
     fun document ->
       Hashtbl.length changed > 0
-      && (Option.exists hit document.uuid || List.exists block_hits document.blocks)
+      && (Option.exists hit document.uuid || List.exists block_hits document.blocks
+          || List.exists block_hits document.page.page_parents)
   end

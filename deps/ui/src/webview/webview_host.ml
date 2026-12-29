@@ -454,12 +454,12 @@ let navigation_hook (target : Plugin_protocol.navigation_target) =
          let m = int_of_string (String.sub date 5 2) in
          let d = int_of_string (String.sub date 8 2) in
          if Runtime.repo () <> "" then
-           Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
+           Page_navigation.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
        with _ -> ())
   | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page uuid
   | Navigate_page (Page_name title) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page title
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _) | Navigate_block (Entity_id _) -> ()
 
 (* ---------- initialization ---------- *)

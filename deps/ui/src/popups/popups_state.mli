@@ -159,6 +159,7 @@ val set_pv : t -> pv option -> unit
 val restore_cm_focus : unit -> unit
 val invalidate_ac : t -> unit
 val close_ac : t -> unit
+val dismiss_ac : t -> unit
 val close_ac_attached : string -> unit
 val close_cm : t -> unit
 val highlight_cm : t -> cm_highlight option -> unit

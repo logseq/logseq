@@ -684,34 +684,22 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~current ~source_repo uuid =
-  let* wire =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
-      (Wire.Array [Wire.Map
-        [ Wire.String "id", Wire.Uuid uuid
-        ; Wire.String "opts", Wire.Map
-            [ Wire.Keyword "children?", Wire.Bool true
-            ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
-  in
-  Outliner_ops.check_loader_result wire;
-  let block = match Wire.elems wire with
-    | [pair] -> (match Decode.nest_get_blocks pair with
-        | Some _ as nested -> nested
-        | None -> Wire.block_of_pair pair)
-    | _ -> None in
-  match block with
-  | Some (Wire.Map _ as wire) ->
+let fetch_block_zoom ?publish_collapsed ~current ~source_repo uuid =
+  let* wire = Outliner_ops.fetch_zoom_blocks source_repo uuid in
+  match Wire.elems wire with
+  | [Wire.Map _ as wire] ->
       let b = Decode.block_of_wire wire in
       let parents = Outliner_ops.fetch_page_parents source_repo uuid in
       let ancestors = Option.to_list b.Model.block_db_id in
       let collapsed = ref Editor_state.String_set.empty in
-      let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
+      let* blocks = Outliner_ops.fill_embed_children ~current source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
       (* Zoom expands the root, so its children are part of the first view. *)
       let exposed = List.map (fun (block : Model.block) ->
         {block with block_default_collapsed = false}) page_blocks in
       let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
+      Option.iter (fun publish -> publish ~current !collapsed) publish_collapsed;
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
         ; page_navigation_title = None

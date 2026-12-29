@@ -8,7 +8,7 @@
  (name sdk_read_probe)
  (modules sdk_read_probe)
  (modes native)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries core_flashcards_native logseq_ui_native unix threads.posix))
 
 (executable
  (name sdk_command_probe)
@@ -16,11 +16,19 @@
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
 
+(copy_files ../layout_fixture.ml)
+
+(library
+ (name probe_support)
+ (wrapped false)
+ (modules probe_support layout_fixture)
+ (libraries logseq_ui_host_native logseq_plugin_api_native unix threads.posix))
+
 (executable
  (name ui_probe)
  (modules ui_probe)
  (modes native)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries unix threads.posix probe_support logseq_ui_native))
 
 (executable
  (name package_probe)
@@ -45,3 +53,8 @@
  (modules local_services_probe)
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
+
+(library
+ (name workspace_bench)
+ (modules workspace_bench)
+ (libraries logseq_ui_host_native unix))

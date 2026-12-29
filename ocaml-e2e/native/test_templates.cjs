@@ -151,8 +151,7 @@ test('native empty template leaves the editor ready and explains how to add cont
   assert.equal(editing.text, '');
 }));
 
-test('native tag completion targets only the immediately preceding reference', () => withHost(async fixture => {
-  const { state, type, key, add, tag, invoke, waitText, input, journal } = await editor(fixture);
+async function taskTags(invoke) {
   const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);
   const field = (entity, name) => entity.map.find(([k]) => k.kw === name)?.[1];
   const lookup = name => invoke('get-case-page', name);
@@ -160,6 +159,44 @@ test('native tag completion targets only the immediately preceding reference', (
     const entity = await lookup(name);
     return entity != null && (field(entity, 'block/tags')?.set ?? []).includes(task);
   };
+  return { field, lookup, tagged };
+}
+
+test('native page title shows tag choices immediately after a space and #', () => withHost(async fixture => {
+  const { state, input, type, key, visible, waitText, op, invoke } = await editor(fixture);
+  const title = 'Reading notes';
+  await op('create-page', title, { map: [] });
+  await input('navigate', { path: '/page/' + encodeURIComponent(title) });
+  const page = await waitFor('the new page', 5000, async () => (await state()).page);
+  await input('click', { target: { identifier: 'page-menu-title-' + page.uuid } });
+  await key('End');
+  await type(' ');
+  await type('#');
+  await waitText('Task');
+  await key('Escape');
+  assert.equal(await visible('Task'), false);
+  await type(' revised ');
+  await type('#');
+  await waitText('Task');
+  await input('click', { target: { text: 'Task' } });
+  const { tagged } = await taskTags(invoke);
+  await waitFor('Task attached by click', 5000, () => tagged({ uuid: page.uuid }));
+  assert.equal(await visible(`Page name can't include "#".`), false);
+  await type('#');
+  await type('TripNotes');
+  await waitText('New tag TripNotes');
+  await key('Return');
+  await waitText('TripNotes');
+  await type('today');
+  await key('Return');
+  await waitFor('the edited title without tag text', 5000, async () =>
+    (await state()).page?.title === title + ' revised today');
+  await waitText('Task');
+}));
+
+test('native tag completion targets only the immediately preceding reference', () => withHost(async fixture => {
+  const { state, type, key, add, tag, invoke, waitText, input, journal } = await editor(fixture);
+  const { field, lookup, tagged } = await taskTags(invoke);
   const complete = async (text, target) => {
     await add(journal);
     const { uuid } = (await state()).editing;

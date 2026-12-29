@@ -310,11 +310,11 @@ let icon_button ~icon ?icon_signal ?icon_placement ~label ?label_signal ?size =
     (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
        ~label ?label_signal ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
-let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
+let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?label_signal ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
+       ?label ?label_signal ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =

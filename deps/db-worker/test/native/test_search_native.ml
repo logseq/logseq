@@ -1583,6 +1583,67 @@ let test_search_blocks_can_return_matched_count () =
 let call_result_to_block conn q ?(code_class = None) o r =
   Search_index.search_result_to_block_result ~conn ~q ~code_class ~opts:o r
 
+let test_search_blocks_excludes_query_source_values () =
+  let conn = T.create_conn () in
+  let page_uuid = test_uuid_string 7300
+  and host_uuid = test_uuid_string 7301
+  and internal_uuid = test_uuid_string 7302
+  and visible_uuid = test_uuid_string 7303 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid %S :block/title \"P\" :block/name \"p\" :block/tags [:logseq.class/Page]}
+            {:block/uuid #uuid %S :block/title \"\" :block/page [:block/uuid #uuid %S]}
+            {:block/uuid #uuid %S :block/title \"needle\" :block/page [:block/uuid #uuid %S] :block/parent [:block/uuid #uuid %S] :logseq.property/created-from-property :logseq.property/query}
+            {:block/uuid #uuid %S :block/title \"needle visible\" :block/page [:block/uuid #uuid %S]}]"
+          page_uuid host_uuid page_uuid internal_uuid page_uuid host_uuid
+          visible_uuid page_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let indexed = index_conn_blocks conn sdb in
+      check "query-source value blocks are not indexed"
+        (not
+           (List.exists
+              (fun (it : Search_index.index_item) -> it.item_id = internal_uuid)
+              indexed));
+      let db = Datascript.db conn in
+      let internal_eid =
+        match Datascript.entity db (Lookup_ref ("block/uuid", Uuid internal_uuid)) with
+        | Some e -> e.id
+        | None -> failwith "query-source block missing"
+      in
+      check "batched query-source value blocks are not indexed"
+        (Search_index.index_batch db ~include_vector_title:false [ internal_eid ] = []);
+      let query_property =
+        { pulled_id = 20
+        ; pulled_attrs = [ pscalar "db/ident" (Keyword "logseq.property/query") ] }
+      in
+      let pulled_query_block =
+        pulled_node 10
+          [ pscalar "block/uuid" (Uuid internal_uuid)
+          ; pscalar "block/title" (String "needle")
+          ; ( Keyword "logseq.property/created-from-property"
+            , Pulled_entity query_property ) ]
+      in
+      check "pulled query-source value blocks are not indexed"
+        (Search_index.block_to_index pulled_query_block = None);
+      let bare_pulled_query_block =
+        pulled_node 11
+          [ pscalar "block/uuid" (Uuid visible_uuid)
+          ; pscalar "block/title" (String "needle visible")
+          ; pscalar "logseq.property/created-from-property" (Ref 20) ]
+      in
+      check "bare pulled property refs do not synthesize query-source data"
+        (Search_index.block_to_index bare_pulled_query_block <> None);
+      let rows =
+        run_search conn sdb "needle"
+          ~opts:(opts ~limit:1 ~enable_snippet:false ()) ()
+        |> outcome_rows
+      in
+      check_list "visible matches fill the final search limit" [ visible_uuid ]
+        (List.filter_map (fun row -> br_uuid row "block/uuid") rows)
+        Fun.id)
+
 let test_search_result_omits_empty_optional_fields () =
   let conn, _sdb = graph_with_blocks [ "logseq result" ] in
   let block_id = "00000000-0000-0000-0000-000000000123" in
@@ -3375,6 +3436,7 @@ let () =
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
+  test_search_blocks_excludes_query_source_values ();
   test_search_result_omits_empty_optional_fields ();
   test_search_result_includes_canonical_breadcrumb ();
   test_breadcrumb_resolves_page_uuid_and_ident_refs ();

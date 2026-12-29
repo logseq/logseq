@@ -20407,6 +20407,53 @@ let with_open_cloud_bootstrap_repo ?before_restore repo opts f =
   Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
     ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
 
+let test_remote_bootstrap_upload_applies_to_empty_server () =
+  with_cloud_bootstrap_repo (fun repo ->
+      with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ]
+        (fun display ->
+           let pending = Sync_client_op.get_pending_tx_rows repo () in
+           let entries, empty_tx_ids, drop_txs =
+             Sync_apply.prepare_upload_tx_entries ~repo
+               ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
+               (Some display) pending
+           in
+           check "bootstrap upload is not dropped or empty"
+             (entries <> [] && empty_tx_ids = [] && drop_txs = []);
+           let server = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+           List.iter
+             (fun upload ->
+                let items = Wire.as_seq (Option.get (Wire.get "tx-data" upload)) in
+                let op =
+                  match Wire.get "outliner-op" upload with
+                  | Some (Wire.Keyword op | Wire.String op) -> op
+                  | _ -> ""
+                in
+                let apply = Sync_apply.apply_upload_tx_for_simulation server op in
+                let is_ref item = Sync_apply.tx_item_attr item = kw "block/refs" in
+                (* Commit the bootstrap entities before their derived refs so
+                   the second transaction cannot reuse creation tempids. *)
+                match List.find_index is_ref items with
+                | None -> apply items
+                | Some i ->
+                    apply (List.take i items);
+                    apply (List.drop i items))
+             entries;
+           let server_db = Conn.db server in
+           check "bootstrap upload creates block references"
+             (not (Seq.is_empty (Datascript.datoms server_db Aevt ~a:"block/refs" ())));
+           let expected_refs = Outliner_pipeline.db_rebuild_block_refs_fn server_db in
+           Datascript.datoms server_db Aevt ~a:"block/uuid" ()
+           |> Seq.iter (fun (d : datom) ->
+                  let owner = Option.get (Ldb.ent_of_id server_db d.e) in
+                  Alcotest.(check (list int))
+                    ("bootstrap refs for " ^ ent_block_uuid owner)
+                    (List.sort compare (expected_refs owner))
+                    (List.sort compare (Ldb.ref_ids owner "block/refs")));
+           check "bootstrap upload creates the built-in Root class"
+             (Option.is_some (Ldb.ent_of_ref server_db (Ident "logseq.class/Root")));
+           check "bootstrap upload creates the built-in Journal class"
+             (Option.is_some (Ldb.ent_of_ref server_db (Ident "logseq.class/Journal")))))
+
 let test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee () =
   with_cloud_bootstrap_repo (fun repo ->
       let page = fresh_uuid () in
@@ -22531,6 +22578,8 @@ let () =
     [ ( "checksum-invariants"
       , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
             test_normalized_local_tx_preserves_schema_references
+        ; Alcotest.test_case "remote-bootstrap-upload-applies-to-empty-server" `Quick
+            test_remote_bootstrap_upload_applies_to_empty_server
         ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick

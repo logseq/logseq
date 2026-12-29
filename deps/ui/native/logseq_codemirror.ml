@@ -83,6 +83,9 @@ let highlighting ~node text =
 let has_focus ~node =
   Option.exists (fun backend -> backend.has_focus ~node) (current ())
 
+let navigates node =
+  Option.exists (fun backend -> backend.navigates ~node) (current ())
+
 let bracket_marks ~node text =
   match current () with
   | Some backend -> backend.bracket_marks ~node text
@@ -139,12 +142,12 @@ let line_separator value =
   | _ -> "\n"
 
 let mount_editor context node ~uuid ~instance_key ~lang ~value ~read_only ~publish ~mirror_source
-    ~notify_focus ~key_event =
+    ~notify_focus ~key_event ~navigate =
   let application = context.Lui_ui.ui_application in
   let os = context.Lui_ui.ui_profile.profile_os in
   let mount =
     { application; node; os; uuid; instance_key; lang; value; line_separator = line_separator value;
-      read_only; publish; mirror_source; notify_focus; key_event } in
+      read_only; publish; mirror_source; notify_focus; key_event; navigate } in
   mounts := mount :: !mounts;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     mounts := List.filter (fun current -> current != mount) !mounts)
@@ -229,7 +232,7 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
           ~mirror_source:(fun next -> Signal.set source next)
           ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
           ~notify_focus:(fun _ -> ())
-          ~key_event:None
+          ~key_event:None ~navigate:None
       end;
       node
   | None -> invalid_arg "logseq-codemirror file surface requires a parent")
@@ -290,6 +293,11 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
                 on_event)
             ~key_event:(Option.map (fun handler ~key ~source ->
               handler ~name:"key" ~value:(Some source) ~key:(Some key)) on_event)
+            ~navigate:(Option.bind on_event (fun handler ->
+              if source_role <> "block" then None
+              else Some (fun ~up ~line_prefix ->
+                handler ~name:(if up then "navigate-up" else "navigate-down")
+                  ~value:None ~key:(Some line_prefix))))
         end;
         if lang = "calc" then begin
           let output =

@@ -5,9 +5,13 @@ external create : unit -> runtime = "logseq_qjs_create"
 external load : runtime -> string -> string = "logseq_qjs_eval"
 external call : runtime -> string -> string = "logseq_qjs_workspace"
 
-let runtime = lazy (
+let runtime source = lazy (
   let js = create () in
-  ignore (load js Core_bundle.source);
+  ignore (load js source);
   js)
 
-let dispatch request = call (Lazy.force runtime) request
+let layout = runtime Layout_bundle.source
+let sidebar = runtime Sidebar_bundle.source
+let flashcards = runtime Flashcards_bundle.source
+
+let invoke runtime request = call (Lazy.force runtime) request

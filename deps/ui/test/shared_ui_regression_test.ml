@@ -152,7 +152,7 @@ let localization () =
 
 let show_brackets_rendering ~registry ~profile =
   let previous_model = !Runtime.read_model
-  and previous_sidebar_model_source = !Sidebar_state.model_signal in
+  and previous_model_source = !Runtime.model_source in
   let repo = "show-brackets-rendering-fixture" in
   let uuid = "00000000-0000-0000-0000-000000000001" in
   let nested_uuid = "00000000-0000-0000-0000-000000000002" in
@@ -174,7 +174,7 @@ let show_brackets_rendering ~registry ~profile =
       current := updated;
       updated)
     ~view:(fun _ model_source _ ->
-      Sidebar_state.model_signal := Some model_source;
+      Runtime.model_source := Some model_source;
       Lui_elements.row
         (Render_inline.parse ~self:"show-brackets-page"
            ("[[Show Brackets Target]] [[" ^ uuid ^ "]] [[" ^ nested_uuid ^ "]] "
@@ -229,7 +229,7 @@ let show_brackets_rendering ~registry ~profile =
     ~finally:(fun () ->
       ignore (Lui_app.dispose session.S.app);
       Runtime.read_model := previous_model;
-      Sidebar_state.model_signal := previous_sidebar_model_source)
+      Runtime.model_source := previous_model_source)
     (fun () ->
       let link_ids = reference_link_ids () in
       check "Reference and alias links are mounted" (List.length link_ids = 6);
@@ -610,12 +610,12 @@ let settings_config ~registry ~profile ~finish =
 let flashcards_config ~registry ~profile =
   let previous_settings = !Settings_state.st and previous_model = !Runtime.read_model
   and previous_worker = !Runtime.worker and previous_flush = !Runtime.app_flush
-  and previous_due = !Cards_state.Due_count.st and previous_popup = !Popups_state.active in
+  and previous_due = !Workspace_badges.Due_count.st and previous_popup = !Popups_state.active in
   Fun.protect ~finally:(fun () ->
     Settings_state.st:=previous_settings;Runtime.read_model:=previous_model;
     Runtime.worker:=previous_worker;Runtime.app_flush:=previous_flush;
-    Cards_state.Due_count.st:=previous_due;Popups_state.active:=previous_popup) (fun () ->
-    Settings_state.st:=None;Cards_state.Due_count.st:=None;
+    Workspace_badges.Due_count.st:=previous_due;Popups_state.active:=previous_popup) (fun () ->
+    Settings_state.st:=None;Workspace_badges.Due_count.st:=None;
     let config enabled = Wire.Map [Wire.kw "feature/enable-flashcards?",Wire.Bool enabled] in
     let current=ref {Model.initial with repo=Some "flashcards-fixture";graph_config=config false}
     and popup=ref None in
@@ -651,10 +651,10 @@ let flashcards_config ~registry ~profile =
       ignore (Lui_app.send session.S.app (Action.Graph_config_loaded ("flashcards-fixture",config enabled)));
       S.flush session;
       expect "Live feature edits" enabled) [true;false;true];
-    Runtime.signal_set (Cards_state.Due_count.state ()) 3;S.flush session;
+    Runtime.signal_set (Workspace_badges.Due_count.state ()) 3;S.flush session;
     check "The retained flashcard entry updates its due-count badge"
       (List.exists (fun node -> M.string_prop node "text"=Some "3") (nodes session));
-    Runtime.signal_set (Cards_state.Due_count.state ()) 0;S.flush session;
+    Runtime.signal_set (Workspace_badges.Due_count.state ()) 0;S.flush session;
     check "A zero due count removes its badge"
       (not (List.exists (fun node -> M.string_prop node "text"=Some "3") (nodes session)));
     ignore (Lui_app.send session.S.app (Action.Boot_graph_ready ("second-flashcards-fixture",config false)));
@@ -3746,7 +3746,19 @@ let run_views ~registry ~profile ~finish =
                   (match uuid with "tag-a" -> "Journal" | "tag-b" -> "Page" | _ -> "Row")]]) requests
         | _ -> []
         else [] in
-      Js.Promise.resolve (Wire.List results));on_message=(fun _ _ -> ());
+      let window=Wire.Map
+        [Wire.kw "partition",Wire.kw "flat";Wire.kw "count",Wire.Int 1;
+         Wire.kw "table-rows",Wire.Array [Wire.Array
+           [Wire.String "row";Wire.Int 1;Wire.String "row";Wire.String "Row";Wire.Int 0;
+            Wire.Array [];Wire.Int 0;Wire.Int 0]]] in
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-render-snapshots",[_;request] ->
+            let resources=match Wire.get request "resources" with
+              | Some (Wire.Array resources) -> resources
+              | _ -> invalid_arg "Snapshot request lacks resources" in
+            Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
+              Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",window]) resources)]
+        | _ -> Wire.List results));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let instance=ref None in
     let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -3768,8 +3780,14 @@ let run_views ~registry ~profile ~finish =
       check "hydrating reference titles updates the existing filter label"
         (List.exists (fun node -> node.M.id=retained_label.M.id
           && M.string_prop node "text"=Some "Journal, Page") (nodes selector));
-      ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
-      Runtime.read_model:=previous_model;done_ ())
+      Views_state.update inst (fun state -> {state with blocks=Hashtbl.create 0});
+      Views_view.load_view_data inst ~after:(fun () ->
+        check "a row window keeps only its own rows"
+          (not (Hashtbl.mem (Views_state.get inst).Views_state.blocks "tag-a"));
+        check "a row window resolves the titles of filter references outside it"
+          (Views_head.filter_value_label inst clause="Journal, Page");
+        ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
+        Runtime.read_model:=previous_model;done_ ()))
   in
   let linked_embed_hydration_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
@@ -4316,6 +4334,70 @@ let run_views ~registry ~profile ~finish =
       ignore (Lui_app.dispose selector.S.app))
       ["text-contains",Some (Wire.String "First");"text-not-contains",None;
        "number-gt",Some (Wire.Int 2);"between",Some (Wire.Array [Wire.Int 2;Wire.Nil])];
+    Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
+  in
+  let filter_row_visibility_check () =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.resolve Wire.Nil);
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Runtime.read_model:=(fun () -> Model.initial);
+    let view uuid title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid uuid;Wire.kw "block/title",Wire.String title])) in
+    let named=view "named" "Journals" and other=view "other" "Projects" in
+    let filters=[{Views_state.c_prop="block/tags";c_op="is";c_val=None}] in
+    let with_view kind (view:Views_wire.view_ent) f =
+      let instance=ref None in
+      let session=mount (fun _ -> Lui_elements.scoped (fun context ->
+        let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler ~kind
+          ~feature:"all-pages" ~owner:Wire.Nil in
+        instance:=Some inst;
+        (* A query is its own view: it has a view entity but no view list. *)
+        let views=match kind with Views_state.KQuery _ -> [] | _ -> [view;other] in
+        Views_state.update inst (fun s ->
+          {s with view_uuid=view.vu;view_ent=Some view;views;filters});
+        Lui_elements.column [Views_head.render_head inst;Views_head.filters_row inst])) in
+      S.flush session;
+      f session (Option.get !instance);
+      ignore (Lui_app.dispose session.S.app) in
+    let shown session=List.exists (fun node -> class_has node "filters-row") (nodes session) in
+    let button session inst =
+      let id="vfilter-" ^ string_of_int inst.Views_state.id in
+      List.find (fun node -> M.string_prop node "accessibility-identifier"=Some id) (nodes session) in
+    List.iter (fun (title,expected) ->
+      with_view Views_state.KAllPages (view "named" title) (fun session _ ->
+        check ("filter row visibility follows the view title: " ^ title) (shown session=expected)))
+      ["",true;I18n.t "view/all",true;"Journals",false];
+    List.iter (fun kind -> with_view kind named (fun session _ ->
+      check "reference sections always show their filters" (shown session)))
+      Views_state.[KLinkedRefs;KUnlinkedRefs];
+    List.iter (fun (title,expected) ->
+      with_view (Views_state.KQuery {block_uuid="named"}) (view "named" title) (fun session inst ->
+        check ("query filter row visibility follows the query title: " ^ title)
+          (shown session=expected);
+        S.press session (button session inst).M.id;S.flush session;
+        check "the filter button folds a query's filter row"
+          (shown session<>expected && (Views_state.get inst).filters=filters)))
+      ["",true;"Open work",false];
+    with_view Views_state.KAllPages named (fun session inst ->
+      let update f=Views_state.update inst f;S.flush session in
+      let counts ()=List.exists (fun node -> M.string_prop node "text"=Some "1") (nodes session) in
+      check "a collapsed filter button announces its count"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter" ^ " (1)"));
+      check "a collapsed filter row leaves its filter count on the button" (counts ());
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button expands the row without changing filters"
+        (shown session && (Views_state.get inst).filters=filters);
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button collapses the row again" (not (shown session));
+      S.press session (button session inst).M.id;S.flush session;
+      update (fun s -> Views_state.apply_view_entity s other);
+      update (fun s -> {(Views_state.apply_view_entity s named) with filters});
+      check "returning to a named view collapses its filter row" (not (shown session));
+      update (fun s -> {s with filters=[]});
+      check "removing the last filter restores the button label"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter"));
+      check "a view without filters has no filter count" (not (counts ())));
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
   let filter_scope_check () =
@@ -6105,6 +6187,32 @@ let run_views ~registry ~profile ~finish =
           n.M.kind = "icon" && M.string_prop n "foreground" = Some color) (nodes group))
           ["#858585"; "#5bb98c"]);
     ignore (Lui_app.dispose group.S.app);
+    List.iter (fun (title, id, color) ->
+      let ident = Wire.kw "logseq.property/priority" in
+      let value = Wire.Map [Wire.kw "db/id", Wire.Int 82; Wire.kw "block/title", Wire.String title;
+        Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String id]] in
+      let row = Wire.Map [Wire.kw "property-id", ident;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", ident;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [value]];
+        Wire.kw "value", value] in
+      let foreground kind session =
+        M.string_prop (List.find (fun n -> n.M.kind = kind) (nodes session)) "foreground" in
+      let inline = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx row) in
+      (* Medium already rests at the strongest ink. *)
+      if title <> "Medium" then check_icon_hover inline;
+      check ("Inline priority uses its own color: " ^ title) (foreground "button" inline = Some color);
+      ignore (Lui_app.dispose inline.S.app);
+      let labelled = mount (fun _ -> Properties_value.view ~positioned:false ~hover:None ctx row) in
+      check ("Labelled priority colors the icon, not the text: " ^ title)
+        (foreground "icon" labelled = Some color
+         && List.exists (fun n -> M.string_prop n "text" = Some title
+              && M.string_prop n "foreground" = None) (nodes labelled));
+      ignore (Lui_app.dispose labelled.S.app))
+      [ "Low", "priorityLvlLow", "var(--lx-gray-11, var(--rx-gray-11))"
+      ; "Medium", "priorityLvlMedium", "var(--lx-gray-12, var(--rx-gray-12))"
+      ; "High", "priorityLvlHigh", "var(--rx-orange-10)"
+      ; "Urgent", "priorityLvlUrgent", "var(--rx-red-09)" ];
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -8136,7 +8244,9 @@ let run_views ~registry ~profile ~finish =
   eqi "view actions include sort, filter, search, type and more" 5 (List.length toolbar_buttons);
   List.iter (fun n ->
     check "view actions match the reference's centered twenty-four-point hit area"
-      (Hashtbl.find_opt n.M.props "width" = Some (P.IntValue 24)
+      ((* The filter button grows with its count. *)
+       List.exists (fun prop -> Hashtbl.find_opt n.M.props prop = Some (P.IntValue 24))
+         ["width"; "min-width"]
        && Hashtbl.find_opt n.M.props "height" = Some (P.IntValue 24));
     check "view action glyphs use the effective eighteen-point reference size"
       (List.exists (fun child -> child.M.kind = "icon"
@@ -9237,7 +9347,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_row_visibility_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =

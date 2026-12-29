@@ -54,17 +54,45 @@ test('an image selected from autocomplete has a menu and an editable reference',
     return matches.length === 2 && matches[1];
   });
   await input('click', { target: { id: suggestion.id } });
-  await waitFor('asset reference', 5000, async () => (await state()).editing?.text === '[[' + asset.uuid + ']]');
+  const reference = '[[' + asset.uuid + ']]';
+  const checkEditing = async () => {
+    const { editing } = await state();
+    assert.equal(editing?.uuid, owner);
+    assert.equal(editing.text, reference);
+    const visible = await nodes();
+    const images = visible.filter(n => n.identifier === 'asset-img-' + asset.uuid);
+    assert.equal(images.length, 2);
+    assert.equal(visible.filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length, 2);
+    const label = visible.find(n => n.text === '[[Lake]]');
+    assert.ok(label?.rect?.width > 0 && label.rect.y >= images[1].rect.y + images[1].rect.height,
+      'the reference stays editable below its image');
+  };
+  await waitFor('asset reference', 5000, async () => (await state()).editing?.text === reference);
+  await checkEditing();
   await finish();
-  const caption = await waitFor('image, controls and caption on the reference', 5000, async () => {
+  const content = await waitFor('image and controls on the reference', 5000, async () => {
     const visible = await nodes();
     const count = prefix => visible.filter(n => n.identifier === prefix + asset.uuid).length;
-    const labels = visible.filter(n => n.text === 'Lake');
-    return count('asset-img-') === 2 && count('asset-menu-btn-') === 2 && labels.length === 2 && labels[1];
+    return count('asset-img-') === 2 && count('asset-menu-btn-') === 2
+      && visible.find(n => n.identifier === 'block-content-' + owner);
   });
-  await input('click', { target: { id: caption.id } });
-  assert.equal((await state()).editing?.uuid, owner);
-  assert.equal((await state()).editing?.text, '[[' + asset.uuid + ']]');
+  assert.equal((await nodes()).filter(n => n.text === 'Lake').length, 1, 'only the original has a caption');
+  await input('click', { target: { id: content.id } });
+  await checkEditing();
+  await input('key', { key: 'End' });
+  await input('type', { text: ' caption' });
+  assert.equal((await state()).editing.text, reference + ' caption');
+  await finish();
+  await waitFor('saved mixed reference with image actions', 5000, async () => {
+    const { blocks } = (await state()).journals[0];
+    return blocks.find(b => b.uuid === owner)?.title === reference + ' caption'
+      && blocks.find(b => b.uuid === asset.uuid)?.title === 'Lake'
+      && (await nodes()).filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length === 2;
+  });
+  const saved = await nodes();
+  const preview = saved.filter(n => n.identifier === 'asset-img-' + asset.uuid)[1];
+  const added = saved.find(n => n.text?.trim() === 'caption');
+  assert.ok(added?.rect?.y >= preview.rect.y + preview.rect.height, 'following text is below the image');
 }));
 
 test('duplicate drop restores the original asset file without creating a second asset', () => withHost(async fixture => {
