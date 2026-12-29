@@ -295,7 +295,39 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
     (content : string) (refs : entity list) : string =
   if not (Regexp.test id_ref_re content) then content
   else
-    let page_refs = List.filter Ldb.is_page refs in
+    (* Most title references share the same class tag entities. Memoize the
+       class check for this rewrite instead of re-reading db/ident for every
+       referenced page. *)
+    let page_tag_cache = Hashtbl.create 7 in
+    let page_tag db id =
+      match Hashtbl.find_opt page_tag_cache id with
+      | Some result -> result
+      | None ->
+          let result =
+            datoms db Eavt ~e:id ~a:"db/ident" ()
+            |> Seq.exists (fun (d : datom) ->
+                 match d.v with
+                 | Keyword ident ->
+                     List.mem ident
+                       [ "logseq.class/Page"; "logseq.class/Journal"
+                       ; "logseq.class/Tag"; "logseq.class/Property" ]
+                 | _ -> false)
+          in
+          Hashtbl.replace page_tag_cache id result;
+          result
+    in
+    let is_page_ref (e : entity) =
+      Ldb.values e "block/tags"
+      |> List.exists (fun v ->
+           match v with
+           | Ref id -> page_tag e.db id
+           | Keyword ident ->
+               List.mem ident
+                 [ "logseq.class/Page"; "logseq.class/Journal"
+                 ; "logseq.class/Tag"; "logseq.class/Property" ]
+           | _ -> false)
+    in
+    let page_refs = List.filter is_page_ref refs in
     let sorted_refs =
       page_refs
       |> List.filter_map
