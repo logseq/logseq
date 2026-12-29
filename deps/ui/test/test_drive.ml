@@ -3462,7 +3462,9 @@ let test_split_local_refresh (host : Edit_flow_test.host) =
     | "thread-api/get-page-blocks-tree", [_; target; _] ->
         Edit_flow_test.page_w (if target = W.page_ref "p" then !tree else page [block "other-row" "Other"])
     | _ -> host.base_handler name args) in
-  Edit_flow_test.stage_page host [parent];
+  (* The route and pane can have the same rows but different lookup data. *)
+  Edit_flow_test.stage_page host [{parent with block_page_name = Some "p";
+    block_page_uuid = Some "p"; block_reactions_loaded = true}];
   let tab = L.of_page (L.Page "p") in
   let first = (L.active tab).focus in
   let split = L.split_leaf tab first L.H (L.Page "other") in

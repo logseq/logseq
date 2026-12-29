@@ -179,6 +179,20 @@ let refresh st id doc =
   | Idle -> load st id doc
   | Loading_item | Refresh_pending -> doc.state <- Refresh_pending
 
+(* Deltas can omit the page lookup and reaction load flag on either
+   side. Compare all known values, reaction data and child order. *)
+let rec same_outline_row (base : Model.block) (pane : Model.block) =
+  let compatible a b = a = None || b = None || a = b in
+  base == pane ||
+  (compatible base.block_page_name pane.block_page_name &&
+   compatible base.block_page_uuid pane.block_page_uuid &&
+   { base with
+     block_page_name = pane.block_page_name
+   ; block_page_uuid = pane.block_page_uuid
+   ; block_reactions_loaded = pane.block_reactions_loaded
+   ; block_children = pane.block_children
+   } = pane && List.equal same_outline_row base.block_children pane.block_children)
+
 (* Only the focused outline is on the edit path. Independent views
    continue to reconcile through their own worker subscriptions. *)
 let publish_pane_blocks st ~base (page : Model.page) =
@@ -188,7 +202,7 @@ let publish_pane_blocks st ~base (page : Model.page) =
       let doc = Hashtbl.find documents id in
       (* An independent read can already include a remote transaction
          that the route has yet to splice. Preserve those newer rows. *)
-      if base.Model.page_blocks <> !(src.blocks) then
+      if not (List.equal same_outline_row base.Model.page_blocks !(src.blocks)) then
         refresh st id doc
       else begin
         if doc.state <> Idle then doc.state <- Refresh_pending;
