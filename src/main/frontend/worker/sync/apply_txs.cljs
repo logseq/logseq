@@ -1671,27 +1671,31 @@
                            tx-data)]
     (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
 
-(defn- restore-rebased-block-creators!
+(defn- restore-rebased-block-metadata!
   [conn db-before-replay tx-data]
   (let [db @conn
         temp-id->uuid (tx-temp-id->uuid tx-data)
-        creators (keep (fn [[op block attr creator]]
-                         (when (and (= :db/add op)
-                                    (= :logseq.property/created-by-ref attr))
-                           (when-let [block-uuid (get temp-id->uuid block)]
-                             (let [block-ref [:block/uuid block-uuid]
-                                   creator-uuid (tx-entity-uuid db temp-id->uuid creator)
-                                   creator-ref [:block/uuid creator-uuid]]
-                               (when (and (nil? (d/entity db-before-replay block-ref))
-                                          (d/entity db block-ref)
-                                          creator-uuid
-                                          (d/entity db creator-ref))
-                                 [:db/add block-ref attr creator-ref])))))
-                       tx-data)]
-    ;; Semantic insert ops omit authorship. Preserve the original creator
-    ;; from the pending transaction when replay recreates the block.
-    (when (seq creators)
-      (ldb/transact! conn creators))))
+        metadata
+        (keep (fn [[op block attr value]]
+                (when (and (= :db/add op)
+                           (contains? #{:block/created-at :logseq.property/created-by-ref} attr))
+                  (when-let [block-uuid (get temp-id->uuid block)]
+                    (let [ref [:block/uuid block-uuid]
+                          prior (d/entity db-before-replay ref)]
+                      (when (d/entity db ref)
+                        (if (= attr :block/created-at)
+                          ;; A lost ACK can cause a second insert of a live block.
+                          ;; Keep its server timestamp, or the original offline time for a new block.
+                          (when-let [created (if prior (:block/created-at prior) value)]
+                            [:db/add ref attr created])
+                          (when-not prior
+                            (when-let [creator (tx-entity-uuid db temp-id->uuid value)]
+                              (let [creator-ref [:block/uuid creator]]
+                                (when (d/entity db creator-ref)
+                                  [:db/add ref attr creator-ref]))))))))))
+              tx-data)]
+    (when (seq metadata)
+      (ldb/transact! conn metadata))))
 
 (defn- skip-existing-journal-template-defaults
   [db tx-data]
@@ -1752,7 +1756,7 @@
                      (doseq [op forward-ops']
                        (replay-canonical-outliner-op! conn op rebase-db-before))
                      (when (seq forward-ops)
-                       (restore-rebased-block-creators! conn db-before-replay (:tx local-tx)))
+                       (restore-rebased-block-metadata! conn db-before-replay (:tx local-tx)))
                      (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
                        (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
