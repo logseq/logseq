@@ -257,6 +257,28 @@ let () =
     && not (Render_html_safety.allowed_tag "script"))
 
 let () =
+  let install_emoji_data : unit -> unit = [%mel.raw
+    "function () { window.__emojiData = require('@emoji-mart/data') }"] in
+  install_emoji_data ();
+  let emoji_tokens source =
+    List.filter
+      (fun (tok : Render_inline.span_tok) ->
+        match tok.tok_spec with
+        | Render_inline.Rs_atomic (_, "ed-emoji") -> true
+        | _ -> false)
+      (Render_inline.match_tokens source)
+  in
+  check "numeric clock fragments are not inline emoji tokens"
+    (emoji_tokens "zz71typed time 12:44:15 end" = []
+    && emoji_tokens "01:02:03 middle 12:44:15" = []);
+  check "unknown shortcodes remain source text"
+    (emoji_tokens "unknown :notarealemoji71: end" = []
+    && Render_inline.plain_text "unknown :notarealemoji71: end" = Some "unknown :notarealemoji71: end"
+    && Render_inline.plain_text "underscored :_draft_: end" = Some "underscored :_draft_: end");
+  check "valid emoji ids and aliases remain inline emoji tokens"
+    (List.length (emoji_tokens "valid :smile: numeric :100: alias :thumbsup:") = 3)
+
+let () =
   check "Hours that overflow seconds produce no timestamp"
     (Render_inline.parse_timestamp
        (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);
@@ -9021,7 +9043,25 @@ let test_chat_registration () =
     cancel ();
     request in
   Platform.local_storage_set "chats.host" "test-host";
-  ignore (register true);
+  let failed_exchange client =
+    let request, _ = login () in
+    let id = C.field "id" request in
+    C.handle worker (Some (C.obj ["type", J.string "clientIssued"; "id", id;
+      "client", J.string client]));
+    C.handle worker (Some (C.obj ["type", J.string "error"; "id", id;
+      "reason", J.string "sign-in-exchange"])) in
+  failed_exchange "client";
+  check "A rejected exchange leaves the verified registration untouched"
+    (Platform.local_storage_get C.registration = None);
+  let resumed = register true in
+  let fields = Option.get (J.decodeObject resumed) in
+  check "Chat sign-in retries the issued client without claiming an unverified account"
+    (C.str "host" resumed = "test-host" &&
+     Js.Dict.get fields "client" = Some (J.string "client") &&
+     Js.Dict.get fields "subject" = None);
+  check "Verification clears the pending client"
+    (Platform.local_storage_get C.pending_client = None);
+  failed_exchange "other-client";
   let retry = register false in
   check "Chat sign-in reuses the saved account and asks for missing consent"
     (C.str "client" retry = "client" && C.str "subject" retry = "user"

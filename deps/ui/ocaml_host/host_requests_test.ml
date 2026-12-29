@@ -18777,6 +18777,138 @@ let () = with_test_entry (fun () ->
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"code-navigation" ~value:"ab\ncd" ~source_role:"block"
+           ~on_event:(fun ~name ~value:_ ~key ->
+             if String.starts_with ~prefix:"navigate-" name then
+               keys := (name, Option.get key) :: !keys)
+           ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let press ?(mods = W.Input.mods_none) key =
+      keys := [];
+      ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false)));
+      !keys in
+    let shift = { W.Input.mods_none with shift = true } in
+    let chord = { shift with alt = true } in
+    let place offset =
+      for _ = 1 to 5 do ignore (press W.Input.Arrow_left) done;
+      for _ = 1 to offset do ignore (press W.Input.Arrow_right) done;
+      check "Code navigation test places the caret" (W.Ui.caret ui = offset) in
+    place 0;
+    check "Up and Left at the start of a code block leave it upwards"
+      (press W.Input.Arrow_up = ["navigate-up", ""]
+       && press W.Input.Arrow_left = ["navigate-up", ""]);
+    check "Shift-arrows at a code block boundary stay in the block"
+      (press ~mods:shift W.Input.Arrow_up = []);
+    place 3;
+    check "Arrows inside a code block stay in the block"
+      (press W.Input.Arrow_left = [] && press W.Input.Arrow_right = []
+       && press W.Input.Arrow_up = []);
+    place 3;
+    check "Alt-Shift-K and Alt-Shift-J leave a code block from any caret position"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", ""]
+       && press ~mods:chord (W.Input.Other 13) = ["navigate-down", ""]
+       && W.Ui.shadow ui = "ab\ncd");
+    place 4;
+    check "Leaving a code block reports the text before the caret on its line"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", "c"]);
+    List.iter (fun (arrow, caret) ->
+      place 0;
+      for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;
+      check "Arrows collapse a selection that touches both code block edges"
+        (press arrow = [] && W.Ui.caret ui = caret && W.Ui.sel_anchor ui = caret))
+      [ W.Input.Arrow_left, 0; W.Input.Arrow_right, 5 ];
+    place 5;
+    check "Down and Right at the end of a code block leave it downwards"
+      (press W.Input.Arrow_down = ["navigate-down", "cd"]
+       && press W.Input.Arrow_right = ["navigate-down", "cd"]));
+  print_endline "native code block boundary navigation: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let on_event ~name ~value:_ ~key:_ =
+    if name = "key" || String.starts_with ~prefix:"navigate-" name then
+      keys := name :: !keys in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.column
+        [ Logseq_codemirror.cm ~uuid:"block-code" ~value:"a" ~source_role:"block" ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"query-code" ~value:"a" ~source_role:"query-code"
+            ~on_event ()
+        ; Logseq_codemirror.file_editor ~uuid:"file-code" ~value:"a" ()
+        ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let nodes = List.filter (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    check "Only block code editors navigate between blocks"
+      (List.map Logseq_codemirror.navigates nodes = [true; false; false]);
+    let chord = { W.Input.mods_none with alt = true; shift = true } in
+    List.iter (fun node ->
+      W.Ui.set_focused ui store node;
+      List.iter (fun (key, mods) ->
+        ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))))
+        [ W.Input.Other 14, chord; W.Input.Other 13, chord
+        ; W.Input.Arrow_up, W.Input.mods_none; W.Input.Arrow_down, W.Input.mods_none ])
+      (List.tl nodes);
+    check "Query and file code editors send no navigation keys" (!keys = []));
+  print_endline "native code navigation ownership: OK")
+
+let () = with_test_entry (fun () ->
+  Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+  let block uuid title = Model.empty_block ~uuid ~title ~is_page:false in
+  let blocks = [ block "above" "h\xc3\xa9llo"; block "code" ""; block "below" "abcdef" ] in
+  let scope = "code-column" in
+  let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> blocks) in
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "code-column" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous_model; unregister ()) (fun () ->
+    let caret_after name =
+      Editor_state.set (fun st ->
+        { st with Editor_state.editing = None; selection_scope = scope });
+      Code_mirror.on_native_event "code" ~name ~value:None ~key:(Some "cd");
+      Host.drain ();
+      Option.map (fun edit -> edit.Editor_state.uuid, edit.model.caret)
+        (Editor_state.editing ()) in
+    check "Leaving a code block upwards keeps the code editor's column"
+      (caret_after "navigate-up" = Some ("above", 3));
+    check "Leaving a code block downwards keeps the code editor's column"
+      (caret_after "navigate-down" = Some ("below", 2)));
+  print_endline "native code navigation column: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
   let published = ref [] in
   let app = Lui_app.create_with_extensions backend registry ()
       (fun () _ -> ())

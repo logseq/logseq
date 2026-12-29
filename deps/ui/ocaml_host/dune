@@ -274,7 +274,7 @@
  (name logseq_native_interaction)
  (wrapped false)
  (modules host_interaction)
- (libraries lui.store lui.scene lui.host lui.window))
+ (libraries lui.store lui.scene lui.host lui.window lui.paint))
 
 (test
  (name host_interaction_test)
