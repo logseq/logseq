@@ -516,45 +516,69 @@ let property_config_changed db_before db_after datoms : bool =
        && entity_before_or_after property_entity db_before db_after d.e)
     datoms
 
-let enabled_bidirectional_class_ids (db : db) (source : entity)
+let enabled_bidirectional_class_ids ?class_cache (db : db) (source : entity)
     : entity_id list =
+  let class_enabled class_ =
+    let compute () =
+      tagged_with_ident class_ "logseq.class/Tag"
+      && Ldb.value class_ "logseq.property.class/enable-bidirectional?"
+         = Some (Bool true)
+      && not (Ldb.built_in class_)
+      && not (Ldb.recycled class_)
+    in
+    match class_cache with
+    | None -> compute ()
+    | Some cache ->
+        (match Hashtbl.find_opt cache class_.id with
+         | Some result -> result
+         | None ->
+             let result = compute () in
+             Hashtbl.replace cache class_.id result;
+             result)
+  in
   entity_ref_ids source "block/tags"
   |> List.filter_map
        (fun id ->
           match entity_at db id with
-          | Some class_
-            when tagged_with_ident class_ "logseq.class/Tag"
-                 && Ldb.value class_
-                      "logseq.property.class/enable-bidirectional?"
-                    = Some (Bool true)
-                 && not (Ldb.built_in class_)
-                 && not (Ldb.recycled class_) ->
-              Some class_.id
+          | Some class_ when class_enabled class_ -> Some class_.id
           | _ -> None)
+  |> List.sort_uniq compare
 
-let bidirectional_property (db : db) (a : attr)
+let bidirectional_property ?property_cache (db : db) (a : attr)
     (enabled_class_ids : entity_id list) : bool =
-  qualified_kw a && kw_ns_includes a ".property"
-  &&
-  match entity db (Ident a) with
-  | Some property ->
-      let property_class_ids =
-        entity_ref_ids property "logseq.property/classes"
-      in
-      Ldb.value property "db/valueType" = Some (Keyword "db.type/ref")
-      && not (Ldb.recycled property)
-      && List.exists
-           (fun cid -> List.mem cid property_class_ids)
-           enabled_class_ids
-  | None -> false
+  let compute () =
+    qualified_kw a && kw_ns_includes a ".property"
+    &&
+    match entity db (Ident a) with
+    | Some property ->
+        let property_class_ids =
+          entity_ref_ids property "logseq.property/classes"
+        in
+        Ldb.value property "db/valueType" = Some (Keyword "db.type/ref")
+        && not (Ldb.recycled property)
+        && List.exists
+             (fun cid -> List.mem cid property_class_ids)
+             enabled_class_ids
+    | None -> false
+  in
+  match property_cache with
+  | None -> compute ()
+  | Some cache ->
+      let key = (a, enabled_class_ids) in
+      (match Hashtbl.find_opt cache key with
+       | Some result -> result
+       | None ->
+           let result = compute () in
+           Hashtbl.replace cache key result;
+           result)
 
-let bidirectional_target_uuids (db : db) (source_id : entity_id)
-    : string list =
+let bidirectional_target_uuids ?class_cache ?property_cache (db : db)
+    (source_id : entity_id) : string list =
   match entity_at db source_id with
   | None -> []
   | Some source ->
       let enabled_class_ids =
-        enabled_bidirectional_class_ids db source
+        enabled_bidirectional_class_ids ?class_cache db source
       in
       if
         enabled_class_ids = []
@@ -566,7 +590,7 @@ let bidirectional_target_uuids (db : db) (source_id : entity_id)
         Datascript.entity_attrs source
         |> List.concat_map
              (fun (a, _v) ->
-                if bidirectional_property db a enabled_class_ids then
+                if bidirectional_property ?property_cache db a enabled_class_ids then
                   entity_ref_ids source a
                   |> List.filter_map
                        (fun id ->
@@ -645,11 +669,19 @@ let bidirectional_keys db_before db_after datoms touched_entity_ids
     @ List.concat_map (source_ids_for_class db_after) class_ids
     |> Sync_state.distinct_by Fun.id
   in
+  (* Class/property enablement is constant within one immutable before/after
+     db. Share those lookups across all touched sources in this transaction. *)
+  let before_class_cache = Hashtbl.create 7
+  and after_class_cache = Hashtbl.create 7
+  and before_property_cache = Hashtbl.create 7
+  and after_property_cache = Hashtbl.create 7 in
   source_ids
   |> List.concat_map
        (fun source_id ->
-          bidirectional_target_uuids db_before source_id
-          @ bidirectional_target_uuids db_after source_id)
+          bidirectional_target_uuids ~class_cache:before_class_cache
+            ~property_cache:before_property_cache db_before source_id
+          @ bidirectional_target_uuids ~class_cache:after_class_cache
+              ~property_cache:after_property_cache db_after source_id)
   |> List.filter_map
        (fun u -> Some (kv "bidirectional" (Wire.Uuid u)))
   end
