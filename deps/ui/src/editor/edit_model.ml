@@ -324,7 +324,11 @@ let set_markup m markup =
     { next with
       caret
     ; anchor =
-        Option.map (fun off -> snap_ref next off ~forward:(off > caret)) next.anchor
+        (match next.anchor with
+         | Some off when off <> next.caret ->
+             Some (snap_ref next off ~forward:(off > caret))
+         | Some _ -> Some caret
+         | None -> None)
     }
 
 (* External replacement preserves offsets in the unchanged prefix/suffix. *)
