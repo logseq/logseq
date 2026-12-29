@@ -2694,6 +2694,11 @@ let test_cmdk_search_error_recovery ~finish =
     ; invoke =
         (fun name args ->
           match name, args with
+          | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+              Ui_task.resolve (Wire.Array
+                [ wmap [ "block/uuid", Wire.Uuid "match"
+                       ; "block/title", Wire.String "Needle result"
+                       ; "page?", Wire.Bool true ] ])
           | "thread-api/search-blocks", [_; Wire.String _; _] ->
               incr searches;
               Ui_task.reject (Failure "boom")
@@ -2738,6 +2743,9 @@ let test_cmdk_search_error_recovery ~finish =
       check "A rejected palette search retries and settles"
         (v.C.results_query = "needle" && !searches = 2);
       check "A failed palette search does not offer creation" (not has_create);
+      check "A failed full search keeps the matching page actionable"
+        (Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+         = Some (C.Open_page "match"));
       finish_test ())
 
 let test_cmdk_enter_pending ~finish =

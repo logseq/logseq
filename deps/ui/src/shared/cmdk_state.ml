@@ -1142,7 +1142,7 @@ let search_debounce_ms = 30
 
 (* Queue only worker searches. File completion is independent and must never
    occupy the slot needed by the next committed query. *)
-let enqueue_search st repo gen current ?on_error work =
+let enqueue_search st repo gen current ~on_error work =
   let owner = repo, gen in
   let start () =
     if current () then begin
@@ -1154,9 +1154,7 @@ let enqueue_search st repo gen current ?on_error work =
         (let* () = Ui_task.catch (work_task ()) (fun e ->
              if current () then st.pending_enter := None;
              st.svs.Svs.console_error "cmdk search failed" e;
-             (match on_error with
-              | Some recover -> recover ()
-              | None -> ());
+             on_error ();
              Ui_task.resolve ()) in
          if !(st.searching) = Some owner then begin
            st.searching := None;
@@ -1235,6 +1233,8 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
           if error_retries < max_error_retries then
             refresh_with_revision_retries revision_retries ~clear:false ~coalesce:true
               ~error_retries:(error_retries + 1) st
+          else if !(st.source_query) = v.input && (get st).results_query = v.input then
+            publish ~results_error:true !(st.source_rows) !(st.source_total) (get st).files
           else publish ~results_error:true [] 0 []
         else retry_if_revision_changed ()
       in
