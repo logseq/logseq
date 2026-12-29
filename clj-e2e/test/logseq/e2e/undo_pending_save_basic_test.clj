@@ -141,9 +141,20 @@
       (util/page-value "the worker saves again, and release what's held"
                        "() => { const s = window.__e2eReplies; s.fault = null; s.release(); }" nil))))
 
+(defn- undo-history-empty
+  "Each test begins with a db worker of its own, its undo history empty:
+  the worker keeps 250 steps at most, and past that drops the newest half
+  (`frontend.worker.undo-redo/conj-op`), so a Ctrl+Z in a test, after the
+  steps of the tests before it, would undo a step taken long before."
+  [f]
+  (pw-page/reload-and-wait-app-ready! "undo-pending-save: a db worker of its own, its undo history empty")
+  (assert/assert-graph-loaded?)
+  (f))
+
 (use-fixtures :once fixtures/open-page with-held-replies)
 
 (use-fixtures :each
+  undo-history-empty
   fixtures/new-logseq-page
   fixtures/validate-graph
   release-held-replies)
