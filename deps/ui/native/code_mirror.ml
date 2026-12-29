@@ -24,6 +24,12 @@ let on_native_event uuid ~name ~value ~key =
                     || !(Editor_state.pending_raw_reenter) = Some uuid) ->
             Editor_actions.blur_commit ()
         | _ -> ())
+    | ("navigate-up" | "navigate-down"), _ ->
+        (* The column in the destination follows the code editor's line. *)
+        Option.iter (fun prefix ->
+          let model = { (Edit_model.create prefix) with caret = String.length prefix } in
+          ignore (Editor_actions.arrow_nav ~model uuid (name = "navigate-up")))
+          key
     | "key", Some source ->
         (match key with
          | Some "Escape" ->

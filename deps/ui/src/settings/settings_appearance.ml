@@ -46,17 +46,16 @@ let font_button ~key ~label ~font_family ~active ~on_click =
 
 let editor_font_row ?(density = `regular) () =
   let font = S.current_editor_font () in
-  let fb t font_family =
-    let label = T.t ("settings.general/font-" ^ t) in
+  let fb t label font_family =
     font_button ~key:("font-" ^ t) ~label ~font_family ~active:(font.S.ftype = t)
       ~on_click:(fun () -> S.set_editor_font_type t)
   in
   C.it_row ~key:"font" ~density ~label:(T.t "settings.general/editor-font")
     ~min_height:(if density=`compact then 72 else 80)
     [ row ~key:"font-btns" ~gap:8 ~min_width:0 ~flex_wrap:`wrap
-        [ fb "default" "var(--ls-font-family, Inter)"
-        ; fb "serif" "Lyon-Text, Georgia, ui-serif, serif"
-        ; fb "mono" "iawriter-mono, Nitti, Menlo, Courier, monospace" ]
+        [ fb "default" (T.t "settings.general/font-default") "var(--ls-font-family, Inter)"
+        ; fb "serif" (T.t "settings.general/font-serif") "Lyon-Text, Georgia, ui-serif, serif"
+        ; fb "mono" (T.t "settings.general/font-mono") "iawriter-mono, Nitti, Menlo, Courier, monospace" ]
     ; Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem"

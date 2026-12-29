@@ -931,7 +931,7 @@ let emit_browser_event state kind ?error view url =
         | Some message when message <> "" -> [ "error", `String message ]
         | _ -> []
     in
-    !browser_event_sink node Browser_pane.identifier "browser-event"
+    !browser_event_sink node Native_plugins.browser_identifier "browser-event"
       (Yojson.Safe.to_string (`Assoc fields))
   | None -> ()
 
@@ -973,7 +973,7 @@ let apply_browser_command state command =
 let browser_retained state =
   match state.browser_token with
   | Some (repo, leaf) ->
-    repo = Option.value !Runtime.current_repo ~default:"" && Browser_pane.retains_leaf leaf
+    repo = Option.value !Runtime.current_repo ~default:"" && Native_plugins.retains_browser_leaf leaf
   | None -> false
 
 let state_for t id content =

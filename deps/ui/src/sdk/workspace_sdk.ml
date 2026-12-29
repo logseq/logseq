@@ -14,8 +14,16 @@ let list f v = Array.to_list (Array.map f (Option.get (J.as_array v)))
 let request key method_ input =
   Json.stringify (Object ["key", String key; "method", String method_; "input", Object input])
 
+let dispatch key payload =
+  let open Workspace_runtime in
+  match key with
+  | "logseq.layout" -> invoke layout payload
+  | "logseq.sidebar" -> invoke sidebar payload
+  | "logseq.flashcards" -> invoke flashcards payload
+  | _ -> invalid_arg ("Unknown workspace provider " ^ key)
+
 let call key method_ input =
-  Workspace_runtime.dispatch (request key method_ input) |> Js.Json.parseExn |> Sdk_json.of_js
+  dispatch key (request key method_ input) |> Js.Json.parseExn |> Sdk_json.of_js
 
 module Layout = struct
   module Providers = Workspace_providers.Layout

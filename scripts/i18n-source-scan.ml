@@ -49,7 +49,12 @@ let scan_file path =
           exit 1)
   in
   let references = ref [] in
-  let portable_text = String.starts_with ~prefix:"deps/ui/src/" path in
+  let portable_text =
+    String.starts_with ~prefix:"deps/ui/src/" path
+    || match String.split_on_char '/' path with
+       | "core_plugins" :: _ :: ("ui" | "web") :: _ -> true
+       | _ -> false
+  in
   let invalid location message =
     Printf.eprintf "%s:%d: %s\n" path
       location.Location.loc_start.pos_lnum message;

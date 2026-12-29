@@ -713,13 +713,13 @@ let quote_body s =
     Some (String.trim stripped)
   else None
 
-let quote_el ~self ?query_function body : t =
+let quote_el ~asset_context ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
     [ quote_surface
       [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
             (Render_inline.parse ~self ?query_function ~display_math_row:`Text_width
-               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
+               ~hard_breaks:true ~asset_context body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >
@@ -871,10 +871,14 @@ let admonition_el ~render (name, body) =
     ; box ~width:1 ~min_height:24 ~background:"var(--ls-border-color)" []
     ; column ~grow:1. ~min_width:0 (render body) ]
 
-let body_el ~self ?query_function s : t option =
+let body_el ~editable ~self ?query_function s : t option =
   if horizontal_rule s then Some (rule_el ~self)
   else match quote_body s with
-  | Some rest -> Some (quote_el ~self ?query_function rest)
+  | Some rest ->
+      let asset_context =
+        if editable && Ui_services.env_native_block_controls () then Render_inline.Standalone_reference
+        else Render_inline.Preview in
+      Some (quote_el ~asset_context ~self ?query_function rest)
   | None -> Option.map (table_el ~self ?query_function) (table_parts s)
 
 (* cljs block-title picks the .block-head-wrap carrier by
@@ -962,7 +966,7 @@ let title ?heading ?(is_cards = false)
         else if deprecated_query s then [ deprecated_warning "block/deprecated-query-syntax" ]
         else if deprecated_latex_export s then [ deprecated_warning "block/deprecated-latex-export" ]
         else
-          match body_el ~self ?query_function s with
+          match body_el ~editable ~self ?query_function s with
           | Some body -> [body]
           | None -> (
           inline s (fun ~heading ~prefix ~wrap_attrs ~source_offsets ~tail s ->

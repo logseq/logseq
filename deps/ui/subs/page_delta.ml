@@ -32,11 +32,6 @@ type parsed =
   ; canon : Wire.t SMap.t
   ; deleted : SSet.t
   ; patches : patch SMap.t
-  ; affected : Wire.t list
-      (** the worker's affected-keys ([tag] / [tag value] vectors —
-          render_affected_keys.ml): which resources this tx can
-          invalidate. Sync subs gate on these instead of refetching
-          on every batch *)
   }
 
 let uuid_pairs (w : Wire.t) : (string * Wire.t) list =
@@ -62,14 +57,22 @@ let pair_items (w : Wire.t) : (string * string) list =
       | _ -> None)
     (Wire.elems w)
 
-let parse (delta : Wire.t) : parsed option =
+(* Revision checks and subscription invalidation only need the envelope.
+   Keep the same required fields as a full splice without indexing rows. *)
+let delta_fields delta =
   match
     ( Wire.map_get_int delta "rev"
     , Wire.get delta "blocks"
     , Wire.get delta "deleted"
     , Wire.get delta "children" )
   with
-  | Some rev, Some blocks_w, Some deleted_w, Some children_w ->
+  | Some rev, Some blocks, Some deleted, Some children ->
+      Some (rev, blocks, deleted, children)
+  | _ -> None
+
+let parse (delta : Wire.t) : parsed option =
+  match delta_fields delta with
+  | Some (rev, blocks_w, deleted_w, children_w) ->
       let canon =
         List.fold_left
           (fun m (u, w) -> SMap.add u w m)
@@ -102,13 +105,8 @@ let parse (delta : Wire.t) : parsed option =
             | None -> m)
           SMap.empty (uuid_pairs children_w)
       in
-      let affected =
-        match Wire.get delta "affected-keys" with
-        | Some w -> Wire.elems w
-        | None -> []
-      in
-      Some { rev; canon; deleted; patches; affected }
-  | _ -> None
+      Some { rev; canon; deleted; patches }
+  | None -> None
 
 (* rev of the tx that produced the current materialized page state —
    children patches carry the base-rev they were computed against and
@@ -153,6 +151,8 @@ let drain_deferred () =
   let ds = !deferred in
   deferred := [];
   ds
+
+let deferred_empty () = !deferred = []
 
 let reset () =
   incr materialization_epoch;
@@ -474,7 +474,7 @@ let mark_own_commit (page : Model.page) = own_commit := Some page
 (* the broadcast echo of a tx we already spliced via the op response —
    callers use this to skip a redundant refresh pass *)
 let delta_already_applied (delta : Wire.t) : bool =
-  match parse delta with Some p -> already_applied p.rev | None -> false
+  match delta_fields delta with Some (rev, _, _, _) -> already_applied rev | None -> false
 
 (* uuids the delta touches (canonical rows + tombstones) — selective
    pull-cache invalidation *)
@@ -488,14 +488,16 @@ let delta_uuids (delta : Wire.t) : string list =
 (* the delta's affected-keys — sync subs intersect these with their
    resource watches to skip refetches the tx couldn't change *)
 let delta_affected (delta : Wire.t) : Wire.t list =
-  match parse delta with Some p -> p.affected | None -> []
+  match delta_fields delta, Wire.get delta "affected-keys" with
+  | Some _, Some keys -> Wire.elems keys
+  | _ -> []
 
 (* a refetched tree already contains every received delta's effects —
    marking the failed batch's revs applied after a refetch seeds the
    basis so the NEXT broadcast splices instead of refetching again
    (self-heals in one refetch instead of being stuck on the slow path) *)
 let note_applied_of_delta (delta : Wire.t) =
-  match parse delta with Some p -> note_applied p.rev | None -> ()
+  match delta_fields delta with Some (rev, _, _, _) -> note_applied rev | None -> ()
 
 (* Publishing a fresh tree resets the delta history. The refetch includes
    both this batch and any newer local write that prompted the refetch. *)

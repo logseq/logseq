@@ -2,7 +2,7 @@
 ; Use the same sources as the host without linking its UI and platform services.
 (copy_files ../../../src/layout/layout_model.ml*)
 (copy_files ../../../src/layout/layout_json.ml*)
-(copy_files ../../../src/plugins/flashcards/fsrs_sched.ml*)
+(copy_files ../../../../../core_plugins/flashcards/ui/fsrs_sched.ml*)
 
 (melange.emit
  (target js)
