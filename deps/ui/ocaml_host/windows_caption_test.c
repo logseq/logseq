@@ -13,8 +13,8 @@ static void paint(SDL_Renderer *renderer, HWND hwnd) {
   for (int i = 0; i < 24; i++) {
     SDL_PumpEvents();
     SIZE size;
-    SDL_SetRenderDrawColor(renderer, 250, 250, 250, 255);
-    SDL_RenderClear(renderer);
+    SDL_Surface *surface = SDL_GetWindowSurface(SDL_GetRenderWindow(renderer));
+    if (!surface || !SDL_FillSurfaceRect(surface, NULL, 0xfffafafa)) exit(1);
     if (caption_bounds(hwnd, &size) && !reveal_caption(renderer, size.cx, size.cy))
       exit(1);
     SDL_RenderPresent(renderer);
@@ -22,29 +22,18 @@ static void paint(SDL_Renderer *renderer, HWND hwnd) {
   }
 }
 
-static void snapshot(HWND hwnd, const char *path) {
-  POINT origin = {0};
-  RECT r;
-  GetClientRect(hwnd, &r);
-  ClientToScreen(hwnd, &origin);
-  HDC screen = GetDC(NULL), memory = CreateCompatibleDC(screen);
-  HBITMAP bmp = CreateCompatibleBitmap(screen, r.right, 100);
-  HGDIOBJ prev = SelectObject(memory, bmp);
-  BitBlt(memory, 0, 0, r.right, 100, screen, origin.x, origin.y, SRCCOPY);
-  SelectObject(memory, prev);
-  BITMAPINFO info = {0};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = r.right;
-  info.bmiHeader.biHeight = -100;
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  SDL_Surface *surface = SDL_CreateSurface(r.right, 100, SDL_PIXELFORMAT_XRGB8888);
-  GetDIBits(memory, bmp, 0, 100, surface->pixels, &info, DIB_RGB_COLORS);
-  SDL_SaveBMP(surface, path);
-  SDL_DestroySurface(surface);
-  DeleteObject(bmp);
-  DeleteDC(memory);
+/* An opaque SDL frame can hide the glyphs while hit testing still works.
+   Check the middle of each button for contrast against its background. */
+static bool visible_button(RECT r) {
+  HDC screen = GetDC(NULL);
+  int x = (r.left + r.right) / 2, min = 255, max = 0;
+  for (int y = r.top + 2; y < r.bottom - 2; y++) {
+    int level = GetGValue(GetPixel(screen, x, y));
+    if (level < min) min = level;
+    if (level > max) max = level;
+  }
   ReleaseDC(NULL, screen);
+  return max - min > 64;
 }
 
 static bool check_buttons(HWND hwnd) {
@@ -57,7 +46,10 @@ static bool check_buttons(HWND hwnd) {
     return false;
   }
   printf("client %ld x %ld, caption %ld x %ld\n", client.right, client.bottom, size.cx, size.cy);
-  bool ok = true;
+  TITLEBARINFOEX info = caption_info(hwnd);
+  bool ok = visible_button(info.rgrect[2]) && visible_button(info.rgrect[3]) &&
+            visible_button(info.rgrect[5]);
+  if (!ok) fprintf(stderr, "Missing visible caption glyphs\n");
   const int expected[] = {HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTCAPTION};
   for (int i = 0; i < 4; i++) {
     int x = origin.x + client.right - size.cx * (2*i + 1) / 6;
@@ -95,13 +87,11 @@ int main(void) {
   if (!hwnd || !install_caption(hwnd)) return 1;
   SDL_ShowWindow(window);
   paint(renderer, hwnd);
-  snapshot(hwnd, "caption-window.bmp");
   bool ok = check_buttons(hwnd);
   click_button(hwnd, 3);
   paint(renderer, hwnd);
   printf("Maximized %d\n", IsZoomed(hwnd));
   ok = check_buttons(hwnd) && IsZoomed(hwnd) && ok;
-  snapshot(hwnd, "caption-max.bmp");
   click_button(hwnd, 3);
   paint(renderer, hwnd);
   printf("Restored %d\n", !IsZoomed(hwnd));
@@ -110,9 +100,13 @@ int main(void) {
   SDL_Delay(250);
   SDL_PumpEvents();
   printf("Minimized %d\n", IsIconic(hwnd));
-  ok = IsIconic(hwnd) && ok;
+  SIZE size;
+  ok = IsIconic(hwnd) && !caption_bounds(hwnd, &size) && ok;
+  BOOL dark = TRUE;
+  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
   SDL_RestoreWindow(window);
   paint(renderer, hwnd);
+  ok = check_buttons(hwnd) && ok;
   click_button(hwnd, 5);
   SDL_Delay(250);
   SDL_PumpEvents();

@@ -12,6 +12,7 @@ permissions:
 jobs:
   caption:
     runs-on: windows-2025
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,8 +30,3 @@ jobs:
           gcc -Wall -Werror -I"$sdk/include" deps/ui/ocaml_host/windows_caption_test.c -L"$sdk/lib" -lSDL3 -ldwmapi -lcomctl32 -lgdi32 -o caption.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\caption.exe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: caption-preview
-          path: caption-*.bmp
