@@ -1530,6 +1530,22 @@ let () =
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
   let capture_window = Option.is_some quick_capture_window in
+  let custom_titlebar =
+    if Host_platform.is_macos then false
+    else begin
+      let key = "window/native-titlebar?" in
+      let get () =
+        match Platform_native.local_storage_get key with
+        | None -> true
+        | Some value -> bool_of_string value in
+      Settings_page.install_titlebar ~get
+        ~set:(fun on ->
+          try Platform_native.local_storage_set key (string_of_bool on)
+          with Sys_error _ | Unix.Unix_error _ ->
+            Toast.error (I18n.t "ui/save-changes-error"));
+      window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
+    end in
+  if custom_titlebar then Chrome.set_window_controls ~maximized:(Some false);
   if Host_platform.platform_code = 4 then begin
     if capture_window then begin
       (match Capture_service.try_lock_editor () with
@@ -1680,8 +1696,9 @@ let () =
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
-    let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 || offscreen_test || Settings_window.accessory then Sdl.Window.(base + hidden) else base in
+    let base = if capture_window || custom_titlebar then Sdl.Window.(base + borderless) else base in
+    let base = if capture_window || Sys.win32 || offscreen_test || Settings_window.accessory
+      then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -3374,8 +3391,16 @@ let () =
     Ui.set_scale ui scale
   in
   let last_titlebar_insets = ref None in
+  let last_maximized = ref false in
   let emit_titlebar_insets () =
-    if Host_platform.is_macos then begin
+    if custom_titlebar then begin
+      let flags = Sdl3.Categories.Video.Window.get_flags !win in
+      let maximized = Int64.logand flags Sdl3.Sdl.window_maximized <> 0L in
+      if maximized <> !last_maximized then begin
+        last_maximized := maximized;
+        Host.enqueue (fun () -> Chrome.set_window_controls ~maximized:(Some maximized))
+      end
+    end else if Host_platform.is_macos then begin
       let height, left, right =
         native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
       in
@@ -8366,7 +8391,7 @@ let () =
   (* app-icons is queued during init, before this thread drains the
      mailbox. Without a drain the startup line always reports icons=0
      and the first frame paints with an empty registry. *)
-  Host_requests.drain ();
+  Host_requests.drain !win;
   Daemon_client.boot_mark "icons drained";
   log "logseq_native: %dx%d drawable (scale %.2f), renderer=%s, icons=%d"
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
@@ -8405,9 +8430,15 @@ let () =
     | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
+          let settings_window = match Settings_window.status () with
+            | Settings_window.Open { pid; repo; presented } ->
+                `Assoc [ "open", `Bool true; "pid", `Int pid; "repo", `String repo;
+                        "presented", `Bool presented ]
+            | Settings_window.Closed -> `Assoc [ "open", `Bool false ]
+          in
           Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
                   ~route:(Router.route_path ()) ~frame:!frame
-                  ~selected_text:(selected_text ())))
+                  ~selected_text:(selected_text ()) ~settings_window))
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
@@ -9292,14 +9323,14 @@ let () =
      | None -> ());
     metrics.pump_ms <- (perf_s () -. pump_started) *. 1000.;
     if had_mailbox then Renderer_metrics.record_phase metrics Mailbox metrics.pump_ms;
-    if Settings_window.is_child then Settings_window.report_recording ~focused:!window_has_focus;
+    if Settings_window.is_child then Settings_window.report_frame ~focused:!window_has_focus ~frame:!frame;
     Option.iter (fun (update, _) ->
       update ~recording:(!Settings_window.recording || (!window_has_focus && Keyboard_capture.active ())) t0)
       capture_service;
     if !frame < 3 then Daemon_client.boot_mark "pumps drained";
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
-    Host_requests.drain ();
+    Host_requests.drain !win;
     service_png_export ();
     service_pdf_export ();
     Renderer_metrics.record_phase metrics Requests ((perf_s () -. requests_started) *. 1000.);
