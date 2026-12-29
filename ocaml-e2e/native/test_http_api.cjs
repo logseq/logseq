@@ -352,6 +352,135 @@ test('native error notifications can be copied and survive dismissal in the log'
     assert.equal(log().split(message).length - 1, 1);
   }));
 
+test('arrows navigate the page title, block, text and URL properties in display order', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const page = await api('Editor.createPage', 'Team notes', {}, { redirect: false });
+    const first = await api('Editor.appendBlockInPage', page.uuid, 'hello');
+    const last = await api('Editor.appendBlockInPage', page.uuid, 'world');
+    async function property(name, type, value) {
+      const prop = await api('Editor.upsertProperty', name, { type });
+      await api('Editor.upsertBlockProperty', first.uuid, prop.title, value);
+      return api('Editor.getBlockProperty', first.uuid, prop.title);
+    }
+    const text = await property('Notes', 'default', 'draft');
+    const url = await property('Website', 'url', 'https://example.org');
+    await send('navigate', { path: '#/page/Team%20notes' });
+    const row = (nodes, block) => nodes.find(n => n.identifier === 'ls-block-' + block.uuid);
+    const nodes = await waitFor('value row', 5000, async () => {
+      const nodes = await tree();
+      return row(nodes, text) && nodes;
+    });
+    assert.match(row(nodes, first).transition, /background-color 0.2s/);
+    assert.equal(row(nodes, text).transition, row(nodes, first).transition);
+    await send('click', { target: { identifier: 'block-content-' + first.uuid } });
+    const editing = (block, caret) => waitFor('editing ' + block.uuid, 5000, async () => {
+      const editor = (await state()).editing;
+      return editor?.uuid === block.uuid && editor.caret === caret && editor;
+    });
+    const press = key => send('key', { key });
+    await editing(first, 5);
+    await press('Up');
+    await waitFor('page title editor', 5000, async () =>
+      (await tree()).some(n => n.identifier === 'editor-edit-block-' + page.uuid));
+    await send('type', { text: 'X' });
+    await press('Down');
+    await editing(first, 5);
+    assert.equal((await state()).page.title, 'Team notesX');
+    await press('Left');
+    await press('Left');
+    await press('Down');
+    await editing(text, 3);
+    await send('type', { text: 'X' });
+    await press('Down');
+    await editing(url, 4);
+    await press('Down');
+    await editing(last, 4);
+    await press('Down');
+    await editing(last, 5);
+    await press('Up');
+    await editing(url, 5);
+    await press('Up');
+    assert.equal((await editing(text, 5)).text, 'draXft');
+    await press('Up');
+    await editing(first, 5);
+    await waitFor('property edit saved', 5000, async () =>
+      (await api('Editor.getBlock', text.uuid)).title === 'draXft');
+  }));
+
+test('reaction search selects the focused emoji with arrow keys and Enter', () =>
+  withApi(async ({ fixture, api }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const find = (name, predicate) => waitFor(name, 5000, async () => (await tree()).find(predicate));
+    const page = await api('Editor.createPage', 'Reactions', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'Reaction target');
+    await send('navigate', { path: '#/page/' + page.uuid });
+    const dot = await find('block bullet', n => n.identifier === 'dot-' + block.uuid);
+    await send('click', { target: { id: dot.id }, button: 3 });
+    const reaction = await find('reaction menu', n => n.label === 'Add reaction');
+    await send('click', { target: { id: reaction.id } });
+    await find('emoji search', n => n.kind === 'search-field' && n.focused);
+    await send('type', { text: 'happy' });
+    const emojis = async () => (await tree()).filter(n => n.kind === 'extension:logseq-em-emoji');
+    const results = await waitFor('happy results', 5000, async () => {
+      const nodes = await emojis();
+      return nodes.length === 15 && nodes;
+    });
+    const target = results[1].text;
+    for (const key of ['Right', 'Right', 'Left', 'Down', 'Up', 'Return']) {
+      await send('key', { key });
+    }
+    await waitFor('chosen reaction', 5000, async () => {
+      const nodes = await emojis();
+      return nodes.length === 1 && nodes[0].text === target;
+    });
+  }));
+
+test('property pills leave room for an empty number and constrain long node options', () =>
+  withApi(async ({ fixture, api }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const find = (name, predicate) => waitFor(name, 5000, async () => (await tree()).find(predicate));
+    const page = await api('Editor.createPage', 'Project', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'Properties');
+    const target = await api('Editor.createPage', 'Link target', {}, { redirect: false });
+    const longTitle = 'Long candidate with needle '.repeat(12);
+    await api('Editor.appendBlockInPage', page.uuid, longTitle.trim());
+    for (const [name, type, value] of [['Count', 'number', 7], ['Related', 'node', target.uuid]]) {
+      const prop = await api('Editor.upsertProperty', name, { type });
+      await api('Editor.upsertBlockProperty', block.uuid, prop.title, value);
+    }
+    await send('navigate', { path: '#/page/' + page.uuid });
+    const number = await find('number', n => n.label === '7');
+    await send('click', { target: { id: number.id } });
+    const scalar = n => n.identifier?.startsWith('property-scalar-') && n.focused;
+    await find('number editor', scalar);
+    await send('key', { key: 'Backspace' });
+    const empty = await find('empty number editor', n => scalar(n) && n.text === '');
+    assert.ok(empty.rect.width >= empty.rect.height * 2);
+    await send('type', { text: '8' });
+    await send('key', { key: 'Return' });
+    await find('saved number', n => n.label === '8');
+    const node = await find('node picker', n =>
+      n.identifier?.startsWith('property-nav-') && n.identifier.endsWith('/Related'));
+    await send('click', { target: { id: node.id } });
+    await find('picker search', n => n.kind === 'text-field' && n.focused);
+    await send('type', { text: 'needle' });
+    const field = await find('filtered options', n => n.focused && n.text === 'needle');
+    const { option, fieldWidth } = await waitFor('wrapped option', 5000, async () => {
+      const nodes = await tree();
+      const popover = nodes.findIndex(n => n.kind === 'popover');
+      const option = popover >= 0 && nodes.slice(popover).find(n => n.text === longTitle.trim());
+      return option && { option, fieldWidth: nodes.find(n => n.id === field.id).rect.width };
+    });
+    // Native tree bounds are in device pixels. The search row is 32 logical pixels tall.
+    assert.ok(fieldWidth <= 600 * field.rect.height / 32);
+    assert.ok(option.rect.width <= fieldWidth);
+    assert.ok(option.rect.height > field.rect.height);
+  }));
+
 test('split search previews multiline blocks without a loading row', () =>
   withApi(async ({ fixture, api, state }) => {
     const send = (op, args) => request(fixture, op, args);

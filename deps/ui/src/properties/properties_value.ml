@@ -842,7 +842,9 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
           Signal.on_unmount edit_context.Lui_ui.ui_scope (fun () -> live := false);
           Signal.on_dispose edit_context.Lui_ui.ui_scope off;
-          (Ui_components.text_field ~height:28 ~padding_vertical:0
+          (Ui_components.text_field ~height:(if bottom_pill then 20 else 28) ~padding_vertical:0
+            ?min_width:(if bottom_pill then Some 48 else None)
+            ?padding_horizontal:(if bottom_pill then Some 4 else None)
             ~autofocus:true ~submit_on_blur:true
             ~accessibility_identifier:field_id
             ~text:(reactive Fun.id (Signal.value buffer))
@@ -2426,7 +2428,7 @@ let open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row =
            in
            load ();
            Ui_components.with_props [Ui_components.Prop.max_height_viewport 0.75]
-             (column ~min_width:224
+             (column ~min_width:224 ~max_width:600
                 [Sel.view ~selected_keys:(Signal.value selected) ~multiple_choices:many
                    ~presentation:Sel.Node_picker ~clear_input_on_choice:true
                    ~search_delay_ms:(if Option.is_some !load_more then 25 else 0)

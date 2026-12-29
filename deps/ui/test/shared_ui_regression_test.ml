@@ -6933,7 +6933,7 @@ let run_views ~registry ~profile ~finish =
   S.press picker trigger.M.id;
   check "palette trigger closes presets" (presets () = []);
   S.press picker trigger.M.id;
-  (match List.find_opt (fun n -> M.string_prop n "background" = Some "#6e7b8b") (presets ()) with
+  (match List.find_opt (fun n -> button_label n = Some (I18n.t1 "icon/color-value" "#6e7b8b")) (presets ()) with
    | Some n -> S.press picker n.M.id
    | None -> check "gray preset exists" false);
   check "selecting a preset closes the palette" (presets () = []);
@@ -7010,10 +7010,17 @@ let run_views ~registry ~profile ~finish =
     (property_items <> [] && List.for_all menu_row_style property_items);
   let name_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/name")) property_items in
-  check "The property-name row keeps Master's taller description layout"
-    (Hashtbl.find_opt name_row.M.props "min-height" = Some (P.IntValue 44)
-     && List.exists (fun node -> M.string_prop node "text" = Some "T98MenuNumber")
-       (nodes property_menu));
+  let single_line value =
+    List.exists (fun node ->
+      M.string_prop node "text" = Some value
+      && M.string_prop node "white-space" = Some "nowrap"
+      && M.string_prop node "text-overflow" = Some "ellipsis"
+      && M.string_prop node "overflow" = Some "hidden") (nodes property_menu) in
+  check "Property names and menu labels share the single-line layout"
+    (not (Hashtbl.mem name_row.M.props "min-height")
+     && List.for_all single_line
+          [I18n.t "property/name"; "T98MenuNumber"; I18n.t "property/ui-position";
+           I18n.t "property/type-number"; I18n.t "property/hide-empty-value"]);
   let position_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
   check "UI position exposes the property submenu trigger identifier used by native painting"
@@ -8160,6 +8167,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
+  check "The resize indicator only appears on hover or press"
+    (Hashtbl.find_opt handle.M.props "opacity" = Some (P.FloatValue 0.)
+     && Hashtbl.find_opt handle.M.props "hover-opacity" = Some (P.FloatValue 0.85)
+     && Hashtbl.find_opt handle.M.props "pressed-opacity" = Some (P.FloatValue 1.));
   check "The full ten-pixel resize target stays inside the header"
     (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
      && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)
