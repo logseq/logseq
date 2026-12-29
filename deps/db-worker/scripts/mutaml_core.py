@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ SHADOW_ROOT = Path(
     os.environ.get(
         "LOGSEQ_MUTAML_SHADOW", CACHE_ROOT / "logseq-db-worker-mutaml-shadow"
     )
-).expanduser()
+).expanduser().resolve()
 BUILD_CONTEXT = SHADOW_ROOT / "_build" / "default"
 COPY_DIRS = ("lib", "spec", "test", "vendor", "scripts", "sci")
 SHADOW_MARKER = ".logseq-mutaml-shadow"
@@ -334,7 +335,7 @@ def main(argv: list[str]) -> int:
                 "mutaml-runner",
                 "--build-context",
                 str(BUILD_CONTEXT),
-                exe_text,
+                shlex.quote(exe_text),
             ],
             cwd=DB_WORKER_ROOT,
         )
