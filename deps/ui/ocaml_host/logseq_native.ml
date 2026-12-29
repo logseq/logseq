@@ -2205,7 +2205,6 @@ let () =
   let ui = Ui.create () in
   Ui.set_scale ui scale;
   Ui.set_cocoa_text_keys ui Host_platform.is_macos;
-  Ui.set_escape_blurs_focus ui false;
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -4083,8 +4082,10 @@ let () =
       | Input.Key_down (key, mods, repeat) ->
         if not repeat then Hashtbl.remove overlay_key_releases key;
         let overlay = Ui.overlay_top ui in
+        let focused = Ui.focused ui in
+        let is_code_editor = Text_engine.is_code_editor store focused in
         let code_key =
-          Text_engine.is_code_editor store (Ui.focused ui)
+          is_code_editor
           && match key with
              | Input.Return -> not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
              | Input.Backspace | Input.Delete
@@ -4094,6 +4095,10 @@ let () =
                  (mods.Input.ctrl || mods.Input.meta) && not mods.Input.alt
              | _ -> false
         in
+        if key = Input.Escape then
+          Ui.set_escape_blurs_focus ui
+            (mods = Input.mods_none && is_code_editor
+             && Lui_store.bool_prop store focused "submit-on-blur");
         let actions = Ui.handle ~on_component_input ui store rects input in
         (* The action can dismiss the overlay and restore editor focus before
            the physical key is released. Keep the activation with the overlay. *)
