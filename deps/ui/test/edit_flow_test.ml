@@ -1863,6 +1863,204 @@ let test_select_parent_block_targets (h : host) =
 
 (* ---------- structural input ---------- *)
 
+let menu_anchor_element ~x ~y ~width ~height =
+  let el = Stub_dom.make_element "div" in
+  let rect = Stub_dom.rect_obj () in
+  List.iter (fun (key, value) -> Stub_dom.set_field rect key value)
+    [ "x", x; "y", y; "width", width; "height", height ];
+  Stub_dom.set_field el "getBoundingClientRect" (fun () -> rect);
+  el
+
+let test_keyboard_context_menu (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd"; Test_check.block "b2" "efgh" ];
+  A.clear_selection ();
+  install_worker ~repo:h.repo h;
+  let document = Stub_dom.document () in
+  let body = Stub_dom.get_field document "body" in
+  let row = menu_anchor_element ~x:80. ~y:140. ~width:360. ~height:24. in
+  let draft_wrapper = menu_anchor_element ~x:120. ~y:215. ~width:300. ~height:26. in
+  let next_row = menu_anchor_element ~x:80. ~y:164. ~width:360. ~height:24. in
+  Stub_dom.set_field next_row "id" "ls-block-b2";
+  Stub_dom.set_field row "id" "ls-block-b1";
+  Stub_dom.append_child body row;
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  Stub_dom.set_field document "getElementById"
+    (function
+      | "editor-edit-block-comment-draft" -> draft_wrapper
+      | id -> previous_by_id id);
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let menu action multi =
+    match (Popups_state.get popup).Popups_state.cm with
+    | Some cm ->
+        cm.block_id = "b1" && cm.multi = multi
+        && (cm.cx, cm.atop, cm.abot) = (260., 140., 164.)
+        && (match cm.highlighted with
+            | Some (Popups_state.Main_item index) ->
+                action (List.nth cm.entries index)
+            | _ -> false)
+    | None -> false
+  in
+  let key_event ?(alt = false) ?(shift = false) key =
+    { Ui_services.x = 0.; y = 0.; shift; meta = false; ctrl = false; alt;
+        composing = false; key = Some key; key_char = None;
+        buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+        default_prevented = false; target = None; touches = [];
+        detail = (fun _ -> None); detail_json = (fun _ -> None);
+        clipboard_get = (fun _ -> "");
+        clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+        clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+        files = []; has_files = false; prevent_default = (fun () -> ());
+        stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) }
+  in
+  let send_selection_key ?alt ?shift key = Editor_keys.on_normal_key (key_event ?alt ?shift key) in
+  let cleanup () =
+    Stub_dom.detach row;
+    Stub_dom.detach next_row;
+    Stub_dom.set_field document "getElementById" previous_by_id;
+    Popups_state.active := previous_popup;
+    reset_editor ();
+    A.clear_selection ()
+  in
+  let run () =
+      let rec check_edit_keys = function
+        | [] -> Js.Promise.resolve ()
+        | (key, alt, shift) :: rest ->
+        set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:2 ~base:"abcd";
+        Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~alt ~shift key, false));
+        let* () = h.wait_ms 1 in
+        check (key ^ " anchors the text menu to the edited block without splitting")
+          (menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
+           && S.editing_uuid () = Some "b1"
+           && current_titles () = [ "abcd"; "efgh" ]);
+        Popups_state.close_cm popup;
+        check_edit_keys rest
+      in
+      let* () = check_edit_keys
+        [ "F10", false, true; "ContextMenu", false, false ]
+      in
+      set_editing ~uuid:"b1" ~buffer:"abcd/" ~caret:5 ~base:"abcd";
+      Popups_state.open_ac popup Popups_state.Slash;
+      check "slash autocomplete belongs to the edited block" (Popups_state.ac_attached ());
+      Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~shift:true "F10", false));
+      let* () = h.wait_ms 1 in
+      check "Shift+F10 replaces autocomplete with the editing context menu"
+        (not (Popups_state.ac_attached ())
+         && menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
+         && A.live_buffer "b1" = "abcd/");
+      Popups_state.close_cm popup;
+      let owner = object
+        method asset_target = "comments-area"
+        method changed _ = ()
+        method current = true
+        method dismiss = ()
+        method submit _ = ()
+      end in
+      let draft = S.mk_editing ~owner:(S.Explicit_draft owner)
+        ~uuid:"comment-draft" ~scope:"main" ~buffer:"draft" ~base:"" () in
+      S.set (fun st -> { st with S.editing = Some draft });
+      Editor_keys.apply_input "comment-draft" (EI.Key (EM.key_ev ~shift:true "F10", false));
+      let* () = h.wait_ms 1 in
+      check "Shift+F10 anchors the text menu to a comment draft without a block row"
+        (match (Popups_state.get popup).Popups_state.cm with
+         | Some cm -> cm.block_id = "comment-draft" && cm.highlighted <> None
+             && (cm.cx, cm.atop, cm.abot) = (270., 215., 241.)
+         | None -> false);
+      Popups_state.close_cm popup;
+      reset_editor ();
+      send_selection_key "m";
+      check "m without a selected block does not open a context menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      A.select_single_in ~scope:"main" "b1";
+      A.extend_selection false;
+      send_selection_key ~shift:true "m";
+      check "shift+m does not open the selection context menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      let rec check_selection_keys = function
+        | [] -> Js.Promise.resolve ()
+        | (key, alt, shift) :: rest ->
+            send_selection_key ~alt ~shift key;
+            let* () = h.wait_ms 1 in
+            check (key ^ " opens the block menu without changing the selection")
+              (menu (function Popups_state.Ci_item _ | Popups_state.Ci_sub _ -> true | _ -> false) true
+               && S.editing () = None && A.selected_uuids () = [ "b1"; "b2" ]);
+            Popups_state.close_cm popup;
+            check_selection_keys rest
+      in
+      let* () = check_selection_keys
+        [ "m", false, false; "F10", false, true; "ContextMenu", false, false ] in
+      Stub_dom.detach row;
+      Stub_dom.append_child body next_row;
+      send_selection_key "m";
+      let* () = h.wait_ms 1 in
+      check "the first mounted row anchors a virtualized selection"
+        (match (Popups_state.get popup).Popups_state.cm with
+         | Some cm -> cm.block_id = "b2" && cm.multi && cm.atop = 164.
+         | None -> false);
+      Popups_state.close_cm popup;
+      Stub_dom.append_child body row;
+      send_selection_key "m";
+      A.clear_selection ();
+      let* () = h.wait_ms 1 in
+      check "a cleared selection cancels a pending keyboard menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      A.select_single_in ~scope:"main" "b1";
+      A.extend_selection false;
+      send_selection_key "m";
+      let* () = h.wait_ms 1 in
+      Popups_view.handle_keydown popup (key_event "Escape");
+      let* () = h.wait_ms 40 in
+      check "Escape closes the multi-block context menu and preserves both selected blocks"
+        ((Popups_state.get popup).Popups_state.cm = None
+         && A.selected_uuids () = [ "b1"; "b2" ]);
+      Js.Promise.resolve ()
+  in
+  let result = run () in
+  let* () = Js.Promise.catch (fun _ -> cleanup (); result) result in
+  cleanup ();
+  Js.Promise.resolve ()
+
+let test_keyboard_favorite_context_menu (h : host) =
+  let st = Sidebar_state.ensure (Signal.constant (Signal.scheduler ()) Model.initial) in
+  let previous_ctx = !Sidebar_state.lp_ctx in
+  let previous_menu = Runtime.signal_get st.Sidebar_state.open_menu in
+  let document = Stub_dom.document () in
+  let body : Js.Json.t = Stub_dom.get_field document "body" in
+  let sidebar = Stub_dom.make_element "div" in
+  Stub_dom.set_field sidebar "id" "left-sidebar";
+  let row = menu_anchor_element ~x:18. ~y:182. ~width:206. ~height:28. in
+  Stub_dom.set_field row "className" "favorite-item";
+  let link = Stub_dom.make_element "div" in
+  let set_attr : string -> string -> unit = Stub_dom.get_field link "setAttribute" in
+  set_attr "data-lp-ref" "favorite-page";
+  Stub_dom.append_child row link;
+  Stub_dom.append_child sidebar row;
+  Stub_dom.append_child body sidebar;
+  let cleanup () =
+    Stub_dom.detach sidebar;
+    Sidebar_state.lp_ctx := previous_ctx;
+    Runtime.signal_set st.Sidebar_state.open_menu previous_menu
+  in
+  let run () =
+    Stub_dom.fire_on ~fields:[ "key", Js.Json.string "Enter"; "altKey", Js.Json.boolean true ]
+      row "keydown";
+    let* () = h.wait_ms 1 in
+    check "Option+Enter leaves the favorite menu closed"
+      (!Sidebar_state.lp_ctx = previous_ctx && Runtime.signal_get st.Sidebar_state.open_menu = previous_menu);
+    Stub_dom.fire_on ~fields:[ "key", Js.Json.string "F10"; "shiftKey", Js.Json.boolean true ]
+      row "keydown";
+    let* () = h.wait_ms 1 in
+    check "Shift+F10 anchors the favorite menu to the focused row, not the key event"
+      (!Sidebar_state.lp_ctx = Some ("favorite-page", 121., 182., 210.)
+       && Runtime.signal_get st.Sidebar_state.open_menu = "lp-favorite-page");
+    Js.Promise.resolve ()
+  in
+  let result = run () in
+  let* () = Js.Promise.catch (fun _ -> cleanup (); result) result in
+  cleanup ();
+  Js.Promise.resolve ()
+
 let test_enter_split (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "abcd" ];
@@ -7942,6 +8140,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_resync_clean_dirty h in
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
+  let* () = test_keyboard_context_menu h in
+  let* () = test_keyboard_favorite_context_menu h in
   let* () = test_enter_split h in
   let* () = test_enter_at_block_start_inserts_above h in
   let* () = test_new_block_command_ignores_quick_add_binding h in

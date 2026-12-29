@@ -277,12 +277,14 @@ val open_cm :
   ?allow_delete:bool ->
   ?occurrence_id:string option ->
   ?occurrence_type:string option ->
+  ?keyboard:bool ->
   t ->
   scope:string ->
   ax:float ->
   atop:float -> abot:float -> block_id:string -> multi:bool -> unit
 val open_cm_edit :
   ?math_tex:string ->
+  ?keyboard:bool ->
   t ->
   scope:string ->
   ax:float -> atop:float -> abot:float -> block_id:string -> unit

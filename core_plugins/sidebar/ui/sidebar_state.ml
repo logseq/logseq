@@ -710,10 +710,28 @@ let sidebar_kb_target (ev : Ui_services.ev) =
               | None -> None))
   | None -> None
 
-let on_doc_keydown (ev : Ui_services.ev) =
+let open_favorite_menu_from_keyboard st (ev : Ui_services.ev) =
+  Option.iter (fun (row : Ui_services.el) ->
+    Option.iter (fun target ->
+      ev.prevent_default ();
+      ev.stop_immediate ();
+      if not ev.repeat then
+        ignore (Ui_task.bind (Ui_services.dom_measure_element row) (fun (x, y, w, h) ->
+          if w > 0. && h > 0. && row.connected () then
+            open_lp_menu st ~target ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h);
+          Ui_task.resolve ())))
+      (Option.bind (row.query "[data-lp-ref]")
+        (fun link -> link.Ui_services.attr "data-lp-ref")))
+    (click_target "#left-sidebar .favorite-item" ev)
+
+let on_doc_keydown st (ev : Ui_services.ev) =
   match ev.Ui_services.key with
   | Some k -> (
       match k with
+      | _ when not (ev.composing || ev.default_prevented)
+               && Shortcut_key.context_menu ~key:k ~alt:ev.alt
+                    ~shift:ev.shift ~meta:ev.meta ~ctrl:ev.ctrl ->
+          open_favorite_menu_from_keyboard st ev
       | "Enter"
         when Ui_services.env_native_block_controls ()
              && not (ev.composing || ev.default_prevented || ev.ctrl || ev.meta || ev.alt) ->
@@ -800,7 +818,7 @@ let init (ms : Model.t Signal.signal) : t =
       Ui_services.dom_on_document_event "click" on_doc_click;
       Ui_services.dom_on_document_event "auxclick" on_doc_auxclick;
       Ui_services.dom_on_document_event ~capture:true "contextmenu" (on_doc_contextmenu st);
-      Ui_services.dom_on_document_event "keydown" on_doc_keydown;
+      Ui_services.dom_on_document_event "keydown" (on_doc_keydown st);
       Ui_services.dom_on_document_event ~capture:true "mousemove" on_measure_mousemove;
       Ui_services.dom_on_document_event ~capture:true "focusin" on_measure_focus;
       Ui_services.dom_on_document_event "touchstart" on_doc_touchstart;

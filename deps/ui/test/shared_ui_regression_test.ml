@@ -7010,10 +7010,17 @@ let run_views ~registry ~profile ~finish =
     (property_items <> [] && List.for_all menu_row_style property_items);
   let name_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/name")) property_items in
-  check "The property-name row keeps Master's taller description layout"
-    (Hashtbl.find_opt name_row.M.props "min-height" = Some (P.IntValue 44)
-     && List.exists (fun node -> M.string_prop node "text" = Some "T98MenuNumber")
-       (nodes property_menu));
+  let single_line value =
+    List.exists (fun node ->
+      M.string_prop node "text" = Some value
+      && M.string_prop node "white-space" = Some "nowrap"
+      && M.string_prop node "text-overflow" = Some "ellipsis"
+      && M.string_prop node "overflow" = Some "hidden") (nodes property_menu) in
+  check "Property names and menu labels share the single-line layout"
+    (not (Hashtbl.mem name_row.M.props "min-height")
+     && List.for_all single_line
+          [I18n.t "property/name"; "T98MenuNumber"; I18n.t "property/ui-position";
+           I18n.t "property/type-number"; I18n.t "property/hide-empty-value"]);
   let position_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
   check "UI position exposes the property submenu trigger identifier used by native painting"

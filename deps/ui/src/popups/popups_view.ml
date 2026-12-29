@@ -614,11 +614,17 @@ let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
   S.close_cm_sub ?restore_trigger st
 
-let close_cm st =
+let close_cm_with ~keep_selection st =
   cm_cancel_pending st;
   let opened = (S.get st).S.cm <> None in
   S.close_cm st;
-  if opened then Editor_actions.clear_selection ()
+  if opened && not keep_selection then Editor_actions.clear_selection ()
+
+let close_cm st = close_cm_with ~keep_selection:false st
+
+let dismiss_cm st cm =
+  S.restore_cm_focus ();
+  close_cm_with ~keep_selection:cm.S.multi st
 
 let cm_color_row (st : S.t) : t =
   (* tailwind <color>-500 paints the web swatch dot; the --color-*
@@ -1006,6 +1012,8 @@ let cm_popover (st : S.t) : t =
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries; highlighted = Some (S.Main_item index); _ } ->
+                    focus_cm_item st ~sub:false index (List.nth entries index)
                 | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
                     focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
@@ -1384,6 +1392,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
         |> List.filter (function _, (S.Ci_item _ | S.Ci_sub _) -> true | _ -> false)
       in
       match (ev.Ui_services.key, items) with
+      | Some "Enter", _ when ev.Ui_services.repeat -> true
       | Some "Tab", _ ->
           (* Base UI closes the menu for Tab and Shift+Tab. Shift+Tab
              from a submenu returns to its trigger; closing the root
@@ -1392,9 +1401,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
             cm_close_sub st;
             Option.iter (fun trigger -> trigger.Ui_services.focus ())
               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
-          else (
-            S.restore_cm_focus ();
-            close_cm st);
+          else dismiss_cm st cm;
           true
       | Some "ArrowRight", _ when not sub -> (
           let target_idx =
@@ -1507,22 +1514,16 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ())
   else
-    match ev.Ui_services.key with
-    | Some "Escape" when (S.get st).S.cm <> None ->
-        (match (S.get st).S.cm with
-         | Some cm when cm.S.sub_open >= 0 ->
-             cm_close_sub st;
-             Option.iter (fun trigger -> trigger.Ui_services.focus ())
-               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
-         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
-             S.restore_cm_focus ();
-             close_cm st
-         | _ ->
-             S.restore_cm_focus ();
-             close_cm st);
+    match ev.Ui_services.key, (S.get st).S.cm with
+    | Some "Escape", Some cm ->
+        if cm.S.sub_open >= 0 then (
+          cm_close_sub st;
+          Option.iter (fun trigger -> trigger.Ui_services.focus ())
+            (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
+        else dismiss_cm st cm;
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
-    | Some "Escape" when (S.get st).S.pv <> None ->
+    | Some "Escape", None when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
          | Some e when S.preview_editor_scope e.Editor_state.scope ->
              S.suppress_preview_edit_exit e.Editor_state.uuid
