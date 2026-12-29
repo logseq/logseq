@@ -84,15 +84,14 @@ let ref_uuid_at = entity_uuid_at
 let entity_ref_ids (e : entity) (a : attr) : entity_id list =
   Ldb.values e a |> List.filter_map value_id
 
-(* cljs (some #(= ident (:db/ident %)) (values (:block/tags entity))) —
-   tag values resolve to entities; non-entity values never match *)
+(* cljs (some #(= ident (:db/ident %)) (values (:block/tags entity))).
+   db/ident is unique, so resolving the target ident once and comparing tag
+   entity ids is equivalent without materializing each tag entity. *)
 let tagged_with_ident (e : entity) (ident : string) : bool =
-  List.exists
-    (fun id ->
-      match entity e.db (Entity_id id) with
-      | Some t -> Ldb.ident_of t = Some ident
-      | None -> false)
-    (entity_ref_ids e "block/tags")
+  match Datascript.entid e.db "db/ident" (Keyword ident) with
+  | None -> false
+  | Some tag_id ->
+      List.exists (fun id -> id = tag_id) (entity_ref_ids e "block/tags")
 
 let page_e (e : entity) : bool =
   match Ldb.value e "block/name" with Some (String _) -> true | _ -> false
@@ -466,16 +465,27 @@ let task_attribute_keys db_before db_after datoms : Wire.t list =
           else [])
 
 let display_property_keys db_before db_after datoms : Wire.t list =
+  let property_attr_cache = Hashtbl.create 31 in
+  let property_attr a =
+    match Hashtbl.find_opt property_attr_cache a with
+    | Some result -> result
+    | None ->
+        let result =
+          (match entity db_before (Ident a) with
+           | Some e -> property_entity e
+           | None -> false)
+          || (match entity db_after (Ident a) with
+              | Some e -> property_entity e
+              | None -> false)
+        in
+        Hashtbl.replace property_attr_cache a result;
+        result
+  in
   List.filter_map
     (fun (d : datom) ->
        if
          in_attrs d.a [ "block/tags"; "block/closed-value-property" ]
-         || (match entity db_before (Ident d.a) with
-             | Some e -> property_entity e
-             | None -> false)
-         || (match entity db_after (Ident d.a) with
-             | Some e -> property_entity e
-             | None -> false)
+         || property_attr d.a
        then
          match
            ( entity_uuid_at db_after d.e
@@ -579,8 +589,21 @@ let source_ids_for_class (db : db) (class_id : entity_id) : entity_id list =
   |> List.of_seq |> List.map (fun (d : datom) -> d.e)
   |> Sync_state.distinct_by Fun.id
 
+(* The config attribute is sparse, unlike the touched-entity walk that used
+   to run for every transaction even when no class enabled the feature. *)
+let has_enabled_bidirectional_class (db : db) : bool =
+  Datascript.datoms db Datascript.Aevt
+    ~a:"logseq.property.class/enable-bidirectional?" ()
+  |> Seq.exists (fun (d : datom) -> d.v = Bool true)
+
 let bidirectional_keys db_before db_after datoms touched_entity_ids
     : Wire.t list =
+  if
+    not
+      (has_enabled_bidirectional_class db_before
+       || has_enabled_bidirectional_class db_after)
+  then []
+  else begin
   let property_ids =
     datoms
     |> List.filter_map (fun (d : datom) ->
@@ -617,6 +640,7 @@ let bidirectional_keys db_before db_after datoms touched_entity_ids
           @ bidirectional_target_uuids db_after source_id)
   |> List.filter_map
        (fun u -> Some (kv "bidirectional" (Wire.Uuid u)))
+  end
 
 let view_key_at (db : db) (entity_id : entity_id) : Wire.t option =
   match entity_at db entity_id with
