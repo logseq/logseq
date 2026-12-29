@@ -16,11 +16,17 @@ type loaded =
   | Read of Plugin_host.read_plugin * Plugin_manifest.t
   | Theme
 
+type activation = {
+  completion : (unit, string) result Ui_task.t;
+  cancel : unit -> unit;
+}
+
+type state = Stopped | Starting of activation | Running of loaded | Failed of string
+
 type package = {
   mutable manifest : Plugin_manifest.t;
   mutable dir : string;
-  mutable loaded : loaded option;
-  mutable load_error : string option;
+  mutable state : state;
   (* Scanning pending edits must never change the last attempted snapshot. *)
   mutable attempted_stamp : (Plugin_manifest.t * (float * int) option) option;
 }
@@ -62,7 +68,7 @@ let json_fields text =
   else
     match Sdk_json.of_js (Js.Json.parseExn text) with
     | Json.Object fields -> fields
-    | _ -> invalid_arg "Expected a plugin settings object"
+    | _ -> raise (Yojson.Json_error "Expected a plugin settings object")
 
 let read_fields path =
   match Global_files.read path with
@@ -237,110 +243,109 @@ let install_active_theme id compiled =
   Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
     ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
 
-let load_package pkg =
-  let open Plugin_manifest in
-  let manifest = pkg.manifest in
-  if pkg.loaded <> None then Ui_task.resolve (Ok ())
-  else if not (Settings_state.plugin_system_boot ()) then
-    (* The global Plugins preference is frozen at boot like cljs
-       lsp-enabled?: enable/install/autoload all defer activation to
-       the restart the features pane offers. *)
-    Ui_task.resolve (Ok ())
-  else begin
-  pkg.attempted_stamp <- package_stamp pkg;
-  match check_host ~version:Version.app manifest with
-  | Error reason ->
-    let error = error_name reason in
-    pkg.load_error <- Some error;
-    Ui_task.resolve (Error error)
-  | Ok _ when not (valid_combination manifest.capabilities) ->
-    pkg.load_error <- Some "manifest:graph-write-requires-editor-command";
-    Ui_task.resolve (Error "manifest:graph-write-requires-editor-command")
-  | Ok manifest ->
-    match manifest.kind with
-    | Theme { entry } -> (
-        match validate_theme_package pkg entry with
-        | Error error ->
-            pkg.load_error <- Some error;
-            (* a malformed theme.json must never fail silently: the host log
-               carries the precise validation failure, same channel other
-               host diagnostics use *)
-            Ui_services.log_error_message
-              (Printf.sprintf "theme package %s rejected: %s" manifest.id error);
-            Ui_task.resolve (Error error)
-        | Ok compiled ->
-            Hashtbl.replace theme_catalog manifest.id compiled;
-            pkg.loaded <- Some Theme;
-            pkg.load_error <- None;
-            (* A successfully validated replacement is a new immutable
-               generation. If this package is the active preference, install
-               and repaint that generation as part of the same load outcome;
-               failed validation never reaches this point, so the previous
-               active generation remains visible. *)
-            if active_theme_pref () = Some manifest.id then begin
-              install_active_theme manifest.id compiled;
-              reapply_theme ()
-            end;
-            Ui_task.resolve (Ok ()))
-    | Headless | Webview _ ->
-    let main_path = Filename.concat pkg.dir manifest.main in
-    if not (Sys.file_exists main_path) then begin
-      pkg.load_error <- Some "manifest:missing-main";
-      Ui_task.resolve (Error "manifest:missing-main")
-    end
-    else
-      match (try Ok (read_file main_path) with _ -> Error "package:main-unreadable") with
-      | Error error ->
-          pkg.load_error <- Some error;
-          Ui_task.resolve (Error error)
-      | Ok source -> (
-      match Plugin_protocol.plugin_id manifest.id with
-      | Error error ->
-          Ui_task.resolve (Error (Plugin_protocol.error_name error))
-      | Ok pid -> (
-          let finish loaded_or_error =
-            match loaded_or_error with
-            | Ok loaded ->
-                pkg.loaded <- Some loaded;
-                pkg.load_error <- None;
-                Ui_task.resolve (Ok ())
-            | Error error ->
-                pkg.load_error <- Some error;
-                Printf.eprintf "[plugin:%s] load error: %s\n%!" manifest.id error;
-                Ui_task.resolve (Error error)
-          in
-          match load_mode manifest with
-          | `commands ->
-              Ui_task.bind
-                (Plugin_host.load_command_plugin ~renderers:(Plugin_manifest.renderers manifest) ~id:pid ~grants:(grants pkg source) ~source)
-                (fun result ->
-                  finish
-                    (match result with
-                     | Ok plugin -> Ok (Command (plugin, manifest))
-                     | Error error -> Error (Plugin_protocol.error_name error)))
-          | `read_only ->
-              Ui_task.bind
-                (Plugin_host.load_read_plugin ~id:pid ~grants:(grants pkg source) ~source)
-                (fun result ->
-                  finish
-                    (match result with
-                     | Ok plugin -> Ok (Read (plugin, manifest))
-                     | Error error -> Error (Plugin_protocol.error_name error)))))
-  end
+let find id = Hashtbl.find_opt packages id
+
+let is_current pkg =
+  match find pkg.manifest.id with Some live -> live == pkg | None -> false
+
+let is_loaded pkg = match pkg.state with Running _ -> true | _ -> false
+let load_error pkg = match pkg.state with Failed error -> Some error | _ -> None
+
+let dispose = function
+  | Command (plugin, _) -> Plugin_host.unload_command_plugin plugin
+  | Read (plugin, _) -> Plugin_host.unload_read_plugin plugin
+  | Theme -> ()
 
 let unload_package pkg =
-  (* deliberate lifecycle unload: forget the instance so the manager does
-     not show a dead card for a plugin the user disabled or removed —
-     crash-close paths keep theirs for diagnostics *)
-  (match pkg.loaded with
-   | Some (Command (plugin, _)) ->
-       Plugin_host.unload_command_plugin plugin;
-       Plugin_runner.forget_instance plugin.Plugin_host.runner
-   | Some (Read (plugin, _)) ->
-       Plugin_host.unload_read_plugin plugin;
-       Plugin_runner.forget_instance plugin
-   | Some Theme | None -> ());
-  pkg.loaded <- None
+  let state = pkg.state in
+  pkg.state <- Stopped;
+  match state with
+  | Starting activation -> activation.cancel ()
+  | Running loaded -> dispose loaded
+  | Stopped | Failed _ -> ()
+
+let failed pkg error =
+  pkg.state <- Failed error;
+  Printf.eprintf "[plugin:%s] load error: %s\n%!" pkg.manifest.id error;
+  Error error
+
+let fail pkg error = Ui_task.resolve (failed pkg error)
+let cancelled = Plugin_protocol.error_name Plugin_protocol.Cancelled
+
+(* Cancelling an individual waiter must not cancel another caller's load. *)
+let wait activation = Ui_task.bind activation.completion Ui_task.resolve
+
+let start pkg task wrap =
+  (* Stopping must release the host slot even between task settlement and
+     this observer. Only the owner of this activation may publish it. *)
+  let completion, resolve, reject = Ui_task.pending () in
+  let cancel () = Ui_task.cancel_or_dispose task (Result.iter (fun plugin -> dispose (wrap plugin))) in
+  let activation = { completion; cancel } in
+  pkg.state <- Starting activation;
+  let owns () = match pkg.state with Starting live -> live == activation | _ -> false in
+  ignore (Ui_task.catch
+    (Ui_task.bind task (fun result ->
+      if not (owns ()) then resolve (Error cancelled)
+      else (match result with
+        | Ok plugin -> pkg.state <- Running (wrap plugin); resolve (Ok ())
+        | Error error -> resolve (failed pkg (Plugin_protocol.error_name error)));
+      Ui_task.resolve ()))
+    (fun error ->
+      if owns () then begin
+        pkg.state <- Failed (Printexc.to_string error);
+        reject error
+      end else resolve (Error cancelled);
+      Ui_task.resolve ()));
+  wait activation
+
+let load_runtime pkg =
+  let manifest = pkg.manifest in
+  let main_path = package_entry_path pkg in
+  if not (Sys.file_exists main_path) then fail pkg "manifest:missing-main"
+  else match read_file main_path with
+  | exception (Sys_error _ | End_of_file) -> fail pkg "package:main-unreadable"
+  | source ->
+      match Plugin_protocol.plugin_id manifest.id with
+      | Error error -> fail pkg (Plugin_protocol.error_name error)
+      | Ok id ->
+          let grants = grants pkg source in
+          match Plugin_manifest.load_mode manifest with
+          | `commands ->
+              let renderers = Plugin_manifest.renderers manifest in
+              start pkg (Plugin_host.load_command_plugin ~renderers ~id ~grants ~source)
+                (fun plugin -> Command (plugin, manifest))
+          | `read_only ->
+              start pkg (Plugin_host.load_read_plugin ~id ~grants ~source)
+                (fun plugin -> Read (plugin, manifest))
+
+let load_package pkg =
+  let manifest = pkg.manifest in
+  match pkg.state with
+  | Starting activation -> wait activation
+  | Running _ -> Ui_task.resolve (Ok ())
+  | Stopped | Failed _ when not (is_current pkg) -> Ui_task.resolve (Error cancelled)
+  | Stopped | Failed _ when not (Settings_state.plugin_system_boot ()) || disabled manifest.id ->
+      Ui_task.resolve (Ok ())
+  | Stopped | Failed _ ->
+      pkg.attempted_stamp <- package_stamp pkg;
+      match Plugin_manifest.check_host ~version:Version.app manifest with
+      | Error reason -> fail pkg (Plugin_manifest.error_name reason)
+      | Ok _ when not (valid_combination manifest.capabilities) ->
+          fail pkg "manifest:graph-write-requires-editor-command"
+      | Ok manifest ->
+          match manifest.kind with
+          | Headless | Webview _ -> load_runtime pkg
+          | Theme { entry } ->
+              match validate_theme_package pkg entry with
+              | Error error -> fail pkg error
+              | Ok compiled ->
+                  Hashtbl.replace theme_catalog manifest.id compiled;
+                  pkg.state <- Running Theme;
+                  if active_theme_pref () = Some manifest.id then begin
+                    install_active_theme manifest.id compiled;
+                    reapply_theme ()
+                  end;
+                  Ui_task.resolve (Ok ())
 
 let parse_manifest dir =
   let path = Filename.concat dir "manifest.json" in
@@ -354,6 +359,10 @@ let parse_manifest dir =
     with _ -> Error "manifest:invalid-json"
 
 let electron_package dir = Sys.file_exists (Filename.concat dir "package.json")
+
+let theme_directory_present id =
+  let dir = Filename.concat (plugins_dir ()) id in
+  Sys.file_exists dir && Sys.is_directory dir
 
 (* Rescanning must not forget the live state of packages that are still
    on disk: a naive reset would unload nothing yet lose the loaded runtime
@@ -379,16 +388,14 @@ let scan () =
                        pkg.dir <- dir
                    | None ->
                        Hashtbl.replace packages manifest.id
-                         { manifest; dir; loaded = None; load_error = None; attempted_stamp = None }
+                         { manifest; dir; state = Stopped; attempted_stamp = None }
                  end
              | Error error ->
                  (Printf.eprintf "[plugin:%s] scan error: %s\n%!" entry error;
                   scan_errors := { scan_dir = entry; scan_error = error } :: !scan_errors))
   end;
-  (* Packages whose directories disappeared are dropped here; their
-     runtimes are unloaded by the caller path that removed them
-     (uninstall) — a vanishing directory without uninstall is just a
-     stale entry, so unload defensively. *)
+  (* An unreadable manifest retires the runtime too. Keep a selected
+     theme's preference until its directory has actually disappeared. *)
   let stale =
     Hashtbl.fold
       (fun id _ acc -> if Hashtbl.mem present id then acc else id :: acc)
@@ -400,43 +407,46 @@ let scan () =
       | Some pkg ->
           unload_package pkg;
           Hashtbl.remove packages id;
-          Hashtbl.remove theme_catalog id;
-          (* A vanished directory is an out-of-band uninstall: the active
-             theme reverts to built-in and the preference is cleared, the
-             same semantics as the explicit uninstall path — otherwise the
-             old generation stays painted and merely restoring the
-             directory silently reactivates it. *)
-          if active_theme_pref () = Some id then begin
-            write_active_theme_pref None;
-            clear_theme_generation ();
-            reapply_theme ()
-          end
+          Hashtbl.remove theme_catalog id
       | None -> ())
     stale;
+  (match active_theme_pref () with
+   | Some id when not (Hashtbl.mem packages id) ->
+       if Ui_theme.active_theme_id () = Some id then begin
+         clear_theme_generation ();
+         reapply_theme ()
+       end;
+       if not (theme_directory_present id) then
+         (try write_active_theme_pref None with
+          | (Sys_error _ | Yojson.Json_error _) as error ->
+              Ui_services.log_error ("Failed to clear removed theme " ^ id, error))
+   | _ -> ());
   Hashtbl.fold (fun _ pkg acc -> pkg :: acc) packages []
   |> List.sort (fun a b -> String.compare a.manifest.Plugin_manifest.id b.manifest.Plugin_manifest.id)
 
-let find id = Hashtbl.find_opt packages id
-
-
 (* Sequential load so activation order is deterministic and startup does
    not stampede the editor services each command invocation captures. *)
-let rec load_all pkgs errors =
+let rec load_all ~reload pkgs errors =
   match pkgs with
   | [] -> Ui_task.resolve (List.rev errors)
   | pkg :: rest ->
-      Ui_task.bind (load_package pkg) (fun result ->
-          let errors =
-            match result with
-            | Ok () -> errors
-            | Error error -> (pkg.manifest.Plugin_manifest.id, error) :: errors
-          in
-          load_all rest errors)
+      let id = pkg.manifest.id in
+      if not (is_current pkg) ||
+         (reload && (package_stamp pkg = pkg.attempted_stamp || disabled id)) then
+        load_all ~reload rest errors
+      else begin
+        if reload then unload_package pkg;
+        Ui_task.bind (load_package pkg) (fun result ->
+          let errors = match result with
+            | Error error when error <> cancelled -> (id, error) :: errors
+            | Ok () | Error _ -> errors in
+          load_all ~reload rest errors)
+      end
 
 let activate_theme id =
   match find id, Hashtbl.find_opt theme_catalog id with
   | Some pkg, Some compiled
-    when pkg.loaded = Some Theme && not (disabled id) ->
+    when pkg.state = Running Theme && not (disabled id) ->
       write_active_theme_pref (Some id);
       install_active_theme id compiled;
       reapply_theme ();
@@ -453,16 +463,9 @@ let restore_active_theme () =
   | Some id -> (
       match find id, Hashtbl.find_opt theme_catalog id with
       | Some pkg, Some compiled
-        when pkg.loaded = Some Theme && not (disabled id) ->
+        when pkg.state = Running Theme && not (disabled id) ->
           install_active_theme id compiled
-      | _ ->
-          (* The package directory is gone for good — the theme was removed
-             outside the manager. Remembering the preference would silently
-             reactivate it if the directory ever reappears, so forget it.
-             A present-but-broken package keeps its preference instead:
-             fixing the document hot-reloads into activation. *)
-          if find id = None then write_active_theme_pref None;
-          clear_theme_generation ())
+      | _ -> clear_theme_generation ())
   | None -> clear_theme_generation ()
 
 (* A theme installed by another window may not exist in this process's
@@ -472,7 +475,7 @@ let refresh_active_theme () =
   match Option.bind (active_theme_pref ()) find with
   | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
     when not (disabled pkg.manifest.id)
-         && (pkg.loaded = None || package_stamp pkg <> pkg.attempted_stamp) ->
+         && (not (is_loaded pkg) || package_stamp pkg <> pkg.attempted_stamp) ->
       unload_package pkg;
       ignore (load_package pkg)
   | _ ->
@@ -487,45 +490,13 @@ let autoload () =
   (try ignore (Global_files.ensure "plugins.edn" (fun () -> "{}\n"))
    with Sys_error _ as error -> Ui_services.log_error ("Cannot initialize plugins.edn", error));
   let scanned = scan () in
-  let enabled =
-    List.filter (fun pkg -> not (disabled pkg.manifest.Plugin_manifest.id)) scanned
-  in
-  Ui_task.bind (load_all enabled []) (fun errors ->
+  Ui_task.bind (load_all ~reload:false scanned []) (fun errors ->
     restore_active_theme ();
     if scanned <> [] then Plugin_host.bump ();
     Ui_task.resolve errors)
 
-(* Hot reload for local development: rescan the store, then for every
-   enabled package compare the on-disk main stamp with the stamp at the
-   last attempt. Divergence — a rebuilt bundle, a fixed syntax error, a
-   new directory — triggers unload + reload with a completely fresh
-   runtime. Plugin state does not survive a reload; this matches the
-   stateless snapshot rendering model and keeps the semantics obvious.
-   The host shell calls this on a timer; cheap because it is stat-only
-   when nothing changed. *)
-let check_reload () =
-  let scanned = scan () in
-  let rec loop pkgs errors =
-    match pkgs with
-    | [] -> Ui_task.resolve (List.rev errors)
-    | pkg :: rest ->
-        let id = pkg.manifest.Plugin_manifest.id in
-        if disabled id then loop rest errors
-        else if package_stamp pkg = pkg.attempted_stamp then
-          (* Skip unchanged packages, including failed attempts. *)
-          loop rest errors
-        else begin
-          unload_package pkg;
-          Ui_task.bind (load_package pkg) (fun result ->
-              let errors =
-                match result with
-                | Ok () -> errors
-                | Error error -> (id, error) :: errors
-              in
-              loop rest errors)
-        end
-  in
-  loop scanned []
+(* Explicit development reload skips unchanged attempts, including failures. *)
+let check_reload () = load_all ~reload:true (scan ()) []
 
 let set_disabled id disabled =
   if electron_package (Filename.concat (plugins_dir ()) id) then invalid_arg "Not a native plugin";
@@ -712,9 +683,9 @@ type info = {
 }
 
 let running_manifest pkg =
-  match pkg.loaded with
-  | Some (Command (plugin, manifest)) when Plugin_runner.current plugin.runner -> Some manifest
-  | Some (Read (runner, manifest)) when Plugin_runner.current runner -> Some manifest
+  match pkg.state with
+  | Running (Command (plugin, manifest)) when Plugin_runner.current plugin.runner -> Some manifest
+  | Running (Read (runner, manifest)) when Plugin_runner.current runner -> Some manifest
   | _ -> None
 
 let info_of_package disabled pkg =
@@ -727,9 +698,9 @@ let info_of_package disabled pkg =
     info_description = Option.value ~default:"" manifest.description;
     info_author = Option.value ~default:"" manifest.author;
     info_capabilities = List.map capability_to_string manifest.capabilities;
-    info_loaded = pkg.loaded <> None;
+    info_loaded = is_loaded pkg;
     info_disabled = List.mem pkg.manifest.id disabled;
-    info_error = pkg.load_error;
+    info_error = load_error pkg;
   }
 
 
@@ -747,7 +718,7 @@ let theme_infos () =
                ; version = pkg.manifest.version
                ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
                ; disabled = disabled pkg.manifest.id
-               ; error = pkg.load_error
+               ; error = load_error pkg
                }
          | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> None)
 
@@ -770,7 +741,7 @@ let package_infos () =
          ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)
          ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
          ; disabled = disabled pkg.manifest.id
-         ; error = pkg.load_error
+         ; error = load_error pkg
          })
 
 let () =
@@ -779,7 +750,10 @@ let () =
   Theme_host.clear_hook := clear_active_theme;
   Plugin_host.has_packages := (fun () -> Hashtbl.length packages > 0);
   Package_host.list_hook := package_infos;
-  Package_host.set_disabled_hook := set_disabled;
+  Package_host.set_disabled_hook := (fun id disabled ->
+    try set_disabled id disabled with (Sys_error _ | Yojson.Json_error _) as error ->
+      Ui_services.log_error ("Failed to update plugin settings for " ^ id, error);
+      Toast.error (I18n.t "ui/save-changes-error"));
   Package_host.uninstall_hook := (fun id ->
     try uninstall id with (Sys_error _ | Unix.Unix_error _) as error ->
       Ui_services.log_error ("Failed to uninstall " ^ id, error);

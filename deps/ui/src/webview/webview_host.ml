@@ -232,20 +232,6 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
 
 (* ---------- registry ---------- *)
 
-let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
-  match Plugin_protocol.plugin_id id with
-  | Error _ -> invalid_arg ("webview plugin id: " ^ id)
-  | Ok pid ->
-      let broker = Plugin_broker.create () in
-      let session = Plugin_broker.open_session broker pid capabilities in
-      (* headless quickjs plugins end `registering` when activation
-         finishes; a webview plugin has no activation round — its
-         manifest is the registration, so the session leaves the
-         registering phase immediately *)
-      ignore (Plugin_broker.activate_commands broker session);
-      Hashtbl.replace instances id
-        { id; name; entry; capabilities; asset_types; broker; session }
-
 let all () =
   Hashtbl.fold (fun _ instance acc -> instance :: acc) instances []
   |> List.sort (fun a b -> String.compare a.id b.id)
@@ -464,18 +450,27 @@ let navigation_hook (target : Plugin_protocol.navigation_target) =
 
 (* ---------- initialization ---------- *)
 
-let installed = ref false
-
 let install () =
-  if not !installed then begin
-    installed := true;
-    install_message_listener ();
-    install_asset_services ();
-    install_host_info ();
-    (match !(Plugin_broker.navigation_hook) with
-     | Some _ -> ()
-     | None -> Plugin_broker.navigation_hook := Some navigation_hook);
-    (* compose with any existing fan-out instead of replacing it *)
-    let previous = !(Runtime.graph_changed_hook) in
-    Runtime.graph_changed_hook := fun () -> previous (); fire_graph_changed ()
-  end
+  install_message_listener ();
+  install_asset_services ();
+  install_host_info ();
+  (match !(Plugin_broker.navigation_hook) with
+   | Some _ -> ()
+   | None -> Plugin_broker.navigation_hook := Some navigation_hook);
+  let previous = !(Runtime.graph_changed_hook) in
+  Runtime.graph_changed_hook := fun () -> previous (); fire_graph_changed ()
+
+let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> invalid_arg ("webview plugin id: " ^ id)
+  | Ok pid ->
+      if Hashtbl.length instances = 0 then install ();
+      let broker = Plugin_broker.create () in
+      let session = Plugin_broker.open_session broker pid capabilities in
+      (* headless quickjs plugins end `registering` when activation
+         finishes; a webview plugin has no activation round — its
+         manifest is the registration, so the session leaves the
+         registering phase immediately *)
+      ignore (Plugin_broker.activate_commands broker session);
+      Hashtbl.replace instances id
+        { id; name; entry; capabilities; asset_types; broker; session }
