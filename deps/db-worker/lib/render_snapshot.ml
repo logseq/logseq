@@ -63,6 +63,7 @@ type batch_cache =
   ; recycled_status : (entity_id, bool) Hashtbl.t
   ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
+  ; mutable hidden_eid_walk_pred : (entity_id option -> bool) option
   }
 
 let new_batch_cache () : batch_cache =
@@ -86,7 +87,8 @@ let new_batch_cache () : batch_cache =
   ; many_attrs = Hashtbl.create 63
   ; recycled_status = Hashtbl.create 127
   ; direct_property_scans = Hashtbl.create 127
-  ; hidden_eid_pred = None }
+  ; hidden_eid_pred = None
+  ; hidden_eid_walk_pred = None }
 
 let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
   match Hashtbl.find_opt cache.entity_by_id id with
@@ -181,6 +183,15 @@ let hidden_eid_pred ~(cache : batch_cache) (db : db)
   | None ->
       let p = Db_view.hidden_eid_pred db in
       cache.hidden_eid_pred <- Some p;
+      p
+
+let hidden_eid_walk_pred ~(cache : batch_cache) (db : db)
+    : entity_id option -> bool =
+  match cache.hidden_eid_walk_pred with
+  | Some p -> p
+  | None ->
+      let p = Db_view.hidden_eid_walk_pred db in
+      cache.hidden_eid_walk_pred <- Some p;
       p
 
 let display_property_map_of ~(cache : batch_cache) (db : db) (p : entity)
@@ -751,7 +762,7 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     match sample with
     | Ok rows ->
         let hidden_ref =
-          make_hidden_ref ~use_avet_fast:false (Db_view.hidden_eid_walk_pred db)
+          make_hidden_ref ~use_avet_fast:false (hidden_eid_walk_pred ~cache db)
         in
         let total = count_visible hidden_ref rows in
         if total > limit then None else Some total
