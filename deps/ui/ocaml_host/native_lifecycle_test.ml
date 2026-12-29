@@ -335,6 +335,27 @@ let () =
   print_endline "native mailbox blocking wake: OK"
 
 let () =
+  let delivered = ref 0 in
+  let schedule () = Ui_dom_native.timers.after_paint (fun () -> incr delivered) in
+  schedule ();
+  Host.drain ();
+  check "A mailbox turn must not run work scheduled after paint" (!delivered = 0);
+  Ui_dom_native.frame_painted ~layout_current:true;
+  check "Frame work must run outside the paint traversal" (!delivered = 0);
+  Host.drain ();
+  check "A stable frame releases pending work" (!delivered = 1);
+  schedule ();
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Viewport changes leave the next frame for the editor"
+    (!delivered = 1 && Ui_dom_native.has_pending_paint ());
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Continuous layout changes cannot starve pending work"
+    (!delivered = 2 && not (Ui_dom_native.has_pending_paint ()));
+  print_endline "native post-paint delivery: OK"
+
+let () =
   let timers = Ui_dom_native.timers in
   let ticks = ref 0 and interval = ref 0 in
   let cutoff = 1000 in
