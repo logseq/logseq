@@ -309,7 +309,7 @@ jobs:
         if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
         uses: actions/cache/save@v5
         with:
-          path: &switch-paths |
+          path: |
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
@@ -318,12 +318,6 @@ jobs:
         run: |
           opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Cache OCaml dependencies before building
-        if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
-        uses: actions/cache/save@v5
-        with:
-          path: *switch-paths
-          key: ${{ steps.switch.outputs.key }}
       - name: Restore Dune compilation cache
         id: dune
         uses: actions/cache/restore@v5

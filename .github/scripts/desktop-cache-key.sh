@@ -50,9 +50,9 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
             deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
         } | python3 -c 'import hashlib, sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:24])'
       )
-      echo "prefix=$prefix"
       echo "family=$compatibility-"
     fi
+    echo "prefix=$prefix"
     if [[ "$RUNNER_OS" == Windows ]]; then
       root=C:/.opam
       echo "restore=worker-$key"
