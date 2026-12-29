@@ -485,6 +485,7 @@ type daemon_probe =
   | Probe_missing
   | Probe_reusable
   | Probe_embedding_mismatch
+  | Probe_unresponsive
 
 let daemon_health ~pid ~port =
   (* A stopped worker can remain in server-list until the next graph open.
@@ -572,17 +573,12 @@ let probe_daemon ~pid ~port ~key =
         else Probe_embedding_mismatch
     | `Health _ | `Unreachable -> Probe_missing
     | `No_response ->
+        (* A connected but silent worker may be busy rather than dead. Its
+           graph identity is unknown until health answers, so discovery
+           defers it instead of either spawning a duplicate immediately or
+           blocking unrelated healthy workers behind it. *)
         if Platform_native.process_exited pid then Probe_missing
-        else begin
-          (* A busy worker can miss the short health socket timeout while
-             still owning the graph. Treating that live process as absent
-             would spawn a second worker that the lifecycle lock correctly
-             rejects. Keep probing until it answers or actually exits. *)
-          if Unix.gettimeofday () >= deadline then
-            failwith "Timed out waiting for the graph worker to become ready or stop";
-          Unix.sleepf 0.05;
-          probe ()
-        end
+        else Probe_unresponsive
   in
   probe ()
 
@@ -622,27 +618,65 @@ let find_live_daemon key : (int * int * string) option =
   boot_mark ("probe server-list entries="
     ^ string_of_int (List.length entries));
   let mismatched = ref None in
+  let unresponsive = ref [] in
+  let base_of port = "http://127.0.0.1:" ^ string_of_int port in
+  let note_probe = function
+    | Probe_reusable -> "probe ok"
+    | Probe_embedding_mismatch -> "probe embedding mismatch"
+    | Probe_missing -> "probe fail"
+    | Probe_unresponsive -> "probe unresponsive"
+  in
+  let probe_entry (pid, port) =
+    let result = probe_daemon ~pid ~port ~key in
+    boot_mark
+      (note_probe result ^ " pid=" ^ string_of_int pid ^ " port="
+       ^ string_of_int port);
+    match result with
+    | Probe_reusable -> Some (pid, port, base_of port)
+    | Probe_embedding_mismatch ->
+        if Option.is_none !mismatched then mismatched := Some (pid, port);
+        None
+    | Probe_unresponsive ->
+        unresponsive := (pid, port) :: !unresponsive;
+        None
+    | Probe_missing -> None
+  in
+  let live = List.find_map probe_entry entries in
+  let wait_for_unresponsive () =
+    let deadline = Unix.gettimeofday () +. 15. in
+    let rec wait candidates =
+      if candidates = [] then None
+      else if Unix.gettimeofday () >= deadline then
+        failwith "Timed out waiting for the graph worker to become ready or stop"
+      else begin
+        let ready = ref None in
+        let remaining =
+          List.filter_map
+            (fun (pid, port) ->
+               match probe_daemon ~pid ~port ~key with
+               | Probe_unresponsive -> Some (pid, port)
+               | Probe_missing -> None
+               | Probe_embedding_mismatch ->
+                   if Option.is_none !mismatched then mismatched := Some (pid, port);
+                   None
+               | Probe_reusable ->
+                   ready := Some (pid, port, base_of port);
+                   None)
+            candidates
+        in
+        match !ready with
+        | Some _ as result -> result
+        | None ->
+            Unix.sleepf 0.05;
+            wait remaining
+      end
+    in
+    wait (List.rev !unresponsive)
+  in
   let live =
-    List.find_map
-      (fun (pid, port) ->
-         match probe_daemon ~pid ~port ~key with
-         | Probe_reusable ->
-             boot_mark
-               ("probe ok pid=" ^ string_of_int pid ^ " port="
-                ^ string_of_int port);
-             Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
-         | Probe_embedding_mismatch ->
-             boot_mark
-               ("probe embedding mismatch pid=" ^ string_of_int pid
-                ^ " port=" ^ string_of_int port);
-             if Option.is_none !mismatched then mismatched := Some (pid, port);
-             None
-         | Probe_missing ->
-             boot_mark
-               ("probe fail pid=" ^ string_of_int pid ^ " port="
-                ^ string_of_int port);
-             None)
-      entries
+    match live with
+    | Some _ -> live
+    | None -> wait_for_unresponsive ()
   in
   match live with
   | Some _ -> live

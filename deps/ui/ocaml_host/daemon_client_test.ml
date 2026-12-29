@@ -954,9 +954,11 @@ let check_attach_waits_for_unavailable_worker_to_become_ready () =
    live server-list process until it answers or disappears. *)
 let check_attach_retries_unresponsive_live_worker () =
   let repo = "logseq_db_daemon_client_unresponsive_probe" in
+  let unrelated = start_fake_daemon "logseq_db_daemon_client_unresponsive_other" in
   let daemon = start_fake_daemon repo in
+  fake_mutate unrelated (fun () -> unrelated.fake_health_delay_s <- 3.0);
   fake_mutate daemon (fun () -> daemon.fake_health_delay_s <- 0.8);
-  with_lifecycle_test [ daemon ] (fun () ->
+  with_lifecycle_test [ unrelated; daemon ] (fun () ->
       let ready_timer =
         Thread.create
           (fun () ->
