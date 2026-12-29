@@ -604,13 +604,17 @@ let is_stacked st leaf_id = stacked leaf_id (active st).root
 (* A pane leaves its stack without changing any width. *)
 let unstack st leaf_id =
   let w = active st in
-  match find_leaf leaf_id w.root, remove_leaf leaf_id w.root with
-  | Some leaf, `node root when stacked leaf_id w.root ->
-      let focus = if w.focus = leaf_id then (List.hd (leaves
-          (fst (List.nth (fractions root) (Option.get (column_index st leaf_id)))))).leaf_id
-        else w.focus in
-      Some (leaf, map_active st (fun w -> { w with root; focus }))
-  | _ -> None
+  match List.find_opt (fun (column, _) -> is_stack column && holds leaf_id column)
+          (fractions w.root) with
+  | None -> None
+  | Some (column, _) ->
+      let leaf = Option.get (find_leaf leaf_id column) in
+      let focus =
+        if w.focus <> leaf_id then w.focus
+        else (List.find (fun l -> l.leaf_id <> leaf_id) (leaves column)).leaf_id in
+      match remove_leaf leaf_id w.root with
+      | `node root -> Some (leaf, map_active st (fun w -> { w with root; focus; tiled = true }))
+      | _ -> assert false
 
 let move_leaf st leaf_id index =
   match unstack st leaf_id with

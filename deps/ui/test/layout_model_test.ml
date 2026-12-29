@@ -591,6 +591,11 @@ let () =
     List.map (fun ((l : L.leaf), _) -> l.leaf_id) (L.rows column)) (L.fractions (L.active st).root) in
   let base = L.of_page (pg "a") in
   let a = focus_of base in
+  let two = L.split_leaf base a L.V (pg "c") in
+  let extracted = L.extract_leaf two (focus_of two) in
+  let source = L.switch_workspace extracted (L.active base).ws_id in
+  check "extracting a stacked pane retains the remaining pane's fold scope"
+    (L.tiled (L.active source) && focus_of source = a);
   let pair = L.split_leaf ~initial_ratio:0.7 ~balance:false base a L.H (pg "b") in
   let b = focus_of pair in
   let st = L.split_leaf pair a L.V (pg "c") in
@@ -625,6 +630,15 @@ let () =
      | Some (outer, whole), Some (inner, part) ->
          outer.split_id <> inner.split_id && whole = 1. && near [part] [0.5]
      | _ -> false);
+  check "outer divider preserves the shortest row of an uneven stack"
+    (match L.row_split three c with
+     | None -> false
+     | Some (inner, _) ->
+         let uneven = L.set_ratio three inner.split_id 0.25 in
+         let outer, _ = Option.get (L.row_split uneven a) in
+         let ratio = Pane_motion.row_ratio ~room:900. ~above:(L.rows outer.a) ~below:(L.rows outer.b) 1. in
+         let shares = [ratio; (1. -. ratio) *. 0.25; (1. -. ratio) *. 0.75] in
+         near (Pane_motion.heights ~height:(900. -. Pane_motion.gap) shares) [235.; 160.; 490.]);
   check "closing a stacked pane gives its height to the stack"
     (let closed = L.close_leaf_real st c in
      shape closed = [[a]; [b]] && near (widths closed) [0.7; 0.3]);

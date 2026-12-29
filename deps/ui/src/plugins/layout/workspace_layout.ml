@@ -252,7 +252,7 @@ let pane_divider st ~places id =
     let wanted = Pane_motion.clamp Pane_motion.min_pane (pair -. Pane_motion.min_pane)
         (a +. delta *. pair) in
     resize sizes index (wanted -. a)) (index ()) in
-  row ~key:(Printf.sprintf "divider-%d" id) ~style_class:"ls-pane-divider"
+  row ~key:(Printf.sprintf "divider-%d" id) ~style_class:"ls-pane-divider ls-pane-column-divider"
     ~accessibility_identifier:(Printf.sprintf "pane-divider-%d" id)
     ~data_attrs:["role", "separator"; "aria-orientation", "vertical"; "tabindex", "0";
                  "aria-label", t "ui/resize-panes"; "aria-controls", Printf.sprintf "leaf-%d" id]
@@ -286,9 +286,8 @@ let row_divider st ~places id =
   let resize ((s : L.split), share) delta =
     let height = Layout_state.workspace_height st (Runtime.signal_get st.layout) in
     let room = Float.max 1. (share *. (float height +. Pane_motion.gap)) in
-    let least = Float.min 0.5 ((Pane_motion.min_row +. Pane_motion.gap) /. room) in
     Layout_state.set_ratio st s.split_id
-      (Pane_motion.clamp least (1. -. least) (s.ratio +. delta /. room)) in
+      (Pane_motion.row_ratio ~room ~above:(L.rows s.a) ~below:(L.rows s.b) (s.ratio +. delta /. room)) in
   let nudge delta = Option.iter (fun (((s : L.split), _) as target) ->
     resize ({ s with ratio = s.ratio +. delta }, snd target) 0.) (split ()) in
   row ~key:(Printf.sprintf "row-divider-%d" id) ~style_class:"ls-pane-divider ls-pane-row-divider"
@@ -499,7 +498,7 @@ let split_canvas st canvas =
     Pane_drag.listen_for_escape ~scope:ctx.ui_scope st;
     Layout_state.persist_when_hidden ~scope:ctx.ui_scope st;
     Ui_services.dom_subscribe_document_event ~scope:ctx.ui_scope "dblclick" (fun event ->
-      if Option.is_some (Option.bind event.target (fun el -> el.closest ".ls-pane-divider")) then
+      if Option.is_some (Option.bind event.target (fun el -> el.closest ".ls-pane-column-divider")) then
         Layout_state.equalize st);
     (* The panes sit directly under the header. *)
     Ui_parts.int_prop Lui_protocol.PaddingBottom ~value:(reactive (fun l -> inset l / 2) layout)

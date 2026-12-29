@@ -196,6 +196,16 @@ let min_row = 160.
 let heights ~height shares =
   List.map (fun share -> Float.max 0. (share *. (height +. gap) -. gap)) shares
 
+(* A divider scales every row in each subtree by the same factor. *)
+let row_ratio ~room ~above ~below ratio =
+  let minimum rows =
+    let smallest = List.fold_left (fun acc (_, share) -> Float.min acc share)
+        1. rows in
+    (min_row +. gap) /. smallest in
+  let above = minimum above and below = minimum below in
+  if above +. below > room then above /. (above +. below)
+  else clamp (above /. room) (1. -. below /. room) ratio
+
 let positions sizes =
   let _, placed = List.fold_left_map (fun x w -> x +. w +. gap, (x, w)) 0. sizes in
   placed
