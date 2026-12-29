@@ -1667,7 +1667,8 @@ let () =
      touches no SDL/Metal state. Run it on a spare domain while this
      thread does window + renderer setup; joined below right before
      the init patches are applied. *)
-  Lazy_children.enable_windowed_rows ();
+  let moved_row = ref None in
+  Lazy_children.enable_windowed_rows ~before_move:(fun node -> moved_row := node);
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
@@ -2995,6 +2996,14 @@ let () =
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
       restore_dpi_scroll store;
       restore_outline_scroll store;
+      (* The optimistic reorder can reach the viewport edge before the worker
+         reply. Reveal the retained row against its new layout before painting. *)
+      (match !moved_row with
+       | None -> ()
+       | Some id ->
+           moved_row := None;
+           if Lui_store.mem store id then
+             outline_scroll_actions := !outline_scroll_actions @ Ui.scroll_show ui store id);
       Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
@@ -9263,8 +9272,8 @@ let () =
              Native_window.presentable (Sdl.get_window_id !win),
              Lui_host.wants_repaint host,perf_s () -. !last_render) []);
         if use_cocoa then
-          Out_channel.with_open_bin (path ^ ".bgra") (fun channel ->
-            output_bytes channel (Native_window.software_read (Sdl.get_window_id !win))))
+          let pixels = Native_window.software_read (Sdl.get_window_id !win) in
+          Platform_native.write_atomic_file (path ^ ".bgra") "scene-" (Bytes.unsafe_to_string pixels))
         (Sys.getenv_opt "LOGSEQ_NATIVE_SCENE_CAPTURE");
       dbg "icons=%d" (Host_icons.count ());
       let rec out depth id =

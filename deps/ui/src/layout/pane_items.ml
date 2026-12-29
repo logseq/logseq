@@ -310,6 +310,34 @@ let prepare st layout ready =
       end
   | _ -> ready ()
 
+(* A keyboard pane switch suspends the caret, not the editable buffer.
+   Reopen against the current block so edits from other panes are visible. *)
+let keyboard_focus st positions offset =
+  let leaving_displayed = Layout_state.shows st (Runtime.route ()) in
+  let switch ~source ~target ~navigating =
+    let layout = Runtime.signal_get st.Layout_state.layout in
+    let document id =
+      Layout_state.workspace_token (), Option.map (fun (leaf : L.leaf) -> leaf.payload)
+        (L.find_leaf_in layout id) in
+    (match Editor_state.editing () with
+     | Some e when Editor_state.selection_owner_scope e.scope = Layout_state.editing_scope source
+                   && not (Editor_state.is_draft e) ->
+         let caret = Editor_actions.committed_caret e in
+         Hashtbl.replace positions source (document source, e.scope, e.uuid, caret);
+         Editor_actions.flush_edit ()
+     (* A second shortcut can cancel a navigation before its editor opens. *)
+     | None when not leaving_displayed -> ()
+     | _ -> Hashtbl.remove positions source);
+    match Hashtbl.find_opt positions target with
+    | Some (owner, scope, uuid, caret) when owner = document target ->
+        Editor_actions.edit_after_navigation ~scope ~caret uuid;
+        (* Identical URLs produce no hash event. Use the same save barrier
+           and authoritative document load as a normal pane change. *)
+        if not navigating then Router.resolve ~record_history:false ();
+        true
+    | _ -> false in
+  Layout_state.focus_pane_offset st offset ~switch
+
 let subscription = ref None
 
 let init st =
@@ -318,6 +346,8 @@ let init st =
   | previous ->
       Option.iter (fun (_, dispose) -> dispose ()) previous;
       Layout_state.prepare := prepare st;
+      let positions = Hashtbl.create 4 in
+      Cmdk_state.pane_focus_hook := keyboard_focus st positions;
       Outliner_ops.publish_pane_blocks_hook := publish_pane_blocks st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
@@ -334,6 +364,9 @@ let init st =
             List.filter_map (fun f -> collect active f.L.flo_leaf) w.floating) model.workspaces) in
         Plugin_host.sync_panes ~repo:st.repo panes in
       let changes = Signal.subscribe ~emit_initial:true layout (fun model ->
+        if Hashtbl.length positions > 0 then
+          Hashtbl.filter_map_inplace (fun id position ->
+            if Option.is_some (L.find_leaf_in model id) then Some position else None) positions;
         ensure_loads st model;
         Plugin_host.workspace_changed ();
         sync_panes ()) in
