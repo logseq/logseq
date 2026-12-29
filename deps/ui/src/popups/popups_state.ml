@@ -1975,7 +1975,13 @@ let on_caret_move uuid =
        | _ -> ())
   | None -> ()
 
+let on_edit_markup_changed uuid =
+  match edit_model uuid with
+  | Some m when not m.Edit_model.markup -> close_ac_attached uuid
+  | _ -> ()
+
 let () = Editor_state.caret_changed := on_caret_move
+let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 (* ---- events ---- *)
 

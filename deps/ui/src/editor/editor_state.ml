@@ -355,6 +355,7 @@ let edit_exit_handlers : (scope:string -> string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers
 let notify_edit_exit ~scope uuid = List.iter (fun f -> f ~scope uuid) !edit_exit_handlers
 let caret_changed : (string -> unit) ref = ref (fun _ -> ())
+let edit_markup_changed : (string -> unit) ref = ref (fun _ -> ())
 
 (* A caret-only input measures unchanged text before publication. The web
    flush consumes this exact model identity to avoid measuring it twice. *)
@@ -1123,8 +1124,10 @@ let sync_edit_markup () =
         | None -> e.model.Edit_model.markup
       in
       let model = Edit_model.set_markup e.model markup in
-      if model != e.model then
-        set (fun st -> { st with editing = Some (with_model e model) })
+      if model != e.model then begin
+        set (fun st -> { st with editing = Some (with_model e model) });
+        !edit_markup_changed e.uuid
+      end
   | None -> ()
 
 let install_edit_markup_watch () =
