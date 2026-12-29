@@ -370,12 +370,21 @@
                           (mapcat
                            (fn [[property-id v]]
                              (build-property-value-tx-data conn property property-id v)) properties)))]
-    (when (and (contains? changed-property-attrs :logseq.property/type)
-               (seq (d/datoms @conn :avet db-ident)))
-      (throw (ex-info "Disallowed type change with existing data"
-                      {:type :notification
-                       :payload {:message "This property's type can't be changed because it has existing data."
-                                 :type :error}})))
+    (when (contains? changed-property-attrs :logseq.property/type)
+      (when (seq (d/datoms @conn :avet db-ident))
+        (throw (ex-info "Disallowed type change with existing data"
+                        {:type :notification
+                         :payload {:message "This property's type can't be changed because it has existing data."
+                                   :type :error}})))
+      ;; Closed values aren't indexed under the property's ident, so the check
+      ;; above doesn't see them. Leaving them behind makes validate-db delete
+      ;; every value of the property.
+      (when (seq (:block/_closed-value-property property))
+        (throw (ex-info "Disallowed type change with closed values"
+                        {:type :notification
+                         :payload {:message "This property's type can't be changed because it has closed values. Delete the closed values first."
+                                   :i18n-key :property.validation/type-change-with-closed-values
+                                   :type :error}}))))
     (when (seq tx-data)
       (ldb/transact! conn tx-data {:outliner-op :update-property
                                    :property-id (:db/id property)}))
@@ -586,7 +595,7 @@
 
       (and (integer? v)
            (or (not number-property?)
-               (and (not (false? entity-id?))
+               (and (not (false? entity-id?)) (pos-int? v) ; 0 and negatives are values: d/entity throws on them
                     (= property-id (:db/ident (:logseq.property/created-from-property (d/entity @conn v)))))))
       v
 
@@ -997,6 +1006,34 @@
       (ldb/transact! conn tx-data
                      {:outliner-op :save-block}))))
 
+(defn- delete-replaced-value-blocks!
+  "Deletes the value blocks of `property` (with their children) in `value-ids`
+  that no node holds any more, e.g. the old text of a property that was just set
+  to another text. A value block that another node still holds is kept."
+  [conn property value-ids]
+  (let [db @conn
+        orphans (->> value-ids
+                     (keep #(d/entity db %))
+                     (filter (fn [value]
+                               (and (= (:db/id property)
+                                       (:db/id (:logseq.property/created-from-property value)))
+                                    (not (entity-util/page? value))
+                                    (not (ldb/closed-value? value))
+                                    (not= (:db/id (:logseq.property/default-value property))
+                                          (:db/id value))
+                                    (empty? (d/q '[:find [?e ...]
+                                                   :in $ ?property-ident ?value-id
+                                                   :where [?e ?property-ident ?value-id]]
+                                                 db (:db/ident property) (:db/id value)))))))
+        tx-data (->> orphans
+                     (mapcat (fn [value]
+                               (cons (:db/id value)
+                                     (ldb/get-block-full-children-ids db (:db/id value)))))
+                     distinct
+                     (map (fn [block-id] [:db/retractEntity block-id])))]
+    (when (seq tx-data)
+      (ldb/transact! conn tx-data {:outliner-op :save-block}))))
+
 (defn ^:large-vars/cleanup-todo set-block-property!
   "Updates a block property's value for an existing property-id and block.  If
   property is a ref type, automatically handles a raw property value i.e. you
@@ -1072,7 +1109,15 @@
                                     (= existing-value v'))]
                (throw-error-if-self-value block v' ref?)
                (when-not value-matches?
-                 (raw-set-block-property! conn block property v'))))))))))
+                 (raw-set-block-property! conn block property v')
+                 (when ref?
+                   (let [old-ids (many-ref-value-ids existing-value)
+                         new-ids (many-ref-value-ids v')]
+                     (delete-replaced-value-blocks!
+                      conn property
+                      (if (and many? (not (coll? v')))
+                        #{}
+                        (set/difference old-ids new-ids))))))))))))))
 
 (defn upsert-property!
   "Updates property if property-id is given. Otherwise creates a property
