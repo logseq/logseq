@@ -5037,7 +5037,11 @@ module Independent_clients = struct
          [a; b; c])
       (fun () ->
         List.iter (fun repo -> Sync_client_op.update_local_tx repo 0) [repo_a; repo_b; repo_c];
-        delete_block_bang a.conn (List.hd chain);
+        ignore (apply_ops_bang a.conn
+                  (Wire.Array [Wire.Array [kw "delete-blocks";
+                    Wire.Array [Wire.Array [Wire.Uuid (List.hd chain)]; Wire.Map []]]])
+                  (wire_map ["outliner-op", kw "delete-blocks"]));
+        check "offline deletion applied" (ent_at_uuid (db_of a.conn) (List.hd chain) = None);
         move_block_bang b.conn moved dest;
         update_title_bang c.conn leaf "edited offline";
         create_block_bang c.conn (block c.conn leaf) "added offline" added;
@@ -5051,7 +5055,13 @@ module Independent_clients = struct
         check "edited leaf" (ent_title_value (block db leaf) = Some "edited offline");
         check "added child" (ent_title_value (block db added) = Some "added offline");
         sync_loop_bang server (writers @ [a]);
+        (* The conflicting upload is blocked as a whole, including the original root. *)
+        check "one recoverable delete" (Sync_client_op.get_failed_local_tx_count repo_a = 1);
+        List.iter (fun repo ->
+            check "no other failed writes" (Sync_client_op.get_failed_local_tx_count repo = 0))
+          [repo_b; repo_c];
         List.iter (fun conn ->
+            check "blocked delete retains the root" (ent_at_uuid (db_of conn) (List.hd chain) <> None);
             check "stale delete preserves the moved subtree" (UuidMap.equal (=) expected (select conn)))
           [db; a.conn; b.conn; c.conn];
         List.iter (fun repo ->
