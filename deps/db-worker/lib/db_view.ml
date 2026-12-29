@@ -173,21 +173,25 @@ let hidden_eid_walk_pred db : entity_id option -> bool =
         (match Hashtbl.find_opt cache id with
          | Some b -> b
          | None ->
-             (* one eavt slice covers hide?/deleted-at/parent — three
-                separate seeks per ancestor on storage-backed indexes *)
-             let hide = ref None and del = ref None and parent = ref None in
-             datoms db Eavt ~e:id ()
-             |> Seq.iter (fun (d : datom) ->
-                  if d.a = "logseq.property/hide?" && !hide = None then
-                    hide := Some d.v
-                  else if d.a = "logseq.property/deleted-at" && !del = None
-                  then del := Some d.v
-                  else if d.a = "block/parent" && !parent = None then
-                    parent := entid d.v);
+             let first_value attr =
+               match Seq.uncons (datoms db Eavt ~e:id ~a:attr ()) with
+               | Some (d, _) -> Some d.v
+               | None -> None
+             in
+             (* Keep ancestor probes constrained to the three attributes they
+                need; destructive blocks can carry hundreds of unrelated
+                property datoms in a whole-entity slice. *)
+             let hide = first_value "logseq.property/hide?" in
+             let del = first_value "logseq.property/deleted-at" in
+             let parent =
+               match first_value "block/parent" with
+               | Some v -> entid v
+               | None -> None
+             in
              let result =
-               Ldb.truthy !hide
-               || Ldb.truthy !del
-               || hidden !parent (id :: seen)
+               Ldb.truthy hide
+               || Ldb.truthy del
+               || hidden parent (id :: seen)
              in
              Hashtbl.replace cache id result;
              result)
