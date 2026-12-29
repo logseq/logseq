@@ -1860,24 +1860,18 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              | _ -> ()
            in
            let tiny = width < 32 || height < 32 in
-           let filename () =
-             Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-               ~value:(if b.block_title = "" then file else b.block_title)
-               ~font_size:"0.8125rem"
-               ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] in
            let container =
              if tiny then
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
-                 ([ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
                      ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
                      ~background:"var(--lx-gray-02, var(--rx-gray-02))"
                      ~border_width:1
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
                      [ image_node ] ]
-                  @ if image_mode = `Reference Render_inline.Preview then [filename ()] else [])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
@@ -1887,10 +1881,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            let preview = lightbox_target container in
            if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
            let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
-           let image = resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu in
-           if tiny && image_mode = `Reference Render_inline.Inline_reference then
-             Lui_elements.row ~cross:`center ~gap:8 [image; lightbox_target (filename ())]
-           else image
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in

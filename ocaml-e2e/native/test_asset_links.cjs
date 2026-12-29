@@ -93,6 +93,24 @@ test('an image selected from autocomplete has a menu and an editable reference',
   const preview = saved.filter(n => n.identifier === 'asset-img-' + asset.uuid)[1];
   const added = saved.find(n => n.text?.trim() === 'caption');
   assert.ok(added?.rect?.y >= preview.rect.y + preview.rect.height, 'following text is below the image');
+  assert.equal(saved.filter(n => n.text === 'Lake').length, 1,
+    'adjacent text must not make the reference repeat the asset caption');
+
+  const owner2 = await add();
+  await input('type', { text: reference + ' secondref' });
+  assert.equal((await state()).editing?.text, reference + ' secondref');
+  await finish();
+  await waitFor('second exact reference with image actions', 5000, async () => {
+    const { blocks } = (await state()).journals[0];
+    const visible = await nodes();
+    return blocks.find(b => b.uuid === owner2)?.title === reference + ' secondref'
+      && visible.filter(n => n.identifier === 'asset-img-' + asset.uuid).length === 3
+      && visible.filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length === 3;
+  });
+  const multiple = await nodes();
+  assert.equal(multiple.filter(n => n.text === 'Lake').length, 1,
+    'multiple references must not repeat the asset caption');
+  assert.ok(multiple.some(n => n.text?.trim() === 'secondref'), 'adjacent text remains visible');
 }));
 
 async function remotePdf(fixture, repo, journal, url) {
