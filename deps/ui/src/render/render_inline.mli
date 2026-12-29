@@ -24,7 +24,7 @@ type ref_meta = {
 val ref_meta_properties : Wire.t list
 val plain_ref_meta : string -> bool -> bool -> ref_meta
 val is_inline_media : string -> bool
-type asset_reference = Preview | Inline_reference | Standalone_reference
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
 val nested_asset_context : asset_reference -> asset_reference
 val image_reference : asset_reference -> title:string -> Lui_elements.t -> Lui_elements.t
 val inline_asset_renderer :

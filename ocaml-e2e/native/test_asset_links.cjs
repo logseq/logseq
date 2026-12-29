@@ -54,7 +54,18 @@ test('an image selected from autocomplete has a menu and an editable reference',
     return matches.length === 2 && matches[1];
   });
   await input('click', { target: { id: suggestion.id } });
-  await waitFor('asset reference', 5000, async () => (await state()).editing?.text === '[[' + asset.uuid + ']]');
+  const reference = '[[' + asset.uuid + ']]';
+  const checkEditing = async () => {
+    const { editing } = await state();
+    assert.equal(editing?.uuid, owner);
+    assert.equal(editing.text, reference);
+    const visible = await nodes();
+    assert.equal(visible.filter(n => n.identifier === 'asset-img-' + asset.uuid).length, 1,
+      'only the original asset should render an image while editing the reference');
+    assert.ok(visible.some(n => n.text === '[[Lake]]' && n.rect?.width > 0));
+  };
+  await waitFor('asset reference', 5000, async () => (await state()).editing?.text === reference);
+  await checkEditing();
   await finish();
   const caption = await waitFor('image, controls and caption on the reference', 5000, async () => {
     const visible = await nodes();
@@ -63,8 +74,17 @@ test('an image selected from autocomplete has a menu and an editable reference',
     return count('asset-img-') === 2 && count('asset-menu-btn-') === 2 && labels.length === 2 && labels[1];
   });
   await input('click', { target: { id: caption.id } });
-  assert.equal((await state()).editing?.uuid, owner);
-  assert.equal((await state()).editing?.text, '[[' + asset.uuid + ']]');
+  await checkEditing();
+  await input('key', { key: 'End' });
+  await input('type', { text: ' caption' });
+  assert.equal((await state()).editing.text, reference + ' caption');
+  await finish();
+  await waitFor('saved mixed reference with image actions', 5000, async () => {
+    const { blocks } = (await state()).journals[0];
+    return blocks.find(b => b.uuid === owner)?.title === reference + ' caption'
+      && blocks.find(b => b.uuid === asset.uuid)?.title === 'Lake'
+      && (await nodes()).filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length === 2;
+  });
 }));
 
 async function remotePdf(fixture, repo, journal, url) {

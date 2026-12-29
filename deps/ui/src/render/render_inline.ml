@@ -281,11 +281,12 @@ let is_inline_media = function
   | "mp4" | "webm" | "mov" | "flv" | "avi" | "mkv" -> true
   | _ -> false
 
-type asset_reference = Preview | Inline_reference | Standalone_reference
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
 
 (* A formatting span or video segment can fill its own input without
    filling the containing block. Only the whole title gets a caption. *)
 let nested_asset_context = function
+  | Editor_reference -> Editor_reference
   | Preview -> Preview
   | Inline_reference | Standalone_reference -> Inline_reference
 
@@ -293,6 +294,7 @@ let image_reference kind ~title preview =
   (* Keep the caption outside the lightbox target so a full-width image
      still leaves a click target for editing its containing block. *)
   match kind with
+  | Editor_reference -> text ~value:("[[" ^ title ^ "]]") []
   | Standalone_reference ->
       column ~gap:4
         [ preview

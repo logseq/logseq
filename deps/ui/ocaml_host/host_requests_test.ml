@@ -6987,6 +6987,8 @@ let () = with_test_entry (fun () ->
   let formatted editable =
     Render.title ~editable ~heading:2 source
     @ Render.title ~editable ~heading:2 ("Map\n" ^ source)
+    @ Render.title ~editable ("> " ^ source)
+    @ Render.title ~editable ("> Map: " ^ source)
     @ Render.title ~editable ("Map: **^^<i>" ^ source ^ "</i>^^**")
     @ Render.title ~editable (source ^ "{{video https://example.org/tour.mp4}}") in
   let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
@@ -7028,12 +7030,12 @@ let () = with_test_entry (fun () ->
     let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
     let named name id = Lui_store.string_prop store id "text" = Some name in
     let count pred items = List.length (List.filter pred items) in
-    check "Editable headings, heading bodies, nested formatting and video segments keep image controls"
-      (count editable images = 4 && count editable menus = 4);
-    check "Only the whole image heading receives a caption"
-      (count (fun id -> editable id && named "Trail map" id) nodes = 1);
+    check "Editable headings, quotes, nested formatting and video segments keep image controls"
+      (count editable images = 6 && count editable menus = 6);
+    check "Only the image-only heading and quote receive a caption"
+      (count (fun id -> editable id && named "Trail map" id) nodes = 2);
     check "Read-only formatted references stay previews"
-      (count readonly images = 4 && count readonly menus = 0
+      (count readonly images = 6 && count readonly menus = 0
        && not (List.exists (fun id -> readonly id && named "Trail map" id) nodes));
     let images = List.filter regular images and menus = List.filter regular menus in
     check "Standalone and mixed references have menus, read-only previews do not"

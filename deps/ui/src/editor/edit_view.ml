@@ -491,11 +491,14 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
               [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()]))
   | Frag_pill when List.mem "ed-block-ref" (String.split_on_char ' ' (Signal.sample frag_s).cls) ->
       let f = Signal.sample frag_s in
+      let asset_reference =
+        if Ui_services.env_native_block_controls () then Render_inline.Editor_reference
+        else Render_inline.Preview in
       Ui_components.with_props
         [ ( Ui_components.Prop.foreground accent_fg )
         ; Ui_components.Prop.cursor `pointer ]
         (row ~style_class:("ed-r ed-pill" ^ cls_suffix f)
-           [ Render_inline.page_ref ~refs:[] ~self:"" f.display ])
+           [ Render_inline.page_ref ~asset_reference ~refs:[] ~self:"" f.display ])
   | Frag_pill when Edit_model.is_uuid_tag (Signal.sample frag_s).cls ->
       Lui_elements.scoped (fun context ->
         let f = Signal.sample frag_s in
