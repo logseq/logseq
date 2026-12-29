@@ -715,6 +715,20 @@ test('native-split-minimize-keeps-the-other-pane', () => withHost(async fixture 
   }
 }, { prepare }));
 
+async function typeInEmptyRow(send, visible, text) {
+  const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
+    const { editing } = await send('state');
+    if (editing?.text !== '') return false;
+    return (await visible()).some(n => n.identifier === 'editor-edit-block-' + editing.uuid) && editing.uuid;
+  });
+  await send('type', { text });
+  await waitFor(`typed ${text}`, 5000, async () => {
+    const { editing } = await send('state');
+    assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+    return editing.text === text;
+  });
+}
+
 test('native-split-keeps-folded-blocks', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -728,9 +742,9 @@ test('native-split-keeps-folded-blocks', () => withHost(async fixture => {
     const { rect } = (await visible()).find(n => n.identifier === `leaf-${pane}`);
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
-    await send('type', { text: parent });
+    await typeInEmptyRow(send, visible, parent);
     await key('Return');
-    await send('type', { text: child });
+    await typeInEmptyRow(send, visible, child);
     await key('Tab');
     await waitFor(child, 5000, () => shows(child));
     await key('Up');
@@ -807,15 +821,7 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
-      const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
-        const { editing } = await send('state');
-        if (editing?.text !== '') return false;
-        return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
-      });
-      await send('type', { text });
-      const { editing } = await send('state');
-      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
-      assert.equal(editing.text, text);
+      await typeInEmptyRow(send, visible, text);
       await send('key', { key: 'Return' });
     }
     await key('Escape');
