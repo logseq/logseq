@@ -533,8 +533,14 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   let leave_block ~up =
     let mount = !binding in
     Option.exists (fun navigate ->
-      let source = storage_text mount editor (Textarea.snapshot editor).text in
-      with_entry (fun () -> navigate ~up ~source);
+      (* The shared edit model does not follow this editor's caret. *)
+      let { Textarea.text; head; _ } = Textarea.snapshot editor in
+      let before = String.sub text 0 head in
+      let start = match String.rindex_opt before '\n' with
+        | Some index -> index + 1
+        | None -> 0 in
+      with_entry (fun () ->
+        navigate ~up ~line_prefix:(String.sub before start (head - start)));
       true) mount.navigate
   in
   let at_document_edge ~up =

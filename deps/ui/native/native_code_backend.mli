@@ -13,7 +13,7 @@ type mount = {
   notify_focus : bool -> unit;
   key_event : (key:string -> source:string -> unit) option;
   (* Leaves the block; absent for editors without block navigation. *)
-  navigate : (up:bool -> source:string -> unit) option;
+  navigate : (up:bool -> line_prefix:string -> unit) option;
 }
 
 type highlight_span = { first : int; last : int; style : string }

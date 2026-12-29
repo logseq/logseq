@@ -18738,7 +18738,8 @@ let () = with_test_entry (fun () ->
       (fun _ _ _ -> Lui_elements.row
         [Logseq_codemirror.cm ~uuid:"code-navigation" ~value:"ab\ncd" ~source_role:"block"
            ~on_event:(fun ~name ~value:_ ~key ->
-             if name = "key" then keys := Option.get key :: !keys)
+             if String.starts_with ~prefix:"navigate-" name then
+               keys := (name, Option.get key) :: !keys)
            ()]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
@@ -18762,7 +18763,8 @@ let () = with_test_entry (fun () ->
       check "Code navigation test places the caret" (W.Ui.caret ui = offset) in
     place 0;
     check "Up and Left at the start of a code block leave it upwards"
-      (press W.Input.Arrow_up = ["ArrowUp"] && press W.Input.Arrow_left = ["ArrowUp"]);
+      (press W.Input.Arrow_up = ["navigate-up", ""]
+       && press W.Input.Arrow_left = ["navigate-up", ""]);
     check "Shift-arrows at a code block boundary stay in the block"
       (press ~mods:shift W.Input.Arrow_up = []);
     place 3;
@@ -18771,9 +18773,12 @@ let () = with_test_entry (fun () ->
        && press W.Input.Arrow_up = []);
     place 3;
     check "Alt-Shift-K and Alt-Shift-J leave a code block from any caret position"
-      (press ~mods:chord (W.Input.Other 14) = ["ArrowUp"]
-       && press ~mods:chord (W.Input.Other 13) = ["ArrowDown"]
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", ""]
+       && press ~mods:chord (W.Input.Other 13) = ["navigate-down", ""]
        && W.Ui.shadow ui = "ab\ncd");
+    place 4;
+    check "Leaving a code block reports the text before the caret on its line"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", "c"]);
     List.iter (fun (arrow, caret) ->
       place 0;
       for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;
@@ -18782,7 +18787,8 @@ let () = with_test_entry (fun () ->
       [ W.Input.Arrow_left, 0; W.Input.Arrow_right, 5 ];
     place 5;
     check "Down and Right at the end of a code block leave it downwards"
-      (press W.Input.Arrow_down = ["ArrowDown"] && press W.Input.Arrow_right = ["ArrowDown"]));
+      (press W.Input.Arrow_down = ["navigate-down", "cd"]
+       && press W.Input.Arrow_right = ["navigate-down", "cd"]));
   print_endline "native code block boundary navigation: OK")
 
 let () = with_test_entry (fun () ->
@@ -18794,8 +18800,9 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let keys = ref [] in
-  let on_event ~name ~value:_ ~key =
-    if name = "key" then keys := Option.get key :: !keys in
+  let on_event ~name ~value:_ ~key:_ =
+    if name = "key" || String.starts_with ~prefix:"navigate-" name then
+      keys := name :: !keys in
   let app = Lui_app.create_with_extensions backend registry ()
       (fun () _ -> ())
       (fun _ _ _ -> Lui_elements.column
@@ -18825,6 +18832,29 @@ let () = with_test_entry (fun () ->
       (List.tl nodes);
     check "Query and file code editors send no navigation keys" (!keys = []));
   print_endline "native code navigation ownership: OK")
+
+let () = with_test_entry (fun () ->
+  Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+  let block uuid title = Model.empty_block ~uuid ~title ~is_page:false in
+  let blocks = [ block "above" "h\xc3\xa9llo"; block "code" ""; block "below" "abcdef" ] in
+  let scope = "code-column" in
+  let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> blocks) in
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "code-column" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous_model; unregister ()) (fun () ->
+    let caret_after name =
+      Editor_state.set (fun st ->
+        { st with Editor_state.editing = None; selection_scope = scope });
+      Code_mirror.on_native_event "code" ~name ~value:None ~key:(Some "cd");
+      Host.drain ();
+      Option.map (fun edit -> edit.Editor_state.uuid, edit.model.caret)
+        (Editor_state.editing ()) in
+    check "Leaving a code block upwards keeps the code editor's column"
+      (caret_after "navigate-up" = Some ("above", 3));
+    check "Leaving a code block downwards keeps the code editor's column"
+      (caret_after "navigate-down" = Some ("below", 2)));
+  print_endline "native code navigation column: OK")
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in

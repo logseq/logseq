@@ -295,9 +295,9 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
               handler ~name:"key" ~value:(Some source) ~key:(Some key)) on_event)
             ~navigate:(Option.bind on_event (fun handler ->
               if source_role <> "block" then None
-              else Some (fun ~up ~source ->
-                handler ~name:"key" ~value:(Some source)
-                  ~key:(Some (if up then "ArrowUp" else "ArrowDown")))))
+              else Some (fun ~up ~line_prefix ->
+                handler ~name:(if up then "navigate-up" else "navigate-down")
+                  ~value:None ~key:(Some line_prefix))))
         end;
         if lang = "calc" then begin
           let output =
