@@ -1092,15 +1092,17 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
                 content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b
           | _ ->
               if editing && editable then
-                (match block_heading_tag b with
-                 | Some tag ->
-                     editor_el ~cls:(" uniline-block " ^ tag)
-                       ~typography:(Render.heading_typography_props tag) uuid scope
-                 | None ->
-                     let editor = editor_el uuid scope in
-                     if b.block_display_type <> Some "quote" && Render.quote_body b.block_title <> None
-                     then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
-                     else editor)
+                if Outliner_ops.is_source_block b then editor_el uuid scope
+                else
+                  (match block_heading_tag b with
+                   | Some tag ->
+                       editor_el ~cls:(" uniline-block " ^ tag)
+                         ~typography:(Render.heading_typography_props tag) uuid scope
+                   | None ->
+                       let editor = editor_el uuid scope in
+                       if b.block_display_type <> Some "quote" && Render.quote_body b.block_title <> None
+                       then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
+                       else editor)
               else content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b))
     editing
 

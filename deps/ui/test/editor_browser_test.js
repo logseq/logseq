@@ -1515,11 +1515,21 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const {blocks} = await fixture(['']);
     document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', block: blocks[0].uuid, from: 0, to: 0}}));
     await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
-    const source = '  #literal [[not a page]]\n';
+    const source = '# a [[not a page]] 中😀\n  #literal [[second ref]]\n';
     insert(source);
     await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
     const saved = await logseq.api.get_block(blocks[0].uuid);
     assert(saved.content === source, {phase: 'autosave', saved, value: text()});
+    assert(text() === source, {phase: 'raw source rendering', value: text()});
+    assert(!surface().querySelector('.ed-page-ref, .ed-tag-ref, .ed-block-ref'),
+      {phase: 'reference chrome', html: surface().innerHTML.slice(0, 500)});
+    assert(!surface().classList.contains('uniline-block') && !surface().classList.contains('h1'),
+      {phase: 'heading chrome', className: surface().className});
+    insert('/');
+    await pause(100);
+    assert(!document.querySelector('[role=dialog]'), {phase: 'slash autocomplete'});
+    key('Backspace');
+    await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
     key('Escape'); await pause(450);
     assert((await logseq.api.get_block(blocks[0].uuid)).content === source, {phase: 'exit'});
   });

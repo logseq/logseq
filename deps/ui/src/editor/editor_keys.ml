@@ -2198,7 +2198,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let m' = match ev with
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
           when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
-               && Popups_state.accepts_fullwidth_ref () ->
+               && Popups_state.accepts_fullwidth_ref ()
+               && m0.Edit_model.markup ->
             let insert_end = fst (A.sel_span_of m0) + String.length text in
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in

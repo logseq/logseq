@@ -1795,6 +1795,10 @@ let on_buffer_change ?before t ~deleted uuid =
   let title_input = title_editing uuid in
   match edit_model uuid with
   | None -> ()
+  | Some m when not m.Edit_model.markup ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
   | Some m ->
       let v = m.Edit_model.source in
       let pos, stop = Editor_actions.sel_span_of m in

@@ -211,6 +211,7 @@ type t =
   ; stops : int array option ref
   ; version : int             (* bumped on every buffer change *)
   ; runs : E.run list         (* display runs over [source] *)
+  ; markup : bool             (* false keeps source text literal in the editor *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
@@ -257,6 +258,9 @@ let editable_page_ref (r : E.run) =
   r.kind = E.Atomic && r.page_ref_range = None
   && List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
 
+let display_runs markup source =
+  if markup then E.runs source else E.literal_runs source
+
 let snap_ref m off ~forward =
   let rec find = function
     | [] -> off
@@ -278,7 +282,8 @@ let next_word_start m =
 
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
-    { m with source; stops = ref None; version = m.version + 1; runs = E.runs source
+    { m with source; stops = ref None; version = m.version + 1
+    ; runs = display_runs m.markup source
     ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
@@ -290,11 +295,12 @@ let rebuild m source ~caret ~anchor ~dirty =
       Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor
   }
 
-let create ?(units = Bytes) source =
+let create ?(markup = true) ?(units = Bytes) source =
   { source
   ; stops = ref None
   ; version = 0
-  ; runs = E.runs source
+  ; runs = display_runs markup source
+  ; markup
   ; units
   ; caret = 0
   ; caret_upstream = false
@@ -306,6 +312,20 @@ let create ?(units = Bytes) source =
   ; vertical_goal_x = None
   ; dirty = None
   }
+
+let set_markup m markup =
+  if m.markup = markup then m
+  else
+    let next =
+      { m with markup; runs = display_runs markup m.source
+      ; lines = lines_of_source m.source; vertical_goal_x = None }
+    in
+    let caret = snap_ref next next.caret ~forward:true in
+    { next with
+      caret
+    ; anchor =
+        Option.map (fun off -> snap_ref next off ~forward:(off > caret)) next.anchor
+    }
 
 (* External replacement preserves offsets in the unchanged prefix/suffix. *)
 let set_source m source =

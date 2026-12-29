@@ -80,16 +80,6 @@ type editing =
          applied to this session" from "a different record was restored" *)
   }
 
-let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
-    ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
-  Editor_sink.invalidate uuid;
-  let model =
-    Edit_model.select (Edit_model.create ~units:edit_units buffer)
-      ~anchor:caret ~focus:caret
-  in
-  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return
-  ; epoch = ref 0 }
-
 let is_draft e = match e.owner with Explicit_draft _ -> true | Persisted -> false
 
 let replay_current before after =
@@ -1110,6 +1100,58 @@ let find uuid =
                   tree *)
                find_in (Quick_add_state.value ()).Quick_add_state.blocks
                  uuid)
+
+let markup_of_display_type = function
+  | Some ("code" | "math") -> false
+  | _ -> true
+
+let edit_markup_for_uuid uuid =
+  match find uuid with
+  | Some b -> markup_of_display_type b.Model.block_display_type
+  | None -> true
+
+let edit_markup_watch :
+    (Model.t Signal.signal * Signal.subscription) option ref =
+  ref None
+
+let sync_edit_markup () =
+  match (value ()).editing with
+  | Some e ->
+      let markup =
+        match find e.uuid with
+        | Some b -> markup_of_display_type b.Model.block_display_type
+        | None -> e.model.Edit_model.markup
+      in
+      let model = Edit_model.set_markup e.model markup in
+      if model != e.model then
+        set (fun st -> { st with editing = Some (with_model e model) })
+  | None -> ()
+
+let install_edit_markup_watch () =
+  match !Runtime.model_source with
+  | None -> ()
+  | Some source -> (
+      match !edit_markup_watch with
+      | Some (current, _) when current == source -> ()
+      | previous ->
+          Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
+          let sub =
+            Signal.subscribe ~emit_initial:false source (fun _ ->
+                sync_edit_markup ())
+          in
+          edit_markup_watch := Some (source, sub))
+
+let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
+    ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
+  install_edit_markup_watch ();
+  Editor_sink.invalidate uuid;
+  let model =
+    Edit_model.select
+      (Edit_model.create ~markup:(edit_markup_for_uuid uuid) ~units:edit_units buffer)
+      ~anchor:caret ~focus:caret
+  in
+  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return
+  ; epoch = ref 0 }
 
 (* One subscription per editor. A keystroke only visits mounted copies of
    the edited UUID. The editor itself receives a stable focus flag, while
