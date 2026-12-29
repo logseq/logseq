@@ -1218,6 +1218,59 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       + ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
     input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
   };
+  const blockMenu = () => document.getElementById('block-context-menu');
+  const menuKey = (key, options = {}) => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
+  await test('Keyboard context menu ignores held Enter until a fresh press', async () => {
+    await fixture(['keep this text']);
+    await select(0, 4);
+    key('Enter', {altKey: true});
+    await wait(() => blockMenu()?.contains(document.activeElement));
+    menuKey('Enter', {repeat: true});
+    await pause(50);
+    assert(blockMenu()?.contains(document.activeElement) && text() === 'keep this text', {text: text()});
+    menuKey('Enter');
+    await wait(() => !blockMenu() && text() === ' this text');
+  });
+  await test('Keyboard context menu keeps the block selection on dismissal', async () => {
+    await fixture(['first', 'second']);
+    key('Escape');
+    await wait(() => !input());
+    key('ArrowDown', {shiftKey: true});
+    const selected = () => [...document.querySelectorAll('.ls-block.selected')].map(el => el.id);
+    await wait(() => selected().length === 2);
+    const original = selected();
+    for (const [name, shiftKey] of [['Tab', false], ['Tab', true], ['Escape', false]]) {
+      key('m');
+      await wait(() => blockMenu()?.contains(document.activeElement));
+      menuKey(name, {shiftKey});
+      await wait(() => !blockMenu());
+      assert(JSON.stringify(selected()) === JSON.stringify(original), {name, shiftKey, selected: selected()});
+    }
+  });
+  await test('Keyboard context menu anchors to the selected embed beside its source', async () => {
+    const {blocks: [source, host]} = await fixture(['source', 'host']);
+    document.getElementById('block-content-' + host.uuid).click();
+    await wait(() => text() === 'host');
+    key('End');
+    await pasteEmbed(source.uuid);
+    const row = () => document.querySelector('.embed-block.ls-block');
+    await wait(row);
+    row().querySelector('.block-content').click();
+    await wait(() => row().contains(input()));
+    key('Escape');
+    await wait(() => !input() && row().classList.contains('selected'));
+    key('m');
+    await wait(blockMenu);
+    await pause(200);
+    const bounds = blockMenu().getBoundingClientRect();
+    const anchor = row().getBoundingClientRect();
+    const beside = Math.abs(bounds.y + bounds.height / 2 - (anchor.y + anchor.height / 2)) < 2;
+    assert(beside || Math.abs(bounds.top - anchor.bottom) < 2 || Math.abs(bounds.bottom - anchor.top) < 2,
+      {bounds, anchor});
+    menuKey('Escape');
+    await wait(() => !blockMenu());
+  });
   await test('Node embed: Markdown bullets link only bracketed UUIDs', async () => {
     const {page, blocks: [, literal, target]} = await fixture(['host', 'literal', 'target']);
     key('End');
