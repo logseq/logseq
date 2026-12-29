@@ -7145,8 +7145,8 @@ let () = with_test_entry (fun () ->
       (Lui_store.float_prop store menu "icon-opacity" = Some 1.
        && (rect menu).x >= image.x && (rect menu).y >= image.y);
     let tiny_menu = rect (Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ tiny))) in
-    check "A tiny mixed reference keeps its filename clear of the menu"
-      (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
+    check "A tiny mixed reference keeps actions without repeating its title"
+      (tiny_menu.w > 0. && not (List.exists (named "Marker") nodes));
     check "The reference cannot delete the original image"
       (not (List.exists (named (I18n.t "asset/delete")) nodes));
     let content = Option.get (Lui_store.find_identifier store ("block-content-" ^ owner)) in

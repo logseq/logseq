@@ -18,7 +18,7 @@ let apply_storage_env () =
     | mode -> mode
   in
   Settings_view.apply_theme_dom theme;
-  Ui_services.doc_set_data "color" (Settings_state.current_accent ());
+  Ui_theme.apply_accent (Settings_state.current_accent ());
   if Option.is_some (Ui_services.storage_get "editor-font") then begin
     let font = Settings_state.current_editor_font () in
     Ui_services.doc_set_data "font" font.ftype;

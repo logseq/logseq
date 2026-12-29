@@ -240,13 +240,14 @@ val measure_lines :
 val refresh_lines : Edit_model.t -> Edit_input.conduit -> Edit_model.t
 val page_title_focusable : unit -> bool
 type arrow_nav_target = Arrow_nav_block of string | Arrow_nav_title of string
+val title_target : horizontal:bool -> Property_navigation.owner -> Property_navigation.stop option
+val move_from_title : horizontal:bool -> Property_navigation.owner -> Edit_model.t -> arrow_nav_target option
 val move_boundary :
   horizontal:bool ->
   up:bool ->
   caret:int ->
   [< `Block of string * String.t
-   | `Control of Property_navigation.owner * string
-   | `Page of Property_navigation.owner ] ->
+   | `Control of Property_navigation.owner * string ] ->
   arrow_nav_target option
 val arrow_nav : ?model:Edit_model.t -> String.t -> bool -> arrow_nav_target option
 val arrow_edge : String.t -> bool -> unit
