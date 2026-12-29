@@ -5047,7 +5047,7 @@ module Independent_clients = struct
         let tag = Option.get (ensure_class_bang (make_rng 1337) conn) in
         apply "set-block-property" [Wire.Uuid leaf; kw "block/tags"; Wire.Int tag.id]
 
-  let delete_history seed kind history =
+  let delete_history seed kind history interrupted =
     let rng = make_rng seed in
     let gen () = rng_uuid rng in
     let page = gen () in
@@ -5086,6 +5086,14 @@ module Independent_clients = struct
           end
         end else change (a ());
         let pending = Sync_apply.pending_tx_rows repo_a () in
+        if interrupted then begin
+          update_title_bang b.conn sibling "first pull";
+          sync_loop_bang server [b];
+          let disconnect _ _ _ = false, server.srv_counter in
+          check "pulled without uploading" (sync_client_bang ~upload:disconnect server clients.(0));
+          let ids rows = List.map (fun (r : Sync_client_op.pending_tx_row) -> r.tx_id) rows in
+          check "original history still pending" (ids pending = ids (Sync_apply.pending_tx_rows repo_a ()))
+        end;
         restart clients paths 0;
         let initial = user_facts db in
         if change_first then change b.conn else delete b.conn;
@@ -5128,14 +5136,14 @@ module Independent_clients = struct
             check "caught up" (Sync_client_op.get_local_tx repo = Some server.srv_counter))
           [repo_a; repo_b])
 
-  let delete_history_cases =
+  let delete_history_cases interrupted =
     let case label kind (action, history) =
       Alcotest.test_case (label ^ " " ^ action) `Quick
-        (fun () -> delete_history (Option.value (env_seed ()) ~default:default_seed) kind history)
+        (fun () -> delete_history (Option.value (env_seed ()) ~default:default_seed) kind history interrupted)
     in
     List.concat_map (fun (label, kind) ->
         let actions = ["delete", `Delete; "undo", `Undo; "redo", `Redo] in
-        let actions = if kind = `Edit || kind = `Insert then ("delete first", `Delete_first) :: actions else actions in
+        let actions = if not interrupted && (kind = `Edit || kind = `Insert) then ("delete first", `Delete_first) :: actions else actions in
         List.map (case label kind) actions)
       ["local", `Local; "edit", `Edit; "insert", `Insert; "move in", `Move_in; "move out", `Move_out;
        "fold", `Fold; "property", `Property; "tag", `Tag]
@@ -8623,7 +8631,8 @@ let () =
           Alcotest.test_case (Printf.sprintf "%s linked=%b" action linked) `Quick
             (fun () -> test_merge_node_reference action linked)) [ false; true ])
         [ "editor-backspace"; "editor-forward-delete" ]
-    ; "delete-history", Independent_clients.delete_history_cases
+    ; "delete-history", Independent_clients.delete_history_cases false
+    ; "interrupted-history", Independent_clients.delete_history_cases true
     ; "editor-faults",
       [ Alcotest.test_case "independent offline writers" `Quick
           (fun () -> Independent_clients.run (Option.value (env_seed ()) ~default:default_seed))
