@@ -807,15 +807,27 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
+      const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
+        const { editing } = await send('state');
+        if (editing?.text !== '') return false;
+        return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
+      });
       await send('type', { text });
-      await key('Return');
+      const { editing } = await send('state');
+      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+      assert.equal(editing.text, text);
+      await send('key', { key: 'Return' });
     }
     await key('Escape');
     await key('Escape');
   }
   // The journal has focus now. Start in the other pane, then come back.
   for (const pane of [2, 3]) {
-    const rows = (await visible()).filter(n => texts[pane].includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
+    const rows = await waitFor(`three rows in pane ${pane}`, 5000, async () => {
+      const nodes = await visible();
+      const matches = texts[pane].map(text => nodes.find(n => n.text === text));
+      return matches.every(Boolean) && matches.sort((a, b) => a.rect.y - b.rect.y);
+    });
     const [first, last] = [rows[0].rect, rows[2].rect];
     await send('drag', { x1: first.x + 6, y1: first.y + first.height / 2,
       x2: last.x + 20, y2: last.y + last.height / 2, steps: 12, holdMs: 60 });

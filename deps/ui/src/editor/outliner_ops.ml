@@ -174,10 +174,7 @@ let strip_markdown_heading s lvl =
   let after = i + lvl + 1 in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
-let is_source_block (block : Model.block) =
-  match block.block_display_type with
-  | Some ("code" | "math") -> true
-  | _ -> false
+let is_source_block = S.is_source_block
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 
@@ -1227,6 +1224,17 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
                 Js.Promise.resolve ()))
   | _ -> ()
 
+(* Optimistic structure edits already splice each mounted outline.
+   Mirror only accepted worker results here, in the route's flush. *)
+let publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref =
+  ref (fun ~base:_ _ -> ())
+
+let publish_refreshed_page ?owner ~base page =
+  Runtime.publish_together (fun () ->
+    send_refresh ?owner (Action.Page_loaded page);
+    if Option.exists ((==) page) (Runtime.model ()).route_page then
+      !publish_pane_blocks_hook ~base page)
+
 (* Refresh calls pile up during rapid editing (each op's
    apply_and_refresh plus remote sync-db-changes). Every refresh that
    lands runs a full reconcile, and a reparented row is dropped+recreated
@@ -1241,7 +1249,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
     let* () = Quick_add_state.refresh ~current () in
     if current () then after () else Js.Promise.resolve ())
   else match context.Model.repo, context.Model.route_page with
-  | Some repo, Some page -> (
+  | Some repo, Some base -> (
       let reserved =
         match owner with
         | None -> incr Runtime.load_gen; true
@@ -1257,13 +1265,13 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not reserved then Js.Promise.resolve () else (
       fetch_unlinked_exists
         ~stale:(fun () -> not (current ()))
-        page;
+        base;
       let blocks_p =
-        match context.route, page.Model.page_uuid with
+        match context.route, base.Model.page_uuid with
         | Model.Block_zoom _, Some u ->
             let* v = fetch_zoom_blocks repo u in
-            blocks_of_tree_wire_for ~current repo page v
-        | _ -> fetch_page_blocks_for ~current repo page
+            blocks_of_tree_wire_for ~current repo base v
+        | _ -> fetch_page_blocks_for ~current repo base
       in
       (let* blocks = blocks_p in
       (* a newer refresh superseded this fetch — a stale apply
@@ -1271,9 +1279,9 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not (current ()) then Js.Promise.resolve ()
       else
         let page =
-          { page with
+          { base with
             Model.page_blocks =
-              Model.merge_blocks page.Model.page_blocks blocks
+              Model.merge_blocks base.Model.page_blocks blocks
           }
         in
         let* page =
@@ -1293,7 +1301,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
            refetch was in-flight — never
            overwrite the new route's page *)
         Ui_services.perf_mark "refresh:page-loaded";
-        send_refresh ?owner (Action.Page_loaded page);
+        publish_refreshed_page ?owner ~base page;
         (* Page_loaded advances the authoritative context once. A further
            transition during publication must not restore old history. *)
         if current () then after () else Js.Promise.resolve ()
@@ -1789,7 +1797,7 @@ let apply_queued ?owner _page delta =
                             | Some current -> current == base | None -> false) ->
                         let t0 = ms () in
                         Ui_services.perf_mark "splice:page-loaded";
-                        send_refresh ?owner (Action.Page_loaded page);
+                        publish_refreshed_page ?owner ~base page;
                         if perf then Printf.eprintf "[perf] op.send %.1fms\n%!" (ms () -. t0)
                     | _ -> ());
                    Ui_task.resolve (a, touched, deltas))
