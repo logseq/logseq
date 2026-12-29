@@ -4978,6 +4978,31 @@ let () =
            emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
      | None, None -> ())
   in
+  let run_selection_action scancode ~copy_text ~editor =
+    let copy () = ignore (Lui_shell.clipboard_write copy_text) in
+    let select_all () = match editor with
+      | None -> !Platform.select_all_text ()
+      | Some (sink, bid) ->
+          apply_patches (Native_embed.update_editor_model ~sink ~typing:false bid Edit_model.select_all) in
+    Native_window.selection_action scancode ~copy ~select_all
+      ~clipboard:(fun action -> Option.iter (fun (target, _) ->
+          clipboard_default ~block_editor:true ~target ~windows_clipboard_insert:false
+            (Some action)) editor)
+  in
+  let pending_selection_menu = ref None in
+  let cancel_selection_menu () =
+    if Host_platform.cancel_selection_menu () then pending_selection_menu := None
+  in
+  let poll_selection_menu () =
+    match Host_platform.poll_selection_menu () with
+    | action when action > 0 ->
+        Option.iter
+          (fun (copy_text, editor) -> run_selection_action action ~copy_text ~editor)
+          !pending_selection_menu;
+        pending_selection_menu := None
+    | -2 -> pending_selection_menu := None
+    | _ -> ()
+  in
   let selection_menu ~x ~y ~text ~editor =
     let editing = Option.is_some editor in
     let appkit () =
@@ -4985,20 +5010,17 @@ let () =
       if native_text_menu (Sdl.get_window_id !win) (x *. scale) (y *. scale) text ~editing
       then Sdl.Scancode.c else 0 in
     let items = Native_window.selection_items ~editing ~label:I18n.t in
-    match Host_platform.selection_menu ~appkit items with
-    | None -> false
-    | Some scancode ->
-        let copy () =
-          let content = if editing then Some text else selected_text ~copy:true () in
-          Option.iter (fun value -> ignore (Lui_shell.clipboard_write value)) content in
-        let select_all () = match editor with
-          | None -> !Platform.select_all_text ()
-          | Some (sink, bid) ->
-              apply_patches (Native_embed.update_editor_model ~sink ~typing:false bid Edit_model.select_all) in
-        Native_window.selection_action scancode ~copy ~select_all
-          ~clipboard:(fun action -> Option.iter (fun (target, _) ->
-              clipboard_default ~block_editor:true ~target ~windows_clipboard_insert:false
-                (Some action)) editor);
+    let copy_text =
+      if editing then text
+      else Option.value (selected_text ~copy:true ()) ~default:text
+    in
+    match Host_platform.start_selection_menu ~appkit items with
+    | Host_platform.Selection_menu_unavailable -> false
+    | Host_platform.Selection_menu_started ->
+        pending_selection_menu := Some (copy_text, editor);
+        true
+    | Host_platform.Selection_menu_chosen scancode ->
+        run_selection_action scancode ~copy_text ~editor;
         true
   in
   let on_dom_button_up ~x ~y ~btn ~mods =
@@ -7188,6 +7210,15 @@ let () =
         (match input with
          | Some input ->
            note_input ~timestamp_ns:event.timestamp_ns input;
+           (* Native selection menus are modeless in the host loop. Input
+              delivered to the SDL scene is outside the GTK menu by
+              definition, especially control-injected input that GTK can
+              never observe; close the menu before that input mutates the
+              selection or editor underneath it. *)
+           (match input with
+            | Input.Button_down _ | Input.Key_down _ | Input.Text_input _ ->
+                cancel_selection_menu ()
+            | _ -> ());
            (* Pan observing must precede the consume/component gates: a
               lightbox press is legitimately consumed by overlay or
               component input handling, but the gesture still needs the
@@ -9050,6 +9081,7 @@ let () =
      | None -> ());
     previous_loop := Some t0;
     Lui_shell.pump ();
+    poll_selection_menu ();
     (* New windows receive --initial-hash on every platform. *)
     Host_deep_link.pump ();
     poll_network t0;
