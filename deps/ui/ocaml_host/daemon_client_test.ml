@@ -222,6 +222,7 @@ type fake_daemon =
   ; mutable fake_invoke_requests : string list
   ; mutable fake_shutdown_posts : int
   ; mutable fake_unavailable : bool
+  ; mutable fake_health_delay_s : float
   ; mutable fake_sse_opens : int
   ; mutable fake_sse_closes : int
   ; mutable fake_sse_paths : string list
@@ -338,11 +339,12 @@ let rec serve_fake_connection d fd =
           | _ -> "", ""
         in
         if method_ = "GET" && path = "/healthz" then begin
-          let unavailable =
+          let unavailable, delay =
             fake_mutate d (fun () ->
                 d.fake_health_requests <- d.fake_health_requests + 1;
-                d.fake_unavailable)
+                d.fake_unavailable, d.fake_health_delay_s)
           in
+          if delay > 0.0 then Unix.sleepf delay;
           let status = if unavailable then 503 else 200 in
           let body = fake_health_json d in
           if d.fake_health_chunked then send_chunked_json fd status body
@@ -407,6 +409,7 @@ let start_fake_daemon ?(generation = fake_default_generation)
     ; fake_invoke_requests = []
     ; fake_shutdown_posts = 0
     ; fake_unavailable = false
+    ; fake_health_delay_s = 0.0
     ; fake_sse_opens = 0
     ; fake_sse_closes = 0
     ; fake_sse_paths = []
@@ -945,6 +948,32 @@ let check_attach_waits_for_unavailable_worker_to_become_ready () =
       if health_requests < 2 then
         failwith "attach did not wait across the worker's unavailable response")
 
+(* A busy live worker can miss the short health socket timeout while still
+   owning the graph. Treating that as absence spawns a second worker which
+   then exits on the lifecycle repo lock. Discovery must keep probing the
+   live server-list process until it answers or disappears. *)
+let check_attach_retries_unresponsive_live_worker () =
+  let repo = "logseq_db_daemon_client_unresponsive_probe" in
+  let daemon = start_fake_daemon repo in
+  fake_mutate daemon (fun () -> daemon.fake_health_delay_s <- 0.8);
+  with_lifecycle_test [ daemon ] (fun () ->
+      let ready_timer =
+        Thread.create
+          (fun () ->
+             wait_for "unresponsive worker was not probed"
+               (fun () ->
+                  let probes, _, _, _, _ = fake_counts daemon in
+                  probes > 0);
+             fake_mutate daemon (fun () -> daemon.fake_health_delay_s <- 0.0))
+          ()
+      in
+      let base = runtime_base repo in
+      Thread.join ready_timer;
+      if base <> daemon.fake_base then failwith "attach did not reuse the live worker after it answered";
+      let probes, _, _, _, _ = fake_counts daemon in
+      if probes < 2 then
+        failwith "attach did not retry an unresponsive live worker")
+
 (* Post-attach deletion counterpart relevant to master's generation and
    invalidation cases: a worker-published local-graph-gone event invalidates
    this process's cached attachment immediately. *)
@@ -1086,6 +1115,7 @@ let () =
   check_graph_switch_releases_previous_pin_without_shutdown ();
   check_unhealthy_attachment_rediscovers_compatible_worker ();
   check_attach_waits_for_unavailable_worker_to_become_ready ();
+  check_attach_retries_unresponsive_live_worker ();
   check_local_graph_gone_detaches_cached_runtime "";
   check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();

@@ -401,11 +401,12 @@ external prepare_worker_probe : Unix.file_descr -> unit = "logseq_native_prepare
 (* blocking GET with a short socket timeout; returns (status, body).
    Used only to probe /healthz — stale server-list entries (dead pids,
    reused ports) fail fast instead of hanging the boot chain. *)
-let http_get ~(port : int) ~(path : string) : (int * string) option =
+let http_get ~(port : int) ~(path : string) =
   let addr =
     Unix.ADDR_INET (Unix.inet_addr_of_string "127.0.0.1", port)
   in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  let connected = ref false in
   try
     if Sys.win32 then
       (try prepare_worker_probe fd with Unix.Unix_error (error, _, _) ->
@@ -413,6 +414,7 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO 0.5;
     Unix.connect fd addr;
+    connected := true;
     let oc = Unix.out_channel_of_descr fd in
     Printf.fprintf oc "GET %s HTTP/1.0\r\nHost: 127.0.0.1:%d\r\n\r\n"
       path port;
@@ -473,10 +475,10 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
       | None -> failwith "Missing HTTP response length"
     end;
     Unix.close fd;
-    Some (status, Buffer.contents buf)
+    `Response (status, Buffer.contents buf)
   with _ ->
     (try Unix.close fd with _ -> ());
-    None
+    if !connected then `No_response else `Unreachable
 
 (* /healthz identifies the ready worker and its canonical storage. *)
 type daemon_probe =
@@ -487,9 +489,11 @@ type daemon_probe =
 let daemon_health ~pid ~port =
   (* A stopped worker can remain in server-list until the next graph open.
      Its port may already belong to an unrelated process. *)
-  if Platform_native.process_exited pid then None
+  if Platform_native.process_exited pid then `Unreachable
   else match http_get ~port ~path:"/healthz" with
-  | Some (status, body) when status = 200 || status = 503 -> (
+  | `Unreachable -> `Unreachable
+  | `No_response -> `No_response
+  | `Response (status, body) when status = 200 || status = 503 -> (
       try
         let open Yojson.Safe.Util in
         let health = Yojson.Safe.from_string body in
@@ -523,7 +527,7 @@ let daemon_health ~pid ~port =
             | `String generation -> Some generation
             | _ -> None
           in
-          Some
+          `Health
             (( path "root"
              , path "graphsDir"
              , path "lifecycleDir"
@@ -531,13 +535,13 @@ let daemon_health ~pid ~port =
             , if status = 503 then `Unavailable generation
               else `Ready (fingerprint, generation))
         end
-        else None
-      with _ -> None)
-  | _ -> None
+        else `Unreachable
+      with _ -> `Unreachable)
+  | `Response _ -> `Unreachable
 
 let daemon_identity ~pid ~port =
   match daemon_health ~pid ~port with
-  | Some (identity, `Ready _) -> Some identity
+  | `Health (identity, `Ready _) -> Some identity
   | _ -> None
 
 let probe_daemon ~pid ~port ~key =
@@ -554,7 +558,7 @@ let probe_daemon ~pid ~port ~key =
   in
   let rec probe () =
     match daemon_health ~pid ~port with
-    | Some (identity, `Unavailable generation) when identity = key ->
+    | `Health (identity, `Unavailable generation) when identity = key ->
         if not (generation_matches generation) then Probe_missing
         else begin
           if Unix.gettimeofday () >= deadline then
@@ -562,11 +566,23 @@ let probe_daemon ~pid ~port ~key =
           Unix.sleepf 0.05;
           probe ()
         end
-    | Some (identity, `Ready (fingerprint, generation)) when identity = key ->
+    | `Health (identity, `Ready (fingerprint, generation)) when identity = key ->
         if not (generation_matches generation) then Probe_missing
         else if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
         else Probe_embedding_mismatch
-    | _ -> Probe_missing
+    | `Health _ | `Unreachable -> Probe_missing
+    | `No_response ->
+        if Platform_native.process_exited pid then Probe_missing
+        else begin
+          (* A busy worker can miss the short health socket timeout while
+             still owning the graph. Treating that live process as absent
+             would spawn a second worker that the lifecycle lock correctly
+             rejects. Keep probing until it answers or actually exits. *)
+          if Unix.gettimeofday () >= deadline then
+            failwith "Timed out waiting for the graph worker to become ready or stop";
+          Unix.sleepf 0.05;
+          probe ()
+        end
   in
   probe ()
 
