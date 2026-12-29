@@ -218,6 +218,10 @@ module Keymap_data = struct
   let tooltip_attrs = Keymap_data.tooltip_attrs
 end
 
+module Shortcut_key = struct
+  let context_menu = Shortcut_key.context_menu
+end
+
 module Views_popup = struct
   type menu_item = Views_popup.menu_item =
       MItem of string * (unit -> unit)

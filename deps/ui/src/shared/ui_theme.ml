@@ -675,6 +675,25 @@ module Contrast = struct
          | _ -> None)
     | _ -> None
 
+  let hsl_to_rgb h s l =
+    let clamp01 x = Float.min 1. (Float.max 0. x) in
+    let h = Float.rem h 360. /. 60. in
+    let h = if h < 0. then h +. 6. else h in
+    let s = clamp01 (s /. 100.) and l = clamp01 (l /. 100.) in
+    let c = (1. -. Float.abs ((2. *. l) -. 1.)) *. s in
+    let x = c *. (1. -. Float.abs (Float.rem h 2. -. 1.)) in
+    let m = l -. (c /. 2.) in
+    let r, g, b =
+      if h < 1. then c, x, 0.
+      else if h < 2. then x, c, 0.
+      else if h < 3. then 0., c, x
+      else if h < 4. then 0., x, c
+      else if h < 5. then x, 0., c
+      else c, 0., x
+    in
+    let channel v = int_of_float (Float.round ((v +. m) *. 255.)) in
+    channel r, channel g, channel b
+
   let parse_rgb raw =
     let s = String.trim raw in
     let len = String.length s in
@@ -1023,6 +1042,53 @@ let to_service (s : snapshot) : Ui_services.theme_snapshot =
 let apply_listeners : (string -> unit) list ref = ref []
 let on_apply f = apply_listeners := f :: !apply_listeners
 
+(* Accent palettes replace both header surfaces in CSS. Resolve those
+   declarations when delivering a built-in theme, leaving portable themes
+   in charge of their own calibrated canvas. *)
+let workspace_palette mode accent =
+  let palette = css_palette mode ~accent in
+  let color name base =
+    let channels = match List.assoc_opt name palette.body with
+      | None -> List.assoc base palette.root
+      | Some value ->
+          let token, _ = Option.get (Ui_theme_vars.var_ref value) in
+          List.assoc (token ^ "-hsl") palette.root in
+    match String.split_on_char ' ' channels with
+    | [h; s; l] ->
+        let percent x = float_of_string (String.sub x 0 (String.length x - 1)) in
+        let r, g, b = Contrast.hsl_to_rgb (float_of_string h) (percent s) (percent l) in
+        Contrast.hex_of_rgb {r; g; b}
+    | _ -> invalid_arg channels
+  in
+  workspace_vars_for mode
+    { (colors mode) with background = color "--ls-primary-background-color" "--background";
+                         background_raised = color "--ls-secondary-background-color" "--secondary" }
+
+let applied_mode = ref None
+let accent = ref "logseq"
+
+let deliver mode =
+  let snap = snapshot mode in
+  let vars = match !active_theme, !accent with
+    | Some _, _ | _, "logseq" -> snap.vars
+    | None, name ->
+        let tabs = workspace_palette mode name in
+        tabs @ List.filter (fun (key, _) -> not (List.mem_assoc key tabs)) snap.vars
+  in
+  Ui_services.theme_apply_snapshot (to_service {snap with vars})
+
+let valid_accent name = List.mem name Ui_theme_css.accents
+
+let apply_accent name =
+  if not (valid_accent name) then invalid_arg ("Unknown theme accent: " ^ name);
+  Ui_services.doc_set_data "color" name;
+  if name <> !accent then begin
+    accent := name;
+    Option.iter deliver !applied_mode
+  end
+
 let apply effective =
-  Ui_services.theme_apply_snapshot (to_service (snapshot (mode_of_string effective)));
+  let mode = mode_of_string effective in
+  applied_mode := Some mode;
+  deliver mode;
   List.iter (fun f -> f effective) !apply_listeners
