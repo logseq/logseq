@@ -807,10 +807,16 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
-      await waitFor(`empty editor in pane ${pane}`, 5000, async () => (await send('state')).editing?.text === '');
+      const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
+        const { editing } = await send('state');
+        if (editing?.text !== '') return false;
+        return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
+      });
       await send('type', { text });
-      await waitFor(`typed ${text}`, 5000, async () => (await send('state')).editing?.text === text);
-      await key('Return');
+      const { editing } = await send('state');
+      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+      assert.equal(editing.text, text);
+      await send('key', { key: 'Return' });
     }
     await key('Escape');
     await key('Escape');
