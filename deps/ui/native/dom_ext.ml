@@ -1068,9 +1068,12 @@ let el_class_remove (el : element) (c : string) : unit =
     (Js.Json.stringify
        (Js.Json.JObject [ ("ref", el); ("class", Js.Json.JString c) ]))
 
-let el_scroll_into_view (el : element) : unit =
+let el_scroll_into_view ?edge (el : element) : unit =
+  let fields = match edge with
+    | None -> []
+    | Some side -> ["edge", Js.Json.JString (match side with `Start -> "start" | `End -> "end")] in
   Host.dom_op "scroll-into-view"
-    (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]))
+    (Js.Json.stringify (Js.Json.JObject (("ref", el) :: fields)))
 
 let el_scroll_by (el : element) (dx : float) (dy : float) : unit =
   Host.dom_op "scroll-by"
