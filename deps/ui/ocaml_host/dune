@@ -111,7 +111,7 @@
  (private_modules native_font_data)
  (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite
    lui.shell lui.shell_linux lui.shell_windows lui.a11y lui.ax_linux
-   lui.window_linux unix)
+   lui.window_linux lui.window lui.scene lui.sdl3 sdl3 logseq_ui_host_native unix)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (test
