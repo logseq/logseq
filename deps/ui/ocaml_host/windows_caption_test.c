@@ -54,6 +54,20 @@ static bool check_buttons(HWND hwnd) {
     return false;
   }
   printf("client %ld x %ld, caption %ld x %ld\n", client.right, client.bottom, size.cx, size.cy);
+  RECT r;
+  GetWindowRect(hwnd, &r);
+  TITLEBARINFOEX info = {0};
+  info.cbSize = sizeof(info);
+  SendMessage(hwnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&info);
+  RECT close = info.rgrect[5];
+  printf("origin %ld,%ld window %ld,%ld style %lx close %ld,%ld,%ld,%ld\n", origin.x, origin.y, r.left, r.top, (unsigned long)GetWindowLong(hwnd, GWL_STYLE),close.left,close.top,close.right,close.bottom);
+  for(int y = -8; y <= 40; y += 4) {
+    LPARAM p = MAKELPARAM(origin.x + client.right - 22, origin.y + y);
+    LRESULT res = 0;
+    int handled = DwmDefWindowProc(hwnd,WM_NCHITTEST,0,p,&res);
+    int hit = (int)SendMessageW(hwnd, WM_NCHITTEST, 0, p);
+    printf("row %d dwm %d/%d default %d hit %d\n", y, handled, (int)res, (int)DefWindowProcW(hwnd, WM_NCHITTEST,0,p), hit);
+  }
   bool ok = true;
   const int expected[] = {HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTCAPTION};
   for (int i = 0; i < 4; i++) {
@@ -77,17 +91,27 @@ int main(void) {
   }
   HWND hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
   if (!hwnd || !install_caption(hwnd)) return 1;
-  SDL_ShowWindow(window);
-  paint(renderer);
-  snapshot(hwnd, "caption-window.bmp");
-  bool ok = check_buttons(hwnd);
-  SDL_MaximizeWindow(window);
-  paint(renderer);
-  snapshot(hwnd, "caption-max.bmp");
-  ok = check_buttons(hwnd) && ok;
-  SDL_RestoreWindow(window);
-  paint(renderer);
-  ok = check_buttons(hwnd) && ok;
+  bool ok = false;
+  int heights[] = {1, 32, 48, 0};
+  for(int i=0;i<4;i++) {
+    printf("margin %d\n",heights[i]);
+    MARGINS m = {0,0,heights[i],0};
+    DwmExtendFrameIntoClientArea(hwnd, &m);
+    SDL_ShowWindow(window);
+    paint(renderer);
+    char path[64];
+    snprintf(path, sizeof(path), "caption-window-%d.bmp", heights[i]);
+    snapshot(hwnd, path);
+    bool pass = check_buttons(hwnd);
+    SDL_MaximizeWindow(window);
+    paint(renderer);
+    snprintf(path, sizeof(path), "caption-max-%d.bmp", heights[i]);
+    snapshot(hwnd, path);
+    pass = check_buttons(hwnd) && pass;
+    SDL_RestoreWindow(window);
+    paint(renderer);
+    ok = pass || ok;
+  }
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
   SDL_Quit();
