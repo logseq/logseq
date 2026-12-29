@@ -8362,6 +8362,19 @@ let () =
   print_endline "native focused editor layout retention: OK"
 
 let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateNode (1, Textarea));
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout text = (Text_engine.input_layout engine 1 rect text).shaped in
+  let text = String.make 3000 'x' in
+  let first = layout text in
+  check "Large inactive editable text reshapes every paint"
+    (first == layout text);
+  print_endline "native large inactive editor layout cache: OK"
+
+let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
     ["node-id",Js.Json.JNumber (float id); "class",Js.Json.JString "container wrapper"] ) in
   let snapshot = Js.Json.JObject ["node-id",Js.Json.JNumber 100.;
