@@ -4,6 +4,10 @@ let () =
   if not (Graphs_ops.invalid_name "logseq_db_notes") then
     failwith "native graph validation accepted a leading db storage prefix";
   if Graphs_ops.invalid_name "notes-logseq_db_suffix" then
+    failwith "native graph validation rejected an embedded db storage prefix";
+  if Platform.validate_graph_name "logseq_db_notes" <> Some Platform.Reserved_name then
+    failwith "native graph validation did not report a leading db storage prefix as reserved";
+  if Platform.validate_graph_name "notes-logseq_db_suffix" <> None then
     failwith "native graph validation rejected an embedded db storage prefix"
 
 let () = if Array.mem "--exit-immediately" Sys.argv then exit 0

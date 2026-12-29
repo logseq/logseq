@@ -32,8 +32,12 @@ let graph_export_payload data =
 let finish_import ~nav_at_start repo =
   (* Acknowledge only after the imported graph is visible in durable local
      metadata; navigation can be interrupted or delayed by the user. *)
-  Graphs_ops.remember_open repo;
-  Toast.success (T.t "import/file-finished");
+  (match Graphs_ops.remember_open repo with
+   | () -> Toast.success (T.t "import/file-finished")
+   | exception error ->
+       Ui_services.log_error ("Failed to save imported graph metadata", error);
+       Toast.warning (T.t "import/graph-metadata-warning");
+       ignore (Graphs_ops.refresh ()));
   let auto_open_req = Graphs_ops.register_pending_auto_open repo in
   Ui_services.timers_later ~ms:4000 (fun () ->
       let finish () = Graphs_ops.finish_pending_auto_open repo auto_open_req in

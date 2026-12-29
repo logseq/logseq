@@ -82,25 +82,24 @@ let invalid_chars name =
   List.rev !out
 
 let invalid_name name =
-  invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
-  || Platform.graph_name_too_long name
+  invalid_chars name <> [] || Option.is_some (Platform.validate_graph_name name)
 
 let warn_invalid_name name =
-  if Platform.graph_name_too_long name then
-    Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
-      (T.t "graph.validation/name-too-long-error")
-  else if Platform.db_version_prefix_anywhere_invalid
-          && Str_util.contains name Graph.db_version_prefix then
-    Toast.error (T.t "graph.validation/name-db-prefix-browser-error")
-  else if not (Platform.discoverable_graph_name name) then
-    Toast.error (T.t "graph.validation/name-reserved-error")
-  else
-    let lines =
-      List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
-        (reserved_characters ())
-    in
-    Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
-      (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
+  match Platform.validate_graph_name name with
+  | Some Platform.Name_too_long ->
+      Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
+        (T.t "graph.validation/name-too-long-error")
+  | Some Platform.Db_version_prefix ->
+      Toast.error (T.t "graph.validation/name-db-prefix-browser-error")
+  | Some Platform.Reserved_name ->
+      Toast.error (T.t "graph.validation/name-reserved-error")
+  | None ->
+      let lines =
+        List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
+          (reserved_characters ())
+      in
+      Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
+        (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
 
 let is_demo repo =
   let suffixed = "Demo" in

@@ -1147,6 +1147,7 @@
  :import/file-error "{1}：{2}"
  :import/file-finished "导入完成！"
  :import/file-graph-success "导入完成，耗时 {1} 秒"
+ :import/graph-metadata-warning "导入已完成，但图谱信息未能保存。请检查存储空间和写入权限后再打开图谱。"
  :import/file-to-db-desc "Markdown 笔记或 Logseq 文件图谱"
  :import/file-to-db-title "笔记文件夹"
  :import/finishing "正在完成图谱导入"

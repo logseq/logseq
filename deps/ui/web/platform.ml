@@ -378,18 +378,12 @@ external decode_uri : string -> string = "decodeURIComponent"
 
 let legacy_graph_dir_pattern = Js.Re.fromString "[+](?:[+]|3A[+])"
 
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
 let db_version_prefix = "logseq_db_"
-
-(* Browser pool names remove every db-version-prefix occurrence, so even an
-   embedded occurrence collapses distinct graph identities and list-db cannot
-   return the same repository name. POSIX dot segments are not graph directories
-   either: LightningFS normalizes "/./assets" and "/../assets" to the shared
-   root-level "/assets". *)
-let db_version_prefix_anywhere_invalid = true
-
-let discoverable_graph_name name =
-  name <> "." && name <> ".."
-  && not (Js.String.includes ~search:db_version_prefix name)
 
 let decode_graph_dir_name name =
   match Js.Re.exec ~str:name legacy_graph_dir_pattern with
@@ -424,6 +418,18 @@ let graph_name_too_long name =
     Js.String.split ~sep:db_version_prefix name |> Array.to_list |> String.concat "" |> String.trim
   in
   Js.Typed_array.Uint8Array.length (encode_text (text_encoder ()) (".logseq-pool-" ^ graph)) > 255
+
+(* Browser pool names remove every db-version-prefix occurrence, so even an
+   embedded occurrence collapses distinct graph identities and list-db cannot
+   return the same repository name. POSIX dot segments are not graph directories
+   either: LightningFS normalizes "/./assets" and "/../assets" to the shared
+   root-level "/assets". *)
+let validate_graph_name name =
+  if graph_name_too_long name then Some Name_too_long
+  else if Js.String.includes ~search:db_version_prefix name then
+    Some Db_version_prefix
+  else if name = "." || name = ".." then Some Reserved_name
+  else None
 
 external text_decoder : string -> < ignoreBOM : bool > Js.t -> text_decoder =
   "TextDecoder" [@@mel.new]
