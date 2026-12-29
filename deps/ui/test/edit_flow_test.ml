@@ -1912,6 +1912,15 @@ let test_keyboard_context_menu (h : host) =
            && current_titles () = [ "abcd"; "efgh" ]);
         Popups_state.close_cm popup)
         [ "Enter", true, false; "F10", false, true; "ContextMenu", false, false ];
+      set_editing ~uuid:"b1" ~buffer:"abcd/" ~caret:5 ~base:"abcd";
+      Popups_state.open_ac popup Popups_state.Slash;
+      check "slash autocomplete belongs to the edited block" (Popups_state.ac_attached ());
+      Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~alt:true "Enter", false));
+      check "Alt+Enter replaces autocomplete with the editing context menu"
+        (not (Popups_state.ac_attached ())
+         && menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
+         && A.live_buffer "b1" = "abcd/");
+      Popups_state.close_cm popup;
       reset_editor ();
       send_selection_key "m";
       check "m without a selected block does not open a context menu"

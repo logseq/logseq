@@ -799,10 +799,10 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   in
   let cocoa_editing = lazy (apply_cocoa_editing_key ~conduit kev m) in
   if Edit_model.composing m then m
-  else if ac_popup_open () && ac_owned_key key then m
   else if edit_context_menu_key kev then (
     if not repeat then open_edit_context_menu uuid;
     m)
+  else if ac_popup_open () && ac_owned_key key then m
   else if visual_line_key kev then
     let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
     Edit_model.move ~keep_end_row:true m direction ~extend:shift
@@ -2760,7 +2760,10 @@ let on_keydown ev =
   if S.ready () then begin
     (* During a focus handoff, the pending-editor route would stop
        propagation before autocomplete's document listener sees Enter. *)
-    if ac_popup_open () && ac_owned_key (ev_key ev) then ()
+    if ac_popup_open () && ac_owned_key (ev_key ev)
+       && not (Shortcut_key.context_menu ~key:(ev_key ev) ~alt:ev.alt
+                 ~shift:ev.shift ~meta:ev.meta ~ctrl:ev.ctrl)
+    then ()
     else if Editor_commands.popup_key ~key:(ev_key ev)
          ~inside:(fun () ->
            closest "#date-time-picker" ev.Ui_services.target <> None)
