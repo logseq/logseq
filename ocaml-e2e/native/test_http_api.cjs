@@ -387,7 +387,10 @@ test('arrows navigate the page title, block, text and URL properties in display 
     await send('type', { text: 'X' });
     await press('Down');
     await editing(first, 5);
-    assert.equal((await state()).page.title, 'Team notesX');
+    await waitFor('renamed page after the title editor closes', 5000, async () => {
+      const current = await state();
+      return current.page?.uuid === page.uuid && current.page.title === 'Team notesX';
+    });
     await press('Left');
     await press('Left');
     await press('Down');
