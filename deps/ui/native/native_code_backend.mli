@@ -12,6 +12,8 @@ type mount = {
   mirror_source : string -> unit;
   notify_focus : bool -> unit;
   key_event : (key:string -> source:string -> unit) option;
+  (* Leaves the block; absent for editors without block navigation. *)
+  navigate : (up:bool -> source:string -> unit) option;
 }
 
 type highlight_span = { first : int; last : int; style : string }
@@ -24,6 +26,7 @@ type t = {
   folding : node:int -> string -> Native_code_folding.t option;
   highlighting : node:int -> string -> highlight_span array;
   has_focus : node:int -> bool;
+  navigates : node:int -> bool;
   bracket_marks : node:int -> string -> (int * int * bool) list;
   sync_window_focus : unit -> unit;
   dispose_mounted : unit -> unit;

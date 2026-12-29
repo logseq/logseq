@@ -4,6 +4,7 @@ val projected_text : int -> string option
 val folding : node:int -> string -> Native_code_folding.t option
 val highlighting :
   node:int -> string -> Native_code_backend.highlight_span array
+val navigates : int -> bool
 val has_focus : node:int -> bool
 val bracket_marks : node:int -> string -> (int * int * bool) list
 val sync_window_focus : unit -> unit

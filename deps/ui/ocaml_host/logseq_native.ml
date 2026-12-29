@@ -6506,7 +6506,8 @@ let () =
          swallow_option_text :=
            Host_platform.is_macos
            && Host_interaction.code_block_leave_chord key mods
-           && Text_engine.is_code_editor store (Ui.focused ui)
+           && Logseq_codemirror.navigates (Ui.focused ui)
+           && (current_ime ()).Lui_ime.marked_text = ""
      | _ -> ());
     (if Sys.win32 then match input with
      | Input.Move _ when !scrollbar_drag <> None || !window_drag <> None -> ()
