@@ -8452,7 +8452,11 @@ let () =
         Some input_reply
     | Rtc running ->
         Native_embed.with_entry_lock (fun () ->
-          if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
+          if running then
+            (match (Runtime.model ()).Model.repo with
+             | Some repo -> Rtc_ops.start repo
+             | None -> ())
+          else Rtc_ops.stop ());
         Some input_reply
     | Export_pdf (block_uuids, page_uuid) ->
         let target : Dom_ext.export_target =
