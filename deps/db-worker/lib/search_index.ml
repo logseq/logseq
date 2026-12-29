@@ -1406,18 +1406,9 @@ let backfill_navigation db graph_db ~after ~last =
         | _ -> ()) rows)
 
 let query_source_value (block : Ev.node) : bool =
-  let db =
-    match block with
-    | Ev.Batch (db, _, _, _) -> Some db
-    | Ev.E { db; _ } -> Some db
-    | Ev.P _ -> None
-  in
-  match db, Ev.value block "logseq.property/created-from-property" with
-  | Some db, Some (Ref property_id) -> (
-      match Seq.uncons (datoms db Eavt ~e:property_id ~a:"db/ident" ()) with
-      | Some (d, _) -> d.v = Keyword "logseq.property/query"
-      | None -> false)
-  | _ -> false
+  match Ev.ref_node block "logseq.property/created-from-property" with
+  | Some property -> Ev.ident property = Some "logseq.property/query"
+  | None -> false
 
 let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_item option =
   let uuid = Ev.uuid block in

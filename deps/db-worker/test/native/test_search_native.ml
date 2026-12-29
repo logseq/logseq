@@ -1543,6 +1543,35 @@ let test_search_blocks_excludes_query_source_values () =
            (List.exists
               (fun (it : Search_index.index_item) -> it.item_id = internal_uuid)
               indexed));
+      let db = Datascript.db conn in
+      let internal_eid =
+        match Datascript.entity db (Lookup_ref ("block/uuid", Uuid internal_uuid)) with
+        | Some e -> e.id
+        | None -> failwith "query-source block missing"
+      in
+      check "batched query-source value blocks are not indexed"
+        (Search_index.index_batch db ~include_vector_title:false [ internal_eid ] = []);
+      let query_property =
+        { pulled_id = 20
+        ; pulled_attrs = [ pscalar "db/ident" (Keyword "logseq.property/query") ] }
+      in
+      let pulled_query_block =
+        pulled_node 10
+          [ pscalar "block/uuid" (Uuid internal_uuid)
+          ; pscalar "block/title" (String "needle")
+          ; ( Keyword "logseq.property/created-from-property"
+            , Pulled_entity query_property ) ]
+      in
+      check "pulled query-source value blocks are not indexed"
+        (Search_index.block_to_index pulled_query_block = None);
+      let bare_pulled_query_block =
+        pulled_node 11
+          [ pscalar "block/uuid" (Uuid visible_uuid)
+          ; pscalar "block/title" (String "needle visible")
+          ; pscalar "logseq.property/created-from-property" (Ref 20) ]
+      in
+      check "bare pulled property refs do not synthesize query-source data"
+        (Search_index.block_to_index bare_pulled_query_block <> None);
       let rows =
         run_search conn sdb "needle"
           ~opts:(opts ~limit:1 ~enable_snippet:false ()) ()
