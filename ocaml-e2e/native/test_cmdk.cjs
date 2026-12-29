@@ -813,9 +813,11 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
         return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
       });
       await send('type', { text });
-      const { editing } = await send('state');
-      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
-      assert.equal(editing.text, text);
+      await waitFor(`typed ${text} in pane ${pane}`, 5000, async () => {
+        const { editing } = await send('state');
+        assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+        return editing.text === text;
+      });
       await send('key', { key: 'Return' });
     }
     await key('Escape');
