@@ -179,13 +179,18 @@ if (settings) {
   await request('click', {target: {kind: 'select', text: 'English'}});
   await request('click', {target: {text: 'Français'}});
   await until('French Settings', async () => (await nodes({kind: 'heading', text: 'Général'})).length);
-  await request('click', {target: {identifier: 'editor'}});
-  await request('wait');
-  await request('click', {target: field});
-  await request('type', {text: 'barre de titre'});
-  await request('key', {key: 'Return'});
-  await until('the localized native title bar setting', async () =>
-    (await nodes({identifier: 'settings-native-titlebar'})).length);
+  const titlebarRow = {identifier: 'settings-native-titlebar'};
+  if (process.platform === 'darwin') {
+    assert.deepEqual(await nodes(titlebarRow), []);
+  } else {
+    await request('click', {target: {identifier: 'editor'}});
+    await request('wait');
+    await request('click', {target: field});
+    await request('type', {text: 'barre de titre'});
+    await request('key', {key: 'Return'});
+    await until('the localized native title bar setting', async () =>
+      (await nodes(titlebarRow)).length);
+  }
   await request('click', {target: {kind: 'select', text: 'Français'}});
   await request('key', {key: 'Up'});
   await request('key', {key: 'Return'});
@@ -231,13 +236,13 @@ if (settings) {
   await request('click', {target: {identifier: 'general'}});
   await request('wait');
   const titlebar = {kind: 'switch', label: 'Native title bar'};
-  if (process.getuid() !== 0) {
+  if (process.platform === 'linux' && process.getuid() !== 0) {
     const profile = join(dirname(socketPath), 'state');
     const preferences = () => ['ui-preferences.json', 'ui-state.json']
       .map(name => join(profile, name)).find(existsSync);
     const saved = () => JSON.parse(readFileSync(preferences(), 'utf8'))['window/native-titlebar?'];
     const initial = saved();
-    const enabled = initial === undefined ? process.platform !== 'darwin' : initial === 'true';
+    const enabled = initial === undefined || initial === 'true';
     const failThenRetry = async (path, mode) => {
       const previous = saved();
       const originalMode = statSync(path).mode & 0o777;

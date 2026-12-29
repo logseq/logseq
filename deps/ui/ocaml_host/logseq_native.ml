@@ -1530,22 +1530,22 @@ let () =
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
   let capture_window = Option.is_some quick_capture_window in
-  let titlebar_key = "window/native-titlebar?" in
-  let native_titlebar () =
-    match Platform_native.local_storage_get titlebar_key with
-    | None -> not Host_platform.is_macos
-    | Some value -> bool_of_string value in
-  Settings_page.install_titlebar ~get:native_titlebar
-    ~set:(fun on ->
-      try Platform_native.local_storage_set titlebar_key (string_of_bool on)
-      with Sys_error _ | Unix.Unix_error _ ->
-        Toast.error (I18n.t "ui/save-changes-error"));
-  (* Freeze the frame and its controls together for the window's lifetime. *)
-  let titlebar =
-    let main = window = Boot.Main && not (Pdf.popout_mode ()) in
-    let system = if main then native_titlebar () else not Host_platform.is_macos in
-    if system then `System else if Host_platform.is_macos then `Blended else `Custom in
-  if titlebar = `Custom then Chrome.set_window_controls ~maximized:(Some false);
+  let custom_titlebar =
+    if Host_platform.is_macos then false
+    else begin
+      let key = "window/native-titlebar?" in
+      let get () =
+        match Platform_native.local_storage_get key with
+        | None -> true
+        | Some value -> bool_of_string value in
+      Settings_page.install_titlebar ~get
+        ~set:(fun on ->
+          try Platform_native.local_storage_set key (string_of_bool on)
+          with Sys_error _ | Unix.Unix_error _ ->
+            Toast.error (I18n.t "ui/save-changes-error"));
+      window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
+    end in
+  if custom_titlebar then Chrome.set_window_controls ~maximized:(Some false);
   if Host_platform.platform_code = 4 then begin
     if capture_window then begin
       (match Capture_service.try_lock_editor () with
@@ -1696,7 +1696,7 @@ let () =
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
-    let base = if capture_window || titlebar = `Custom then Sdl.Window.(base + borderless) else base in
+    let base = if capture_window || custom_titlebar then Sdl.Window.(base + borderless) else base in
     let base = if capture_window || Sys.win32 || offscreen_test || Settings_window.accessory
       then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
@@ -1843,7 +1843,7 @@ let () =
       Sdl.raise_window !win;
       native_activate ()
     end;
-    if titlebar = `Blended then native_titlebar_blend ()
+    native_titlebar_blend ()
   end;
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
@@ -3393,14 +3393,14 @@ let () =
   let last_titlebar_insets = ref None in
   let last_maximized = ref false in
   let emit_titlebar_insets () =
-    if titlebar = `Custom then begin
+    if custom_titlebar then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let maximized = Int64.logand flags Sdl3.Sdl.window_maximized <> 0L in
       if maximized <> !last_maximized then begin
         last_maximized := maximized;
         Host.enqueue (fun () -> Chrome.set_window_controls ~maximized:(Some maximized))
       end
-    end else if titlebar = `Blended then begin
+    end else if Host_platform.is_macos then begin
       let height, left, right =
         native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
       in
@@ -3655,9 +3655,7 @@ let () =
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
         ~scale:!backing_scale ~blocked:[] in
-      (* The Cocoa drag handler disables AppKit's own titlebar dragging. *)
-      if (not Host_platform.is_macos || titlebar = `Blended)
-         && !previous_drag_regions <> Some drag_regions then begin
+      if !previous_drag_regions <> Some drag_regions then begin
         Native_window.set_drag_regions (Sdl.get_window_id !win) drag_regions;
         previous_drag_regions := Some drag_regions
       end
