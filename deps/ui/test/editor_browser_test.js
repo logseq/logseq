@@ -223,6 +223,26 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const saved = await logseq.api.get_block(block.uuid);
     assert(saved[':logseq.property.node/display-type'] === 'quote', {saved});
   });
+  await test('Regression: quote blocks nest literal quote markers while editing', async () => {
+    const {blocks: [block]} = await fixture(['']);
+    insert('>');
+    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'quote');
+    insert('>'); insert(' '); insert('nested');
+    assert(text() === '> nested', {value: text()});
+    const coloredAncestors = () => {
+      let count = 0;
+      for (let node = surface(); node && !node.classList.contains('ls-block'); node = node.parentElement) {
+        const background = getComputedStyle(node).backgroundColor;
+        if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') count++;
+      }
+      return count;
+    };
+    await wait(() => coloredAncestors() >= 2);
+    assert(coloredAncestors() >= 2,
+      {phase: 'nested quote editing surface', coloredAncestors: coloredAncestors(), html: surface().parentElement?.innerHTML.slice(0, 500)});
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '> nested');
+  });
   await test('Regression: inline math follows the caret without rewriting the formula', async () => {
     const source = 'Energy $E=mc^2$ today';
     const {blocks: [block]} = await fixture([source]);
