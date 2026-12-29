@@ -274,49 +274,42 @@ let hidden_ref_id_pred_with db (id : entity_id)
     | Some rid ->
         if Int_set.mem rid page_ids then true
         else
-          let page, view_for, tags, ident_hit =
-            match entity_ident, ref_eavt with
-            | None, Some tbl -> (
+          let first_ref attr =
+            match Seq.uncons (datoms db Eavt ~e:rid ~a:attr ()) with
+            | Some (d, _) -> entid d.v
+            | None -> None
+          in
+          let read_entry () =
+            ( first_ref "block/page"
+            , first_ref "logseq.property/view-for"
+            , datoms db Eavt ~e:rid ~a:"block/tags" ()
+              |> Seq.fold_left
+                   (fun acc (d : datom) ->
+                     match entid d.v with
+                     | Some t -> t :: acc
+                     | None -> acc)
+                   [] )
+          in
+          (* Keep every lookup constrained to the attribute it needs. A whole
+             entity slice can scan hundreds of property datoms on storage-backed
+             graphs, while these seeks only read the handful of relevant rows. *)
+          let page, view_for, tags =
+            match ref_eavt with
+            | Some tbl -> (
                 match Hashtbl.find_opt tbl rid with
-                | Some (p, vf, ts) -> (p, vf, ts, false)
+                | Some entry -> entry
                 | None ->
-                    let page = ref None and view_for = ref None and tags = ref [] in
-                    datoms db Eavt ~e:rid ()
-                    |> Seq.iter (fun (d : datom) ->
-                         if d.a = "block/page" && !page = None then
-                           page := entid d.v
-                         else if d.a = "logseq.property/view-for" && !view_for = None
-                         then view_for := entid d.v
-                         else if d.a = "block/tags" then
-                           (match entid d.v with
-                            | Some t -> tags := t :: !tags
-                            | None -> ()));
-                    let entry = (!page, !view_for, !tags) in
+                    let entry = read_entry () in
                     Hashtbl.replace tbl rid entry;
-                    (!page, !view_for, !tags, false))
-            | _ ->
-                (* one eavt slice answers block/page, view-for, tags and the
-                   ident check — cljs issues ~4 separate index scans per ref;
-                   each is a real storage seek on this backend *)
-                let page = ref None
-                and view_for = ref None
-                and tags = ref []
-                and ident_hit = ref false in
-                datoms db Eavt ~e:rid ()
-                |> Seq.iter (fun (d : datom) ->
-                     if d.a = "block/page" && !page = None then
-                       page := entid d.v
-                     else if d.a = "logseq.property/view-for" && !view_for = None
-                     then view_for := entid d.v
-                     else if d.a = "block/tags" then
-                       (match entid d.v with
-                        | Some t -> tags := t :: !tags
-                        | None -> ())
-                     else (
-                       match entity_ident with
-                       | Some ident -> if d.a = ident then ident_hit := true
-                       | None -> ()));
-                (!page, !view_for, !tags, !ident_hit)
+                    entry)
+            | None -> read_entry ()
+          in
+          let ident_hit =
+            match entity_ident with
+            | Some ident ->
+                Option.is_some
+                  (Seq.uncons (datoms db Eavt ~e:rid ~a:ident ()))
+            | None -> false
           in
           (match page with
            | Some page_id -> Int_set.mem page_id page_ids
