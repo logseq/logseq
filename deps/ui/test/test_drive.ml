@@ -3446,6 +3446,99 @@ let test_title_refs_class_identity () =
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
 
+let test_split_local_refresh (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let original = host.snapshot () and worker = !Runtime.worker in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  let parent = block "parent" "Parent" in
+  let tree = ref (page [parent]) in
+  let fake = Fake_worker.install (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [_; target] ->
+        let id = if target = W.page_ref "p" then "p" else "other" in
+        W.Map [W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String id]
+    | "thread-api/get-page-blocks-tree", [_; target; _] ->
+        Edit_flow_test.page_w (if target = W.page_ref "p" then !tree else page [block "other-row" "Other"])
+    | _ -> host.base_handler name args) in
+  Edit_flow_test.stage_page host [parent];
+  let tab = L.of_page (L.Page "p") in
+  let first = (L.active tab).focus in
+  let split = L.split_leaf tab first L.H (L.Page "other") in
+  let other = (L.active split).focus in
+  let split = L.split_leaf split first L.V (L.Page "p") in
+  let second = (L.active split).focus in
+  Runtime.signal_set st.layout split;
+  let* () = host.wait_ms 0 in
+  let rows id = Signal.get (Option.get (Pane_items.blocks_signal id)) in
+  let unrelated = rows other in
+  let children id = match rows id with
+    | [root] -> List.map (fun b -> b.Model.block_title) root.block_children
+    | _ -> failwith "Expected one root in the split pane" in
+  check "Both panes start without children" (children first = [] && children second = []);
+  let child = block "child" "Pasted" in
+  let patch = W.Map [W.kw "base-rev", W.Int 20; W.kw "remove", W.Array [];
+    W.kw "upsert", W.Array [W.Array [W.Uuid "child"; W.String "a0"]]] in
+  let delta = W.Map [W.kw "rev", W.Int 21; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w child];
+    W.kw "children", W.Map [W.Uuid "parent", patch]] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", delta])) in
+  check "A local insertion updates only the focused pane before the worker echo"
+    (children second = ["Pasted"] && children first = [] && rows other == unrelated);
+  (* Only the focused pane knows this child yet. Hold a refresh that
+     started before the quote edit, then release it after the edit. *)
+  let hold_tree () =
+    let read, release, _ = Ui_task.pending () in
+    Runtime.worker := Some {fake with invoke_fn = (fun name args ->
+      if name = "thread-api/get-page-blocks-tree" then Subs_state.promise_of_task read
+      else fake.invoke_fn name args)};
+    release in
+  let release = hold_tree () in
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "Only the pane containing the child is refreshing"
+    (Pane_items.is_loading second && not (Pane_items.is_loading first));
+  let quote = W.Map [W.kw "block/uuid", W.Uuid "child"; W.kw "block/title", W.String "Pasted";
+    W.kw "logseq.property.node/display-type", W.kw "quote"] in
+  let change = W.Map [W.kw "rev", W.Int 22; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", quote]; W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", change])) in
+  let quoted id = match rows id with
+    | [{block_children = [{block_display_type = Some "quote"; _}]; _}] -> true
+    | _ -> false in
+  check "The focused pane shows the new quote before the worker echo"
+    (quoted second && children first = [] && rows other == unrelated);
+  let reconcile = hold_tree () in
+  release (Edit_flow_test.page_w (page [{parent with block_children = [child]}]));
+  let* () = host.wait_ms 0 in
+  check "A stale response cannot rewind the focused pane while it reconciles"
+    (quoted second && Pane_items.is_loading second);
+  Runtime.worker := Some fake;
+  reconcile (W.List [W.Map [W.kw "block/uuid", W.Uuid "parent";
+    W.kw "block/title", W.String "Parent"; W.kw "block/children", W.List [quote]]]);
+  let* () = host.wait_ms 0 in
+  check "The pending read completes without losing the quote"
+    (quoted second && not (Pane_items.is_loading second));
+  tree := page [{parent with block_children = [child]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent pane picks up the inserted child through its subscription"
+    (children first = ["Pasted"] && children second = ["Pasted"] && rows other == unrelated);
+  tree := page [{parent with block_children = [block "child" "Remote"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "A later remote edit still reaches the inserted row in both panes"
+    (children first = ["Remote"] && children second = ["Remote"] && rows other == unrelated);
+  tree := page [parent];
+  let* () = Outliner_ops.refresh_page () in
+  check "A full editor refresh only updates the focused pane before the echo"
+    (children second = [] && children first = ["Remote"] && rows other == unrelated);
+  Runtime.signal_set st.layout saved;
+  Runtime.worker := worker;
+  host.restore original;
+  Js.Promise.resolve ()
+
 let test_split_draft_focus (host : Edit_flow_test.host) =
   let open Promise_ext in
   let module L = Layout_model in
@@ -3951,6 +4044,7 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_local_refresh host)
                             |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)

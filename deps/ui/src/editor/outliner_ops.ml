@@ -1227,6 +1227,16 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
                 Js.Promise.resolve ()))
   | _ -> ()
 
+(* Optimistic structure edits already splice each mounted outline.
+   Mirror only accepted worker results here, in the route's flush. *)
+let publish_pane_blocks_hook : (Model.page -> unit) ref = ref (fun _ -> ())
+
+let publish_refreshed_page ?owner page =
+  Runtime.publish_together (fun () ->
+    send_refresh ?owner (Action.Page_loaded page);
+    if Option.exists ((==) page) (Runtime.model ()).route_page then
+      !publish_pane_blocks_hook page)
+
 (* Refresh calls pile up during rapid editing (each op's
    apply_and_refresh plus remote sync-db-changes). Every refresh that
    lands runs a full reconcile, and a reparented row is dropped+recreated
@@ -1293,7 +1303,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
            refetch was in-flight — never
            overwrite the new route's page *)
         Ui_services.perf_mark "refresh:page-loaded";
-        send_refresh ?owner (Action.Page_loaded page);
+        publish_refreshed_page ?owner page;
         (* Page_loaded advances the authoritative context once. A further
            transition during publication must not restore old history. *)
         if current () then after () else Js.Promise.resolve ()
@@ -1789,7 +1799,7 @@ let apply_queued ?owner _page delta =
                             | Some current -> current == base | None -> false) ->
                         let t0 = ms () in
                         Ui_services.perf_mark "splice:page-loaded";
-                        send_refresh ?owner (Action.Page_loaded page);
+                        publish_refreshed_page ?owner page;
                         if perf then Printf.eprintf "[perf] op.send %.1fms\n%!" (ms () -. t0)
                     | _ -> ());
                    Ui_task.resolve (a, touched, deltas))

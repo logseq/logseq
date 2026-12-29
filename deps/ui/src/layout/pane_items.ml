@@ -110,6 +110,17 @@ let documents : (L.id, document) Hashtbl.t = Hashtbl.create 8
 let is_loading id =
   Option.exists (fun doc -> doc.state <> Idle) (Hashtbl.find_opt documents id)
 
+(* Only the focused outline is on the edit path. Independent views
+   continue to reconcile through their own worker subscriptions. *)
+let publish_pane_blocks st (page : Model.page) =
+  let id = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
+  match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
+  | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
+      let doc = Hashtbl.find documents id in
+      if doc.state <> Idle then doc.state <- Refresh_pending;
+      publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) page.page_blocks)
+  | _ -> ()
+
 let remove id =
   drop_leaf_source id;
   Hashtbl.remove documents id;
@@ -159,7 +170,10 @@ let rec load st id doc =
             Js.Promise.resolve (Some fresh)
       in
       if current () then begin
-        Option.iter (install st id doc) result;
+        (* A local edit can replace this snapshot while the read is in
+           flight. Let the pending read reconcile it without rewinding. *)
+        if doc.state <> Refresh_pending || Option.equal (==) previous (find_item id) then
+          Option.iter (install st id doc) result;
         finish ();
         if previous = None then Layout_state.pane_loaded st id
       end;
@@ -242,6 +256,7 @@ let init st =
   | previous ->
       Option.iter (fun (_, dispose) -> dispose ()) previous;
       Layout_state.prepare := prepare st;
+      Outliner_ops.publish_pane_blocks_hook := publish_pane_blocks st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
       let sync_panes () =
