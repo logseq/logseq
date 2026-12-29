@@ -149,6 +149,11 @@ let transport fake capture _job ~url ~headers:_ ~body ~include_errors:_ emit =
         equal (Some client) (form_value "client_id" fields) "token client";
         let open_url = List.hd !(capture.opens) in
         let open_uri = Uri.of_string open_url in
+        if Uri.get_query_param open_uri "client_id" = Some "dynamic_agent_client" then
+          check (List.exists (fun fields ->
+            assoc_field "type" fields = `String "clientIssued" &&
+            assoc_field "client" fields = `String client) !(capture.events))
+            "client must be issued before exchange";
         equal (Uri.get_query_param open_uri "redirect_uri") (form_value "redirect_uri" fields) "redirect uri";
         let verifier = Option.get (form_value "code_verifier" fields) in
         equal (Uri.get_query_param open_uri "code_challenge") (Some (sha256_base64url verifier)) "pkce verifier";
@@ -254,6 +259,27 @@ let expect_problem reason = function
   | Error error -> raise error
   | Ok _ -> failwith "unexpected sign-in success"
 
+let test_registration_after_failed_exchange () =
+  List.iter (fun retry ->
+    let rejected = 400, `String "invalid_grant" in
+    let fake = fresh_fake ~exchange_errors:[rejected; rejected] () in
+    let result, capture = run_authorize ~retry fake in
+    (match result with Error Invalid_grant -> () | _ -> failwith "expected rejected exchange");
+    let issued = List.filter (fun fields -> assoc_field "type" fields = `String "clientIssued")
+      (events capture) in
+    let client_id = match issued with
+      | [fields] -> assoc_field "client" fields
+      | _ -> failwith "expected one issued client after rejected exchange" in
+    equal (`String client) client_id "issued client";
+    check (not (List.mem (`String "registration") (event_types capture))) "unverified account";
+    let result, next = run_authorize ~retry ~extra:["client", client_id] (fresh_fake ()) in
+    (match result with Ok _ -> () | Error error -> raise error);
+    let uri = Uri.of_string (List.hd (opens next)) in
+    equal (Some client) (Uri.get_query_param uri "client_id") "next sign-in client";
+    equal None (Uri.get_query_param uri "agent_name_hint") "next sign-in registration";
+    equal [`String "open"; `String "registration"] (event_types next) "verified sign-in")
+    [false; true]
+
 let test_authorize () =
   let fake = fresh_fake () in
   let result, capture = run_authorize fake in
@@ -265,7 +291,7 @@ let test_authorize () =
   equal "secret-original" account.Chats_oauth.access "account access";
   equal (Some "secret-refresh") account.Chats_oauth.refresh "account refresh";
   check (Chats_oauth.has_direct account.Chats_oauth.scope) "account scope";
-  equal [`String "open"; `String "registration"] (event_types capture) "authorize events";
+  equal [`String "open"; `String "clientIssued"; `String "registration"] (event_types capture) "authorize events";
   equal [(400, ""); (200, "Return")] (callbacks capture) "callback responses";
   let open_uri = Uri.of_string (List.hd (opens capture)) in
   equal (Some host_id) (Uri.get_query_param open_uri "ext_agent_host_id") "host id";
@@ -275,7 +301,7 @@ let test_authorize () =
   equal (Some ("openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"))
     (Uri.get_query_param open_uri "scope") "authorize scope";
   equal (Some resource) (Uri.get_query_param open_uri "resource") "resource";
-  let registration = List.nth (events capture) 1 in
+  let registration = List.nth (events capture) 2 in
   equal (`String client) (assoc_field "client" registration) "registration client";
   equal (`String "user") (assoc_field "subject" registration) "registration subject";
   equal (`Bool false) (assoc_field "reconsent" registration) "registration reconsent";
@@ -286,7 +312,7 @@ let test_invalid_grant_retry () =
   let fake = fresh_fake ~exchange_errors:[400, `String "invalid_grant"] () in
   let result, capture = run_authorize fake in
   (match result with Ok _ -> () | Error error -> raise error);
-  equal [`String "open"; `String "open"; `String "registration"] (event_types capture) "retry events";
+  equal [`String "open"; `String "clientIssued"; `String "open"; `String "registration"] (event_types capture) "retry events";
   equal ["code-1"; "code-2"] (List.rev fake.codes) "authorization codes";
   let initial, retry = match opens capture with
     | [first; second] -> Uri.of_string first, Uri.of_string second
@@ -313,7 +339,9 @@ let test_rejections () =
   List.iter (fun (name, fake, extra, error, omit_code, reason) ->
     let result, capture = run_authorize ~extra ?error ~omit_code fake in
     expect_problem reason result;
-    if error <> None || omit_code then equal [] fake.calls (name ^ " network calls");
+    if error <> None || omit_code then (
+      equal [] fake.calls (name ^ " network calls");
+      equal [`String "open"] (event_types capture) (name ^ " must not save a client"));
     if name = "refused" then equal [(400, ""); (400, "Allow ChatGPT plan usage")] (callbacks capture) "refusal response";
     if name = "incomplete" then equal [(400, ""); (400, "Sign-in failed")] (callbacks capture) "failure response";
     if name = "no plan" then
@@ -368,6 +396,7 @@ let test_revoke () =
       equal (Some client) (form_value "client_id" fields) "revoke client"
 
 let () =
+  test_registration_after_failed_exchange ();
   test_authorize ();
   test_invalid_grant_retry ();
   test_rejections ();

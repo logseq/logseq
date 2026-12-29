@@ -9021,7 +9021,25 @@ let test_chat_registration () =
     cancel ();
     request in
   Platform.local_storage_set "chats.host" "test-host";
-  ignore (register true);
+  let failed_exchange client =
+    let request, _ = login () in
+    let id = C.field "id" request in
+    C.handle worker (Some (C.obj ["type", J.string "clientIssued"; "id", id;
+      "client", J.string client]));
+    C.handle worker (Some (C.obj ["type", J.string "error"; "id", id;
+      "reason", J.string "sign-in-exchange"])) in
+  failed_exchange "client";
+  check "A rejected exchange leaves the verified registration untouched"
+    (Platform.local_storage_get C.registration = None);
+  let resumed = register true in
+  let fields = Option.get (J.decodeObject resumed) in
+  check "Chat sign-in retries the issued client without claiming an unverified account"
+    (C.str "host" resumed = "test-host" &&
+     Js.Dict.get fields "client" = Some (J.string "client") &&
+     Js.Dict.get fields "subject" = None);
+  check "Verification clears the pending client"
+    (Platform.local_storage_get C.pending_client = None);
+  failed_exchange "other-client";
   let retry = register false in
   check "Chat sign-in reuses the saved account and asks for missing consent"
     (C.str "client" retry = "client" && C.str "subject" retry = "user"

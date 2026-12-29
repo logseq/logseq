@@ -28,6 +28,8 @@ let close w =
 let shutdown () = List.iter close (List.of_seq (Hashtbl.to_seq_values workers))
 let current w = Option.exists ((==) w) (Hashtbl.find_opt workers w.provider)
 let registration = "chats.registration"
+(* A late callback in another window must never overwrite a verified account. *)
+let pending_client = "chats.pending-client"
 let obj pairs = J.object_ (Js.Dict.fromList pairs)
 let field k data = Option.bind (J.decodeObject data) (fun d -> Js.Dict.get d k) |> Option.get
 let str k data = field k data |> J.decodeString |> Option.get
@@ -58,8 +60,12 @@ let handle w data =
           let url = read "url" in
           if String.starts_with ~prefix:"https://auth.openai.com/api/accounts/authorize?" url
           then Ui_services.env_open_url url else fail "auth"
+      | "clientIssued" ->
+          Platform.local_storage_set pending_client (read "client")
       | "registration" ->
-          Platform.local_storage_set registration (J.stringify (obj (registration_fields response)))
+          Platform.local_storage_set registration (J.stringify (obj (registration_fields response)));
+          if Platform.local_storage_get pending_client <> None then
+            Platform.local_storage_remove pending_client
       | "connected" ->
           let capability k m =
             w.provider = ChatGPT || J.decodeBoolean (field k m) = Some true in
@@ -133,14 +139,18 @@ let sign_in provider endpoint receive =
     | Ollama -> ["endpoint", J.string endpoint]
     | Claude | Anthropic -> []
     | ChatGPT ->
+        H.refresh_preferences ();
         let host = match Platform.local_storage_get "chats.host" with
           | Some id -> id
           | None ->
               let id = "urn:uuid:" ^ Ui_services.env_random_uuid () in
               Platform.local_storage_set "chats.host" id; id in
         let saved = match Platform.local_storage_get registration with
-          | None -> []
-          | Some raw -> registration_fields (J.parseExn raw) in
+          | Some raw -> registration_fields (J.parseExn raw)
+          | None ->
+              match Platform.local_storage_get pending_client with
+              | Some client -> ["client", J.string client]
+              | None -> [] in
         ["host", J.string host; "callbackText", J.string (I18n.t "chats/return");
          "failureText", J.string (I18n.t "chats/auth"); "planText", J.string (I18n.t "chats/plan")] @ saved in
   run provider "signin" fields receive
