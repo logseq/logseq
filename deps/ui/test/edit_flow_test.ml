@@ -1402,6 +1402,36 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
     (current.S.buffer = title && current.S.model.EM.caret = String.length title);
   Js.Promise.resolve ()
 
+let test_quick_add_markup_conversion (h : host) =
+  let* () = settle h 40 in
+  let previous_quick_add = Quick_add_state.value ()
+  and previous_model_source = !Runtime.model_source in
+  let uuid = "quick-note" in
+  let editor_owner = Signal.signal_owner (S.editing_sig ()) in
+  ignore (Quick_add_state.get_or_init editor_owner Quick_add_state.empty);
+  let quick_owner = Signal.signal_owner (Quick_add_state.signal ()) in
+  let model_state = Signal.state quick_owner Model.initial in
+  Runtime.model_source := Some (Signal.value model_state);
+  Quick_add_state.set (fun _ ->
+    { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid "[[x]]"] });
+  S.set (fun st ->
+    { st with S.editing =
+        Some (S.mk_editing ~uuid ~buffer:"[[x]]" ~base:"[[x]]"
+          ~scope:"quick-add" ~caret:0 ()) });
+  Signal.stabilize editor_owner;
+  Quick_add_state.set (fun state ->
+    { state with Quick_add_state.blocks =
+        [{(Test_check.block uuid "[[x]]") with Model.block_display_type = Some "math"}] });
+  Signal.stabilize quick_owner;
+  Signal.stabilize quick_owner;
+  let converted = (editing_now ()).S.model.EM.markup in
+  Runtime.model_source := previous_model_source;
+  reset_editor ();
+  Quick_add_state.set (fun _ -> previous_quick_add);
+  check "Quick Add display-type conversion updates the active editor markup mode"
+    (not converted);
+  Js.Promise.resolve ()
+
 let test_undo_redo_resync (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "undone-title" ];
@@ -8154,6 +8184,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_failed_apply_keeps_base h in
   let* () = test_resync_clean_dirty h in
   let* () = test_quick_add_resync_preserves_saved_draft h in
+  let* () = test_quick_add_markup_conversion h in
   let* () = test_undo_redo_resync h in
   let* () = test_keyboard_context_menu h in
   let* () = test_keyboard_favorite_context_menu h in

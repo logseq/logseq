@@ -1115,6 +1115,10 @@ let edit_markup_watch :
     (Model.t Signal.signal * Signal.subscription) option ref =
   ref None
 
+let quick_edit_markup_watch :
+    (Quick_add_state.t Signal.signal * Signal.subscription) option ref =
+  ref None
+
 let sync_edit_markup () =
   if ready () then
     match (value ()).editing with
@@ -1136,7 +1140,25 @@ let sync_edit_markup () =
         end
     | None -> ()
 
+let watch_edit_markup_source source =
+  Signal.subscribe ~emit_initial:false source (fun _ ->
+      (* Model observers run while the graph is settling. Queue the
+         editor rebuild as an effect for the next stabilization round. *)
+      Signal.enqueue_effect (Signal.signal_owner source) sync_edit_markup)
+
+let install_quick_edit_markup_watch () =
+  if Quick_add_state.ready () then
+    let source = Quick_add_state.signal () in
+    match !quick_edit_markup_watch with
+    | Some (current, _) when current == source -> ()
+    | previous ->
+        Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
+        quick_edit_markup_watch := Some (source, watch_edit_markup_source source)
+
 let install_edit_markup_watch () =
+  (* Standalone Quick Capture has no underlying route reload; its block
+     tree publishes only through Quick_add_state. *)
+  install_quick_edit_markup_watch ();
   match !Runtime.model_source with
   | None -> ()
   | Some source -> (
@@ -1144,13 +1166,7 @@ let install_edit_markup_watch () =
       | Some (current, _) when current == source -> ()
       | previous ->
           Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
-          let sub =
-            Signal.subscribe ~emit_initial:false source (fun _ ->
-                (* Model observers run while the graph is settling. Queue the
-                   editor rebuild as an effect for the next stabilization round. *)
-                Signal.enqueue_effect (Signal.signal_owner source) sync_edit_markup)
-          in
-          edit_markup_watch := Some (source, sub))
+          edit_markup_watch := Some (source, watch_edit_markup_source source))
 
 let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
     ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
