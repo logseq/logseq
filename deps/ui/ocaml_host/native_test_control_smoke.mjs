@@ -88,6 +88,11 @@ if (!settings && !quickCapture && process.platform === 'linux') {
 
   await expectActivation('Ctrl+, outside editing', () => key(',', ['Ctrl']));
 
+  await expectActivation('t s outside editing', async () => {
+    await key('t');
+    await key('s');
+  });
+
   await expectActivation('command palette Return', async () => {
     await key('p', ['Ctrl', 'Shift']);
     await request('wait');
