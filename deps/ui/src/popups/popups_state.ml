@@ -3470,7 +3470,14 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let initial_cm_highlight ~keyboard entries =
+  if keyboard then
+    List.find_index (function Ci_item _ | Ci_sub _ -> true | _ -> false) entries
+    |> Option.map (fun index -> Main_item index)
+  else None
+
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None)
+    ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3510,7 +3517,8 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
+    ; sub_focus_first = false; highlighted = initial_cm_highlight ~keyboard entries
+    ; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
@@ -3528,13 +3536,13 @@ let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id 
     ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
-let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_edit ?math_tex ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id =
   let entries = match math_tex with
     | Some _ -> [ Ci_item (U.t "ui/copy-to-clipboard", None, "copy-math-tex") ]
     | None -> edit_entries ()
   in
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
-    ~entries ~highlighted:None
+    ~entries ~highlighted:(initial_cm_highlight ~keyboard entries)
 ;;
 
 let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =

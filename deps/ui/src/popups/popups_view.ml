@@ -983,6 +983,8 @@ let cm_popover (st : S.t) : t =
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries; highlighted = Some (S.Main_item index); _ } ->
+                    focus_cm_item st ~sub:false index (List.nth entries index)
                 | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
                     focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
@@ -1361,6 +1363,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
         |> List.filter (function _, (S.Ci_item _ | S.Ci_sub _) -> true | _ -> false)
       in
       match (ev.Ui_services.key, items) with
+      | Some "Enter", _ when ev.Ui_services.alt -> true
       | Some "Tab", _ ->
           (* Base UI closes the menu for Tab and Shift+Tab. Shift+Tab
              from a submenu returns to its trigger; closing the root

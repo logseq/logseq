@@ -773,6 +773,20 @@ let between_code_fences (m : Edit_model.t) =
   let header = String.trim (String.sub m.source start (m.caret - start)) in
   Str_util.starts_with header "```" && not (String.contains_from header 3 '`')
 
+let open_edit_context_menu uuid =
+  match S.editing (), !Popups_state.active with
+  | Some e, Some popup when e.S.uuid = uuid ->
+      Option.iter (fun (row : Ui_services.el) ->
+        let x, y, w, h = row.rect () in
+        Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope
+          ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid)
+        (Ui_services.dom_by_id (S.row_id ~scope:e.S.scope uuid))
+  | _ -> ()
+
+let edit_context_menu_key (key : Edit_model.key_event) =
+  Shortcut_key.context_menu ~key:key.key ~alt:key.alt ~shift:key.shift
+    ~meta:key.meta ~ctrl:key.ctrl
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
@@ -786,6 +800,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   let cocoa_editing = lazy (apply_cocoa_editing_key ~conduit kev m) in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
+  else if edit_context_menu_key kev then (
+    if not repeat then open_edit_context_menu uuid;
+    m)
   else if visual_line_key kev then
     let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
     Edit_model.move ~keep_end_row:true m direction ~extend:shift
@@ -1460,6 +1477,23 @@ let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
   (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
    Dialogs_state.ready () && Dialogs_state.is_top "quick-add")
 
+let open_selection_context_menu () =
+  Option.iter (fun popup ->
+    let selection = S.selection_state () in
+    let uuids = A.selected_uuids () in
+    List.find_map (fun uuid ->
+      let id, scope =
+        Option.value (S.Hosts.find_opt uuid selection.S.selected_hosts)
+          ~default:(uuid, selection.S.selection_scope) in
+      Ui_services.dom_by_id (S.row_id ~scope id)
+      |> Option.map (fun row -> uuid, row)) uuids
+    |> Option.iter (fun (uuid, (row : Ui_services.el)) ->
+      let x, y, w, h = row.rect () in
+      Popups_state.open_cm ~keyboard:true popup ~scope:selection.S.selection_scope
+        ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid
+        ~multi:(List.length uuids >= 2)))
+    !Popups_state.active
+
 let on_normal_key ev =
   let key = ev_key ev in
   let shift = shift_held ev
@@ -1468,6 +1502,12 @@ let on_normal_key ev =
   let selected () = S.selection_active () in
   let move = move_block_chord ~key ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
   match key with
+  | _ when not (S.String_set.is_empty (S.selected ()))
+           && (Shortcut_key.context_menu ~key ~alt ~shift ~meta ~ctrl:ev.Ui_services.ctrl
+               || (key = "m" && not (mods ev || alt || shift))) ->
+      ev.Ui_services.prevent_default ();
+      ev.Ui_services.stop_immediate ();
+      if not ev.Ui_services.repeat then open_selection_context_menu ()
   | "Backspace" | "Delete" when selected () ->
       ev.Ui_services.prevent_default ();
       A.delete_selection ()
@@ -1657,7 +1697,7 @@ let local_input_during_split uuid ev =
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
-            | "Enter" ->
+            | "Enter" when not (edit_context_menu_key k) ->
                 not (k.meta || k.ctrl) && not (ac_popup_open ())
                 && (k.shift <> Settings_state.doc_mode_newline ()
                     || A.can_split_optimistically uuid)
@@ -2365,7 +2405,8 @@ let () =
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
     key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ());
-  Editor_sink.key_prevent_default := quick_add_key_event
+  Editor_sink.key_prevent_default := (fun key ->
+    edit_context_menu_key key || quick_add_key_event key)
 
 (* translate a DOM keydown into the Edit_input event the conduit would
    have emitted for it *)

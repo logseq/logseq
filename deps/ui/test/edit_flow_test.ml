@@ -1863,6 +1863,74 @@ let test_select_parent_block_targets (h : host) =
 
 (* ---------- structural input ---------- *)
 
+let test_keyboard_context_menu (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd"; Test_check.block "b2" "efgh" ];
+  A.clear_selection ();
+  install_worker ~repo:h.repo h;
+  let document = Stub_dom.document () in
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let row = Stub_dom.make_element "div" in
+  Stub_dom.set_field document "getElementById"
+    (fun id -> if id = "ls-block-b1" then row else previous_by_id id);
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let menu action multi =
+    match (Popups_state.get popup).Popups_state.cm with
+    | Some cm ->
+        cm.block_id = "b1" && cm.multi = multi
+        && (match cm.highlighted with
+            | Some (Popups_state.Main_item index) ->
+                action (List.nth cm.entries index)
+            | _ -> false)
+    | None -> false
+  in
+  let send_selection_key ?(alt = false) ?(shift = false) key =
+    Editor_keys.on_normal_key
+      { Ui_services.x = 0.; y = 0.; shift; meta = false; ctrl = false; alt;
+        composing = false; key = Some key; key_char = None;
+        buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+        default_prevented = false; target = None; touches = [];
+        detail = (fun _ -> None); detail_json = (fun _ -> None);
+        clipboard_get = (fun _ -> "");
+        clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+        clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+        files = []; has_files = false; prevent_default = (fun () -> ());
+        stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) }
+  in
+  Fun.protect ~finally:(fun () ->
+    Stub_dom.set_field document "getElementById" previous_by_id;
+    Popups_state.active := previous_popup;
+    reset_editor ();
+    A.clear_selection ()) (fun () ->
+      List.iter (fun (key, alt, shift) ->
+        set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:2 ~base:"abcd";
+        Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~alt ~shift key, false));
+        check (key ^ " opens the text menu without splitting the edited block")
+          (menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
+           && S.editing_uuid () = Some "b1"
+           && current_titles () = [ "abcd"; "efgh" ]);
+        Popups_state.close_cm popup)
+        [ "Enter", true, false; "F10", false, true; "ContextMenu", false, false ];
+      reset_editor ();
+      send_selection_key "m";
+      check "m without a selected block does not open a context menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      A.select_single_in ~scope:"main" "b1";
+      A.extend_selection false;
+      send_selection_key ~shift:true "m";
+      check "shift+m does not open the selection context menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      List.iter (fun (key, alt, shift) ->
+        send_selection_key ~alt ~shift key;
+        check (key ^ " opens the block menu without changing the selection")
+          (menu (function Popups_state.Ci_item _ | Popups_state.Ci_sub _ -> true | _ -> false) true
+           && S.editing () = None && A.selected_uuids () = [ "b1"; "b2" ]);
+        Popups_state.close_cm popup)
+        [ "m", false, false; "Enter", true, false;
+          "F10", false, true; "ContextMenu", false, false ]);
+  Js.Promise.resolve ()
+
 let test_enter_split (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "abcd" ];
@@ -7842,6 +7910,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_resync_clean_dirty h in
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
+  let* () = test_keyboard_context_menu h in
   let* () = test_enter_split h in
   let* () = test_enter_at_block_start_inserts_above h in
   let* () = test_new_block_command_ignores_quick_add_binding h in
