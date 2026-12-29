@@ -6713,7 +6713,7 @@ let test_insert_batch_properties_survive_canonical_replay () =
   check "inserted view retains its feature after canonical replay"
     (Ldb.value view "logseq.property.view/feature-type" = Some (Keyword "query-result"))
 
-let test_create_view_missing_owner_is_cancelled () =
+let test_insert_view_missing_owner_is_cancelled () =
   let conn = create_conn_with_blocks ~pages_and_blocks:
     [{page = {default_page with pg_title = Some "Views"}; blocks = []}] () in
   let page = Option.get (find_page conn "Views") in
@@ -6725,11 +6725,11 @@ let test_create_view_missing_owner_is_cancelled () =
       wkw "logseq.property/view-for", warr [wkw "block/uuid"; Wire.Uuid missing_owner]]];
       Wire.Uuid (uuid_of page);
       wmap [wkw "keep-uuid?", Wire.Bool true; wkw "sibling?", Wire.Bool false;
-        wkw "outliner-op", wkw "create-view"]]];
-  check "create-view for a missing owner is cancelled" (entity_by_uuid conn view_uuid = None)
+        wkw "outliner-op", wkw "insert-blocks"]]];
+  check "canonical replayed view for a missing owner is cancelled" (entity_by_uuid conn view_uuid = None)
 
 let op_construct_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "create-view-missing-owner-is-cancelled" `Quick test_create_view_missing_owner_is_cancelled;
+  [ Alcotest.test_case "insert-view-missing-owner-is-cancelled" `Quick test_insert_view_missing_owner_is_cancelled;
     Alcotest.test_case "insert-batch-properties-survive-canonical-replay" `Quick test_insert_batch_properties_survive_canonical_replay;
     Alcotest.test_case "insert-asset-canonicalizes-vector-tags" `Quick test_insert_asset_canonicalizes_vector_tags;
     Alcotest.test_case "derive-upload-ops-canonicalizes-create-page-uuid" `Quick test_derive_create_page_canonicalizes_uuid;
