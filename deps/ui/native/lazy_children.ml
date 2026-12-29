@@ -528,12 +528,12 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
   let previous_viewport_start = ref 0. in
   (* The pane owns its outline independently of the active route. Use
      projected rows, since the next sibling may still be a virtual gap. *)
-  let zoom_body () =
+  let page_body () =
     match (Signal.get source).sections with
-    | [section] when Option.is_some (Outliner_projection.zoom_root section.section.page) -> section.body
+    | [section] when not journals -> section.body
     | _ -> [] in
   let outline_edge id =
-    match zoom_body () with
+    match page_body () with
     | first :: rest ->
         if key first.entries.(0) = id then Some `Start
         else
@@ -545,7 +545,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
   let reveal_node id row =
     let node = canonical row.node in
     match Outliner_projection.row_for_key (Signal.get source) id with
-    | Some (Block {block = {block_uuid = Some uuid; _}; _}) when Editor_state.is_selected uuid || zoom_body () <> [] ->
+    | Some (Block {block = {block_uuid = Some uuid; _}; _}) when Editor_state.is_selected uuid || page_body () <> [] ->
         let root = Js.Json.JObject ["node-id", Js.Json.JNumber (float node)] in
         Option.bind (Dom_ext.query_selector root ".block-control-wrap") Dom_ext.node_id_of
         |> Option.value ~default:node

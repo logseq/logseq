@@ -856,6 +856,95 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
   assert.ok(await find('nav-back'));
 }, { prepare }));
 
+async function splitEditor(fixture) {
+  const send = (op, args) => request(fixture, op, args);
+  const state = () => send('state');
+  const key = (key, modifiers = []) => send('key', { key, modifiers });
+  const edit = async (pane, text) => {
+    const button = await waitFor('add block in pane ' + pane, 5000, async () => {
+      const { nodes } = await send('tree', { visible: true });
+      const rect = nodes.find(n => n.identifier === 'leaf-' + pane)?.rect;
+      return rect && nodes.find(n => n.parentBlockUuid &&
+        n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
+    });
+    await send('click', { target: { id: button.id } });
+    const { uuid } = await waitFor('new editor', 5000, async () => {
+      const { editing } = await state();
+      return editing?.scope === 'pane-' + pane && editing.text === '' && editing;
+    });
+    await send('type', { text });
+    await key('Left');
+    await waitFor('caret before final character', 5000, async () => {
+      const { editing } = await state();
+      return editing?.text === text && editing.caret === Buffer.byteLength(text) - 1;
+    });
+    return uuid;
+  };
+  await waitFor('journal', 15000, async () => (await state()).journalsStatus === 'loaded');
+  return { send, state, key, edit };
+}
+
+test('pane shortcuts restore each block and caret before accepting input', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const right = await edit(3, '中😀R');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  const left = await edit(2, 'left');
+  for (const [direction, uuid, expected] of [['Right', right, '中😀XR'], ['Left', left, 'lefXt']]) {
+    await key(direction, [mod, 'Alt']);
+    await waitFor('restored editor ' + direction, 5000, async () => (await state()).editing?.uuid === uuid);
+    await send('wait');
+    const { nodes } = await send('tree');
+    const editors = nodes.filter(n => n.identifier?.startsWith('editor-edit-block-'));
+    assert.deepEqual(editors.map(n => n.identifier), ['editor-edit-block-' + uuid]);
+    if (direction === 'Right') {
+      await key('Left', [mod, 'Alt']);
+      await key('Right', [mod, 'Alt']);
+      await waitFor('return before the other pane finished loading', 5000,
+        async () => (await state()).editing?.uuid === uuid);
+    }
+    await send('type', { text: 'X' });
+    await waitFor('insertion at restored caret', 5000, async () => (await state()).editing?.text === expected);
+  }
+}, { prepare }));
+
+test('pane shortcuts restore the latest edit on an immediate round trip', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, 'Hello');
+  for (const text of ['HellXo', 'HellXXo', 'HellXXXo']) {
+    await send('type', { text: 'X' });
+    await key('Left', [mod, 'Alt']);
+    await key('Right', [mod, 'Alt']);
+    await waitFor('latest edit after switching back', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === uuid && editing.text === text && editing.caret === text.length - 1;
+    });
+  }
+}, { prepare }));
+
+test('block zoom, zoom out and history back keep typing in the active pane', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, '  world');
+  const zoomed = '/page/' + uuid;
+  for (const [shortcut, modifier, entering, text] of [
+    ['Right', 'Alt', true, 'worlXd'], ['Left', 'Alt', false, 'worlXXd'],
+    ['Right', 'Alt', true, 'worlXXXd'], ['[', mod, false, 'worlXXXXd'],
+  ]) {
+    await key(shortcut, [modifier]);
+    await waitFor('zoom navigation ' + shortcut, 5000, async () => ((await state()).route === zoomed) === entering);
+    await send('wait');
+    assert.equal((await state()).editing?.uuid, uuid);
+    await send('type', { text: 'X' });
+    await waitFor('typing after ' + shortcut, 5000, async () => (await state()).editing?.text === text);
+  }
+}, { prepare(dir) {
+  prepare(dir);
+  const file = join(dir, 'state', 'ui-state.json');
+  const settings = JSON.parse(readFileSync(file, 'utf8'));
+  settings['ls-shortcuts'] = '{:editor/zoom-in "alt+right" :editor/zoom-out "alt+left"}';
+  writeFileSync(file, JSON.stringify(settings));
+} }));
+
 test('native-split-create-page', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
@@ -912,6 +1001,20 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     await key('Escape');
     await key('Escape');
   }
+  const left = await find('leaf-2');
+  const row = (await visible()).find(n => n.text === 'one' && n.rect.x < left.rect.x + left.rect.width);
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('left editor', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-2' && editing;
+  });
+  await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
+  await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  await send('key', { key: 'Left', modifiers: [mod, 'Alt'] });
+  await waitFor('same page in original pane', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === editor.scope && editing.uuid === editor.uuid && editing.caret === editor.caret;
+  });
 }));
 
 test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {
