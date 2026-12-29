@@ -5163,7 +5163,7 @@ module Independent_clients = struct
     let page = gen () and leaf = gen () and root = gen () and sibling = gen () in
     let value = gen () and other = gen () and note = gen () in
     let owners = if batch then [leaf, value; root, other] else [leaf, value] in
-    let conflict = kind = `Edit || kind = `Insert in
+    let conflict = List.mem kind [`Edit; `Insert; `Direct; `Wrapped] in
     let server = make_server () in
     let db = server.srv_conn in
     ensure_base_page_bang db page;
@@ -5178,6 +5178,17 @@ module Independent_clients = struct
         in
         let p = Option.get (ensure_property_bang (a ()) sim_default_property_title sim_default_property_schema) in
         let ident = Option.get (Ldb.ident_of p) in
+        let link_property = Option.get (ensure_property_bang (a ()) "Link Test"
+            (edn_wire "{:logseq.property/type :node :db/cardinality :db.cardinality/one}")) in
+        let link = Option.get (Ldb.ident_of link_property) in
+        let target conn = Ldb.ref_ent (block conn sibling) link in
+        let check_link conn =
+          match kind with
+          | `Direct -> check "direct reference" (Option.bind (target conn) ent_uuid = Some value)
+          | `Wrapped -> check "wrapped reference" (Option.bind (target conn) ent_title_value = Some value)
+          | `Plain -> check "plain title" (ent_title_value (block conn sibling) = Some value)
+          | _ -> ()
+        in
         let title conn id = Option.bind (ent_at_uuid (db_of conn) id) ent_title_value in
         let linked conn owner = Option.bind (Ldb.ref_ent (block conn owner) ident) ent_uuid in
         List.iter (fun (owner, id) ->
@@ -5199,18 +5210,26 @@ module Independent_clients = struct
         (match kind with
          | `Edit -> update_title_bang b.conn value "peer edit"
          | `Insert -> create_block_bang b.conn (block b.conn value) "peer note" note
+         | `Direct | `Wrapped ->
+             let v = if kind = `Direct then Wire.Int (block b.conn value).id else Wire.String value in
+             ignore (apply_ops_bang b.conn
+                       (Wire.Array [Wire.Array [kw "set-block-property"; Wire.Array [Wire.Uuid sibling; kw link; v]]])
+                       (Wire.Map []))
+         | `Plain -> update_title_bang b.conn sibling value
          | `Unrelated | `Existing_child -> update_title_bang b.conn sibling "unrelated");
         sync_loop_bang server [b];
+        check_link db;
         if kind = `Edit then check "peer edit accepted" (title db value = Some "peer edit");
         if kind = `Insert then check "peer note accepted" (title db note = Some "peer note");
         sync_loop_bang server [clients.(0); b];
         restart clients paths 0;
-        update_title_bang (a ()) sibling "after restart";
+        update_title_bang (a ()) root "after restart";
         sync_loop_bang server [clients.(0); b];
         check "failed clear" (Sync_client_op.get_failed_local_tx_count repo_a = (if conflict then 1 else 0));
         check "queue drained" (Sync_apply.pending_tx_rows repo_a () = []);
         List.iter (fun conn ->
-            check "subsequent upload" (title conn sibling = Some "after restart");
+            check_link conn;
+            check "subsequent upload" (title conn root = Some "after restart");
             List.iter (fun (owner, id) ->
                 check "owner link" (linked conn owner = (if conflict then Some id else None));
                 if conflict || (id = value && kind = `Existing_child) then
@@ -5227,7 +5246,8 @@ module Independent_clients = struct
             List.map (fun (suffix, interrupted) ->
                 Alcotest.test_case (mode ^ " " ^ name ^ suffix) `Quick (property_clear batch kind interrupted))
               ["", false; " interrupted", true])
-          ["edit", `Edit; "insert", `Insert; "unrelated", `Unrelated; "existing child", `Existing_child])
+          ["edit", `Edit; "insert", `Insert; "direct", `Direct; "wrapped", `Wrapped; "plain", `Plain;
+           "unrelated", `Unrelated; "existing child", `Existing_child])
       ["single", false; "batch", true]
 
   let escaped_subtree seed =
