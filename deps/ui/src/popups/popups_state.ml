@@ -3571,15 +3571,15 @@ let open_cm_link t ~scope ~ax ~atop ~abot ~block_id ~target =
 
 (* Tag menu: Open #tag (click) / Remove tag — the last hidden for private
    class idents *)
-let tag_entries ~title ~priv =
+let tag_entries ~title ~priv ~read_only =
   [ Ci_item
       ( U.t1 "ui/open-named" ("#" ^ title), None, "go-to-tag" )
   ; link_window_entry () ]
-  @ if priv then []
+  @ if priv || read_only then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]
 
 let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
-    ~priv =
+    ~priv ?(read_only = false) () =
   prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
@@ -3587,9 +3587,9 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
-    ; entries = tag_entries ~title:tag_title ~priv
+    ; entries = tag_entries ~title:tag_title ~priv ~read_only
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = Some tag_uuid; math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv || read_only); ref_target = None; link_target = Some tag_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3679,12 +3679,12 @@ let run_cm_item t label =
        | None ->
        (match cm.tag, cm.math_tex, label with
        | None, Some tex, "copy-math-tex" -> Ui_services.clipboard_copy tex
-       | Some (tuuid, tid, _), _, _ -> (
+       | Some (tuuid, tid, non_removable), _, _ -> (
            match label with
            | "go-to-tag" ->
                Ui_services.nav_set_hash
                  (Runtime.nav_hash ("#/page/" ^ tuuid))
-           | "remove-tag" ->
+           | "remove-tag" when not non_removable ->
                ignore
                  (Outliner_ops.apply_and_refresh
                     [ Outliner_ops.op "delete-property-value"

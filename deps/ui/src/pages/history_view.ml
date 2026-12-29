@@ -19,6 +19,7 @@ type version =
   { version_t : int
   ; created_at : float
   ; username : string option
+  ; is_baseline : bool
   }
 
 type versions_state =
@@ -98,6 +99,10 @@ let versions_of_wire w =
                 ; username =
                     Option.value (Wire.get row "username") ~default:Wire.Nil
                     |> string_of_wire
+                ; is_baseline =
+                    (match Wire.get row "baseline?" with
+                     | Some (Wire.Bool true) -> true
+                     | _ -> false)
                 }
           | None -> None)
         rows
@@ -123,11 +128,10 @@ let rec last_version = function
   | _ :: rest -> last_version rest
 
 let next_before_of_rows ?(expected_size = timeline_page_size) rows =
-  if List.length rows < expected_size then None
-  else
-    match last_version rows with
-    | Some v -> Some (v.version_t - 1)
-    | None -> None
+  match last_version rows with
+  | Some v when v.is_baseline -> None
+  | Some v when List.length rows >= expected_size -> Some (v.version_t - 1)
+  | _ -> None
 
 let fetch_all_versions target =
   let rec loop before acc_reversed =
@@ -286,7 +290,8 @@ let version_tooltip v =
 
 let version_detail_title v =
   let day = day_label v.created_at and time = time_label v.created_at in
-  if day = "" then version_tooltip v
+  if day = "" then
+    if v.is_baseline then U.t "page.history/oldest" else version_tooltip v
   else if time = "" then day
   else day ^ {js| · |js} ^ time
 

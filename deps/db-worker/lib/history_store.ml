@@ -213,7 +213,7 @@ let page_baseline_version repo ~source ~page_uuid ~oldest_t : int option =
     in
     if not existed_before then None
     else
-      let prev =
+      let prev_page =
         match
           Sync_client_op.row conn
             "select max(version) from history_page where source = ? and version < ?"
@@ -222,7 +222,18 @@ let page_baseline_version repo ~source ~page_uuid ~oldest_t : int option =
         | Some r -> Sync_client_op.col_int_opt r 0
         | None -> None
       in
-      Some (Option.value prev ~default:0)
+      let prev_entity =
+        match
+          Sync_client_op.row conn
+            "select max(version) from history_entity_version where source = ? and version < ?"
+            [ Sync_client_op.text source; Sync_client_op.int oldest_t ]
+        with
+        | Some r -> Sync_client_op.col_int_opt r 0
+        | None -> None
+      in
+      Some
+        (max (Option.value prev_page ~default:0)
+           (Option.value prev_entity ~default:0))
 
 let prune_entity_versions_through_txn conn ~source ~version =
   if version > 0 then begin

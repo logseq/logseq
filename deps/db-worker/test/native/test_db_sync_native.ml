@@ -3551,6 +3551,113 @@ let test_temporal_projection_lazy_baseline_compact_and_prune () =
       check "post-prune v2 still resolves v2" (titles_at v2 = [ "v2" ]);
       check "post-prune v3 still resolves v3" (titles_at v3 = [ "v3" ]))
 
+let test_temporal_projection_first_edit_exposes_baseline () =
+  preserve_state (fun () ->
+      let existing_page_uuid = fresh_uuid () in
+      let existing_block_uuid = fresh_uuid () in
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Existing Page"
+                  ; pg_uuid = Some existing_page_uuid }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_title = Some "Draft"
+                    ; b_uuid = Some existing_block_uuid } ] } ]
+          ()
+      in
+      let client_db = new_client_ops_db () in
+      Worker_state.set_datascript_conn test_repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns test_repo client_db;
+      let existing_block_eid =
+        (Option.get
+           (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid existing_block_uuid))))
+          .id
+      in
+      let step = 360_000L in
+      let now_ms = Time.epoch_ms_to_int64 (Time.now ()) in
+      let ts1 = Int64.sub now_ms (Int64.mul 3L step) in
+      let r1 =
+        Datascript.transact_conn conn
+          [ Add (Entity_id existing_block_eid, "block/title", String "Final") ]
+      in
+      History_temporal.record_local_tx_report ~created_at:ts1 test_repo r1;
+      let v1 = r1.db_after.max_tx in
+      let list_versions page_uuid =
+        let res =
+          await_wire
+            (Endpoint_history.list_page_history
+               [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Nil; Wire.Int 50 ])
+        in
+        match res with
+        | Wire.Array rows ->
+            List.map
+              (fun row ->
+                let t =
+                  match Wire.get "t" row with
+                  | Some (Wire.Int n) -> n
+                  | Some (Wire.Int64 n) -> Int64.to_int n
+                  | _ -> -1
+                in
+                let baseline = Wire.get "baseline?" row = Some (Wire.Bool true) in
+                (t, baseline))
+              rows
+        | _ -> []
+      in
+      check "first edit exposes pre-edit baseline at version 0"
+        (list_versions existing_page_uuid = [ (v1, false); (0, true) ]);
+      let baseline_version_wire =
+        await_wire
+          (Endpoint_history.get_page_history_version
+             [ Wire.String test_repo; Wire.Uuid existing_page_uuid; Wire.Int 0 ])
+      in
+      let baseline_titles =
+        match Wire.get "tree" baseline_version_wire with
+        | Some tree -> history_tree_titles tree
+        | None -> []
+      in
+      check "baseline version 0 resolves pre-edit Draft content"
+        (baseline_titles = [ "Draft" ]);
+      (* Newly created page must not receive a fictitious baseline entry. *)
+      let new_page_uuid = fresh_uuid () in
+      let ts2 = Int64.sub now_ms (Int64.mul 2L step) in
+      let r_new =
+        Datascript.transact_conn conn
+          [ Add (Temp_id "new-page", "block/uuid", Uuid new_page_uuid)
+          ; Add (Temp_id "new-page", "block/title", String "Brand New Page")
+          ; Add (Temp_id "new-page", "block/name", String "brand new page") ]
+      in
+      History_temporal.record_local_tx_report ~created_at:ts2 test_repo r_new;
+      let v_new = r_new.db_after.max_tx in
+      check "newly created page has no fictitious baseline"
+        (list_versions new_page_uuid = [ (v_new, false) ]);
+      (* After pruning v1 while a later v2 edit survives, baseline advances to v1. *)
+      let ts3 = Int64.sub now_ms step in
+      let r2 =
+        Datascript.transact_conn conn
+          [ Add (Entity_id existing_block_eid, "block/title", String "Revised") ]
+      in
+      History_temporal.record_local_tx_report ~created_at:ts3 test_repo r2;
+      let v2 = r2.db_after.max_tx in
+      History_store.prune_before test_repo ~created_before:(Int64.add ts2 1L);
+      History_temporal.invalidate_caches ();
+      check "post-prune baseline uses retained v1 instead of 0"
+        (list_versions existing_page_uuid = [ (v2, false); (v1, true) ]);
+      let post_prune_baseline =
+        await_wire
+          (Endpoint_history.get_page_history_version
+             [ Wire.String test_repo; Wire.Uuid existing_page_uuid; Wire.Int v1 ])
+      in
+      let post_prune_titles =
+        match Wire.get "tree" post_prune_baseline with
+        | Some tree -> history_tree_titles tree
+        | None -> []
+      in
+      check "post-prune baseline v1 resolves retained Final content"
+        (post_prune_titles = [ "Final" ]))
+
 let test_temporal_projection_five_minute_coalescing () =
   preserve_state (fun () ->
       let page_uuid = fresh_uuid () in
@@ -24115,6 +24222,9 @@ let () =
         ; Alcotest.test_case
             "temporal-projection-lazy-baseline-compact-and-prune" `Quick
             test_temporal_projection_lazy_baseline_compact_and_prune
+        ; Alcotest.test_case
+            "temporal-projection-first-edit-exposes-baseline" `Quick
+            test_temporal_projection_first_edit_exposes_baseline
         ; Alcotest.test_case
             "temporal-projection-five-minute-coalescing" `Quick
             test_temporal_projection_five_minute_coalescing

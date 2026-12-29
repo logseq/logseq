@@ -17,4 +17,5 @@ val reaction_summary_of_block :
 val reactions_el :
   ?initial_reactions:(string * int * bool * String.t list) list ->
   ?load_initially:bool -> string -> Lui_elements.t
-val area_el : ?scope:string -> Model.block Signal.signal -> Lui_elements.t
+val area_el :
+  ?scope:string -> ?read_only:bool -> Model.block Signal.signal -> Lui_elements.t

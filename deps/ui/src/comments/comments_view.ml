@@ -484,30 +484,36 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
                ~on_press:(fun _ -> if owns () then Editor_actions.submit_draft uuid) [])
              (Logseq_el.own ctx (Signal.map2 disabled (Signal.value draft) (Signal.value busy))) ]) ]))
 
-let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
+let comment_body ~scope ~area_uuid ~read_only st (comment : Model.block Signal.signal) =
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
-  reactive ~equal:(fun a b -> a.editing = b.editing)
-    (fun state ->
-      if Option.map fst state.editing = Some uuid then
-        let activation = snd (Option.get state.editing) in
-        let current_activation () = (Runtime.signal_get st).editing = Some (uuid, activation) in
-        let finish () = update st (fun s ->
-          if s.editing = Some (uuid, activation) then {s with editing = None} else s) in
-        editor_box ~comment_uuid:uuid ~scope ~asset_target:area_uuid
-          ~activation ~current_activation ~initial:(Signal.get comment).block_title
-          ~on_cancel:finish ~on_saved:finish
-          (Ops.save_block_parsed uuid)
-      else
-        reactive (fun (comment : Model.block) ->
-          let content = Render.title_block ~self:uuid ~annot:true comment in
-          let content = match comment.block_asset_type with
-            | Some _ -> Asset_dom.content_view uuid comment :: content
-            | None -> content in
-          column ~style_class:"ls-comment-body" ~min_width:0
-            (content
-             @ [reactions_el ~initial_reactions:(reaction_summary_of_block comment)
-                  ~load_initially:(not comment.block_reactions_loaded) uuid])) comment)
-    (Signal.value st)
+  let static_body () =
+    reactive (fun (comment : Model.block) ->
+      let content = Render.title_block ~self:uuid ~annot:true comment in
+      let content = match comment.block_asset_type with
+        | Some _ -> Asset_dom.content_view ~editable:(not read_only) uuid comment :: content
+        | None -> content in
+      column ~style_class:"ls-comment-body" ~min_width:0
+        (content
+         @ if read_only then []
+           else
+             [reactions_el ~initial_reactions:(reaction_summary_of_block comment)
+                ~load_initially:(not comment.block_reactions_loaded) uuid])) comment
+  in
+  if read_only then static_body ()
+  else
+    reactive ~equal:(fun a b -> a.editing = b.editing)
+      (fun state ->
+        if Option.map fst state.editing = Some uuid then
+          let activation = snd (Option.get state.editing) in
+          let current_activation () = (Runtime.signal_get st).editing = Some (uuid, activation) in
+          let finish () = update st (fun s ->
+            if s.editing = Some (uuid, activation) then {s with editing = None} else s) in
+          editor_box ~comment_uuid:uuid ~scope ~asset_target:area_uuid
+            ~activation ~current_activation ~initial:(Signal.get comment).block_title
+            ~on_cancel:finish ~on_saved:finish
+            (Ops.save_block_parsed uuid)
+        else static_body ())
+      (Signal.value st)
 
 let comment_actions ~(hover : bool Signal.state) ~(focus_within : bool Signal.state) st (comment : Model.block) =
   let uuid = Option.value comment.block_uuid ~default:"" in
@@ -570,7 +576,7 @@ let comment_time_parts created_at =
   in
   (label, title)
 
-let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
+let comment_row ~scope ~area_uuid ~read_only st (comment : Model.block Signal.signal) =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
   let hover = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -584,7 +590,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
       if Runtime.signal_get hover then (
         Signal.set hover false;
         Runtime.flush ()))
-    [ row ~style_class:"ls-comment-row" ~gap:8 ~cross:`start ~grow:1.
+    ([ row ~style_class:"ls-comment-row" ~gap:8 ~cross:`start ~grow:1.
         ~padding_horizontal:2 ~padding_vertical:6 ~min_width:0
         ((if Rtc_flows.user_uuid () = None then [] else
             [box ~margin_top:4 [reactive comment_avatar comment]])
@@ -606,8 +612,8 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                 Option.to_list (Option.map (fun name ->
                   typography "0.75rem" 600 (text ~value:name [])) author))
                @ time_children)) comment
-        ; comment_body ~scope ~area_uuid st comment ]])
-    ; reactive (comment_actions ~hover ~focus_within st) comment ])
+        ; comment_body ~scope ~area_uuid ~read_only st comment ]]) ]
+     @ if read_only then [] else [ reactive (comment_actions ~hover ~focus_within st) comment ]))
 
 let add_box ~scope area_uuid : t =
  Lui_elements.scoped (fun ctx ->
@@ -685,7 +691,7 @@ let load_targets st ids : t =
     Js.Promise.resolve ()) |> ignore;
   Logseq_el.nothing)
 
-let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
+let area_el ?(scope = "main") ?(read_only = false) (blocks : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let st = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope area_slot
       { targets_open = false; editing = None; target_titles = None } in
@@ -695,11 +701,12 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
     let list_id = "comments-list-" ^ scope ^ "-" ^ uuid in
     column ~style_class:"ls-comments-area"
       ~accessibility_identifier:("area-" ^ uuid)
-      ~on_appear:(fun _ -> Comments_ops.reveal_if_requested uuid)
+      ~on_appear:(fun _ -> if not read_only then Comments_ops.reveal_if_requested uuid)
       ~min_width:0 ~grow:1.
       ~border_width:1 ~border_color:divider
       ~corner_radius:thread_radius ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
-      [ reactive (fun (block : Model.block) -> load_targets st block.block_comment_target_ids) blocks
+      [ if read_only then Logseq_el.nothing
+        else reactive (fun (block : Model.block) -> load_targets st block.block_comment_target_ids) blocks
       ; reactive (fun (block : Model.block) (collapse : Editor_state.collapse_view) ->
           if Editor_state.effective_collapsed_in_view ~scope uuid block.block_default_collapsed collapse then
             typography "0.75rem" 400
@@ -739,7 +746,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
               [ keyed ~source:(reactive (fun (block : Model.block) ->
                     comments_of block) blocks)
                   ~key:(fun (comment : Model.block) -> comment.block_uuid)
-                  ~cmp:compare ~mount:(comment_row ~scope ~area_uuid:uuid st)
+                  ~cmp:compare ~mount:(comment_row ~scope ~area_uuid:uuid ~read_only st)
               ; reactive ~equal:(fun (a : Model.block) b ->
                     List.map (fun c -> c.Model.block_uuid) (comments_of a)
                     = List.map (fun c -> c.Model.block_uuid) (comments_of b))
@@ -760,8 +767,8 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                       Option.iter (fun list ->
                         list.Ui_services.set_scroll_top 1e9)
                         (Ui_services.dom_by_id list_id)) []) blocks ] ])
-      ; if Ui_services.env_publishing () then Logseq_el.nothing else
+      ; if read_only || Ui_services.env_publishing () then Logseq_el.nothing else
           box ~height:1 ~background:divider []
-      ; if Ui_services.env_publishing () then Logseq_el.nothing else
+      ; if read_only || Ui_services.env_publishing () then Logseq_el.nothing else
           reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
             (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks))

@@ -1145,10 +1145,11 @@ let tag_chip ~key ~editable ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
          ~style_class:"block-tag" ~corner_radius:4
          ?on_pointer_enter ?on_pointer_leave ?on_focus_within
          ~data_attrs:
-           [ ("data-tag-uuid", tuuid)
-           ; ("data-tag-id", string_of_int dbid)
-           ; ("data-tag-title", tag)
-           ; ("data-tag-priv", string_of_bool priv) ]
+           ([ ("data-tag-uuid", tuuid)
+            ; ("data-tag-id", string_of_int dbid)
+            ; ("data-tag-title", tag)
+            ; ("data-tag-priv", string_of_bool priv) ]
+            @ if editable then [] else [ ("data-tag-readonly", "true") ])
          [ prefix
          ; Lui_elements.scoped (fun context ->
              let native = Lui_ui.host context = Lui_protocol.GenericHost in
@@ -1159,7 +1160,7 @@ let tag_chip ~key ~editable ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
                (link ~key:("ta-" ^ key) ~url:"#"
                   ?target:(if native then None else Some `self_) ~style_class:"tag"
                   ~data_attrs:
-                    [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
+                    [ ("tabindex", "0"); ("draggable", string_of_bool (editable && not publishing))
                     ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
                   [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
                       ~text_overflow:`ellipsis ~overflow:`hidden
@@ -1286,7 +1287,7 @@ let native_row_hover () =
     Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
   else None
 
-let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
+let comments_row ?depth_signal ?(flat = false) ?(read_only = false) ~scope ~depth ~editable ~library
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let block = Signal.get bs in
@@ -1322,7 +1323,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
                 Signal.set hover false;
                 Runtime.flush ()) row_hover)
               [ reactive (control_wrap ?hover:row_hover ~flat ~depth ~scope ~collapse_scope:scope ~library uuid) bs
-              ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ])))))
+              ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope ~read_only bs] ] ])))))
 
 let row_drop_indicators ~scope uuid =
   let zone = drag_target_zone ~scope uuid in
@@ -1734,7 +1735,9 @@ and block_row_sig
        a.Model.block_is_comments_area = b.Model.block_is_comments_area)
      (fun (b : Model.block) ->
        if b.Model.block_is_comments_area then
-         comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
+         comments_row ?depth_signal ~flat
+           ~read_only:(not editable || not include_live_data)
+           ~scope ~depth ~editable ~library bs
        else
          row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
            ?on_toggle ?static_area_data ~include_live_data
