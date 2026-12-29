@@ -481,6 +481,16 @@ let display_property_keys db_before db_after datoms : Wire.t list =
                   (Datascript.datoms db Eavt ~e:attr_id ~a:"block/tags" ~v:(Ref class_id) ())
             | None -> false)
   in
+  let uuid_cache_before = Hashtbl.create 31
+  and uuid_cache_after = Hashtbl.create 31 in
+  let entity_uuid_cached db cache entity_id =
+    match Hashtbl.find_opt cache entity_id with
+    | Some result -> result
+    | None ->
+        let result = entity_uuid_at db entity_id in
+        Hashtbl.replace cache entity_id result;
+        result
+  in
   let property_attr_cache = Hashtbl.create 31 in
   let property_attr a =
     match Hashtbl.find_opt property_attr_cache a with
@@ -500,8 +510,8 @@ let display_property_keys db_before db_after datoms : Wire.t list =
          || property_attr d.a
        then
          match
-           ( entity_uuid_at db_after d.e
-           , entity_uuid_at db_before d.e )
+           ( entity_uuid_cached db_after uuid_cache_after d.e
+           , entity_uuid_cached db_before uuid_cache_before d.e )
          with
          | Some u, _ | None, Some u ->
              Some (kv "display-properties" (Wire.Uuid u))
