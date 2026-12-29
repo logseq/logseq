@@ -28,97 +28,42 @@ let db repo = Sync_client_op.store repo
 let window_version_key = "history-local-window-version"
 let window_start_key = "history-local-window-start-at"
 
-(* Advance an open 5-minute checkpoint window to [new_version] in place so
-   rapid edits coalesce into a single Time Machine checkpoint. *)
-let coalesce_local_window_txn conn ~new_version ~created_at =
-  let interval = !History.checkpoint_interval_ms in
-  let prev_v =
-    Option.bind (Sync_client_op.get_meta conn window_version_key)
-      (fun s -> try Some (int_of_string s) with _ -> None)
-  in
-  let win_start =
-    Option.bind (Sync_client_op.get_meta conn window_start_key)
-      (fun s -> try Some (Int64.of_string s) with _ -> None)
-  in
-  match prev_v, win_start with
-  | Some prev_v, Some win_start
-    when interval > 0L
-         && prev_v > 0
-         && prev_v < new_version
-         && created_at >= win_start
-         && Int64.sub created_at win_start < interval ->
-      Sync_client_op.run conn
-        "update history_entity_version set version = ? where source = ? and version = ?"
-        [ Sync_client_op.int new_version; Sync_client_op.text source_local; Sync_client_op.int prev_v ];
-      Sync_client_op.run conn
-        "update history_page set version = ? where source = ? and version = ?"
-        [ Sync_client_op.int new_version; Sync_client_op.text source_local; Sync_client_op.int prev_v ];
-      Sync_client_op.run conn
-        "update history_page_entity set first_version = ? where source = ? and first_version = ?"
-        [ Sync_client_op.int new_version; Sync_client_op.text source_local; Sync_client_op.int prev_v ];
-      Sync_client_op.run conn
-        "update history_parent_child set first_version = ? where source = ? and first_version = ?"
-        [ Sync_client_op.int new_version; Sync_client_op.text source_local; Sync_client_op.int prev_v ];
-      Sync_client_op.run conn
-        "delete from history_tx where source = ? and version = ?"
-        [ Sync_client_op.text source_local; Sync_client_op.int prev_v ];
-      Sync_client_op.set_meta conn window_version_key (string_of_int new_version);
-      true
-  | _ ->
-      Sync_client_op.set_meta conn window_version_key (string_of_int new_version);
-      Sync_client_op.set_meta conn window_start_key (Int64.to_string created_at);
-      false
+let checkpoint_version conn (row : row) =
+  let window = Sync_client_op.get_meta conn window_version_key in
+  let start = Sync_client_op.get_meta conn window_start_key in
+  match Option.map int_of_string window, Option.map Int64.of_string start with
+  | Some version, Some started
+    when version < row.version && row.created_at >= started
+         && Int64.sub row.created_at started < !History.checkpoint_interval_ms ->
+      version
+  | _ -> row.version
 
-let insert_row_txn ?(coalesced = false) conn (row : row) =
-  let replacing =
-    (not coalesced)
-    && Sync_client_op.row conn
-         "select 1 from history_tx where source = ? and version = ?"
-         [ Sync_client_op.text row.source; Sync_client_op.int row.version ]
-       <> None
-  in
+let record_checkpoint conn ~version (row : row) =
+  if version = row.version then begin
+    Sync_client_op.set_meta conn window_version_key (string_of_int version);
+    Sync_client_op.set_meta conn window_start_key (Int64.to_string row.created_at)
+  end;
   Sync_client_op.run conn
-    ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, username) "
-    ^ "values (?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
-    ^ "created_at = excluded.created_at, outliner_op = excluded.outliner_op, "
-    ^ "tx_id = excluded.tx_id, username = excluded.username" )
-    [ Sync_client_op.text row.source
-    ; Sync_client_op.int row.version
-    ; Sqlite.Integer row.created_at
-    ; Sync_client_op.text_opt row.outliner_op
-    ; Sync_client_op.text_opt row.tx_id
-    ; Sync_client_op.text_opt row.username ];
-  if replacing then
-    Sync_client_op.run conn "delete from history_page where source = ? and version = ?"
-      [ Sync_client_op.text row.source; Sync_client_op.int row.version ];
+    ( "insert into history_tx (source, version, created_at) values (?, ?, ?) "
+    ^ "on conflict(source, version) do update set created_at = excluded.created_at" )
+    [ Sync_client_op.text row.source; Sync_client_op.int version; Sqlite.Integer row.created_at ];
   List.iter
     (fun page_uuid ->
       Sync_client_op.run conn
-        "insert or ignore into history_page (source, page_uuid, version) values (?, ?, ?)"
+        ( "insert into history_page (source, page_uuid, version, created_at, outliner_op, tx_id, username) "
+        ^ "values (?, ?, ?, ?, ?, ?, ?) on conflict(source, page_uuid, version) do update set "
+        ^ "created_at = excluded.created_at, outliner_op = excluded.outliner_op, "
+        ^ "tx_id = excluded.tx_id, username = excluded.username" )
         [ Sync_client_op.text row.source
         ; Sync_client_op.text page_uuid
-        ; Sync_client_op.int row.version ])
-    (List.sort_uniq String.compare row.page_uuids)
+        ; Sync_client_op.int version
+        ; Sqlite.Integer row.created_at
+        ; Sync_client_op.text_opt row.outliner_op
+        ; Sync_client_op.text_opt row.tx_id
+        ; Sync_client_op.text_opt row.username ])
+    row.page_uuids
 
-let insert_row repo row =
-  let conn = db repo in
-  Sqlite.transaction conn (fun () -> insert_row_txn conn row)
-
-let local_start_version repo ~current_version =
-  let conn = db repo in
-  match Sync_client_op.get_meta conn "history-local-start-version" with
-  | Some value -> (try int_of_string value with _ -> current_version)
-  | None ->
-      Sync_client_op.set_meta conn "history-local-start-version" (string_of_int current_version);
-      current_version
-
-let recorded_local_start_version repo =
-  let conn = db repo in
-  match Sync_client_op.get_meta conn "history-local-start-version" with
-  | Some value -> (try Some (int_of_string value) with _ -> None)
-  | None -> None
-
-let local_row_of_tx_report ?(index_pages = true) ?created_at (tx_report : tx_report) : row =
+let local_row_of_tx_report ?created_at (tx_report : tx_report) : row =
   let tx_meta = tx_report.tx_meta in
   let tx_id =
     match List.assoc_opt "db-sync/tx-id" tx_meta with
@@ -148,38 +93,13 @@ let local_row_of_tx_report ?(index_pages = true) ?created_at (tx_report : tx_rep
   ; tx_id
   ; username
   ; page_uuids =
-      (if index_pages then
-         History.tx_page_uuids ~db_before:tx_report.db_before
-           ~db_after:tx_report.db_after ~tx_data:tx_report.tx_data
-       else [])
+      History.tx_page_uuids ~db_before:tx_report.db_before
+        ~db_after:tx_report.db_after ~tx_data:tx_report.tx_data
   }
-
-let record_local_tx ?(index_pages = true) ?created_at repo (tx_report : tx_report) =
-  ignore (local_start_version repo ~current_version:tx_report.db_before.max_tx);
-  let row = local_row_of_tx_report ~index_pages ?created_at tx_report in
-  let conn = db repo in
-  Sqlite.transaction conn (fun () ->
-      let coalesced =
-        coalesce_local_window_txn conn ~new_version:row.version ~created_at:row.created_at
-      in
-      insert_row_txn ~coalesced conn row)
-
-let max_version repo ~source : int option =
-  match Sync_client_op.row (db repo) "select max(version) from history_tx where source = ?" [ Sync_client_op.text source ] with
-  | Some r -> Sync_client_op.col_int_opt r 0
-  | None -> None
-
-let has_version repo ~source version : bool =
-  Sync_client_op.row (db repo)
-    "select 1 from history_tx where source = ? and version = ?"
-    [ Sync_client_op.text source; Sync_client_op.int version ]
-  <> None
 
 let page_versions repo ~source ~page_uuid ~before ~limit : version_info list =
   Sync_client_op.rows (db repo)
-    ( "select history_page.version, history_tx.created_at, history_tx.outliner_op, history_tx.tx_id, history_tx.username "
-    ^ "from history_page join history_tx on history_tx.source = history_page.source "
-    ^ "and history_tx.version = history_page.version "
+    ( "select version, created_at, outliner_op, tx_id, username from history_page "
     ^ "where history_page.source = ? and history_page.page_uuid = ? and history_page.version <= ? "
     ^ "and history_page.version >= coalesce((select min(version) from history_entity_version where source = ? and version > 0), 9223372036854775807) "
     ^ "order by history_page.version desc limit ?" )

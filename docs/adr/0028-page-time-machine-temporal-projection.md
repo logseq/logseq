@@ -10,28 +10,35 @@ canonical whole-DB semantics, but random-access latency scales with distance
 from head and cannot sustain a Time Machine interaction in which the user drags
 continuously from the newest version to the oldest one.
 
-The Time Machine requirements are stricter:
-
-- dragging must update the visible page continuously without jank;
-- random access must not depend on replaying the whole database journal;
-- server and client storage must stay compact and proportional to changed
-  entities rather than duplicating full entity payloads on every transaction;
-- server and client implementations must stay simple, with one shared data
-  model and no complex compaction pipeline;
-- history remains strictly read-only and must never mutate or reset the live
-  graph.
-
 ## Decision
 
-Use a **compact, sampled transaction-time temporal entity projection** as the
-Time Machine data model. Do not reconstruct or replay a historical DataScript
-database for page history reads.
+Maintain a sampled projection of changed entities alongside the sync journal.
+Reads resolve the requested checkpoint directly. They never restore an old
+database into the live connection.
+
+### Ordinary sync and master clients
+
+The graph, journal, transaction number and checksum remain authoritative.
+A master client can send and receive every edit without calling a history
+endpoint. Keep the master journal schema, graph schema, handshake, receipts,
+snapshot format and incremental sync messages unchanged. No graph rewrite or
+capability negotiation is needed.
+
+An existing graph starts recording history when the projection becomes
+available. Earlier journal entries do not imply historical coverage. Keep
+history initialization and writes separate from ordinary sync. The server
+commits a gap marker with the journal entry, then runs a separate SQLite
+transaction to publish the projection and clear the marker. A crash between
+commits or a projection rollback leaves the marker intact. History reads
+return HTTP 503 until the graph receives a fresh snapshot. Ordinary sync
+continues. Installing a replacement snapshot clears local history coverage,
+including on receipt-based repairs.
 
 ### 1. Compact 10-column schema with uniform `version = 0` baselines
 
-Store changed entity states in `history_entity_version` using a single 10-column
-schema shared by the sync server (`deps/db-sync`) and the worker's client-ops
-SQLite store (`deps/db-worker`):
+The sync server stores the following ten columns in `history_entity_version`.
+The worker adds a `source` discriminator to the primary key and keeps decoded
+text in client-ops SQLite.
 
 ```sql
 history_entity_version (
@@ -69,12 +76,12 @@ Key storage optimizations:
   with no later changes drop all expired rows cleanly because unchanged entities
   fall through to live DB state. `tx_page` and orphan edge rows are cleaned in
   the same pass while `tx_log` remains untouched for forward sync.
-- **5-minute checkpoint coalescing**: history is not stored for every
-  transaction. Both the sync server and local worker coalesce edits within a
-  5-minute sampling window (`300_000 ms`), keeping each affected entity's latest
-  state in the active window (and preserving any `version = 0` pre-history
-  baseline from the entity's first touch). Rapid typing or batch edits therefore
-  produce at most one checkpoint per 5-minute interval.
+- **Five-minute checkpoints.** The first contributing transaction in each
+  graph-wide window sets the checkpoint ID. Later transactions in that window
+  replace only the affected entity states and update attribution on the pages
+  they touch. If Alice edits A at transaction 10 and Bob edits B at 11, both
+  pages show checkpoint 10. A still shows Alice and B shows Bob. An edit to A
+  at 12 updates A's content and author without renumbering B or any old edges.
 - **Stripped payloads**: `compact-temporal-payload` strips attributes already
   stored in structured columns (`:db/id`, `:block/uuid`, `:block/title`,
   `:block/order`, `:block/page`, `:block/parent`) as well as `:block/updated-at`.
@@ -84,7 +91,7 @@ Key storage optimizations:
   exceeding the compression threshold are stored as raw-deflate SQLite `BLOB`s
   only when compressed bytes are smaller than plain text; reads transparently
   decompress `BLOB`s and pass `TEXT` through unchanged.
-- **Ownership-only `tx_page`**: `tx_page(t, page_uuid)` records only page
+- **Page attribution.** `tx_page` records only page
   ownership derived from the modified entity and its `:block/page` /
   `:block/parent` links. References (`:block/refs`, `:block/tags`) do not
   contaminate referenced pages' timelines with unrelated versions.
@@ -96,7 +103,8 @@ A page version read performs these steps:
 1. collect candidate UUIDs from the page entity, current live page members, and
    `history_page_entity` / `history_parent_child` (using recursive indexed seeks
    and `json_each` batch queries);
-2. select each candidate UUID's latest row at `version <= target`;
+2. drive indexed seeks from each candidate UUID to its latest row at
+   `version <= target`. Use the same UUID constraint for later rows.
 3. if no row exists at or before `target`:
    - if any later row exists at `version > target`, the entity did not exist at
      `target` (because pre-existing entities have a `version = 0` row);
@@ -124,64 +132,50 @@ The sync server exposes:
   version-boundary paginated projection rows (default `limit = 512`, ~1.5 MiB
   byte cap, returning `has-more` and `next-after`). `after = 0` includes
   `version = 0` baselines; incremental `after > 0` returns newer rows plus
-  carry-in state rows for entities newly moved into the page.
+  carry-in state rows for entities newly moved into the page. A first rename
+  also supplies the original page state to incremental readers.
 - `GET /sync/:graph-id/history/entity-projection?after=...&uuid=...`: batched
   projection rows for referenced entities (bounded reference closure excluding
   structural `block/page` / `block/parent` links).
 
-The worker hydrates remote pages incrementally into client-ops SQLite, decrypts
-E2EE `block/title` / `block/name` fields and large-title objects before caching,
-and prewarms referenced entities and assets on Time Machine open. Graph reset /
-import (`reset-import!`, `<reset-graph-storage!`) and client snapshot install
-clear all historical tables and watermarks so stale rows never leak across
-snapshots.
+Each history response reports the synced head. The worker rejects a different
+head even on the timeline because an open checkpoint can change authors
+without changing its ID. Both projection responses include `open-version`, the mutable checkpoint ID
+or zero when there is no open window. Coverage and the next starting point
+have different meanings. For example, a worker that has covered transaction
+12 with checkpoint 10 still open resumes after 9 when the head advances.
+Within a single download it follows the response's pagination cursor.
 
-### 4. Smooth read-only Time Machine UI on LUI
+The worker gathers page rows and their referenced entities for one server
+head, including references from unchanged live members. It decrypts titles
+and loads large title objects before publication. Only the initiating graph
+generation can publish. Rows, reference metadata, coverage and pruning
+belong to one SQLite transaction. A failed request leaves the previous
+publication intact. A retry can rediscover references from the first chunk.
+A reset invalidates pending requests as well as cached data.
 
-The Time Machine control mounts inline at the bottom of the current page:
+### 4. Read-only UI
 
-- **Continuous scrubbing without thrashing**: pointer drags update the scrubber
-  synchronously and throttle/coalesce preview requests (`latest-request-wins`).
-  Dragging to the latest version cancels in-flight requests cleanly. Quick
-  `Latest` / `Oldest` jumps and `Escape` (clear selection first, then close
-  Time Machine) provide keyboard and pointer ergonomics.
-- **Virtualized production rendering**: historical blocks render through the
-  production `Tree` and `Properties_area` components in read-only mode
-  (`editable = false`, `read_only = true`), with virtualized flat rows,
-  owner-scoped temporal inline reference caching, and static temporal property
-  surfaces (including re-rendering when only properties change while title is
-  unchanged).
-- **Temporal selection and copy**: historical block selection uses a dedicated
-  `"history"` scope, exports Markdown/HTML and structured Logseq clipboard data
-  directly from temporal rows (supporting blocks deleted from the live graph),
-  and blocks cut/mutation commands.
-- **LUI & theme compliance**: uses `Ui_theme.Semantic` tokens, `reactive` props
-  (no direct `dyn` calls, no leaked signals), full i18n dictionary coverage, and
-  shared Web + Native (`logseq_ui_host_native`) builds.
+The page menu can create the history session before the destination page
+mounts. A request serial and session generation discard stale results after
+navigation or a jump to Latest. Scrubbing uses lightweight previews until
+the pointer settles. The full cache keeps the decoded blocks, raw clipboard
+tree, page title and property areas in one entry. Preview rows never inherit
+property areas from a different version.
+
+Historical rows use separate rendering IDs and a selection signal that
+live mutation commands cannot read. The clipboard resolves the original
+UUID only against the temporal tree, including deleted blocks. Returning
+to Latest clears the temporal selection and reference metadata.
 
 ## Consequences
 
-Positive:
-
-- random-access latency is independent of distance from head;
-- server storage per entity is drastically reduced compared to per-transaction
-  full-payload + per-row baseline storage (via 5-minute checkpoint coalescing,
-  uniform `version = 0` baselines, stripped payloads, deflate BLOB compression,
-  and deduplicated edge tables);
-- retention pruning requires a single `DELETE` without copying baseline columns;
-- page timelines are no longer polluted by incoming `:block/refs` or
-  `:block/tags` edits on other pages;
-- history reads are strictly read-only, paginated, E2EE-compatible, and isolated
-  from the live graph.
-
-Negative and accepted:
-
-- edits within a 5-minute window coalesce into one checkpoint rather than
-  preserving every individual keystroke/transaction;
-- exact history starts at projection activation rather than graph creation for
-  existing graphs;
-- temporal property surfaces are intentionally read-only and approximate some
-  edit-time picker/policy metadata.
+Checkpoints retain the last value of each changed entity in a five-minute
+window. The timeline starts when the projection is enabled. A page read
+depends on its members and references. Remote publication holds all pending
+rows in memory until the final response and can repeat several requests
+after interruption. The server pays for a second transaction on writes so
+that a history failure cannot roll back the ordinary journal.
 
 ## Validation
 

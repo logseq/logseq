@@ -18,7 +18,6 @@
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
             [logseq.db.common.normalize :as db-normalize]
-            [logseq.db :as ldb]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as create-graph]
             [logseq.db.sqlite.export :as sqlite-export]
@@ -509,7 +508,7 @@
                              {:db/id -2 :block/uuid pre-block-uuid :block/title "before" :block/order "a0"
                               :block/page -1 :block/parent -1}]
                        {:db-sync/skip-tx-log? true})
-          ;; Two rapid edits within 5 minutes coalesce into ONE checkpoint at t=2 (keeping v=0 baseline).
+          ;; Two rapid edits within 5 minutes coalesce into one checkpoint at t=1 (keeping v=0 baseline).
           (d/transact! conn [[:db/add [:block/uuid pre-block-uuid] :block/title "intermediate"]]
                        {:outliner-op :save-block :username "alice"})
           (swap! now-ms + 60000)
@@ -527,10 +526,10 @@
                               :block/page [:block/uuid page-uuid]
                               :block/parent [:block/uuid page-uuid]}]
                        {:outliner-op :insert-blocks})
-          ;; Verify raw SQLite storage compressed the long title into a BLOB at coalesced version 2.
+          ;; Verify raw SQLite storage compressed the long title into a BLOB at coalesced version 1.
           (let [raw-row (first (common/get-sql-rows
                                 (common/sql-exec sql
-                                                 "select typeof(title) as title_type, payload from history_entity_version where uuid = ? and version = 2"
+                                                 "select typeof(title) as title_type, payload from history_entity_version where uuid = ? and version = 1"
                                                  (str pre-block-uuid))))]
             (is (= "blob" (aget raw-row "title_type")))
             (is (nil? (aget raw-row "payload"))))
@@ -538,17 +537,89 @@
           (let [rows (storage/fetch-page-projection-rows sql (str page-uuid) 0)
                 pre-rows (filterv #(= (str pre-block-uuid) (:uuid %)) rows)
                 new-rows (filterv #(= (str new-block-uuid) (:uuid %)) rows)]
-            (is (= [0 2 3] (mapv :version pre-rows)))
+            (is (= [0 1 3] (mapv :version pre-rows)))
             (is (= ["before" long-title "after-2"] (mapv :title pre-rows)))
             (is (every? nil? (map :payload pre-rows)))
             (is (= [4] (mapv :version new-rows)))
             (is (= "brand new" (:title (first new-rows))))
             (is (nil? (:payload (first new-rows)))))
-          ;; Verify 5-minute coalescing collapsed t=1 into t=2, keeping only [4 3 2] in tx_page.
+          ;; Verify 5-minute coalescing merged t=2 into t=1, keeping only [4 3 1] in tx_page.
           (let [versions (storage/fetch-page-history-versions sql (str page-uuid) 10 0 50)]
-            (is (= [4 3 2] (mapv :t versions)))
+            (is (= [4 3 1] (mapv :t versions)))
             (is (= [nil "bob" "alice"] (mapv :username versions)))
-            (is (= 0 (storage/fetch-page-baseline-version sql (str page-uuid) 2 0)))))))))
+            (is (= 0 (storage/fetch-page-baseline-version sql (str page-uuid) 1 0)))))))))
+
+(deftest page-checkpoints-keep-contributors-and-root-baseline
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            a (random-uuid)
+            b (random-uuid)
+            child (random-uuid)
+            now-ms (atom 1000000)]
+        (with-redefs [common/now-ms (fn [] @now-ms)]
+          (d/transact! conn [{:db/id -1 :block/uuid a :block/name "old" :block/title "Old"}
+                             {:block/uuid b :block/name "b" :block/title "B"}
+                             {:block/uuid child :block/title "start" :block/page -1 :block/parent -1}]
+                       {:db-sync/skip-tx-log? true})
+          (d/transact! conn [[:db/add [:block/uuid child] :block/title "edit"]] {:username "alice"})
+          (swap! now-ms + 30000)
+          (d/transact! conn [[:db/add [:block/uuid b] :block/title "B2"]] {:username "bob"})
+          (let [versions #(storage/fetch-page-history-versions sql (str %) 2 0 10)]
+            (is (= [[1 "alice" 1000000] [1 "bob" 1030000]]
+                   (mapv (fn [page] ((juxt :t :username :created-at) (first (versions page)))) [a b]))))
+          (swap! now-ms + 300000)
+          (d/transact! conn [[:db/add [:block/uuid a] :block/title "New"]
+                             [:db/add [:block/uuid a] :block/name "new"]])
+          (let [titles (fn [after]
+                         (->> (storage/fetch-page-projection-rows sql (str a) after)
+                              (filter #(= (str a) (:uuid %)))
+                              (mapv (juxt :version :title))))]
+            (is (= [[0 "Old"] [3 "New"]] (titles 0) (titles 2))))
+          (is (= 3 (storage/get-t sql))))))))
+
+(deftest history-migration-retries-after-interrupted-backfill
+  (with-memory-sql
+    (fn [sql]
+      (common/sql-exec sql "create table tx_page (t integer, page_uuid text, primary key (t, page_uuid))")
+      (common/sql-exec sql "insert into tx_page values (7, 'page')")
+      (let [exec (.-exec sql)]
+        (set! (.-exec sql)
+              (fn [q & args]
+                (when (= q "update tx_page set contributor = t")
+                  (throw (js/Error. "interrupted backfill")))
+                (apply exec q args)))
+        (storage/init-schema! sql)
+        (set! (.-exec sql) exec)
+        (is (empty? (common/get-sql-rows
+                     (common/sql-exec sql "select 1 from pragma_table_info('tx_page') where name = 'contributor'"))))
+        (is (storage/history-ready? sql))
+        (is (= 7 (aget (first (common/get-sql-rows
+                               (common/sql-exec sql "select contributor from tx_page where t = 7")))
+                       "contributor")))))))
+
+(deftest history-ddl-failure-does-not-block-master-journal
+  (with-memory-sql
+    (fn [sql]
+      (let [exec (.-exec sql)
+            block-ddl (fn [q & args]
+                        (when (.includes q "create table if not exists tx_page")
+                          (throw (js/Error. "history DDL unavailable")))
+                        (apply exec q args))]
+        (set! (.-exec sql) block-ddl)
+        (storage/init-schema! sql)
+        (is (false? (storage/history-ready? sql)))
+        (set! (.-exec sql) exec)
+        (is (storage/history-ready? sql))
+        (let [conn (storage/open-conn sql)]
+          (common/sql-exec sql "create trigger fail_history before insert on history_entity_version begin select raise(rollback, 'unavailable'); end")
+          (d/transact! conn [{:block/uuid (random-uuid) :block/title "First"}])
+          (d/transact! conn [{:block/uuid (random-uuid) :block/title "Second"}])
+          (is (= 2 (storage/get-t sql)))
+          (is (= 2 (count (common/get-sql-rows (common/sql-exec sql "select tx from tx_log")))))
+          (is (some? (storage/get-checksum sql)))
+          (storage/init-schema! sql)
+          (is (false? (storage/history-ready? sql))))))))
 
 (deftest tx-page-tracks-ownership-not-references-and-handles-moves-test
   (with-memory-sql
@@ -677,6 +748,8 @@
                         rawp (.text rp)
                         body-p (js->clj (js/JSON.parse rawp) :keywordize-keys true)]
                   (is (= 200 (.-status r1) (.-status r2) (.-status re) (.-status rp)))
+                  (is (= 3 (:head-version body-p)))
+                  (is (= 3 (:open-version body1) (:open-version body2) (:open-version body-e)))
                   (is (true? (:has-more body1)))
                   (is (= 2 (:next-after body1)))
                   (is (= [1 2] (mapv :version (:rows body1))))

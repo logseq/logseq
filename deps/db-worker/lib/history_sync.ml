@@ -12,7 +12,7 @@ let graph_url repo path =
 
 let wire_list = function
   | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
-  | _ -> []
+  | _ -> invalid_arg "Missing history rows"
 
 let wire_int key w =
   match Wire.get key w with
@@ -21,10 +21,27 @@ let wire_int key w =
   | Some (Wire.Float n) -> Some (int_of_float n)
   | _ -> None
 
-let wire_bool key w =
-  match Wire.get key w with
-  | Some (Wire.Bool b) -> b
-  | _ -> false
+let required_int key response =
+  match wire_int key response with
+  | Some n when n >= 0 -> n
+  | _ -> invalid_arg ("Invalid history field " ^ key)
+
+let request_guard repo =
+  let db = History_store.db repo in
+  let generation = Sync_client_op.journal_generation repo in
+  let graph = Sync_client_op.get_graph_uuid repo in
+  let conn = Sync_state.server_conn repo in
+  let head = Sync_client_op.get_local_tx repo in
+  let valid () =
+    History_store.db repo == db
+    && Sync_client_op.journal_generation repo = generation
+    && Sync_client_op.get_graph_uuid repo = graph
+    && Option.equal ( == ) conn (Sync_state.server_conn repo)
+    && Sync_client_op.get_local_tx repo = head
+  in
+  fun () ->
+    if valid () then Db_worker_effect.pure ()
+    else Db_worker_effect.error (Failure "Graph changed while loading history")
 
 let fetch_page_versions repo ~page_uuid ~before ~limit : (Wire.t list * int option) Db_worker_effect.t =
   match graph_url repo "/history/page" with
@@ -34,56 +51,57 @@ let fetch_page_versions repo ~page_uuid ~before ~limit : (Wire.t list * int opti
         endpoint ^ "?page=" ^ Sync_transport.uri_encode page_uuid
         ^ "&before=" ^ string_of_int before ^ "&limit=" ^ string_of_int limit
       in
+      let guard = request_guard repo in
       Sync_util.fetch_json url () >>= fun response ->
-      Db_worker_effect.pure
-        (wire_list (Wire.get "versions" response), wire_int "baseline-version" response)
+      guard () >>= fun () ->
+      if Sync_client_op.get_local_tx repo <> Some (required_int "head-version" response) then
+        Db_worker_effect.error (Failure "History timeline does not match the synced graph")
+      else
+        Db_worker_effect.pure
+          (wire_list (Wire.get "versions" response), wire_int "baseline-version" response)
 
-type projection_page =
-  { proj_rows : Wire.t list
-  ; proj_head : int
-  ; proj_retention_before : int
-  ; proj_has_more : bool
-  ; proj_next_after : int
-  }
+type boundary = { head : int; open_version : int; retention_before : int }
 
-let fetch_page_projection_page repo ~page_uuid ~after : projection_page Db_worker_effect.t =
+let projection response =
+  let head = required_int "head-version" response in
+  let open_version = required_int "open-version" response in
+  let retention_before = required_int "retention-before" response in
+  if open_version > head || retention_before > head then
+    invalid_arg "Invalid history projection boundary";
+  let rows = wire_list (Wire.get "rows" response) in
+  List.iter
+    (fun row ->
+      if required_int "version" row > head then invalid_arg "Future history row")
+    rows;
+  rows, { head; open_version; retention_before }
+
+let fetch_page_projection_page repo ~page_uuid ~after =
   match graph_url repo "/history/page-projection" with
-  | None ->
-      Db_worker_effect.error
-        (Failure "Page history projection is unavailable for this graph")
+  | None -> Db_worker_effect.error (Failure "Page history projection is unavailable")
   | Some endpoint ->
       let url =
         endpoint ^ "?page=" ^ Sync_transport.uri_encode page_uuid
         ^ "&after=" ^ string_of_int after
       in
       Sync_util.fetch_json url () >>= fun response ->
-      let head = Option.value (wire_int "head-version" response) ~default:0 in
-      let retention_before = Option.value (wire_int "retention-before" response) ~default:0 in
-      let has_more = wire_bool "has-more" response in
-      let next_after = Option.value (wire_int "next-after" response) ~default:head in
-      Db_worker_effect.pure
-        { proj_rows = wire_list (Wire.get "rows" response)
-        ; proj_head = head
-        ; proj_retention_before = retention_before
-        ; proj_has_more = has_more
-        ; proj_next_after = next_after
-        }
+      let rows, boundary = projection response in
+      let next = required_int "next-after" response in
+      match Wire.get "page-uuid" response, Wire.get "has-more" response with
+      | Some (Wire.String id), Some (Wire.Bool more)
+        when id = page_uuid &&
+             (if more then next > after && next < boundary.head else next = boundary.head) ->
+          Db_worker_effect.pure (rows, boundary, if more then Some next else None)
+      | _ -> Db_worker_effect.error (Failure "Invalid page history cursor")
 
-let fetch_entity_projection repo ~uuids ~after : (Wire.t list * int * int) Db_worker_effect.t =
+let fetch_entity_projection repo ~uuids ~after =
   match graph_url repo "/history/entity-projection" with
-  | None ->
-      Db_worker_effect.error
-        (Failure "Entity history projection is unavailable for this graph")
+  | None -> Db_worker_effect.error (Failure "Entity history projection is unavailable")
   | Some endpoint ->
-      let uuid_params =
-        String.concat ""
-          (List.map (fun uuid -> "&uuid=" ^ Sync_transport.uri_encode uuid) uuids)
+      let params =
+        String.concat "" (List.map (fun uuid -> "&uuid=" ^ Sync_transport.uri_encode uuid) uuids)
       in
-      let url = endpoint ^ "?after=" ^ string_of_int after ^ uuid_params in
-      Sync_util.fetch_json url () >>= fun response ->
-      let head = Option.value (wire_int "head-version" response) ~default:0 in
-      let retention_before = Option.value (wire_int "retention-before" response) ~default:0 in
-      Db_worker_effect.pure (wire_list (Wire.get "rows" response), head, retention_before)
+      Sync_util.fetch_json (endpoint ^ "?after=" ^ string_of_int after ^ params) ()
+      >>= fun response -> Db_worker_effect.pure (projection response)
 
 let encrypted_text_attr = function
   | Wire.Keyword key | Wire.String key -> key = "block/title" || key = "block/name"
@@ -219,7 +237,7 @@ let rehydrate_large_titles_in_projection_rows repo rows aes_key : Wire.t list Db
 
 let projection_meta_key page_uuid = "history-page-projection/" ^ page_uuid
 let projection_refs_meta_key page_uuid = "history-page-projection-refs/" ^ page_uuid
-let entity_projection_meta_key uuid = "history-entity-projection/" ^ uuid
+let resume_key uuid = "history-page-resume/" ^ uuid
 
 let unique_strings values =
   let seen = Hashtbl.create 32 in
@@ -255,8 +273,7 @@ let rec collect_wire_uuid_refs acc wire =
       List.fold_left collect_wire_uuid_refs acc xs
   | _ -> acc
 
-let payload_ref_uuids payload =
-  let wire = Transit_codec.of_string payload in
+let payload_wire_refs wire =
   let wire =
     match wire with
     | Wire.Map entries ->
@@ -279,7 +296,7 @@ let row_ref_uuids row =
   in
   let acc =
     match Wire.get "payload" row with
-    | Some (Wire.String payload) -> List.rev_append (payload_ref_uuids payload) acc
+    | Some (Wire.String payload) -> List.rev_append (payload_wire_refs (Transit_codec.of_string payload)) acc
     | _ -> acc
   in
   unique_strings acc
@@ -313,27 +330,40 @@ let collect_closure_uuid_refs acc wire =
 let closure_payload_ref_uuids payload =
   collect_closure_uuid_refs [] (Transit_codec.of_string payload) |> unique_strings
 
-let local_closure_ref_uuids repo ?(after = -1) uuids =
-  if uuids = [] then []
-  else
-    Sync_client_op.rows (History_store.db repo)
-      ( "select title, payload from history_entity_version "
-      ^ "where source = ? and uuid in (select value from json_each(?)) and version > ?" )
-      [ Sqlite.Text History_store.source_server
-      ; Sqlite.Text (History_temporal.json_string_array uuids)
-      ; Sqlite.Integer (Int64.of_int after) ]
-    |> List.fold_left
-         (fun acc row ->
-           let acc =
-             match Sync_client_op.col_text_opt row 0 with
-             | Some title when Ldb.is_uuid_string title -> title :: acc
-             | _ -> acc
-           in
-           match Sync_client_op.col_text_opt row 1 with
-           | Some payload -> List.rev_append (closure_payload_ref_uuids payload) acc
-           | None -> acc)
-         []
-    |> unique_strings
+let live_refs repo page_uuid =
+  match Sync_state.server_conn repo with
+  | None -> []
+  | Some conn ->
+      let db = Datascript.db conn in
+      match Ldb.get_page db (Datascript.Uuid page_uuid) with
+      | None -> []
+      | Some page ->
+          let refs acc (row : History_temporal.state_row) =
+            let acc =
+              match row.state_title with
+              | Some title when Ldb.is_uuid_string title -> title :: acc
+              | _ -> acc
+            in
+            match History_temporal.payload_wire row.state_payload with
+            | None -> acc
+            | Some wire -> List.rev_append (payload_wire_refs wire) acc
+          in
+          let root =
+            match History_temporal.pulled_payload db page.id with
+            | None -> []
+            | Some wire -> payload_wire_refs wire
+          in
+          List.fold_left refs root (History_temporal.current_state_rows db ~page_eid:page.id)
+
+let nested_refs row =
+  let refs =
+    match Wire.get "payload" row with
+    | Some (Wire.String payload) -> closure_payload_ref_uuids payload
+    | _ -> []
+  in
+  match Wire.get "title" row with
+  | Some (Wire.String title) when Ldb.is_uuid_string title -> title :: refs
+  | _ -> refs
 
 let projection_ref_meta_key refs_key uuid = refs_key ^ "/" ^ uuid
 
@@ -376,136 +406,91 @@ let chunks_of size values =
   in
   List.rev (loop 0 [])
 
-let persist_hydrated_rows repo rows aes_key retention_before =
-  decrypt_projection_rows rows aes_key
-  >>= fun rows ->
+let prepare_rows repo guard rows =
+  guard () >>= fun () ->
+  projection_aes_key_if_needed repo rows >>= fun aes_key ->
+  decrypt_projection_rows rows aes_key >>= fun rows ->
+  guard () >>= fun () ->
   rehydrate_large_titles_in_projection_rows repo rows aes_key
-  >>= fun rows ->
-  ignore (History_temporal.insert_server_rows repo rows);
-  History_store.prune_entity_versions_through repo ~source:History_store.source_server
-    ~version:retention_before;
-  Db_worker_effect.pure rows
 
-let hydrate_entity_references repo ~page_uuid ~seed_rows ~head : unit Db_worker_effect.t =
+let hydrate repo ~page_uuid ~head =
   let db = History_store.db repo in
+  let guard = request_guard repo in
   let refs_key = projection_refs_meta_key page_uuid in
-  let merge_refs refs =
-    let before = read_uuid_set db refs_key in
-    let merged = unique_strings (before @ refs) in
-    write_uuid_set db refs_key merged;
-    let before_seen = Hashtbl.create (List.length before) in
-    List.iter (fun uuid -> Hashtbl.replace before_seen uuid ()) before;
-    let added = List.filter (fun uuid -> not (Hashtbl.mem before_seen uuid)) merged in
-    merged, added
+  let after = int_meta db (resume_key page_uuid) in
+  let previous = read_uuid_set db refs_key in
+  let rec pages cursor expected batches =
+    fetch_page_projection_page repo ~page_uuid ~after:cursor
+    >>= fun (rows, boundary, next) ->
+    if boundary.head <> head || Option.fold ~none:false ~some:(( <> ) boundary) expected then
+      Db_worker_effect.error (Failure "History changed during pagination")
+    else
+      prepare_rows repo guard rows >>= fun rows ->
+      let batches = rows :: batches in
+      match next with
+      | Some cursor -> pages cursor (Some boundary) batches
+      | None -> Db_worker_effect.pure (boundary, batches)
   in
-  let _, seed_added = merge_refs (rows_ref_uuids seed_rows) in
-  let pending_groups () =
-    let groups = Hashtbl.create 16 in
-    read_uuid_set db refs_key
-    |> List.iter
-         (fun uuid ->
-           let through = int_meta db (entity_projection_meta_key uuid) in
-           if through < head then
-             Hashtbl.replace groups through
-               (uuid :: Option.value (Hashtbl.find_opt groups through) ~default:[]));
-    Hashtbl.fold (fun through uuids acc -> (through, List.rev uuids) :: acc) groups []
+  pages after None [] >>= fun (boundary, page_batches) ->
+  guard () >>= fun () ->
+  let seen = Hashtbl.create 64 in
+  let discover refs =
+    List.filter (fun uuid ->
+        if Hashtbl.mem seen uuid then false
+        else (Hashtbl.add seen uuid (); true)) refs
   in
-  let hydrate_group (through, uuids) =
-    effect_fold_left
-      (fun rows_acc chunk ->
-        fetch_entity_projection repo ~uuids:chunk ~after:through
-        >>= fun (rows, server_head, retention_before) ->
-        if server_head < head then
-          Db_worker_effect.error
-            (Failure "Entity history projection is behind the synced graph")
-        else
-          projection_aes_key_if_needed repo rows
-          >>= fun aes_key ->
-          persist_hydrated_rows repo rows aes_key retention_before
-          >>= fun rows ->
-          List.iter
-            (fun uuid ->
-              Sync_client_op.set_meta db (entity_projection_meta_key uuid)
-                (string_of_int server_head))
-            chunk;
-          Db_worker_effect.pure (List.rev_append rows rows_acc))
-      [] (chunks_of 128 uuids)
+  let known = discover previous in
+  let fresh = discover (live_refs repo page_uuid @ List.concat_map rows_ref_uuids page_batches) in
+  let rec expand batches groups =
+    match groups with
+    | [] -> Db_worker_effect.pure batches
+    | (cursor, uuids) :: rest ->
+        effect_fold_left
+          (fun (batches, pending) chunk ->
+            guard () >>= fun () ->
+            fetch_entity_projection repo ~uuids:chunk ~after:cursor
+            >>= fun (rows, observed) ->
+            if observed <> boundary then
+              Db_worker_effect.error (Failure "History changed during reference hydration")
+            else
+              prepare_rows repo guard rows >>= fun rows ->
+              let added = discover (List.concat_map nested_refs rows) in
+              Db_worker_effect.pure (rows :: batches, List.rev_append added pending))
+          (batches, []) (chunks_of 128 uuids)
+        >>= fun (batches, added) ->
+        expand batches (if added = [] then rest else (0, added) :: rest)
   in
-  let rec loop refs_to_expand =
-    let groups = pending_groups () in
-    effect_fold_left
-      (fun rows_acc group ->
-        hydrate_group group >>= fun rows ->
-        Db_worker_effect.pure (List.rev_append rows rows_acc))
-      [] groups
-    >>= fun _hydrated_rows ->
-    let first_expansion_refs = local_closure_ref_uuids repo refs_to_expand in
-    let first_expansion_seen = Hashtbl.create (List.length refs_to_expand) in
-    List.iter (fun uuid -> Hashtbl.replace first_expansion_seen uuid ()) refs_to_expand;
-    let incremental_refs =
-      groups
-      |> List.concat_map
-           (fun (through, uuids) ->
-             let uuids =
-               List.filter
-                 (fun uuid -> not (Hashtbl.mem first_expansion_seen uuid))
-                 uuids
-             in
-             local_closure_ref_uuids repo ~after:through uuids)
-    in
-    let new_refs = unique_strings (first_expansion_refs @ incremental_refs) in
-    let _, added = merge_refs new_refs in
-    if added = [] then Db_worker_effect.pure () else loop added
-  in
-  loop seed_added
+  expand page_batches [after, known; 0, fresh] >>= fun batches ->
+  guard () >>= fun () ->
+  let resume = if boundary.open_version = 0 then head else boundary.open_version - 1 in
+  Sqlite.transaction db (fun () ->
+      List.iter (List.iter (History_temporal.insert_server_row db)) (List.rev batches);
+      write_uuid_set db refs_key (List.of_seq (Hashtbl.to_seq_keys seen));
+      Sync_client_op.set_meta db (resume_key page_uuid) (string_of_int resume);
+      Sync_client_op.set_meta db (projection_meta_key page_uuid) (string_of_int head);
+      History_store.prune_entity_versions_through_txn db ~source:History_store.source_server
+        ~version:boundary.retention_before);
+  History_temporal.invalidate_caches ();
+  Db_worker_effect.pure ()
 
-let projection_inflight : (string, unit Db_worker_effect.t) Hashtbl.t = Hashtbl.create 8
+let projection_inflight = Hashtbl.create 8
 
-let rec ensure_page_projection repo ~page_uuid ~head : unit Db_worker_effect.t =
-  match graph_url repo "/history/page-projection" with
-  | None -> Db_worker_effect.pure ()
-  | Some _ -> (
-      let key = projection_meta_key page_uuid in
-      let hydrated_through = int_meta (History_store.db repo) key in
-      if hydrated_through >= head then
-        hydrate_entity_references repo ~page_uuid ~seed_rows:[] ~head
-      else
-        let inflight_key = repo ^ "/" ^ page_uuid in
-        match Hashtbl.find_opt projection_inflight inflight_key with
-        | Some pending when Db_worker_effect.is_pending pending ->
-            pending >>= fun () -> ensure_page_projection repo ~page_uuid ~head
-        | _ ->
-            let rec fetch_pages cursor acc_rows =
-              fetch_page_projection_page repo ~page_uuid ~after:cursor
-              >>= fun page ->
-              if page.proj_head < head then
-                Db_worker_effect.error
-                  (Failure "Page history projection is behind the synced graph")
-              else
-                projection_aes_key_if_needed repo page.proj_rows
-                >>= fun aes_key ->
-                persist_hydrated_rows repo page.proj_rows aes_key page.proj_retention_before
-                >>= fun rows ->
-                let next_cursor =
-                  if page.proj_has_more then page.proj_next_after else page.proj_head
-                in
-                Sync_client_op.set_meta (History_store.db repo) key (string_of_int next_cursor);
-                let acc_rows = List.rev_append rows acc_rows in
-                if page.proj_has_more && page.proj_next_after > cursor then
-                  fetch_pages page.proj_next_after acc_rows
-                else
-                  Db_worker_effect.pure (acc_rows, page.proj_head)
-            in
-            let task =
-              fetch_pages hydrated_through []
-              >>= fun (all_rows, server_head) ->
-              History_temporal.invalidate_caches ();
-              hydrate_entity_references repo ~page_uuid ~seed_rows:all_rows ~head:server_head
-            in
-            let task =
-              Db_worker_effect.finally task (fun () ->
-                  Hashtbl.remove projection_inflight inflight_key;
-                  Db_worker_effect.pure ())
-            in
-            Hashtbl.replace projection_inflight inflight_key task;
-            task)
+let ensure_page_projection repo ~page_uuid ~head =
+  let db = History_store.db repo in
+  let key = repo, Sync_client_op.get_graph_uuid repo, Sync_client_op.journal_generation repo, page_uuid, head in
+  if Sync_client_op.get_local_tx repo <> Some head then
+    Db_worker_effect.error (Failure "History request no longer matches the synced graph")
+  else if int_meta db (projection_meta_key page_uuid) = head then Db_worker_effect.pure ()
+  else
+    match Hashtbl.find_opt projection_inflight key with
+    | Some (owner, task) when owner == db && Db_worker_effect.is_pending task -> task
+    | _ ->
+        let task = hydrate repo ~page_uuid ~head in
+        if Db_worker_effect.is_pending task then begin
+          Hashtbl.replace projection_inflight key (db, task);
+          Db_worker_effect.finally task (fun () ->
+              (match Hashtbl.find_opt projection_inflight key with
+               | Some (_, current) when current == task -> Hashtbl.remove projection_inflight key
+               | _ -> ());
+              Db_worker_effect.pure ())
+        end else task

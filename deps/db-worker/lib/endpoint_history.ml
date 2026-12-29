@@ -155,24 +155,12 @@ let list_page_history args =
       | Some uuid ->
           let before = min before ctx.head_version in
           if ctx.remote then
-            Db_worker_effect.catch
-              (History_sync.fetch_page_versions repo ~page_uuid:uuid ~before ~limit
-               >>= fun (rows, baseline_version) ->
-               let rows =
-                 append_baseline_wire ~limit
-                   (List.map server_version_wire rows)
-                   baseline_version
-               in
-               Db_worker_effect.pure (Wire.Array rows))
-              (fun _ ->
-                let versions =
-                  History_store.page_versions repo ~source:ctx.source ~page_uuid:uuid
-                    ~before ~limit
-                in
-                Db_worker_effect.pure
-                  (Wire.Array
-                     (local_versions_with_baseline repo ~source:ctx.source
-                        ~page_uuid:uuid ~limit versions)))
+            History_sync.fetch_page_versions repo ~page_uuid:uuid ~before ~limit
+            >>= fun (rows, baseline_version) ->
+            let rows =
+              append_baseline_wire ~limit (List.map server_version_wire rows) baseline_version
+            in
+            Db_worker_effect.pure (Wire.Array rows)
           else
             let versions =
               History_store.page_versions repo ~source:ctx.source ~page_uuid:uuid
@@ -183,76 +171,19 @@ let list_page_history args =
                  (local_versions_with_baseline repo ~source:ctx.source
                     ~page_uuid:uuid ~limit versions)))
 
-type tree_cache_entry =
-  { cache_repo : string
-  ; cache_source : string
-  ; cache_head_version : int
-  ; cache_target : int
-  ; cache_page_uuid : string
-  ; cache_tree : Wire.t
-  ; cache_page : Wire.t
-  }
-
-let tree_cache : tree_cache_entry list ref = ref []
-let tree_cache_size = 64
-
-let cached_tree repo (ctx : history_context) ~page_uuid target =
-  List.find_opt
-    (fun entry ->
-      entry.cache_repo = repo
-      && entry.cache_source = ctx.source
-      && entry.cache_head_version = ctx.head_version
-      && entry.cache_target = target
-      && entry.cache_page_uuid = page_uuid)
-    !tree_cache
-
-let remember_tree repo (ctx : history_context) ~page_uuid target tree page =
-  let entries =
-    List.filter
-      (fun existing ->
-        not
-          (existing.cache_repo = repo
-           && existing.cache_source = ctx.source
-           && existing.cache_head_version = ctx.head_version
-           && existing.cache_target = target
-           && existing.cache_page_uuid = page_uuid))
-      !tree_cache
-  in
-  tree_cache :=
-    { cache_repo = repo
-    ; cache_source = ctx.source
-    ; cache_head_version = ctx.head_version
-    ; cache_target = target
-    ; cache_page_uuid = page_uuid
-    ; cache_tree = tree
-    ; cache_page = page
-    }
-    :: List.filteri (fun index _ -> index < tree_cache_size - 1) entries
-
-let temporal_tree repo (ctx : history_context) page_ref page target =
+let temporal_tree repo (ctx : history_context) page_ref (page : entity) target =
   let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
-  match cached_tree repo ctx ~page_uuid target with
-  | Some entry -> Db_worker_effect.pure (entry.cache_tree, entry.cache_page)
-  | None ->
-      if target = ctx.head_version then begin
-        let resolver =
-          History_temporal.make_ref_resolver repo ~source:ctx.source ~version:target ~db:ctx.db
-        in
-        let page_wire = History_temporal.temporal_page_wire resolver page_uuid in
-        let tree =
-          Endpoint_read.page_blocks_tree_wire ctx.db (Some page_ref) (Wire.Map [])
-        in
-        remember_tree repo ctx ~page_uuid target tree page_wire;
-        Db_worker_effect.pure (tree, page_wire)
-      end
-      else
-        let tree, temporal_page =
-          History_temporal.page_tree_wire repo ~db:ctx.db ~source:ctx.source
-            ~page_eid:page.id
-            ~page_uuid ~cache_epoch:ctx.head_version ~version:target
-        in
-        remember_tree repo ctx ~page_uuid target tree temporal_page;
-        Db_worker_effect.pure (tree, temporal_page)
+  if target = ctx.head_version then
+    let resolver =
+      History_temporal.make_ref_resolver repo ~source:ctx.source ~version:target ~db:ctx.db
+    in
+    let page_wire = History_temporal.temporal_page_wire resolver page_uuid in
+    let tree = Endpoint_read.page_blocks_tree_wire ctx.db (Some page_ref) (Wire.Map []) in
+    Db_worker_effect.pure (tree, page_wire)
+  else
+    Db_worker_effect.pure
+      (History_temporal.page_tree_wire repo ~db:ctx.db ~source:ctx.source
+         ~page_eid:page.id ~page_uuid ~cache_epoch:ctx.head_version ~version:target)
 
 let resolved_history_page repo page_ref target =
   match context repo with

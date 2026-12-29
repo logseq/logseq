@@ -100,6 +100,7 @@
    [:type [:= "history/page-projection/ok"]]
    [:rows [:sequential history-entity-version-row-schema]]
    [:retention-before :int]
+   [:open-version :int]
    [:head-version :int]
    [:next-after {:optional true} :int]
    [:has-more {:optional true} :boolean]
@@ -110,6 +111,7 @@
    [:type [:= "history/entity-projection/ok"]]
    [:rows [:sequential history-entity-version-row-schema]]
    [:retention-before :int]
+   [:open-version :int]
    [:head-version :int]])
 
 (def history-version-schema
@@ -123,6 +125,7 @@
 (def page-history-ok-schema
   [:map
    [:type [:= "history/page/ok"]]
+   [:head-version :int]
    [:versions [:sequential history-version-schema]]
    [:baseline-version {:optional true} [:maybe :int]]])
 

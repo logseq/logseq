@@ -3694,9 +3694,23 @@ let test_temporal_projection_five_minute_coalescing () =
           ~created_at:(Int64.add t0 offset_ms) test_repo report;
         report.db_after.max_tx
       in
-      let _v1 = edit "edit-1" 0L in
+      let v1 = edit "edit-1" 0L in
+      let check_seek sql =
+        let details =
+          Sync_client_op.rows client_db ("explain query plan " ^ sql)
+            [ Sqlite.Text "[]"; Sqlite.Text "local"; Sqlite.Integer 1L ]
+          |> List.map (fun r -> Sync_client_op.col_text r 3)
+        in
+        check "as-of lookup seeks by UUID and version"
+          (List.exists (fun line ->
+             String.split_on_char '(' line
+             |> List.exists (fun part -> String.starts_with ~prefix:"source=? AND uuid=? AND version" part))
+             details)
+      in
+      check_seek (History_temporal.boundary_sql History_temporal.boundary_columns);
+      check_seek History_temporal.later_sql;
       let _v2 = edit "edit-2" 60_000L in
-      let v3 = edit "edit-3" 240_000L in
+      let _v3 = edit "edit-3" 240_000L in
       let v4 = edit "edit-4" 360_000L in
       let versions =
         History_store.page_versions test_repo ~source:History_store.source_local
@@ -3704,7 +3718,7 @@ let test_temporal_projection_five_minute_coalescing () =
         |> List.map (fun (v : History_store.version_info) -> v.version)
       in
       check "3 edits inside 5 min coalesce into 1 checkpoint + 1 after 5 min"
-        (versions = [ v4; v3 ]);
+        (versions = [ v4; v1 ]);
       let db = Conn.db conn in
       let titles_at v =
         let tree, _ =
@@ -3715,7 +3729,7 @@ let test_temporal_projection_five_minute_coalescing () =
         history_tree_titles tree
       in
       check "coalescing preserves version=0 baseline" (titles_at 0 = [ "initial" ]);
-      check "first coalesced checkpoint holds final edit of window" (titles_at v3 = [ "edit-3" ]);
+      check "first coalesced checkpoint holds final edit of window" (titles_at v1 = [ "edit-3" ]);
       check "second checkpoint holds edit after 5 min" (titles_at v4 = [ "edit-4" ]))
 
 let test_temporal_projection_tx_page_isolation_and_move () =
@@ -3767,8 +3781,23 @@ let test_temporal_projection_tx_page_isolation_and_move () =
       in
       check "block/refs does not pollute referenced page timeline"
         (ref_pages = [ page_a_uuid ]);
-      History_temporal.record_local_tx_report ~created_at:t0 test_repo ref_report;
+      History_temporal.record_local_tx_report ~created_at:t0 test_repo
+        { ref_report with tx_meta = [ "username", String "alice" ] };
       let v_ref = ref_report.db_after.max_tx in
+      let unrelated =
+        Datascript.transact_conn conn [ Add (Entity_id page_b_eid, "block/title", String "B2") ]
+      in
+      History_temporal.record_local_tx_report ~created_at:(Int64.add t0 30000L) test_repo
+        { unrelated with tx_meta = [ "username", String "bob" ] };
+      let attribution page_uuid =
+        History_store.page_versions test_repo ~source:History_store.source_local
+          ~page_uuid ~before:Int.max_int ~limit:10
+        |> List.map (fun (v : History_store.version_info) ->
+             v.version, v.version_username, v.version_created_at)
+      in
+      check "another page cannot change the author or timestamp of a checkpoint"
+        (attribution page_a_uuid = [ v_ref, Some "alice", t0 ]
+         && attribution page_b_uuid = [ v_ref, Some "bob", Int64.add t0 30000L ]);
       (* Move block from Page A to Page B. *)
       let move_report =
         Datascript.transact_conn conn
@@ -3801,6 +3830,7 @@ let test_temporal_projection_paginated_hydration_and_reset () =
       let page_uuid = fresh_uuid () in
       let block_uuid = fresh_uuid () in
       let graph_id = fresh_uuid () in
+      let live_ref = fresh_uuid () in
       let conn =
         Db_test_util.create_conn_with_blocks
           ~pages_and_blocks:
@@ -3811,7 +3841,12 @@ let test_temporal_projection_paginated_hydration_and_reset () =
               ; blocks =
                   [ { Db_test_util.default_block with
                       b_title = Some "final"
-                    ; b_uuid = Some block_uuid } ] } ]
+                    ; b_uuid = Some block_uuid } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Renamed"
+                  ; pg_uuid = Some live_ref }
+              ; blocks = [] } ]
           ()
       in
       let client_db = new_client_ops_db () in
@@ -3829,27 +3864,108 @@ let test_temporal_projection_paginated_hydration_and_reset () =
       let block_eid =
         (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_uuid)))).id
       in
-      let page_calls = ref 0 in
+      let ref_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid live_ref)))).id
+      in
+      ignore (Datascript.transact_conn conn [ Add (Entity_id block_eid, "block/refs", Ref ref_eid) ]);
+      let response body =
+        Db_worker_effect.pure
+          { Native_test_hooks.status = 200
+          ; headers = [ "content-type", "application/json" ]
+          ; body }
+      in
+      let load () = History_sync.ensure_page_projection test_repo ~page_uuid ~head:3 in
+      let cursor () = Sync_client_op.get_meta client_db (History_sync.projection_meta_key page_uuid) in
+      let row version eid uuid title order =
+        Printf.sprintf
+          {|{"version":%d,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"%s","block-order":"%s","outline-excluded":false,"payload":null}|}
+          version eid uuid page_uuid page_uuid title order
+      in
+      let page ?(head = 3) ?(cutoff = 0) more next rows =
+        response (Printf.sprintf
+          {|{"page-uuid":"%s","head-version":%d,"open-version":3,"retention-before":%d,"has-more":%b,"next-after":%d,"rows":[%s]}|}
+          page_uuid head cutoff more next (String.concat "," rows))
+      in
+      let first_ref = fresh_uuid () in
+      let baseline title = row 0 block_eid block_uuid title "a0" in
+      let step_one = row 1 block_eid block_uuid "step-1" "a0" in
+      let final = row 3 block_eid block_uuid "final" "a0" in
+      let with_pages ?(head = 3) ?(cutoff = 0) send =
+        with_http_send (fun req ->
+            if String.starts_with ~prefix:("https://sync.example.test/sync/" ^ graph_id ^ "/history/entity-projection?") req.url
+            then response (Printf.sprintf
+                {|{"head-version":%d,"open-version":3,"retention-before":%d,"rows":[]}|} head cutoff)
+            else send req)
+      in
+      let attempts = ref 0 in
+      let entity_calls = ref 0 in
+      let fail msg = Db_worker_effect.error (Failure msg) in
+      mark_graph_remote conn;
+      with_http_send (fun _ -> fail "offline")
+        (fun () ->
+          ignore (await_error (Endpoint_history.list_page_history
+            [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Nil; Wire.Int 50 ]));
+          ignore (await_error (load ())));
+      with_http_send (fun _ -> response {|{"head-version":4,"versions":[{"t":3,"username":"bob"}]}|})
+        (fun () ->
+          ignore (await_error (Endpoint_history.list_page_history
+            [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Nil; Wire.Int 50 ])));
       with_http_send
         (fun req ->
-          incr page_calls;
-          let json =
-            if String.contains req.url '=' && String.ends_with ~suffix:"after=0" req.url then
-              Printf.sprintf
-                {|{"ok":true,"page-uuid":"%s","head-version":3,"retention-before":0,"has-more":true,"next-after":1,"rows":[{"version":0,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"before-all","block-order":"a0","outline-excluded":false,"payload":null},{"version":1,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"step-1","block-order":"a0","outline-excluded":false,"payload":null}]}|}
-                page_uuid block_eid block_uuid page_uuid page_uuid block_eid block_uuid page_uuid page_uuid
-            else
-              Printf.sprintf
-                {|{"ok":true,"page-uuid":"%s","head-version":3,"retention-before":0,"has-more":false,"next-after":3,"rows":[{"version":3,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"final","block-order":"a0","outline-excluded":false,"payload":null}]}|}
-                page_uuid block_eid block_uuid page_uuid page_uuid
-          in
-          Db_worker_effect.pure
-            { Native_test_hooks.status = 200
-            ; headers = [ "content-type", "application/json" ]
-            ; body = json })
+          if String.ends_with ~suffix:"after=0" req.url then page false 3 []
+          else begin
+            check "an unchanged current member contributes its reference"
+              (List.mem live_ref (String.split_on_char '=' req.url
+                 |> List.map (fun s -> List.hd (String.split_on_char '&' s))));
+            response (Printf.sprintf
+              {|{"head-version":3,"open-version":3,"retention-before":0,"rows":[{"version":0,"eid":%d,"uuid":"%s","title":"Original","payload":null},{"version":3,"eid":%d,"uuid":"%s","title":"Renamed","payload":null}]}|}
+              ref_eid live_ref ref_eid live_ref)
+          end)
+        (fun () -> await_unit (load ()));
+      check "unchanged block resolves the referenced page before its rename"
+        (History_temporal.temporal_page_title test_repo ~source:History_store.source_server
+           ~version:1 ~db:(Conn.db conn) live_ref = Some "Original");
+      Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      with_http_send (fun _ -> page true 0 []) (fun () -> ignore (await_error (load ())));
+      with_http_send (fun _ -> page ~head:4 false 4 []) (fun () -> ignore (await_error (load ())));
+      check "failed requests leave coverage unchanged" (cursor () = None);
+      with_http_send
+        (fun req ->
+          if String.ends_with ~suffix:"after=0" req.url then begin
+            incr attempts;
+            page true 1 [ baseline "before-all"; step_one; row 1 (block_eid + 100) (fresh_uuid ()) first_ref "a1" ]
+          end else if String.ends_with ~suffix:"after=1" req.url then
+            if !attempts = 1 then fail "interrupted after the first page"
+            else page false 3 [ final ]
+          else begin
+            incr entity_calls;
+            if !entity_calls = 1 then fail "reference lookup failed"
+            else response {|{"head-version":3,"open-version":3,"retention-before":0,"rows":[]}|}
+          end)
         (fun () ->
-          await_unit
-            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:3));
+          for _ = 1 to 2 do
+            ignore (await_error (load ()));
+            check "retry starts at the last committed cursor" (cursor () = None);
+            check "partial rows are invisible"
+              (Sync_client_op.row client_db "select 1 from history_entity_version limit 1" [] = None)
+          done;
+          await_unit (load ()));
+      check "retry replays the first chunk and discovers its reference"
+        (!attempts = 3 && !entity_calls = 2
+         && List.mem first_ref (History_sync.read_uuid_set client_db
+              (History_sync.projection_refs_meta_key page_uuid)));
+      check "coverage is distinct from the mutable checkpoint"
+        (cursor () = Some "3" && Sync_client_op.get_meta client_db (History_sync.resume_key page_uuid) = Some "2");
+      Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      let page_calls = ref 0 in
+      with_pages
+        (fun req ->
+          incr page_calls;
+          if String.ends_with ~suffix:"after=0" req.url then page true 1 [ baseline "before-all"; step_one ]
+          else page false 3 [ final ])
+        (fun () -> await_unit (load ()));
       check "paginated hydration fetched both pages" (!page_calls = 2);
       let db = Conn.db conn in
       let titles_at v =
@@ -3863,8 +3979,35 @@ let test_temporal_projection_paginated_hydration_and_reset () =
       check "hydrated version 0 resolves before-all" (titles_at 0 = [ "before-all" ]);
       check "hydrated version 1 resolves step-1" (titles_at 1 = [ "step-1" ]);
       check "hydrated version 3 resolves final" (titles_at 3 = [ "final" ]);
-      (* Resetting local tx state must clear history tables and watermarks. *)
+      Sync_client_op.set_meta client_db "local-tx" "4";
+      with_pages ~head:4
+        (fun req ->
+          check "incremental fetch replays the mutable checkpoint" (String.ends_with ~suffix:"after=2" req.url);
+          page ~head:4 false 4 [ row 3 block_eid block_uuid "changed" "a0" ])
+        (fun () -> await_unit (History_sync.ensure_page_projection test_repo ~page_uuid ~head:4));
+      check "latest edit replaces the open checkpoint" (titles_at 3 = [ "changed" ]);
       Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      let other = row 2 (block_eid + 101) (fresh_uuid ()) "second" "a1" in
+      with_pages ~cutoff:1
+        (fun req ->
+          if String.ends_with ~suffix:"after=0" req.url then
+            page ~cutoff:1 true 2 [ step_one; other ]
+          else page ~cutoff:1 false 3 [ final ])
+        (fun () -> await_unit (load ()));
+      check "pruning sees all chunks before deciding which rows to keep"
+        (titles_at 2 = [ "step-1"; "second" ]);
+      Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      with_pages
+        (fun req ->
+          if String.ends_with ~suffix:"after=0" req.url then page true 1 [ step_one ]
+          else begin
+            Sync_client_op.reset_local_tx test_repo;
+            Sync_client_op.set_meta client_db "local-tx" "3";
+            page false 3 [ final ]
+          end)
+        (fun () -> ignore (await_error (load ())));
       let count_rows table =
         Sync_client_op.row client_db ("select count(*) from " ^ table) []
         |> Option.map (fun r -> Sync_client_op.col_int r 0)
@@ -21810,8 +21953,12 @@ let test_pending_history_boundary boundary () =
              | `Repair ->
                  let graph_id = fresh_uuid () in
                  Sync_client_op.set_meta ops "graph-uuid" graph_id;
+                 let coverage = History_sync.projection_meta_key (fresh_uuid ()) in
+                 Sync_client_op.set_meta ops coverage "9";
                  Sync_client_op.install_snapshot_checkpoint test_repo ~graph_id ~generation:(fresh_uuid ())
-                   ~t:1 ~verified_checksum:None ~repair_receipts:(Some [edit.tx_id, 1])
+                   ~t:1 ~verified_checksum:None ~repair_receipts:(Some [edit.tx_id, 1]);
+                 check "snapshot repair invalidates history coverage"
+                   (Sync_client_op.get_meta ops coverage = None)
              | `Oversize -> assert false);
             ignore (Sync_client_op.cleanup_finished_history_ops test_repo []);
             check "nothing stale can be sent" (Sync_apply.pending_txs test_repo () = []);

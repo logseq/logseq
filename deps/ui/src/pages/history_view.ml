@@ -35,6 +35,23 @@ type detail_state =
   | Detail_error
   | Detail_ready of version * bool
 
+module Uuid_map = Stdlib.Map.Make (String)
+
+(* A full version is cached as one immutable snapshot. The decoded tree uses
+   detached historical row ids while raw copy data, page title and property
+   areas retain their source UUID keys. *)
+type full_snapshot =
+  { snap_blocks : Model.block list
+  ; snap_raw_tree : Wire.t
+  ; snap_area_data : Properties_state.area_data Uuid_map.t
+  ; snap_page_title : string option
+  }
+
+type preview_snapshot =
+  { preview_blocks : Model.block list
+  ; preview_page_title : string option
+  }
+
 let timeline_page_size = 4096
 
 type session =
@@ -46,15 +63,12 @@ type session =
   ; detail_blocks : Model.block list Signal.state
   ; detail_page_title : string Signal.state
   ; detail_revision : int Signal.state
-  ; mutable detail_area_data : (string, Properties_state.area_data) Hashtbl.t
+  ; mutable detail_area_data : Properties_state.area_data Uuid_map.t
   ; historical : bool Signal.state
   ; generation : int ref
   ; load_generation : int ref
-  ; blocks_cache : (int, Model.block list) Hashtbl.t
-  ; preview_cache : (int, Model.block list) Hashtbl.t
-  ; raw_cache : (int, Wire.t) Hashtbl.t
-  ; areas_cache : (int, (string, Properties_state.area_data) Hashtbl.t) Hashtbl.t
-  ; page_title_cache : (int, string) Hashtbl.t
+  ; full_cache : (int, full_snapshot) Hashtbl.t
+  ; preview_cache : (int, preview_snapshot) Hashtbl.t
   ; request_inflight : bool ref
   ; queued_version : (int * detail_request_kind * version * int) option ref
   ; request_serial : int ref
@@ -148,7 +162,8 @@ let fetch_all_versions target =
    production row would otherwise fetch or join by accident. *)
 let rec sanitize_history_block (b : Model.block) : Model.block =
   { b with
-    Model.block_db_id = None
+    Model.block_uuid = Option.map History_selection.isolated_uuid b.Model.block_uuid
+  ; block_db_id = None
   ; block_reactions = []
   ; block_reaction_users = []
   ; block_reactions_loaded = true
@@ -240,7 +255,9 @@ let area_data_of_tree ?page tree =
   (match page with
    | Some page_wire -> collect_area_data table page_wire
    | None -> ());
-  table
+  Hashtbl.fold
+    (fun uuid data acc -> Uuid_map.add uuid data acc)
+    table Uuid_map.empty
 
 let page_title_of_wire wire =
   match Wire.get wire "block/title" with
@@ -403,8 +420,10 @@ let refresh_historical session =
     | Some _, Some selected, latest :: _ -> selected <> latest.version_t
     | _ -> false
   in
-  if Runtime.signal_get session.historical <> next then
+  if Runtime.signal_get session.historical <> next then begin
+    if next then Editor_actions.clear_selection ();
     Runtime.signal_set session.historical next
+  end
 
 let bump_detail_revision session =
   Runtime.signal_set session.detail_revision
@@ -424,12 +443,9 @@ let reset_session session next_target =
   session.load_generation := -1;
   reset_request_state session;
   History_selection.reset ();
-  Hashtbl.reset session.blocks_cache;
+  Hashtbl.reset session.full_cache;
   Hashtbl.reset session.preview_cache;
-  Hashtbl.reset session.raw_cache;
-  Hashtbl.reset session.areas_cache;
-  Hashtbl.reset session.page_title_cache;
-  session.detail_area_data <- Hashtbl.create 1;
+  session.detail_area_data <- Uuid_map.empty;
   Runtime.signal_set session.detail_page_title
     (match next_target with
      | Some target -> target.page_title
@@ -450,15 +466,6 @@ let close_session session =
 
 let open_session session ~page_uuid ~page_title =
   reset_session session (Some { repo = Runtime.repo (); page_uuid; page_title })
-
-let toggle_inline ~page_uuid ~page_title =
-  match !session_ref with
-  | None -> ()
-  | Some session ->
-      (match Runtime.signal_get session.target with
-       | Some current when current.repo = Runtime.repo () && current.page_uuid = page_uuid ->
-           close_session session
-       | _ -> open_session session ~page_uuid ~page_title)
 
 let close_inline () =
   match !session_ref with
@@ -496,12 +503,9 @@ let create_session owner =
   ; historical = Signal.state owner false
   ; generation = ref 0
   ; load_generation = ref (-1)
-  ; detail_area_data = Hashtbl.create 1
-  ; blocks_cache = Hashtbl.create 16
+  ; detail_area_data = Uuid_map.empty
+  ; full_cache = Hashtbl.create 16
   ; preview_cache = Hashtbl.create 64
-  ; raw_cache = Hashtbl.create 16
-  ; areas_cache = Hashtbl.create 16
-  ; page_title_cache = Hashtbl.create 64
   ; request_inflight = ref false
   ; queued_version = ref None
   ; request_serial = ref 0
@@ -534,17 +538,20 @@ let ensure (ms : Model.t Signal.signal) =
                    close_session session));
       session
 
-let remember_blocks session version blocks =
-  if Hashtbl.length session.blocks_cache >= 16 then begin
-    Hashtbl.reset session.blocks_cache;
-    Hashtbl.reset session.raw_cache;
-    Hashtbl.reset session.areas_cache
-  end;
-  Hashtbl.replace session.blocks_cache version blocks
+let toggle_inline ~page_uuid ~page_title =
+  let session = ensure (Runtime.model_signal ()) in
+  match Runtime.signal_get session.target with
+  | Some current when current.repo = Runtime.repo () && current.page_uuid = page_uuid ->
+      close_session session
+  | _ -> open_session session ~page_uuid ~page_title
 
-let remember_preview session version rows =
+let remember_full session version snapshot =
+  if Hashtbl.length session.full_cache >= 16 then Hashtbl.reset session.full_cache;
+  Hashtbl.replace session.full_cache version snapshot
+
+let remember_preview session version snapshot =
   if Hashtbl.length session.preview_cache >= 64 then Hashtbl.reset session.preview_cache;
-  Hashtbl.replace session.preview_cache version rows
+  Hashtbl.replace session.preview_cache version snapshot
 
 let inline_heading session =
   Ui_components.with_props [ Ui_components.Prop.padding_bottom 48 ]
@@ -555,7 +562,7 @@ let inline_heading session =
           | Some target ->
               let area_data =
                 Option.value
-                  (Hashtbl.find_opt session.detail_area_data target.page_uuid)
+                  (Uuid_map.find_opt target.page_uuid session.detail_area_data)
                   ~default:Properties_state.empty_area_data
               in
               column ~key:"tm-heading-content" ~min_width:0
@@ -729,8 +736,8 @@ let copy_source () : t =
        ~data_attrs:[ "data-history-copy-source", "true"; "aria-hidden", "true"; "tabindex", "-1" ]
        [ text ~key:"tm-copy-source-text"
            ~value:(reactive
-             (fun (_state : S.t) -> History_selection.selected_markdown ())
-             (S.signal ()))
+             (fun _ -> History_selection.selected_markdown ())
+             (S.row_selection_sig ~scope:"history"))
            [] ])
 
 let panel session : t =
@@ -745,54 +752,56 @@ let panel session : t =
     && !(session.generation) = generation
     && Runtime.signal_get session.target = Some target
   in
-  let publish_page_title target v title_opt =
-    let title =
-      match title_opt with
-      | Some title -> title
-      | None ->
-          Option.value
-            (Hashtbl.find_opt session.page_title_cache v.version_t)
-            ~default:target.page_title
-    in
-    Runtime.signal_set session.detail_page_title title
+  let publish_page_title target title_opt =
+    Runtime.signal_set session.detail_page_title
+      (Option.value title_opt ~default:target.page_title)
   in
-  let publish_preview_rows target generation request_id v blocks title_opt =
+  let apply_preview target v snapshot =
+    (* Preview rows deliberately do not carry properties. Publishing an empty
+       immutable area map is lossy but honest; retaining the previous version's
+       areas would present another checkpoint's properties as this one. *)
+    session.detail_area_data <- Uuid_map.empty;
+    publish_page_title target snapshot.preview_page_title;
+    Runtime.signal_set session.detail_blocks snapshot.preview_blocks;
+    Runtime.signal_set session.detail (Detail_ready (v, false));
+    bump_detail_revision session;
+    History_selection.set_context ~version:v.version_t ~rich:false snapshot.preview_blocks
+  in
+  let apply_full target v snapshot =
+    session.detail_area_data <- snapshot.snap_area_data;
+    publish_page_title target snapshot.snap_page_title;
+    Runtime.signal_set session.detail_blocks snapshot.snap_blocks;
+    Runtime.signal_set session.detail (Detail_ready (v, true));
+    bump_detail_revision session;
+    History_selection.set_context ~version:v.version_t ~rich:true
+      ~raw_blocks:(Wire.elems snapshot.snap_raw_tree) snapshot.snap_blocks
+  in
+  let publish_preview_rows target generation request_id v rows title_opt =
     if valid target generation then begin
-      remember_preview session v.version_t blocks;
-      (match title_opt with
-       | Some title -> Hashtbl.replace session.page_title_cache v.version_t title
-       | None -> ());
+      let snapshot =
+        { preview_blocks = sanitize_history_tree rows
+        ; preview_page_title = title_opt
+        }
+      in
+      remember_preview session v.version_t snapshot;
       if request_id = !(session.request_serial)
-         && !(session.request_target) = Some v.version_t then begin
-        (* Preview rows do not carry property snapshots. Keep the previous
-           version's areas mounted while scrubbing; the trailing rich request
-           replaces them with exact temporal data instead of flickering empty. *)
-        publish_page_title target v title_opt;
-        Runtime.signal_set session.detail_blocks blocks;
-        Runtime.signal_set session.detail (Detail_ready (v, false));
-        bump_detail_revision session;
-        History_selection.set_context ~version:v.version_t ~rich:false blocks
-      end
+         && !(session.request_target) = Some v.version_t then
+        apply_preview target v snapshot
     end
   in
   let publish_ready target generation request_id v raw_blocks area_data title_opt raw_tree =
     if valid target generation then begin
-      (match title_opt with
-       | Some title -> Hashtbl.replace session.page_title_cache v.version_t title
-       | None -> ());
-      let blocks = sanitize_history_tree raw_blocks in
-      remember_blocks session v.version_t blocks;
-      Hashtbl.replace session.raw_cache v.version_t raw_tree;
-      Hashtbl.replace session.areas_cache v.version_t area_data;
+      let snapshot =
+        { snap_blocks = sanitize_history_tree raw_blocks
+        ; snap_raw_tree = raw_tree
+        ; snap_area_data = area_data
+        ; snap_page_title = title_opt
+        }
+      in
+      remember_full session v.version_t snapshot;
       if request_id = !(session.request_serial)
-         && !(session.request_target) = Some v.version_t then begin
-        session.detail_area_data <- area_data;
-        publish_page_title target v title_opt;
-        Runtime.signal_set session.detail_blocks blocks;
-        Runtime.signal_set session.detail (Detail_ready (v, true));
-        bump_detail_revision session;
-        History_selection.set_context ~version:v.version_t ~rich:true ~raw_blocks:(Wire.elems raw_tree) blocks
-      end
+         && !(session.request_target) = Some v.version_t then
+        apply_full target v snapshot
     end
   in
   let rec start_request target generation request_id kind v =
@@ -857,43 +866,14 @@ let panel session : t =
       session.last_requested := Some (kind, v.version_t);
       incr session.request_serial;
       let request_id = !(session.request_serial) in
-      (match kind, Hashtbl.find_opt session.blocks_cache v.version_t,
+      (match kind, Hashtbl.find_opt session.full_cache v.version_t,
              Hashtbl.find_opt session.preview_cache v.version_t with
-       | _, Some blocks, _ when valid target generation ->
+       | _, Some snapshot, _ when valid target generation ->
            session.queued_version := None;
-           (match kind with
-            | Full_request ->
-                if valid target generation then begin
-                  session.detail_area_data <-
-                    Option.value
-                      (Hashtbl.find_opt session.areas_cache v.version_t)
-                      ~default:session.detail_area_data;
-                  publish_page_title target v None;
-                  Runtime.signal_set session.detail_blocks blocks;
-                  Runtime.signal_set session.detail (Detail_ready (v, true));
-                  bump_detail_revision session;
-                  (match Hashtbl.find_opt session.raw_cache v.version_t with
-                   | Some raw_tree ->
-                       History_selection.set_context ~version:v.version_t ~rich:true
-                         ~raw_blocks:(Wire.elems raw_tree) blocks
-                   | None ->
-                       History_selection.set_context ~version:v.version_t ~rich:false blocks)
-                end
-            | Preview_request ->
-                if valid target generation then begin
-                  publish_page_title target v None;
-                  Runtime.signal_set session.detail_blocks blocks;
-                  Runtime.signal_set session.detail (Detail_ready (v, false));
-                  bump_detail_revision session;
-                  History_selection.set_context ~version:v.version_t ~rich:false blocks
-                end)
-       | Preview_request, None, Some rows when valid target generation ->
+           apply_full target v snapshot
+       | Preview_request, None, Some snapshot when valid target generation ->
            session.queued_version := None;
-           publish_page_title target v None;
-           Runtime.signal_set session.detail_blocks rows;
-           Runtime.signal_set session.detail (Detail_ready (v, false));
-           bump_detail_revision session;
-           History_selection.set_context ~version:v.version_t ~rich:false rows
+           apply_preview target v snapshot
        | _ ->
            if !(session.request_inflight) then
              session.queued_version := Some (generation, kind, v, request_id)
@@ -940,7 +920,7 @@ let panel session : t =
       session.queued_version := None;
       session.request_target := None;
       session.last_requested := None;
-      History_selection.clear_selection ()
+      History_selection.reset ()
     end else
       match kind with
       | Full_request ->
@@ -1033,10 +1013,8 @@ let panel session : t =
                       ; time_machine_metadata index (Signal.value session.scrubbed)
                       ; if_
                           ~test:(reactive
-                            (fun (state : S.t) ->
-                              state.S.selection_scope = "history"
-                              && not (S.String_set.is_empty state.S.selected))
-                            (S.signal ()))
+                            (fun (_, selected) -> not (S.String_set.is_empty selected))
+                            (S.row_selection_sig ~scope:"history"))
                           (Ui_components.button ~key:"tm-copy" ~variant:`ghost
                              ~accessibility_identifier:"time-machine-copy"
                              ~label:(U.t "ui/copy") ~text:(U.t "ui/copy")

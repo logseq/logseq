@@ -92,7 +92,7 @@ let track_mounted_row ~scope (b : Model.block) child =
                   && Settings_state.Recent_blocks.mem uuid preferences.recent_blocks
               then "var(--ls-secondary-background-color, var(--lx-gray-03))"
               else "transparent")
-              (S.selection_sig ()) (Settings_state.signal ())) child)))
+              (S.row_selection_sig ~scope) (Settings_state.signal ())) child)))
   | None -> child
 
 (* -- per-row signals -- *)
@@ -732,7 +732,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                             ~value:(reactive (fun selection ->
                               if S.is_selected_in_view ~scope uuid selection then
                                 "selected bullet"
-                              else "bullet") (S.selection_sig ()))
+                              else "bullet") (S.row_selection_sig ~scope))
                             (Ui_components.block_bullet ~key:("b-" ^ uuid)
                                ~data_attrs:
                                  [ ("data-blockid", uuid) ]
@@ -1302,13 +1302,13 @@ let comments_row ?depth_signal ?(flat = false) ?(read_only = false) ~scope ~dept
       (Ui_parts.string_prop Lui_protocol.StyleClass
         ~value:(reactive (fun (b : Model.block) selection drag ->
           row_class_str ~scope b (Option.value b.block_uuid ~default:"") selection drag)
-          bs (S.selection_sig ()) (S.drag_sig ()))
+          bs (S.row_selection_sig ~scope) (S.drag_sig ()))
         (column ~key:("ls-" ^ scope ^ "-" ^ key)
           ~accessibility_identifier:("ls-block-" ^ key) ~corner_radius:4
           ~padding_vertical:2
           ~background:(reactive (fun selection ->
               if S.is_selected_in_view ~scope uuid selection then "var(--ls-block-highlight-color)"
-              else "transparent") (S.selection_sig ()))
+              else "transparent") (S.row_selection_sig ~scope))
           ~data_attrs:(reactive (fun (b : Model.block) collapse depth ->
               let attrs = row_attrs_of ~scope ~depth ~editable
                 (Option.value b.block_uuid ~default:"") b collapse in
@@ -1534,7 +1534,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
   track_mounted_row ~scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
-      ~value:(reactive (row_class_str ~scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
+      ~value:(reactive (row_class_str ~scope b uuid) (S.row_selection_sig ~scope) (S.drag_sig ()))
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
@@ -1612,7 +1612,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (fun (b : Model.block) selection drag ->
         row_class_str ~scope b (Option.value b.block_uuid ~default:"") selection drag)
-        bs (S.selection_sig ()) (S.drag_sig ()))
+        bs (S.row_selection_sig ~scope) (S.drag_sig ()))
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
@@ -1891,7 +1891,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
   track_mounted_row ~scope:collapse_scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
-      ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
+      ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.row_selection_sig ~scope:collapse_scope) (S.drag_sig ()))
     (column ~key:("rfs-" ^ block_key b)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2

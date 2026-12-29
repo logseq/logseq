@@ -57,13 +57,6 @@
                           (str "select name from pragma_table_info('" table-name "') where name = ?")
                           column-name)))))
 
-(defn- table-exists? [sql table-name]
-  (boolean
-   (seq (common/get-sql-rows
-         (common/sql-exec sql
-                          "select 1 from sqlite_master where type = 'table' and name = ? limit 1"
-                          table-name)))))
-
 (defn clear-history-tables! [sql]
   (common/sql-exec sql "delete from tx_page")
   (common/sql-exec sql "delete from history_entity_version")
@@ -77,31 +70,24 @@
   (common/sql-exec sql "drop table if exists history_page_entity")
   (common/sql-exec sql "drop table if exists history_parent_child"))
 
-(defn init-schema! [sql]
-  (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
-  (common/sql-exec sql
-                   (str "create table if not exists tx_log ("
-                        "t INTEGER primary key,"
-                        "tx TEXT not null,"
-                        "created_at INTEGER"
-                        ");"))
-  (ensure-tx-log-column! sql "outliner_op")
-  (ensure-tx-log-column! sql "tx_id")
-  (ensure-tx-log-column! sql "username")
+(defn- init-history-schema! [sql]
   (common/sql-exec sql
                    (str "create table if not exists tx_page ("
                         "t INTEGER not null,"
                         "page_uuid TEXT not null,"
+                        "contributor INTEGER not null,"
+                        "username TEXT,"
                         "primary key (t, page_uuid)"
                         ");"))
+  (when-not (table-column? sql "tx_page" "contributor")
+    (common/sql-exec sql "alter table tx_page add column contributor INTEGER")
+    (common/sql-exec sql "update tx_page set contributor = t"))
+  (when-not (table-column? sql "tx_page" "username")
+    (common/sql-exec sql "alter table tx_page add column username TEXT")
+    (when (table-column? sql "tx_log" "username")
+      (common/sql-exec sql "update tx_page set username = (select username from tx_log where tx_log.t = tx_page.t)")))
   (common/sql-exec sql "create index if not exists tx_page_page_t on tx_page(page_uuid, t desc)")
   (common/sql-exec sql "create index if not exists tx_log_created_at on tx_log(created_at)")
-  (when (and (table-exists? sql "history_entity_version")
-             (or (not (table-column? sql "history_entity_version" "deleted"))
-                 (table-column? sql "history_entity_version" "baseline_payload")))
-    (common/sql-exec sql "drop table if exists history_entity_version")
-    (common/sql-exec sql "drop table if exists history_page_entity")
-    (common/sql-exec sql "drop table if exists history_parent_child"))
   (common/sql-exec sql
                    (str "create table if not exists history_entity_version ("
                         "version INTEGER not null,"
@@ -130,12 +116,36 @@
                         "child_uuid TEXT not null,"
                         "first_version INTEGER not null,"
                         "primary key (parent_uuid, child_uuid)"
-                        ") without rowid;"))
+                        ") without rowid;")))
+
+(defonce ^:private unavailable-history (js/WeakSet.))
+
+(defn- try-init-history! [sql]
+  (try
+    (.transaction sql #(init-history-schema! sql))
+    (.delete unavailable-history sql)
+    true
+    (catch :default error
+      (.add unavailable-history sql)
+      (js/console.warn "History schema unavailable" (ex-message error))
+      false)))
+
+(defn init-schema! [sql]
+  (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
+  (common/sql-exec sql
+                   (str "create table if not exists tx_log ("
+                        "t INTEGER primary key,"
+                        "tx TEXT not null,"
+                        "created_at INTEGER"
+                        ");"))
+  (ensure-tx-log-column! sql "outliner_op")
+  (ensure-tx-log-column! sql "tx_id")
   (common/sql-exec sql
                    (str "create table if not exists sync_meta ("
                         "key TEXT primary key,"
                         "value TEXT"
-                        ");")))
+                        ");"))
+  (try-init-history! sql))
 
 (defn- select-one [sql sql-str & args]
   (first (common/get-sql-rows (apply common/sql-exec sql sql-str args))))
@@ -240,6 +250,17 @@
                    (name k)
                    (str v)))
 
+(defn history-ready? [sql]
+  (and (nil? (get-meta sql :history-gap))
+       (or (not (.has unavailable-history sql)) (try-init-history! sql))))
+
+(defn reset-history! [sql]
+  (try
+    (clear-history-tables! sql)
+    (catch :default error
+      (set-meta! sql :history-gap 0)
+      (js/console.warn "History reset failed" (ex-message error)))))
+
 (defn get-checksum [sql]
   (get-meta sql :checksum))
 
@@ -255,16 +276,33 @@
 (defn set-t! [sql t]
   (set-meta! sql :t t))
 
-(def ^:dynamic *in-sql-transaction?* false)
+(def ^:dynamic *history-writes* nil)
 
-(defn with-sql-transaction!
-  [sql f]
-  (if *in-sql-transaction?*
+(defn- publish-history! [sql writes]
+  (try
+    (when (or (not (.has unavailable-history sql)) (try-init-history! sql))
+      (.transaction sql
+                    (fn []
+                      (doseq [write writes] (write))
+                      (common/sql-exec sql "delete from sync_meta where key = 'history-gap'"))))
+    (catch :default error
+      (js/console.warn "Page history unavailable" (ex-message error)))))
+
+(defn with-sql-transaction! [sql f]
+  (if *history-writes*
     (f)
-    (.transaction sql
-                  (fn []
-                    (binding [*in-sql-transaction?* true]
-                      (f))))))
+    (binding [*history-writes* (volatile! [])]
+      (let [result (.transaction sql f)]
+        (when (seq @*history-writes*)
+          (publish-history! sql @*history-writes*))
+        result))))
+
+;; Commit the gap marker with the journal. Only the separate projection
+;; transaction can clear it, even if SQLite aborts that entire transaction.
+(defn- defer-history! [sql t write]
+  (when (or (seq @*history-writes*) (nil? (get-meta sql :history-gap)))
+    (when (empty? @*history-writes*) (set-meta! sql :history-gap t))
+    (vswap! *history-writes* conj write)))
 
 ;; Format 2 includes the content digest of offloaded plaintext titles.
 (def ^:private checksum-format "2")
@@ -314,24 +352,12 @@
   (when (string? value)
     (keyword value)))
 
-(defn append-tx!
-  ([sql t tx-str created-at outliner-op tx-id]
-   (append-tx! sql t tx-str created-at outliner-op tx-id [] nil))
-  ([sql t tx-str created-at outliner-op tx-id page-uuids]
-   (append-tx! sql t tx-str created-at outliner-op tx-id page-uuids nil))
-  ([sql t tx-str created-at outliner-op tx-id page-uuids username]
-   (common/sql-exec sql
-                    (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?)"
-                         " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
-                    t
-                    tx-str
-                    created-at
-                    (outliner-op->sql outliner-op)
-                    (when tx-id (str tx-id))
-                    (when (string? username) username))
-   (common/sql-exec sql "delete from tx_page where t = ?" t)
-   (doseq [page-uuid (distinct page-uuids)]
-     (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" t page-uuid))))
+(defn append-tx! [sql t tx-str created-at outliner-op tx-id]
+  (common/sql-exec sql
+                   (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id) values (?, ?, ?, ?, ?)"
+                        " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at,"
+                        " outliner_op = excluded.outliner_op, tx_id = excluded.tx_id")
+                   t tx-str created-at (outliner-op->sql outliner-op) (when tx-id (str tx-id))))
 
 (defn- ref-entity-id [value]
   (cond
@@ -626,10 +652,6 @@
   (with-sql-transaction!
    sql
    (fn []
-     (when (table-column? sql "tx_log" "reverse_tx")
-       (common/sql-exec sql
-                        "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
-                        created-before))
      (let [cutoff-version (history-retention-before sql created-before)]
        (prune-history-versions-through! sql cutoff-version)))))
 
@@ -653,8 +675,8 @@
             (some? (aget row "username")) (assoc :username (aget row "username"))))
         (common/get-sql-rows
          (common/sql-exec sql
-                          (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
-                               " from tx_page join tx_log on tx_log.t = tx_page.t"
+                          (str "select tx_page.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_page.username"
+                               " from tx_page join tx_log on tx_log.t = tx_page.contributor"
                                " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
                                " and tx_page.t >= coalesce((select min(version) from history_entity_version where version > 0), 9223372036854775807)"
                                " order by tx_page.t desc limit ?")
@@ -736,7 +758,7 @@
                  "  select e.child_uuid from new_frontier f cross join history_parent_child e "
                  "  where e.parent_uuid = f.uuid and e.first_version <= ?"
                  "), "
-                 "joined(uuid) as (select uuid from new_frontier except select uuid from old_frontier), "
+                 "joined(uuid) as (select uuid from new_frontier except select uuid from old_frontier union select ?), "
                  "latest as ("
                  "  select h.uuid, max(h.version) as version "
                  "  from joined j cross join history_entity_version h "
@@ -749,7 +771,7 @@
                  "order by h.version asc, h.uuid asc")
             page-uuid page-uuid after-version page-uuid after-version after-version
             page-uuid page-uuid upper-version page-uuid upper-version upper-version
-            after-version)))))
+            page-uuid after-version)))))
 
 (def ^:private default-projection-page-limit 512)
 (def ^:private default-projection-page-max-bytes (* 1536 1024))
@@ -847,11 +869,11 @@
     (loop [cursor after-version
            acc []]
       (let [{:keys [rows has-more next-after]}
-            (fetch-page-projection-page sql page-uuid cursor head)]
-        (let [acc (into acc rows)]
-          (if (and has-more (> next-after cursor))
-            (recur next-after acc)
-            acc))))))
+            (fetch-page-projection-page sql page-uuid cursor head)
+            collected (into acc rows)]
+        (if (and has-more (> next-after cursor))
+          (recur next-after collected)
+          collected)))))
 
 (defn fetch-entity-projection-rows [sql uuids after-version]
   (let [uuids-json (js/JSON.stringify (clj->js uuids))]
@@ -1032,50 +1054,44 @@
 
 (def history-checkpoint-interval-ms (* 5 60 1000))
 
-(defn- coalesce-history-window!
-  "Coalesce Time Machine checkpoints within a 5-minute window by advancing the
-   open checkpoint's version to new-t before writing this transaction's rows."
-  [sql new-t created-at]
-  (let [prev-v (some-> (get-meta sql :history-window-version) (js/parseInt 10))
-        win-start (some-> (get-meta sql :history-window-start-at) (js/parseInt 10))]
-    (if (and (js/Number.isFinite prev-v)
-             (pos? prev-v)
-             (< prev-v new-t)
-             (js/Number.isFinite win-start)
-             (>= created-at win-start)
-             (< (- created-at win-start) history-checkpoint-interval-ms))
-      (do
-        (common/sql-exec sql "update history_entity_version set version = ? where version = ?" new-t prev-v)
-        (common/sql-exec sql "update tx_page set t = ? where t = ?" new-t prev-v)
-        (common/sql-exec sql "update history_page_entity set first_version = ? where first_version = ?" new-t prev-v)
-        (common/sql-exec sql "update history_parent_child set first_version = ? where first_version = ?" new-t prev-v)
-        (set-meta! sql :history-window-version new-t))
-      (do
-        (set-meta! sql :history-window-version new-t)
-        (set-meta! sql :history-window-start-at created-at)))))
+(defn open-version [sql]
+  (if-let [value (get-meta sql :history-window-version)] (js/parseInt value 10) 0))
+
+(defn- record-history! [sql t created-at {:keys [db-before db-after tx-data tx-meta]}]
+  (prune-history-if-due! sql history-retention-ms created-at)
+  (let [prev (open-version sql)
+        start (some-> (get-meta sql :history-window-start-at) (js/parseInt 10))
+        version (if (and (pos? prev) (< prev t) (number? start)
+                         (<= 0 (- created-at start)) (< (- created-at start) history-checkpoint-interval-ms))
+                  prev t)
+        rows (entity-version-rows sql version db-before db-after tx-data)]
+    (when (seq rows)
+      (when (= version t)
+        (set-meta! sql :history-window-version version)
+        (set-meta! sql :history-window-start-at created-at))
+      (doseq [page (distinct (tx-page-uuids db-before db-after tx-data))]
+        (common/sql-exec sql
+                         (str "insert into tx_page (t, page_uuid, contributor, username) values (?, ?, ?, ?)"
+                              " on conflict(t, page_uuid) do update set contributor = excluded.contributor,"
+                              " username = excluded.username")
+                         version page t (:username tx-meta)))
+      (insert-history-entity-versions! sql rows))))
 
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
   (when-not (or (:db-sync/skip-tx-log? tx-meta)
                 (empty? tx-data))
     (let [created-at (common/now-ms)
-          _ (prune-history-if-due! sql history-retention-ms created-at)
           normalized-data (->> tx-data
                                (db-normalize/normalize-tx-data db-after db-before)
                                vec)
-          tx-str (common/write-transit normalized-data)
-          page-uuids (tx-page-uuids db-before db-after tx-data)]
+          tx-str (common/write-transit normalized-data)]
       (with-sql-transaction!
         sql
         (fn []
-          (let [new-t (inc (get-t sql))
-                entity-rows (entity-version-rows sql new-t db-before db-after tx-data)]
-            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) [] (:username tx-meta))
-            (when (seq entity-rows)
-              (coalesce-history-window! sql new-t created-at)
-              (doseq [page-uuid (distinct page-uuids)]
-                (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" new-t page-uuid))
-              (insert-history-entity-versions! sql entity-rows))
+          (let [new-t (inc (get-t sql))]
+            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
+            (defer-history! sql new-t #(record-history! sql new-t created-at tx-report))
             (queue-asset-deletions! sql db-before tx-data)
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms

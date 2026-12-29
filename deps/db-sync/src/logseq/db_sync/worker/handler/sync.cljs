@@ -316,8 +316,8 @@
   [sql]
   (common/sql-exec sql "delete from kvs")
   (common/sql-exec sql "delete from tx_log")
-  (storage/clear-history-tables! sql)
   (common/sql-exec sql "delete from sync_meta")
+  (storage/reset-history! sql)
   (storage/set-t! sql 0))
 
 (defn- graph-id-from-sync-path
@@ -1061,6 +1061,7 @@
                                       sql page-uuid (:t (peek versions)) retention-before))]
               (http/json-response :sync/page-history
                                   (cond-> {:type "history/page/ok"
+                                           :head-version (t-now self)
                                            :versions versions}
                                     (some? baseline-version)
                                     (assoc :baseline-version baseline-version)))))
@@ -1105,6 +1106,7 @@
                                        :rows rows
                                        :retention-before (storage/history-retention-before
                                                           sql (- (common/now-ms) storage/history-retention-ms))
+                                       :open-version (storage/open-version sql)
                                        :head-version head
                                        :next-after next-after
                                        :has-more has-more
@@ -1135,6 +1137,7 @@
                                           sql (distinct uuids) (min after head))
                                    :retention-before (storage/history-retention-before
                                                       sql (- (common/now-ms) storage/history-retention-ms))
+                                   :open-version (storage/open-version sql)
                                    :head-version head}))))))))
 
 (defn- handle-sync-tx-receipts [^js self request ^js url]
@@ -1555,14 +1558,15 @@
     :sync/pull
     (handle-sync-pull self request url)
 
-    :sync/page-history
-    (handle-page-history self request url)
-
-    :sync/page-history-projection
-    (handle-page-history-projection self request url)
-
-    :sync/entity-history-projection
-    (handle-entity-history-projection self request url)
+    (:sync/page-history :sync/page-history-projection :sync/entity-history-projection)
+    (do
+      (ensure-schema! self)
+      (if-not (storage/history-ready? (.-sql self))
+        (http/error-response "Incomplete page history" 503)
+        (case (:handler route)
+          :sync/page-history (handle-page-history self request url)
+          :sync/page-history-projection (handle-page-history-projection self request url)
+          :sync/entity-history-projection (handle-entity-history-projection self request url))))
 
     :sync/checksum-verify
     (handle-checksum-verify self request)

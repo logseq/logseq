@@ -5,6 +5,21 @@
 
 module S = Editor_state
 
+(* Historical rows deliberately use detached row ids. A live block with the
+   source UUID can remain mounted in another pane without inheriting temporal
+   reference state, collapse state, or selection visuals. *)
+let isolated_uuid_prefix = "history-"
+
+let isolated_uuid uuid =
+  if String.starts_with ~prefix:isolated_uuid_prefix uuid then uuid
+  else isolated_uuid_prefix ^ uuid
+
+let source_uuid uuid =
+  if String.starts_with ~prefix:isolated_uuid_prefix uuid then
+    String.sub uuid (String.length isolated_uuid_prefix)
+      (String.length uuid - String.length isolated_uuid_prefix)
+  else uuid
+
 type context =
   { mutable version : int option
   ; mutable rich : bool
@@ -146,17 +161,16 @@ let copy_source_sync = ref (fun () -> ())
 let schedule_copy_source_sync () =
   Ui_services.timers_later ~ms:0 (fun () -> !copy_source_sync ())
 
+let selected = S.history_selected
+
+let set_selected_set selected =
+  S.set_history_selected selected;
+  schedule_copy_source_sync ()
+
 let clear_selection () =
-  if S.selection_scope () = "history" then begin
-    S.set (fun st ->
-        { st with
-          S.selected = S.String_set.empty
-        ; anchor = None
-        ; action_bar = false
-        ; selected_footer = None
-        ; selection_scope = "history" });
-    schedule_copy_source_sync ()
-  end
+  anchor := None;
+  if not (S.String_set.is_empty (selected ())) then
+    set_selected_set S.String_set.empty
 
 let reset () =
   down := false;
@@ -168,9 +182,7 @@ let reset () =
   context.raw_blocks <- [];
   context.rows <- [];
   Render_inline.clear_temporal_ref_metas ();
-  clear_selection ();
-  if S.selection_scope () = "history" then
-    S.set (fun st -> { st with S.selection_scope = "main" })
+  clear_selection ()
 
 let set_context ~version ~rich ?raw_blocks blocks =
   if context.version <> Some version then clear_selection ();
@@ -198,18 +210,11 @@ let range_between first last =
     let lo = min a b and hi = max a b in
     List.filteri (fun index _ -> index >= lo && index <= hi) rows
 
-let set_selected selected ~next_anchor =
-  S.set (fun st ->
-      { st with
-        S.selection_scope = "history"
-      ; selected = S.String_set.of_list selected
-      ; anchor = next_anchor
-      ; action_bar = false
-      ; selected_footer = None });
-  schedule_copy_source_sync ()
+let set_selected selected =
+  set_selected_set (S.String_set.of_list selected)
 
 let select_single uuid =
-  set_selected [ uuid ] ~next_anchor:(Some uuid);
+  set_selected [ uuid ];
   anchor := Some uuid
 
 let modifier_select (ev : Ui_services.ev) uuid =
@@ -221,34 +226,20 @@ let modifier_select (ev : Ui_services.ev) uuid =
        match !anchor with
        | Some first ->
            let range = range_between first uuid in
-           let current = S.selected () in
+           let current = selected () in
            let selected =
              List.fold_left (fun acc uuid -> S.String_set.add uuid acc) current range
            in
-           S.set (fun st ->
-               { st with
-                 S.selection_scope = "history"
-               ; selected
-               ; anchor = !anchor
-               ; action_bar = false
-               ; selected_footer = None });
-           schedule_copy_source_sync ()
+           set_selected_set selected
        | None -> select_single uuid
      else if meta then begin
-       let selected_now = S.selected () in
+       let selected_now = selected () in
        let adding = not (S.String_set.mem uuid selected_now) in
-       S.set (fun st ->
-           let selected =
-             if S.String_set.mem uuid st.S.selected then S.String_set.remove uuid st.S.selected
-             else S.String_set.add uuid st.S.selected
-           in
-           { st with
-             S.selection_scope = "history"
-           ; selected
-           ; anchor = (if S.String_set.is_empty selected then None else Some uuid)
-           ; action_bar = false
-           ; selected_footer = None });
-       schedule_copy_source_sync ();
+       let selected =
+         if S.String_set.mem uuid selected_now then S.String_set.remove uuid selected_now
+         else S.String_set.add uuid selected_now
+       in
+       set_selected_set selected;
        if adding then anchor := Some uuid
      end
      else
@@ -256,7 +247,7 @@ let modifier_select (ev : Ui_services.ev) uuid =
        | Some first ->
            let range = range_between first uuid in
            if range = [] then select_single uuid
-           else set_selected range ~next_anchor:(Some first)
+           else set_selected range
        | None -> select_single uuid);
     ev.Ui_services.prevent_default ();
     true
@@ -295,7 +286,7 @@ let pointermove (ev : Ui_services.ev) =
                  dragged := true;
                  ev.Ui_services.prevent_default ()
                end;
-               set_selected range ~next_anchor:(Some first)
+               set_selected range
              end
          | _ -> ())
      | _ -> ());
@@ -349,7 +340,7 @@ let ordered_selection selected =
   List.filter (fun uuid -> S.String_set.mem uuid selected) context.rows
 
 let selected_root_blocks () =
-  let selected = S.selected () in
+  let selected = selected () in
   ordered_selection selected
   |> List.filter (fun uuid -> not (has_selected_ancestor selected uuid))
   |> List.filter_map (fun uuid -> find_block uuid context.blocks)
@@ -385,8 +376,8 @@ let markdown_of_blocks roots =
   else text
 
 let selected_markdown () =
-  if S.selection_scope () = "history" && not (S.String_set.is_empty (S.selected ()))
-  then markdown_of_blocks (selected_root_blocks ())
+  if not (S.String_set.is_empty (selected ())) then
+    markdown_of_blocks (selected_root_blocks ())
   else ""
 
 let escape_html value =
@@ -471,7 +462,7 @@ let raw_selected_blocks roots =
     roots
     |> List.filter_map (fun block ->
            match block.Model.block_uuid with
-           | Some uuid -> find_raw uuid context.raw_blocks
+           | Some uuid -> find_raw (source_uuid uuid) context.raw_blocks
            | None -> None)
     |> List.concat_map (fun wire -> List.rev (flatten_raw_block wire []))
 
@@ -482,7 +473,7 @@ let write_task task =
          Ui_task.reject error))
 
 let copy_selected () =
-  if S.selection_scope () <> "history" || S.String_set.is_empty (S.selected ()) then false
+  if S.String_set.is_empty (selected ()) then false
   else
     let roots = selected_root_blocks () in
     if roots = [] then false
@@ -510,24 +501,23 @@ let copy_selection (ev : Ui_services.ev) =
   else false
 
 let cut_selection (ev : Ui_services.ev) =
-  if S.selection_scope () = "history" && not (S.String_set.is_empty (S.selected ())) then begin
+  if not (S.String_set.is_empty (selected ())) then begin
     ev.Ui_services.prevent_default ();
     true
   end
   else false
 
 let active_selection () =
-  S.selection_scope () = "history" && not (S.String_set.is_empty (S.selected ()))
+  not (S.String_set.is_empty (selected ()))
 
 let () =
   copy_source_sync :=
     (fun () ->
-      if active_selection () then begin
-        (match Ui_services.dom_query "[data-history-copy-button]" with
-         | Some button -> button.Ui_services.focus ()
-         | None -> ());
-        match Ui_services.dom_query "[data-history-copy-source]" with
-        | Some source -> Ui_services.dom_select_contents source
-        | None -> ()
-      end
-      else Ui_services.dom_clear_text_selection ())
+      match Ui_services.dom_query "[data-history-copy-source]" with
+      | None -> ()
+      | Some source when active_selection () ->
+          (match Ui_services.dom_query "[data-history-copy-button]" with
+           | Some button -> button.Ui_services.focus ()
+           | None -> ());
+          Ui_services.dom_select_contents source
+      | Some _ -> Ui_services.dom_clear_text_selection ())

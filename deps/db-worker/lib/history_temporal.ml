@@ -91,15 +91,11 @@ let insert_state_sql =
   ^ "title = excluded.title, block_order = excluded.block_order, "
   ^ "outline_excluded = excluded.outline_excluded, payload = excluded.payload"
 
-let upsert_page_edge_sql =
-  "insert into history_page_entity (source, page_uuid, uuid, first_version) "
-  ^ "values (?, ?, ?, ?) on conflict(source, page_uuid, uuid) do update set "
-  ^ "first_version = min(history_page_entity.first_version, excluded.first_version)"
+let insert_page_edge_sql =
+  "insert or ignore into history_page_entity (source, page_uuid, uuid) values (?, ?, ?)"
 
-let upsert_parent_edge_sql =
-  "insert into history_parent_child (source, parent_uuid, child_uuid, first_version) "
-  ^ "values (?, ?, ?, ?) on conflict(source, parent_uuid, child_uuid) do update set "
-  ^ "first_version = min(history_parent_child.first_version, excluded.first_version)"
+let insert_parent_edge_sql =
+  "insert or ignore into history_parent_child (source, parent_uuid, child_uuid) values (?, ?, ?)"
 
 let insert_state_row_txn db ~source (row : state_row) =
   Sync_client_op.run db insert_state_sql
@@ -116,19 +112,17 @@ let insert_state_row_txn db ~source (row : state_row) =
     ; sql_payload row.state_payload ];
   (match row.state_page_uuid with
    | Some page_uuid when page_uuid <> "" ->
-       Sync_client_op.run db upsert_page_edge_sql
+       Sync_client_op.run db insert_page_edge_sql
          [ Sqlite.Text source
          ; Sqlite.Text page_uuid
-         ; Sqlite.Text row.state_uuid
-         ; Sqlite.Integer (Int64.of_int row.state_version) ]
+         ; Sqlite.Text row.state_uuid ]
    | _ -> ());
   match row.state_parent_uuid with
   | Some parent_uuid when parent_uuid <> "" ->
-      Sync_client_op.run db upsert_parent_edge_sql
+      Sync_client_op.run db insert_parent_edge_sql
         [ Sqlite.Text source
         ; Sqlite.Text parent_uuid
-        ; Sqlite.Text row.state_uuid
-        ; Sqlite.Integer (Int64.of_int row.state_version) ]
+        ; Sqlite.Text row.state_uuid ]
   | _ -> ()
 
 let entity_uuid (ent : entity) =
@@ -363,11 +357,10 @@ let existing_history_uuids db ~source uuids =
 (* Group changed eids by stable UUID so same-tx eid replacements produce one
    canonical row per UUID, skip no-op changes (e.g. only :block/updated-at),
    and emit a version=0 row only on the first change to a pre-existing entity. *)
-let record_tx_report_txn db ~source (tx_report : tx_report) : int =
+let record_tx_report_txn db ~source ~version (tx_report : tx_report) : int =
   match changed_eids tx_report.tx_data with
   | [] -> 0
   | eids ->
-      let version = tx_report.db_after.max_tx in
       let by_uuid : (string, (int * entity option) * (int * entity option)) Hashtbl.t =
         Hashtbl.create (List.length eids)
       in
@@ -420,23 +413,13 @@ let record_tx_report_txn db ~source (tx_report : tx_report) : int =
           uuids;
         !written
 
-let record_tx_report ?(source = History_store.source_local) repo (tx_report : tx_report) =
-  let db = History_store.db repo in
-  ignore (Sqlite.transaction db (fun () -> record_tx_report_txn db ~source tx_report))
-
-(* Record both temporal entity rows and local history_tx/history_page metadata
-   in a single SQLite transaction, coalescing edits within the 5-minute window. *)
-let record_local_tx_report ?(index_pages = true) ?created_at repo (tx_report : tx_report) =
-  ignore (History_store.local_start_version repo ~current_version:tx_report.db_before.max_tx);
-  let row = History_store.local_row_of_tx_report ~index_pages ?created_at tx_report in
+let record_local_tx_report ?created_at repo (tx_report : tx_report) =
+  let row = History_store.local_row_of_tx_report ?created_at tx_report in
   let db = History_store.db repo in
   Sqlite.transaction db (fun () ->
-      let coalesced =
-        History_store.coalesce_local_window_txn db ~new_version:row.version ~created_at:row.created_at
-      in
-      let written = record_tx_report_txn db ~source:History_store.source_local tx_report in
-      if written > 0 || coalesced then
-        History_store.insert_row_txn ~coalesced db row)
+      let version = History_store.checkpoint_version db row in
+      if record_tx_report_txn db ~source:row.source ~version tx_report > 0 then
+        History_store.record_checkpoint db ~version row)
 
 let row_of_sqlite (r : Sqlite.row) : state_row =
   { state_version = Sync_client_op.col_int r 0
@@ -496,12 +479,6 @@ let insert_server_row db w =
       insert_state_row_txn db ~source:History_store.source_server row
   | _ -> invalid_arg "Invalid page history projection row"
 
-let insert_server_rows repo rows =
-  let db = History_store.db repo in
-  Sqlite.transaction db (fun () ->
-      List.iter (insert_server_row db) rows);
-  List.length rows
-
 let current_state_rows_uncached (db : db) ~page_eid : state_row list =
   match Ldb.ent_of_id db page_eid with
   | None -> []
@@ -545,28 +522,23 @@ type current_rows_cache_entry =
   ; current_cache_rows : state_row list
   }
 
-let current_rows_cache : current_rows_cache_entry list ref = ref []
-let current_rows_cache_size = 4
+let current_rows_cache : current_rows_cache_entry option ref = ref None
 
 let current_state_rows (db : db) ~page_eid : state_row list =
-  match
-    List.find_opt
-      (fun entry ->
-        entry.current_cache_db == db && entry.current_cache_page_eid = page_eid)
-      !current_rows_cache
-  with
-  | Some entry -> entry.current_cache_rows
-  | None ->
+  match !current_rows_cache with
+  | Some entry when entry.current_cache_db == db && entry.current_cache_page_eid = page_eid ->
+      entry.current_cache_rows
+  | _ ->
       let rows = current_state_rows_uncached db ~page_eid in
       current_rows_cache :=
-        { current_cache_db = db; current_cache_page_eid = page_eid; current_cache_rows = rows }
-        :: List.filteri (fun index _ -> index < current_rows_cache_size - 1) !current_rows_cache;
+        Some { current_cache_db = db; current_cache_page_eid = page_eid; current_cache_rows = rows };
       rows
 
 type candidate_cache_entry =
   { candidate_cache_repo : string
   ; candidate_cache_source : string
   ; candidate_cache_page_uuid : string
+  ; candidate_cache_generation : string
   ; candidate_cache_epoch : int
   ; candidate_cache_values : string list
   }
@@ -604,12 +576,14 @@ let candidate_uuids_uncached repo ~source ~page_uuid current_rows =
   |> List.rev
 
 let candidate_uuids repo ~source ~page_uuid ~cache_epoch current_rows =
+  let generation = Sync_client_op.journal_generation repo in
   match
     List.find_opt
       (fun entry ->
         entry.candidate_cache_repo = repo
         && entry.candidate_cache_source = source
         && entry.candidate_cache_page_uuid = page_uuid
+        && entry.candidate_cache_generation = generation
         && entry.candidate_cache_epoch = cache_epoch)
       !candidate_cache
   with
@@ -620,6 +594,7 @@ let candidate_uuids repo ~source ~page_uuid ~cache_epoch current_rows =
         { candidate_cache_repo = repo
         ; candidate_cache_source = source
         ; candidate_cache_page_uuid = page_uuid
+        ; candidate_cache_generation = generation
         ; candidate_cache_epoch = cache_epoch
         ; candidate_cache_values = values
         }
@@ -627,7 +602,8 @@ let candidate_uuids repo ~source ~page_uuid ~cache_epoch current_rows =
       values
 
 let invalidate_caches () =
-  current_rows_cache := [];
+  Hashtbl.clear payload_cache;
+  current_rows_cache := None;
   candidate_cache := []
 
 let boundary_columns =
@@ -637,6 +613,18 @@ let boundary_columns =
 let boundary_preview_columns =
   "s.version, s.eid, s.uuid, s.deleted, s.page_uuid, s.parent_uuid, "
   ^ "s.title, s.block_order, s.outline_excluded, null"
+
+let boundary_sql columns =
+  ( "select " ^ columns ^ " from json_each(?) t "
+  ^ "cross join history_entity_version s "
+  ^ "where s.source = ? and s.uuid = t.value and s.version = ("
+  ^ "select max(h.version) from history_entity_version h "
+  ^ "where h.source = s.source and h.uuid = t.value and h.version <= ?)" )
+
+let later_sql =
+  ( "select t.value from json_each(?) t where exists ("
+  ^ "select 1 from history_entity_version h "
+  ^ "where h.source = ? and h.uuid = t.value and h.version > ?)" )
 
 (* Returns (as_of_rows, later_only_uuids):
    - as_of_rows: latest row with version <= target for each candidate that has one
@@ -650,19 +638,10 @@ let boundary_query ~columns repo ~source candidate_uuids ~version : state_row li
     let json = json_string_array candidate_uuids in
     let as_of =
       Sync_client_op.rows db
-        ( "with target(uuid) as (select value from json_each(?)), "
-        ^ "latest as ("
-        ^ "  select h.uuid, max(h.version) as version "
-        ^ "  from target t "
-        ^ "  join history_entity_version h on h.source = ? and h.uuid = t.uuid and h.version <= ? "
-        ^ "  group by h.uuid"
-        ^ ") "
-        ^ "select " ^ columns ^ " from latest m "
-        ^ "join history_entity_version s on s.source = ? and s.uuid = m.uuid and s.version = m.version" )
+        (boundary_sql columns)
         [ Sqlite.Text json
         ; Sqlite.Text source
-        ; Sqlite.Integer (Int64.of_int version)
-        ; Sqlite.Text source ]
+        ; Sqlite.Integer (Int64.of_int version) ]
       |> List.map row_of_sqlite
     in
     let has_as_of = Hashtbl.create (List.length as_of) in
@@ -670,8 +649,7 @@ let boundary_query ~columns repo ~source candidate_uuids ~version : state_row li
     let remaining = List.filter (fun u -> not (Hashtbl.mem has_as_of u)) candidate_uuids in
     if remaining <> [] then
       Sync_client_op.rows db
-        ( "select distinct h.uuid from json_each(?) t "
-        ^ "join history_entity_version h on h.source = ? and h.uuid = t.value and h.version > ?" )
+        later_sql
         [ Sqlite.Text (json_string_array remaining)
         ; Sqlite.Text source
         ; Sqlite.Integer (Int64.of_int version) ]

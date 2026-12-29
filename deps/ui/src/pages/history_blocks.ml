@@ -65,7 +65,9 @@ let flatten_history_rows cache area_data blocks collapse =
         let key = history_block_key item in
         let row_area_data =
           match item.Model.block_uuid with
-          | Some uuid -> Hashtbl.find_opt area_data uuid
+          | Some uuid ->
+              History_view.Uuid_map.find_opt
+                (History_selection.source_uuid uuid) area_data
           | None -> None
         in
         rows := canonical_flat_row cache depth key rendered row_area_data :: !rows;

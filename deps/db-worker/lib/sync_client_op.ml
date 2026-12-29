@@ -73,9 +73,6 @@ let history_tx_sql =
   ^ "source text not null,"
   ^ "version integer not null,"
   ^ "created_at integer not null,"
-  ^ "outliner_op text,"
-  ^ "tx_id text,"
-  ^ "username text,"
   ^ "primary key (source, version)"
   ^ ")"
 
@@ -84,6 +81,10 @@ let history_page_sql =
   ^ "source text not null,"
   ^ "page_uuid text not null,"
   ^ "version integer not null,"
+  ^ "created_at integer not null,"
+  ^ "outliner_op text,"
+  ^ "tx_id text,"
+  ^ "username text,"
   ^ "primary key (source, page_uuid, version)"
   ^ ")"
 
@@ -111,7 +112,6 @@ let history_page_entity_sql =
   ^ "source text not null,"
   ^ "page_uuid text not null,"
   ^ "uuid text not null,"
-  ^ "first_version integer not null,"
   ^ "primary key (source, page_uuid, uuid)"
   ^ ") without rowid"
 
@@ -120,7 +120,6 @@ let history_parent_child_sql =
   ^ "source text not null,"
   ^ "parent_uuid text not null,"
   ^ "child_uuid text not null,"
-  ^ "first_version integer not null,"
   ^ "primary key (source, parent_uuid, child_uuid)"
   ^ ") without rowid"
 
@@ -187,43 +186,28 @@ let ensure_schema (db : Sqlite.db) =
           {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
-        if Sqlite.query db
-             ~sql:"select 1 from pragma_table_info('history_tx') where name = 'reverse_tx'"
-             ~bind:[||] <> [] then begin
-          Sqlite.exec db ~sql:"drop table if exists history_page" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_entity_version" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_page_entity" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_parent_child" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_tx" ~bind:[||]
-        end;
         Sqlite.exec db ~sql:history_tx_sql ~bind:[||];
-        if Sqlite.query db
-             ~sql:"select 1 from pragma_table_info('history_tx') where name = 'username'"
-             ~bind:[||] = [] then
-          Sqlite.exec db ~sql:"alter table history_tx add column username text" ~bind:[||];
         Sqlite.exec db ~sql:history_page_sql ~bind:[||];
-        let has_entity_table =
-          Sqlite.query db
-            ~sql:"select 1 from sqlite_master where type = 'table' and name = 'history_entity_version'"
-            ~bind:[||] <> []
-        in
-        if has_entity_table
-           && (Sqlite.query db
-                 ~sql:"select 1 from pragma_table_info('history_entity_version') where name = 'deleted'"
-                 ~bind:[||] = []
-               || Sqlite.query db
-                    ~sql:"select 1 from pragma_table_info('history_entity_version') where name = 'baseline_payload'"
-                    ~bind:[||] <> [])
-        then begin
-          Sqlite.exec db ~sql:"drop table if exists history_entity_version" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_page_entity" ~bind:[||];
-          Sqlite.exec db ~sql:"drop table if exists history_parent_child" ~bind:[||];
-          Sqlite.exec db ~sql:"delete from sync_meta where key like 'history-%'" ~bind:[||]
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('history_page') where name = 'created_at'"
+             ~bind:[||] = [] then begin
+          Sqlite.exec db ~sql:"alter table history_page rename to old_history_page" ~bind:[||];
+          Sqlite.exec db ~sql:history_page_sql ~bind:[||];
+          Sqlite.exec db ~bind:[||] ~sql:
+            {|insert into history_page
+              select p.source, p.page_uuid, p.version, t.created_at, t.outliner_op, t.tx_id, t.username
+              from old_history_page p join history_tx t using(source, version)|};
+          Sqlite.exec db ~sql:"drop table old_history_page" ~bind:[||]
         end;
         Sqlite.exec db ~sql:history_entity_version_sql ~bind:[||];
         Sqlite.exec db ~sql:history_entity_asof_index_sql ~bind:[||];
         Sqlite.exec db ~sql:history_page_entity_sql ~bind:[||];
         Sqlite.exec db ~sql:history_parent_child_sql ~bind:[||];
+        List.iter (fun table ->
+            if Sqlite.query db ~bind:[||]
+                 ~sql:("select 1 from pragma_table_info('" ^ table ^ "') where name = 'first_version'") <> []
+            then Sqlite.exec db ~bind:[||] ~sql:("alter table " ^ table ^ " drop column first_version"))
+          [ "history_page_entity"; "history_parent_child" ];
         Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
@@ -508,7 +492,6 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from history_receipts" [];
                  run db "delete from sync_upload_fragments" [];
                  run db "delete from sync_conflicts" [];
-                 clear_history_tables_txn db;
                  drop_conflicts_cache db;
                  run db "delete from sync_meta" []
              | Some receipts ->
@@ -528,6 +511,7 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from sync_meta where key like 'db-sync/checksum%'" [];
                  (* A server snapshot contains no local optimistic writes to undo. *)
                  set_meta db "db-sync/pending-unapply-done" "1");
+            clear_history_tables_txn db;
             set_meta db "graph-uuid" graph_id;
             set_meta db "journal-generation" generation;
             set_meta db "local-tx" (string_of_int t);
