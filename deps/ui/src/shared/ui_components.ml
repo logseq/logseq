@@ -38,15 +38,6 @@ let dialog_transition =
 let block_transition =
   "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
 
-let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
-    ?(retain_scroll_position = false) children : t =
-  let attrs = ["tabindex", "0"] in
-  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
-  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
-    ~foreground:"var(--ls-primary-text-color)"
-    ~style_class:"ls-foldable-title-control block-control"
-    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
-
 (* Typed prop binds — see Ui_parts.Prop. *)
 module Prop = Ui_parts.Prop
 
@@ -59,6 +50,16 @@ let with_props (binds : Prop.t list) (elem : t) : t =
   ignore (Ui_parts.standard_kind ctx node);
   List.iter (Prop.set ctx node) binds;
   node)
+
+let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
+    ?(retain_scroll_position = false) children : t =
+  let attrs = ["tabindex", "0"] in
+  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
+  with_props [Prop.cursor `pointer] @@
+  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
+    ~foreground:"var(--ls-primary-text-color)"
+    ~style_class:"ls-foldable-title-control block-control"
+    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
 
 let block_bullet_color =
   "var(--lx-gray-08, var(--ls-block-bullet-color, var(--rx-gray-08)))"
@@ -152,7 +153,7 @@ let faded_link ?key ~url ~text () =
 let native_buttons = Sys.backend_type = Sys.Native
 let web_button_default value = if native_buttons then None else Some value
 
-let sidebar_panel_background = "var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+let panel_background = "var(--ls-panel-background, var(--lx-gray-02, var(--color-level-1)))"
 let control_foreground = "hsl(var(--foreground) / 0.82)"
 let control_secondary = "hsl(var(--foreground) / 0.66)"
 
@@ -206,8 +207,8 @@ let button_template =
       if textless then bare else match size with `sm -> compact | `lg -> big | _ -> normal in
   let primary = template "hsl(var(--primary) / 0.9)" "hsl(var(--primary-foreground))"
       "hsl(var(--primary))" "hsl(var(--primary-foreground))" 0.9 in
-  let destructive = template "hsl(var(--destructive) / 0.9)" "hsl(var(--destructive-foreground))"
-      "hsl(var(--destructive))" "hsl(var(--destructive-foreground))" 0.9 in
+  let destructive = template Ui_theme.Semantic.danger Ui_theme.Semantic.danger_foreground
+      Ui_theme.Semantic.danger Ui_theme.Semantic.danger_foreground 0.85 in
   let secondary = template "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))"
       "hsl(var(--secondary))" "hsl(var(--secondary-foreground))" 0.8 in
   let outline = template "hsl(var(--background))" control_foreground
@@ -283,17 +284,37 @@ let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
        ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
-let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
+(* Tones describe the outcome of an action. The host keeps the text legible
+   and chooses the surface and border for the active palette. *)
+let toned_button ~tone ~text ~label ?key ?accessibility_identifier ?style_class
+    ?icon ?disabled_signal ?tooltip ~on_press children =
+  let shades name =
+    let tint step = Printf.sprintf "var(--rx-%s-%02d-alpha)" name step in
+    tint 3, tint 5, tint 7 in
+  let background, hover, border_color = match tone with
+    | Plugin_ui.Accent ->
+        "hsl(var(--primary) / 0.09)", "hsl(var(--primary) / 0.16)", "hsl(var(--primary) / 0.32)"
+    | Danger -> shades "red" | Warning -> shades "amber"
+    | Info -> shades "blue" | Success -> shades "green" in
+  with_props [Prop.focus_shadow "inset 0 0 0 2px var(--ls-focus-ring-color)"]
+    (button ~text ~label ?key ?accessibility_identifier ?style_class ?icon
+       ~variant:`outline ~size:`sm ~padding_horizontal:9 ~padding_vertical:4
+       ~background ~border_color ~foreground:Ui_theme.application_foreground
+       ~style:(Slot_style.make ~hover_background:hover
+         ~hover_foreground:Ui_theme.application_foreground ())
+       ?disabled_signal ?tooltip ~on_press children)
+
+let icon_button ~icon ?icon_signal ?icon_placement ~label ?label_signal ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:false
     (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
-       ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
+       ~label ?label_signal ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
-let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
+let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?label_signal ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
+       ?label ?label_signal ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
@@ -316,16 +337,6 @@ let tag_link_appearance ?(in_block = false) element =
     ; Prop.hover_opacity 1.
     ; Prop.foreground tag_link_foreground
     ; Prop.hover_foreground tag_link_foreground ] element
-
-(* cljs keeps the right-sidebar toggle visible down to ~500px; LUI used
-   the sm/640 breakpoint which hid it too early on narrow layouts. *)
-let header_right_sidebar_toggle element : t =
- Lui_elements.scoped (fun ctx ->
-  let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
-    ~scope:ctx.Lui_ui.ui_scope in
-  (Ui_parts.string_prop P.DisplayValue
-       ~value:(reactive (fun width -> if width>=500. then "contents" else "none") viewport)
-       (box ~key:"header-right-sidebar-toggle" [element])))
 
 (* Exactly one leading toolbar is interactive: the open sidebar owns it,
    otherwise the detail header does. Only the native host reserves traffic lights.
@@ -423,11 +434,11 @@ let cmdk_modal ~key children =
 (* Palette body — data-keep-selection is a closest() contract
    (container.cljs + selection_bar.ml); position:relative anchors
    overlay children like the tooltip arrow. *)
-let cmdk_palette ~key ~owner ~sidebar children =
+let cmdk_palette ~key ~owner children =
   with_props
     [ Prop.position `relative; Prop.user_select `none ]
     (column ~key ~style_class:"cp__cmdk" ~cross:`stretch ~grow:1.
-       ~corner_radius:(if sidebar then 0 else 8)
+       ~corner_radius:8
        ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, var(--rx-gray-12)))"
        ~data_attrs:[ "data-keep-selection", "true"; "data-cmdk-owner", owner ]
        children)
@@ -943,7 +954,7 @@ let form_desc ~key ~value : t =
 (* The field paints first; its hit-transparent leading icon paints above the
    surface. Typed edge padding keeps text, caret, and pointer coordinates in
    the same content box on every host. Trailing controls remain in row flow. *)
-let search_row ~key ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
+let search_row ~key ?on_submit ?placeholder_signal ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
     ?pad_right ?background ?focus_background ?line_height ?(focus_shadow = "none") ?(borderless = false) ?(trailing = []) ?autofocus
     ?clear_label ?on_clear ?on_appear ?on_focus_within ?input_opacity_signal ?input_identifier ?input_data_attrs ~placeholder ~text_signal:text ~on_text () : t =
   let input_opacity element = match input_opacity_signal with
@@ -990,7 +1001,7 @@ let search_row ~key ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left
                  (Option.map (fun _ -> "ls-search-with-clear") clear_label)
                ?accessibility_identifier:input_identifier
                ?data_attrs:input_data_attrs
-               ~placeholder ?autofocus ~text_signal:text ~on_input []));
+               ~placeholder ?placeholder_signal ?autofocus ~text_signal:text ~on_input ?on_submit []));
           with_props
             [
               Prop.position `absolute;
@@ -1013,6 +1024,7 @@ let nav_item ~key ?icon_background ~data_id ~icon:icon_ ~text:label ~selected_si
     [
       Prop.hover_background row_hover;
       Prop.pressed_background control_pressed;
+      Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))";
       Prop.cursor `pointer;
       Prop.font_size "0.875rem";
       Prop.line_height "1.25rem";
@@ -1086,7 +1098,8 @@ let color_swatch ~key ~size ~background ~on_press ?(selected = false)
     match hover_opacity with
     | Some o -> [ Prop.hover_opacity o ]
     | None -> [])
-    (button ~key ~text:"" ~label ~variant:`ghost ~width:size ~height:size ~min_width:size
+    (button ~key ~text:"" ~label ~variant:`ghost ~main:`center ~cross:`center
+       ~width:size ~height:size ~min_width:size
        ~min_height:size ~padding:0 ~corner_radius:9999 ~background
        ~selected ~on_press ?border_color ?style_class
        ?border_width:(match border_color with
@@ -1171,7 +1184,10 @@ let menu_item_style =
 
 let destructive_menu_item_style =
   Slot_style.merge menu_item_style
-    (Slot_style.make ~hover_foreground:"var(--color-destructive)" ())
+    (Slot_style.make
+       ~hover_background:Ui_theme.Semantic.danger_bg
+       ~hover_foreground:Ui_theme.Semantic.danger_text
+       ~focus_within_background:Ui_theme.Semantic.danger_bg ())
 
 let property_menu_width = 260
 let property_menu_padding = 6
@@ -1180,12 +1196,15 @@ let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_
   let default value fallback = Option.value value ~default:fallback in
   let defaults = if variant = Some `destructive then destructive_menu_item_style else menu_item_style in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
+  let default_fg =
+    if variant = Some `destructive then Ui_theme.Semantic.danger_text else "inherit"
+  in
   make ?style:(Some style)
     ?key ?gap ?main:(Some (default main `start)) ?cross
     ?grow ?padding ?padding_horizontal:(Some (default padding_horizontal 8)) ?padding_vertical:(Some (default padding_vertical 6))
     ?margin ?margin_horizontal ?margin_vertical ?margin_top
     ?margin_right ?margin_bottom ?margin_left ?background
-    ?foreground:(Some (default foreground "inherit")) ?border_color ?border_width ?corner_radius:(Some (default corner_radius 4))
+    ?foreground:(Some (default foreground default_fg)) ?border_color ?border_width ?corner_radius:(Some (default corner_radius 4))
     ?width ?height ?min_width ?max_width
     ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset
     ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal
@@ -1215,6 +1234,13 @@ let menu_surface_style ?max_height () =
     (Slot_style.make
        ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
        ~overflow:`auto ())
+
+(* A submenu trigger row sits inside its parent surface's padding and
+   border. Add that inset to the standard 4px inter-menu gap so the
+   child's edge clears the parent surface rather than merely clearing
+   the trigger row. All callers here use the standard 1px menu border. *)
+let nested_menu_side_offset ~parent_padding =
+  float_of_int (parent_padding + 1) +. 4.
 
 let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?target ?target_signal ?on_dismiss ?transition children =
   let default value fallback = Option.value value ~default:fallback in
@@ -1266,7 +1292,7 @@ let dropdown_menu_card ~key ?(cls = "") ~anchor ~anchor_alignment ?(offset = 0.)
 
 let submenu ?key ?text ?icon ?label ?disabled ?disabled_signal ?on_dismiss items =
   menu_trigger ?key ?text ?icon ?label ?disabled ?disabled_signal
-    (dropdown_menu ?on_dismiss items)
+    (dropdown_menu ~target:(Menu_anchor {side=`right; align=`start; offset=4.}) ?on_dismiss items)
 
 let menu_card ~key ?cls ~anchor ~anchor_alignment ?offset ~on_dismiss
     ?max_height ?data_attrs items : t =

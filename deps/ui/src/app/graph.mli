@@ -8,5 +8,5 @@ val list_graphs : unit -> string list Js.Promise.t
 val open_graph : ?drain:bool -> string -> Wire.t Js.Promise.t
 val build_search_index : string -> unit
 val create_graph :
-  ?remote:bool -> ?background:bool -> ?create_only:bool -> string -> string Js.Promise.t
+  ?remote:bool -> ?background:bool -> ?create_only:bool -> ?import_type:string -> string -> string Js.Promise.t
 val create_today_journal : string -> string Js.Promise.t

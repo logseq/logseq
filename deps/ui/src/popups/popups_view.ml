@@ -45,26 +45,28 @@ let highlight_el ~key ~query label : t =
     let words =
       List.filter (fun w -> w <> "") (String.split_on_char ' ' query)
     in
-    let rec loop i words rest acc =
+    let rec loop i words offset acc =
       match words with
-      | [] -> List.rev (text_span ~key:("r" ^ string_of_int i) rest :: acc)
+      | [] ->
+          let rest_len = String.length label - offset in
+          let rest = String.sub label offset rest_len in
+          List.rev (text_span ~key:("r" ^ string_of_int i) rest :: acc)
       | w :: ws -> (
-          match I18n.index_ci rest w with
+          match I18n.index_ci ~start:offset label w with
           | Some j ->
               let hit_len = String.length w in
-              let rest' =
-                String.sub rest (j + hit_len)
-                  (String.length rest - j - hit_len)
-              in
-              loop (i + 2) ws rest'
+              loop (i + 2) ws (j + hit_len)
                 (mark_el ~key:("m" ^ string_of_int (i + 1))
-                   (String.sub rest j hit_len)
+                   (String.sub label j hit_len)
                  :: text_span ~key:("b" ^ string_of_int i)
-                      (String.sub rest 0 j)
+                      (String.sub label offset (j - offset))
                  :: acc)
-          | None -> List.rev (text_span ~key:"x" rest :: acc))
+          | None ->
+              let rest_len = String.length label - offset in
+              let rest = String.sub label offset rest_len in
+              List.rev (text_span ~key:"x" rest :: acc))
     in
-    text ~key (loop 0 words label []))
+    text ~key (loop 0 words 0 []))
   else
     match I18n.index_ci label query with
     | Some i ->
@@ -393,10 +395,11 @@ let ac_inner (st : S.t) : t =
                 box ~key:("grp" ^ g.g_key)
                   (text ~key:"ghdr"
                      ~style_class:"ui__ac-group-name" ~padding_horizontal:8
-                     ~padding_vertical:8
-                     ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
-                     ~foreground:"hsl(var(--popover-foreground) / 0.2)"
-                     ~value:(Option.value ~default:"" g.g_hdr)
+                     ~padding_vertical:6
+                     ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:600
+                     ~letter_spacing:0.5
+                     ~foreground:"hsl(var(--muted-foreground))"
+                     ~value:(String.uppercase_ascii (Option.value ~default:"" g.g_hdr))
                      []
                    :: List.map row g.g_items)) ] ])
   in
@@ -489,7 +492,7 @@ let ac_popover (st : S.t) : t =
          | Some { anchor = Some anchor; _ } -> Float.max 0. (height -. anchor.top -. 5.)
          | _ -> 0.)
        vs (Signal.value viewport_height))
-     ~on_dismiss:(fun _ -> S.close_ac st)
+     ~on_dismiss:(fun _ -> S.dismiss_ac st)
      [ Ui_parts.class_signal vs
          (fun (v : S.view) ->
            "ui__popover-content "
@@ -607,9 +610,9 @@ let cm_cancel_pending st =
   | Some (_, cancel) -> cancel ()
   | None -> ()
 
-let cm_close_sub st =
+let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
-  S.close_cm_sub st
+  S.close_cm_sub ?restore_trigger st
 
 let close_cm st =
   cm_cancel_pending st;
@@ -627,7 +630,7 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t ("color/" ^ c))
       ~on_press:(fun _ -> run_cm_color st c)
-      [ box ~key:"bg" ~style_class:"heading-bg" ~width:18 ~height:18
+      [ box ~key:"bg" ~style_class:"heading-bg" ~width:20 ~height:20
           ~corner_radius:9999 ~background:hex [] ]
   in
   let remove =
@@ -635,20 +638,17 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t "ui/remove-background")
       ~on_press:(fun _ -> run_cm_color st "")
-      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:18
-          ~height:18 ~corner_radius:9999 ~main:`center ~cross:`center
+      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:20
+          ~height:20 ~corner_radius:9999 ~main:`center ~cross:`center
           ~border_width:1
           ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
-          [ text ~key:"t" ~value:"-" ~font_size:"inherit" ~line_height:"1"
-              [] ] ]
+          [ box ~key:"line" ~width:8 ~height:1 ~corner_radius:1
+              ~background:"var(--lx-gray-09, hsl(var(--foreground)))" [] ] ]
   in
   row ~key:"colors" ~style_class:"ls-cm-colors" ~main:`space_between
-    ~cross:`center ~padding_vertical:4 ~padding_horizontal:8
-    [ (* web: inner flex-1 mx-2 justify-between — fixed gaps overflow
-         the 238px lane; space-between fits the lane exactly *)
-      row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
+    ~cross:`center ~padding_vertical:1 ~padding_horizontal:8
+    [ row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_top:8 ~margin_horizontal:8
         (List.map swatch S.colors @ [ remove ]) ]
 ;;
 
@@ -658,7 +658,7 @@ let cm_color_row (st : S.t) : t =
 let cm_heading_btn (st : S.t) key title value icn : t =
   Ui_components.with_props
     [ Ui_components.Prop.cursor `pointer ]
-    (Ui_components.button ~text:"" ~key ~variant:`ghost ~padding_horizontal:4 ~width:30 ~height:30
+    (Ui_components.button ~text:"" ~key ~variant:`ghost ~main:`center ~cross:`center ~padding_horizontal:4 ~width:30 ~height:30
        ~style_class:"ls-cm-heading-btn"
        ~label:title
        ~on_press:(fun _ -> run_cm_heading st value)
@@ -674,15 +674,13 @@ let cm_heading_row (st : S.t) : t =
           (icon ~key:"ic" ~name:(Icons.name_ref ("h-" ^ n)) ~point_size:18
              ~style_class:"ui__icon" []))
   in
-  (* web: pt-1 px-2 pb-2 outer, inner flex-1 mx-2 — a data_attrs style
-     string is dead on the native host, so the padding rides typed
-     props (4 top / 8 sides / 8 bottom via inner margin_bottom) *)
+  (* Match the ordinary menu rows' 32px height and horizontal inset;
+     the 30px glyph buttons supply the row's vertical content. *)
   row ~key:"headings" ~style_class:"ls-cm-headings"
     ~main:`space_between ~cross:`center
-    ~padding_vertical:4 ~padding_horizontal:8
+    ~padding_vertical:1 ~padding_horizontal:8
     [ row ~key:"headings-row" ~style_class:"ls-cm-headings-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_horizontal:8 ~margin_bottom:4
         (hs
         @ [ cm_heading_btn st "h-auto" (U.t "editor/auto-heading") "auto"
               (icon ~key:"ic" ~name:(Icons.name_ref "h-auto") ~point_size:18
@@ -726,6 +724,12 @@ let cm_shortcut_el (binding, caps) : t =
 let cm_item_cls = "ui__dropdown-menu-item"
 ;;
 
+(* This menu owns keyboard and pointer highlighting. Focus can stay on
+   the submenu trigger while the pointer has moved to another row. *)
+let cm_row =
+  Lui_elements.menu_item ~main:`start ~padding_horizontal:8 ~padding_vertical:6
+    ~corner_radius:4 ~variant:`ghost ~foreground:"inherit"
+
 let cm_item_chrome element =
   Ui_components.with_props [Ui_components.Prop.line_height "20px"]
     element
@@ -753,12 +757,11 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
              it the row is hit-transparent and hover can never fire *)
           cm_item_chrome
             (Ui_components.with_props [Ui_components.Prop.accessibility_label label]
-            (Ui_components.menu_item ~key:"sub"
+            (cm_row ~key:"sub"
             ~style_class:"ui__dropdown-menu-sub-trigger"
             ~accessibility_identifier:("cm-sub-" ^ string_of_int idx)
             ~background:(reactive (cm_item_background (S.Main_item idx)) vs)
             ~gap:0
-            ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
             ~data_attrs:(reactive (cm_item_attrs (S.Main_item idx)
               [ ("data-cm-sub", string_of_int idx)
               ; ("data-cm-item", string_of_int idx) ]) vs)
@@ -774,7 +777,7 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
                   | None -> ()))
             [ Menu_item.submenu_content ~label ]))
       | S.Ci_item (label, scut, cmd) ->
-          cm_item_chrome (Ui_components.menu_item ~key:"item" ~style_class:cm_item_cls
+          cm_item_chrome (cm_row ~key:"item" ~style_class:cm_item_cls
             ~gap:cm_menu_item_gap
             ~accessibility_identifier:("cm-item-" ^ string_of_int idx)
             ~background:(reactive (cm_item_background (S.Main_item idx)) vs)
@@ -791,7 +794,7 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
 let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
   match it with
   | S.Ci_item (label, scut, cmd) ->
-      cm_item_chrome (Ui_components.menu_item ~key:"sub-item" ~style_class:cm_item_cls
+      cm_item_chrome (cm_row ~key:"sub-item" ~style_class:cm_item_cls
         ~gap:cm_menu_item_gap
         ~accessibility_identifier:("cm-sub-item-" ^ string_of_int idx)
         ~background:(reactive (cm_item_background (S.Sub_item idx)) (Signal.value st.S.vs))
@@ -809,9 +812,31 @@ let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
    dismissal and Escape follow the nested layer ownership. *)
 let cm_submenu_target idx : Lui_elements.popover_target =
   Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx)
-         ; align = `start; offset = (-4.); align_offset = (-4.) }
+         ; align = `start
+         ; offset = Ui_components.nested_menu_side_offset ~parent_padding:4
+         ; align_offset = (-4.) }
 
-let cm_sub_el (st : S.t) (idx : int) (y : float)
+let block_menu_width = 280
+let picker_border = 1
+let picker_gutter = 8.
+
+(* The block menu is centered on cx until it reaches the viewport gutter.
+   Pick an axis that preserves a full grid row. LUI handles the flip and
+   height constraint relative to the live trigger on that axis. *)
+let cm_picker_target idx cx viewport =
+  let menu_width = float_of_int block_menu_width in
+  let menu_gutter = 5. and gap = 4. in
+  let side_room =
+    Float.min (viewport -. menu_width -. menu_gutter)
+      (Float.max cx (viewport -. cx) -. menu_width /. 2.)
+  in
+  let panel_width = float_of_int (Icon_picker.picker_width + 2 * picker_border) in
+  if side_room >= panel_width +. gap +. picker_gutter then cm_submenu_target idx
+  else
+    Anchor { side = `below; source = Target ("cm-sub-" ^ string_of_int idx)
+           ; align = `start; offset = gap; align_offset = 0. }
+
+let cm_sub_el (st : S.t) (idx : int) (cx, y)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
   | S.Sub_menu items ->
@@ -853,30 +878,32 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
          | S.Picker_emoji, _ -> ());
         close_cm st
       in
-      Ui_components.with_props [ Ui_components.card_shadow ]
-        (popover ~transition:Ui_components.popover_transition
-           ~key:"cm-sub-picker" ~role:`dialog ~padding:0
-           ~target:(Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx);
-             align = `start; offset = (-4.); align_offset = (-4.) })
-           ~background:"hsl(var(--popover))"
-           ~foreground:"hsl(var(--popover-foreground))"
-           ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
-           ~available_height:
-             (Float.max (Ui_services.dom_viewport_height () -. y -. 8.) 120.)
-           ~style_class:"ui__popover-content ls-icon-picker"
-           ~data_attrs:
-             [ ("data-keep-selection", "true")
-             ; ("data-popup-owner", "block-context-menu") ]
-           ~on_dismiss:(fun _ -> cm_close_sub st)
-           [ Icon_picker.picker_view ~del:false
-               ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
-               ~close:(fun () -> cm_close_sub st) ])
+      Lui_elements.scoped (fun context ->
+        let viewport = Ui_services.viewport_width_signal
+            ~scheduler:context.ui_scheduler ~scope:context.ui_scope in
+        Ui_components.with_props
+          [ Ui_components.card_shadow; Ui_components.Prop.collision_padding picker_gutter ]
+          (popover ~transition:Ui_components.popover_transition
+             ~key:"cm-sub-picker" ~role:`dialog ~padding:0
+             ~target:(reactive (cm_picker_target idx cx) viewport) ~min_height:0
+             ~background:"hsl(var(--popover))"
+             ~foreground:"hsl(var(--popover-foreground))"
+             ~border_color:"hsl(var(--border))" ~border_width:picker_border ~corner_radius:6
+             ~style_class:"ui__popover-content ls-icon-picker"
+             ~data_attrs:
+               [ ("data-keep-selection", "true")
+               ; ("data-popup-owner", "block-context-menu") ]
+             ~on_dismiss:(fun _ -> cm_close_sub st)
+             [ row ~min_width:0 ~min_height:0 ~shrink:1.
+                 [ Icon_picker.picker_view ~del:false
+                     ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
+                     ~close:(fun () -> cm_close_sub st) ] ]))
 ;;
 
 (* Keep only values needed to position/apply a child so highlight changes
    do not remount an open picker. *)
 let cm_sub_state (st : S.t)
-    : (int * float * string * bool * S.cm_sub) option Signal.signal =
+    : (int * (float * float) * string * bool * S.cm_sub) option Signal.signal =
   Signal.map
     (fun (v : S.view) ->
       match v.S.cm with
@@ -884,7 +911,7 @@ let cm_sub_state (st : S.t)
           let _, y = m.S.sub_xy in
           match List.nth_opt m.S.entries m.S.sub_open with
           | Some (S.Ci_sub (_, sub)) ->
-              Some (m.S.sub_open, y, m.S.block_id, m.S.multi, sub)
+              Some (m.S.sub_open, (m.S.cx, y), m.S.block_id, m.S.multi, sub)
           | _ -> None)
       | _ -> None)
     (Signal.value (st.S.vs))
@@ -967,15 +994,13 @@ let cm_popover (st : S.t) : t =
        "ui__dropdown-menu-content ls-context-menu-content"
        ^
        (match v.S.cm with
-        | Some m ->
-            (if m.S.tag <> None then " ls-tag-menu" else "")
-            ^ (if m.S.flip then " ls-anchor-top" else "")
+        | Some m -> if m.S.tag <> None then " ls-tag-menu" else ""
         | _ -> ""))
    (Ui_parts.int_prop P.WidthValue
            ~value:(reactive (fun (v : S.view) ->
              match v.S.cm with
              | Some m when m.S.tag <> None -> 240
-             | _ -> 280) vs)
+             | _ -> block_menu_width) vs)
            (Ui_components.menu_surface
              (popover ~transition:Ui_components.popover_transition ~key:"cm" ~role:`menu ~min_width:128 ~min_height:0
               ~accessibility_identifier:"block-context-menu"
@@ -992,33 +1017,13 @@ let cm_popover (st : S.t) : t =
                 (fun (v : S.view) ->
                   match v.S.cm with
                   | Some m ->
-                      (* cljs popup-show! centers the menu on the pointer's
-                         client x. LUI's At target is the positioner's left
-                         edge, so translate the fixed menu width here rather
-                         than relying on the web-only ls-anchor-cx transform. *)
-                      let w = if m.S.tag <> None then 240. else 280. in
-                      let left =
-                        Float.max 5.
-                          (Float.min (m.S.cx -. (w /. 2.))
-                             (Ui_services.dom_viewport_width () -. w -. 5.))
-                      in
-                      At (left, m.S.cy)
+                      let height = Float.max 1. (m.S.abot -. m.S.atop) in
+                      Anchor { side = (if m.S.flip then `above else `below)
+                             ; source = Rect { x = m.S.cx -. 0.5; y = m.S.atop
+                                             ; width = 1.; height }
+                             ; align = `center; offset = 0.; align_offset = 0. }
                   | None -> At (0., 0.))
                 vs)
-        ~available_height_signal:
-          (Logseq_el.own context
-             (Signal.map
-                (fun (v : S.view) ->
-                  match v.S.cm with
-                  | Some m ->
-                      (* a flipped menu grows upward from the anchor's
-                         top edge; a below menu fills down to the
-                         viewport edge *)
-                      if m.S.flip then Float.max 0. (m.S.atop -. 5.)
-                      else
-                        available_below m.S.cy
-                  | None -> 0.)
-                vs))
               ~data_attrs:[ ("data-keep-selection", "") ]
               ~on_dismiss:(fun _ -> close_cm st)
               [ box ~key:"cm-wrap" ~min_height:0
@@ -1033,8 +1038,8 @@ let cm_popover (st : S.t) : t =
                 [ reactive
                     (fun sub ->
                       match sub with
-                      | Some (idx, y, block_id, multi, sub) ->
-                          cm_sub_el st idx y block_id multi sub
+                      | Some (idx, anchor, block_id, multi, sub) ->
+                          cm_sub_el st idx anchor block_id multi sub
                       | None -> Logseq_el.nothing)
                     (Logseq_el.own context (cm_sub_state st)) ]
               ])))))
@@ -1103,11 +1108,11 @@ let close_pv st =
   ignore (S.consume_preview_edit_exit ());
   S.close_pv st
 
-let preview_row_extras ~open_in_sidebar ~render_references context counts : Tree.row_extras =
+let preview_row_extras ~render_references context counts : Tree.row_extras =
   let rows = List.fold_left (fun rows (uuid,count) ->
     if count <= 0 then rows else
     let expanded = Signal.state context.Lui_ui.ui_scheduler false in
-    let right = Tree.reference_button ~uuid ~count ~expanded ~open_in_sidebar
+    let right = Tree.reference_button ~uuid ~count ~expanded
       ~accessibility_identifier:("preview-reference-count-" ^ uuid) () in
     let below = Tree.reference_panel ~uuid ~expanded (render_references uuid) in
     Preview_rows.add uuid (right,below) rows) Preview_rows.empty counts in
@@ -1127,6 +1132,7 @@ let pv_open st (wrap : Ui_services.el) =
   in
   let is_current () =
     generation = !pv_generation
+    && (S.get st).S.cm = None
     && graph = Router.repo ()
     && Option.exists (fun el -> el == wrap) !pv_pending
     && wrap.Ui_services.connected ()
@@ -1153,17 +1159,24 @@ let pv_open st (wrap : Ui_services.el) =
             S.set_pv st None;
           Js.Promise.resolve ()))
 
+let preview_link (el : Ui_services.el) =
+  Option.bind (el.closest ".preview-ref-link") (fun link ->
+    let inside selector = Option.is_some (link.Ui_services.closest selector) in
+    if inside ".property-block-container" then Some link
+    else if List.exists inside
+      [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
+      ; ".property-value" ] then None
+    else Some link)
+
 let pv_track st (el : Ui_services.el) =
   if el.Ui_services.closest ".ls-preview-popup" <> None
+     || el.Ui_services.closest ".preview-task-history" <> None
      || preview_editing () then (
     pv_cancel_show ();
     pv_cancel_hide ())
   else
-    match el.Ui_services.closest ".preview-ref-link" with
-    | Some wrap when
-        not (List.exists (fun selector -> Option.is_some (wrap.Ui_services.closest selector))
-          [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
-          ; ".property-value" ]) -> (
+    match preview_link el with
+    | Some wrap -> (
         pv_cancel_hide ();
         match !pv_pending with
         | Some p when Properties_state.same_el p wrap -> ()
@@ -1174,7 +1187,7 @@ let pv_track st (el : Ui_services.el) =
               Some
                 (Ui_services.timers_timeout
                    (fun () -> pv_open st wrap) 1000))
-    | Some _ | None -> (
+    | None -> (
         pv_cancel_show ();
         match (S.get st).S.pv, !pv_hide_id with
         | Some _, None ->
@@ -1208,9 +1221,6 @@ let pv_popover (st : S.t) (p : S.pv) : t =
   Signal.on_dispose context.Lui_ui.ui_scope unregister;
   let extras = preview_row_extras context
     (Option.value content.S.pc_ref_counts ~default:[])
-    ~open_in_sidebar:(fun uuid ->
-      Sidebar_state.open_block_references
-        (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid)
     ~render_references:(fun uuid ->
       Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)) in
   (* same hover-reveal contract as the page title: actions only show
@@ -1250,7 +1260,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
             ~margin_bottom:64
             [ column ~key:"pvt" ~gap:0
                 ~padding_vertical:(if block_preview then 0 else 2)
-                ~margin_top:(if block_preview then 8 else 0)
+                ~margin_top:(if block_preview then 8 else if title_actions = [] then 0 else 16)
                 ~margin_bottom:(if block_preview then 8 else 0)
                 ~style_class:"ls-page-title content title"
                 ~accessibility_identifier:"page title"
@@ -1558,12 +1568,33 @@ let place_editor_caret_at_point block_id x y =
   in
   attempt 4
 
+let property_ref_target (el : Ui_services.el) =
+  Option.bind (el.closest "[data-property-ref-uuid]") (fun chip ->
+    match chip.attr "data-property-ref-uuid" with
+    | Some uuid when Wire.is_uuid_string uuid ->
+        Some (uuid, Option.value (chip.attr "data-property-ref-title") ~default:uuid)
+    | _ -> None)
+
 let handle_contextmenu st (ev : Ui_services.ev) =
+  (* Keep a preview that owns the menu, but dismiss a hover card over
+     the source link before opening that link's menu. *)
+  (match ev.Ui_services.target with
+   | Some el when (S.get st).S.pv <> None
+                  && el.Ui_services.closest ".preview-ref-link" <> None
+                  && el.Ui_services.closest ".ls-preview-popup" = None ->
+       close_pv st
+   | _ -> pv_cancel_show ());
   match ev.Ui_services.target with
   | None -> ()
   | Some el when el.Ui_services.closest ".property-k" <> None ->
       ev.Ui_services.prevent_default ()
   | Some el -> (
+      match el.Ui_services.closest "[data-positioned-property]" with
+      | Some anchor when not (Ui_services.env_publishing ()) ->
+          ev.prevent_default ();
+          ev.stop_propagation ();
+          Properties_area.open_positioned_menu ~reference:(property_ref_target el) anchor
+      | _ ->
       let scope = Editor_actions.scope_of_el el in
       let selected () =
         if Editor_state.selection_scope () = scope then
@@ -1598,23 +1629,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
           S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
       | None ->
-      match el.Ui_services.closest "[data-property-ref-uuid]" with
-      | Some chip -> (
-          match chip.Ui_services.attr "data-property-ref-uuid" with
-          | Some ruuid when ruuid <> "" ->
-              ev.Ui_services.prevent_default ();
-              ev.Ui_services.stop_propagation ();
-              let title =
-                match chip.Ui_services.attr "data-property-ref-title" with
-                | Some title -> title
-                | None -> ruuid
-              in
-              let ax, atop, abot =
-                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-              in
-              S.open_cm_property_ref st ~scope ~ax ~atop ~abot
-                ~ref_uuid:ruuid ~ref_title:title
-          | _ -> ())
+      match property_ref_target el with
+      | Some (ref_uuid, ref_title) ->
+          ev.prevent_default ();
+          ev.stop_propagation ();
+          let ax, atop, abot = S.anchor_at_point ~x:ev.x ~y:ev.y in
+          S.open_cm_property_ref st ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title
       | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
@@ -1648,8 +1668,29 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               | None -> ())
           | _ -> ())
       | None ->
-      if el.Ui_services.closest ".ls-page-title-context" <> None then (
-        let title = Option.get (el.Ui_services.closest ".ls-page-title-context") in
+      match Page_navigation.page_ref_target ev with
+      | Some link -> (
+          match Page_navigation.page_ref_destination link with
+          | Some target ->
+              ev.Ui_services.prevent_default ();
+              ev.Ui_services.stop_propagation ();
+              let block_id =
+                match el.Ui_services.closest ".block-content[data-blockid]" with
+                | Some content -> Option.value (content.Ui_services.attr "data-blockid") ~default:""
+                | None -> ""
+              in
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
+              S.open_cm_link st ~scope ~ax ~atop ~abot ~block_id ~target
+          | None -> ())
+      | None ->
+      (* Page and journal headers contain property outlines. Their bullets
+         belong to the value block, even inside the page title wrapper. *)
+      let block_target = el.Ui_services.closest
+          ".bullet-container[data-blockid], .ls-block[data-originalblockid]" in
+      match block_target, el.Ui_services.closest ".ls-page-title-context" with
+      | None, Some title -> (
         let uuid = title.Ui_services.attr "data-page-uuid" in
         let model = Runtime.model () in
         match List.find_opt (fun (page : Model.page) -> page.page_uuid = uuid)
@@ -1664,16 +1705,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               (Some (ax, atop, abot, false, page.page_uuid)));
             Runtime.flush ()
         | None -> ())
-      else
-      (* cljs app-context-menu-observer: the block menu only opens from
-         .bullet-container[data-blockid] (or a :block/link row's
-         .ls-block[data-originalblockid]); right-click on block text is left to
-         the native menu unless it lands inside an existing selection *)
-      match
-        el.Ui_services.closest
-          ".bullet-container[data-blockid], .ls-block[data-originalblockid]"
-      with
-      | Some blk -> (
+      | Some blk, _ -> (
           let id =
             match blk.Ui_services.attr "data-originalblockid" with
             | Some oid -> Some oid
@@ -1701,7 +1733,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 ~occurrence_id:(macro_occurrence ()) ~occurrence_type:(macro_occurrence_type ())
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
-      | None -> (
+      | None, None -> (
           (* Right-click inside a block selection shows the selection menu.
              A single selected block gets its own block menu. *)
           match el.Ui_services.closest ".ls-block[data-blockid]" with
@@ -1718,7 +1750,6 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   (* right-click on selected text inside the editing
                      surface *)
                   if Ui_services.env_native_block_controls () then (
-                    (* macOS handles hits inside the selection in the host. *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
                     place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
@@ -1829,15 +1860,14 @@ let handle_block_picker _st (ev : Ui_services.ev) =
       open_block_picker uuid (ev.Ui_services.detail "kind" = Some "emoji")
   | None -> ()
 
-(* Set icon / Add reaction sub-triggers open the icon picker to the
-   right of the menu (base-ui inline-end placement); the choice applies
-   to every selected block for the multi-select menu *)
 let cm_open_sub_at st (trg : Ui_services.el) (idx : int) =
   cm_cancel_pending st;
   match S.cm_sub_at st idx with
   | Some (S.Sub_menu _ | S.Sub_picker _) ->
       let tx, ty, tw, _th = trg.Ui_services.rect () in
-      S.open_cm_sub st ~index:idx ~x:(tx +. tw -. 4.) ~y:(ty -. 4.)
+      S.open_cm_sub st ~index:idx
+        ~x:(tx +. tw +. Ui_components.nested_menu_side_offset ~parent_padding:4)
+        ~y:(ty -. 4.)
   | None -> ()
 ;;
 
@@ -1938,7 +1968,7 @@ let cm_hover_schedule st hover next =
                     Option.iter (fun trg -> cm_open_sub_at st trg idx)
                       (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int idx))
                 | Some _ -> ()
-                | None -> cm_close_sub st)
+                | None -> cm_close_sub ~restore_trigger:false st)
            | Some _ ->
                (match next with
                 | Some idx ->
@@ -1993,7 +2023,7 @@ let handle_mousemove st hover (ev : Ui_services.ev) =
            | Some lnk -> S.ac_mousemove st lnk
            | None -> ())
        | None -> ());
-      pv_track st el)
+      if (S.get st).S.cm = None then pv_track st el)
   | None -> cm_hover_cancel hover
 ;;
 

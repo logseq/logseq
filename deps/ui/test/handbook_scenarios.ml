@@ -3,7 +3,7 @@ let fixture = {js|{:title "Test Handbook"
  :children ({:key "1.start" :title "Getting started" :description "Start here"
  :color "#dd2624" :icon "eyeglass"
  :children [{:key "1.start/_1.first_topic" :title "First topic café 中文 😀"
- :description "An introduction" :content "<p>One <strong>bold</strong></p>"
+ :description "An introduction" :aliases ["#Card" "mod+shift+p" "Flashcards"] :content "<p>One <strong>bold</strong></p>"
  :cover "./assets/Café image.png" :demos "./assets/guide video.mp4"}
  {:key "1.start/_2.second_topic" :title "Sync notes" :content "<p>Two</p>"}
  {:key "1.start/_3.guide" :title "Guide" :children
@@ -86,9 +86,23 @@ let run ~check =
     (resolves "1.start/_1.first_topic" "https://example.com/a" (Handbook_data.External "https://example.com/a"));
   check "Handbook encodes relative asset paths without corrupting Unicode or percent escapes"
     (Handbook_data.asset_url {js|./assets/Café image 中文 😀.png|js}=
-       "https://handbooks.pages.dev/assets/Caf%C3%A9%20image%20%E4%B8%AD%E6%96%87%20%F0%9F%98%80.png" &&
-     Handbook_data.asset_url "/assets/already%20encoded.png"="https://handbooks.pages.dev/assets/already%20encoded.png" &&
+       "https://docs.logseq.com/db/assets/Caf%C3%A9%20image%20%E4%B8%AD%E6%96%87%20%F0%9F%98%80.png" &&
+     Handbook_data.asset_url "/assets/already%20encoded.png"="https://docs.logseq.com/db/assets/already%20encoded.png" &&
      Handbook_data.asset_url "https://example.com/image.png"="https://example.com/image.png");
+  List.iter (fun query ->
+    check ("Handbook finds prose, features and shortcuts: " ^ query)
+      (match keys (Handbook_data.search catalog query) with "1.start/_1.first_topic"::_ -> true | _ -> false))
+    ["one bold";"introduction";"#card";"flashcards";
+     "Mod+Shift+P";"cmd-shift-p";"Ctrl+Shift+P";"Shift+Ctrl+P";{js|⇧⌘P|js};{js|⌘ ⇧ P|js}];
+  check "Handbook excludes markup and respects a category filter"
+    (Handbook_data.search catalog "<strong>"=[] &&
+     Handbook_data.search ~within:"3.sync" catalog "one bold"=[]);
+  check "Handbook ignores empty normalized search text"
+    (Handbook_data.search catalog {js|́|js}=[]);
+  let html="<h2 id='steps'>Steps &amp; <em>tips</em></h2><p>Text</p><h3 id='more'>More</h3><h2>No anchor</h2>" in
+  let nodes,_=Render_html.parse_nodes html 0 (String.length html) [] in
+  check "Handbook section links use heading text and preserve nesting"
+    (Handbook_data.sections nodes=["steps","Steps & tips",false;"more","More",true]);
   check "Handbook searches the complete title catalog"
     (keys (Handbook_data.search catalog "sync")=["3.sync";"1.start/_2.second_topic";"3.sync/_1.setup"]);
   check "Handbook category search stays within its topic and chapter descendants"

@@ -249,24 +249,6 @@
         args [flag]]
     (core/call-method api-proxy method args)))
 
-(defn set-right-sidebar-visible
-  [flag]
-  (let [method (aget api-proxy "setRightSidebarVisible")
-        args [flag]]
-    (core/call-method api-proxy method args)))
-
-(defn- clear-right-sidebar-blocks-impl
-  [opts]
-  (let [method (aget api-proxy "clearRightSidebarBlocks")
-        args [opts]]
-    (core/call-method api-proxy method args)))
-
-(defn clear-right-sidebar-blocks
-  ([]
-   (clear-right-sidebar-blocks-impl nil))
-  ([opts]
-   (clear-right-sidebar-blocks-impl opts)))
-
 (defn register-ui-item
   [type opts]
   (let [method (aget api-proxy "registerUIItem")

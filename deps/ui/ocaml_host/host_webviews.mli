@@ -7,7 +7,9 @@ type env = {
   defer_embed : unit -> bool;
   corner : unit -> Lui_scene.rect;
 }
-type content = Embed of string option | Audio | Video
+type content = Embed of string option | Audio | Video | Browser
+type browser_toolbar
+val toolbar_direction : browser_toolbar -> int
 type playback_check
 type state = {
   id : int;
@@ -33,11 +35,22 @@ type state = {
   mutable source_rejected : bool;
   mutable cache_bypass_requested : bool;
   mutable load_generation : int;
+  mutable browser_token : (string * int) option;
+  mutable browser_node : int option;
+  mutable browser_request : [ `Idle | `Loading of string | `Stopped ];
+  mutable browser_committed : string;
+  mutable browser_presented : bool;
+  mutable browser_toolbar : browser_toolbar option;
+  mutable browser_command : string;
+  mutable browser_min_width : float;
 }
+
 type t = {
   env : env;
   states : (int, state) Hashtbl.t;
+  browser_keys : (string * int, int) Hashtbl.t;
   pending_seeks : (int, int) Hashtbl.t;
+  mutable next_browser_key : int;
   mutable frame_index : int;
   mutable backend_error : string;
   mutable passive_paints : int;
@@ -48,6 +61,7 @@ type t = {
   mutable pressed : (state option * int list) option;
   mutable pointer : float * float;
 }
+
 val create : env -> t
 val with_passive_paints : t -> (unit -> 'a) -> 'a
 val passive_painting : t -> bool
@@ -66,6 +80,9 @@ val forward_sdl_event :
   t ->
   hit_path:(x:float -> y:float -> int list) ->
   Lui_sdl3.Event.t -> Lui_sdl3.Event.event -> bool
+val focus_browser : t -> int -> unit
+val focus_page : t -> int -> bool
+val clear_focus : t -> unit
 val has_keyboard_focus : t -> bool
 val text_input_area : t -> ((int * int * int * int) * bool) option
 val paint :
@@ -92,3 +109,7 @@ val enter_viewport : state -> unit
 val ensure : t -> state -> string -> content -> local_path:string option -> pin_host:string option -> frame:Lui_webview.rect -> clipped:Lui_webview.rect -> unit
 val hide : t -> state -> unit
 val leave_viewport : t -> state -> unit
+val browser_event_sink : (int -> string -> string -> string -> unit) ref
+val paint_browser :
+  t -> Lui_paint.ctx ->
+  Lui_store.t -> Lui_store.node -> Lui_scene.rect -> Lui_scene.op list

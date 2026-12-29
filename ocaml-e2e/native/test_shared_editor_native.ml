@@ -60,6 +60,55 @@ let () =
 
 let () =
   let open Fest.Promise in
+  Fest.Promise.test "native-block-selection-scroll" (fun () ->
+    Native_fixture.with_host (fun fixture ->
+      let open E2e_driver_native in
+      let driver = of_fixture fixture in
+      let press = driver.press_key in
+      let request op fields = Native_fixture.request fixture op (obj fields) in
+      let* journal = until "the initial journal" (fun () ->
+        let* state = request "state" [] in
+        Js.Promise.resolve (match list state "journals" with day :: _ -> uuid day | [] -> None)) in
+      let* () = click_target fixture ["parentBlockUuid", Json.string journal] in
+      (* Keep the parent's fold control above the viewport while its children are visible. *)
+      let* () = driver.new_blocks [String.concat "\n" (List.init 60 (fun _ -> "line")); "nice"] in
+      let* () = press "Tab" in
+      let* () = press "Enter" in
+      let* () = driver.new_blocks ["good"; "bingo"] in
+      let* () = press "Tab" in
+      let* () = driver.exit_edit () in
+      let* () = press "Escape" in
+      let* () = click_target fixture ["text", Json.string "nice"] in
+      let* () = driver.exit_edit () in
+      let visible_rows () =
+        let* tree = request "tree" ["visible", Json.boolean true] in
+        Js.Promise.resolve (List.filter_map (fun node ->
+          match Option.bind (optional node "text") Json.decodeString with
+          | Some ("nice" | "good" | "bingo" as text) -> Some (text, int (field node "rect") "y")
+          | _ -> None) (list tree "nodes"))
+      in
+      let selected () =
+        let* state = request "state" [] in
+        Js.Promise.resolve (list state "selected")
+      in
+      let* initial = selected () in
+      Fest.deep_equal (List.length initial) 1 Fest.expect;
+      let* before = visible_rows () in
+      Fest.deep_equal (List.map fst before) ["nice"; "good"; "bingo"] Fest.expect;
+      let* () = press "Shift+ArrowDown" in
+      let* extended = selected () in
+      Fest.deep_equal (List.length extended) 2 Fest.expect;
+      let* after = visible_rows () in
+      Fest.deep_equal after before Fest.expect;
+      let* () = press "Shift+ArrowUp" in
+      let* restored = selected () in
+      Fest.deep_equal restored initial Fest.expect;
+      let* contracted = visible_rows () in
+      Fest.deep_equal contracted before Fest.expect;
+      Js.Promise.resolve ()))
+
+let () =
+  let open Fest.Promise in
   Fest.Promise.test "journal-text-property-children-stay-live" (fun () ->
     Native_fixture.with_host (fun fixture ->
       let open E2e_driver_native in

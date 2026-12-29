@@ -209,19 +209,21 @@ let () =
   Fest.Promise.test "partial-query-result-transform-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* _journals = seed_journals env in
+    let* journals = seed_journals env in
     let* () =
       create_query env
         "{:query [:find (pull ?p [:block/journal-day]) :where [?p \
          :block/journal-day ?day] [(<= 20200101 ?day 20200103)]] \
-         :result-transform (fn [rows] (filter (fn [row] (= 20200102 \
-         (:block/journal-day row))) rows))}"
+         :result-transform (fn [rows] (letfn [(keep-day? [row] \
+         (= 20200102 (:block/journal-day row)))] \
+         (into [] (filter keep-day?) rows)))}"
     in
     let* _ = assert_query_count env 1 in
     let* () = select_view env "Table View" in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 1
     in
+    let* _ = E2e_assert.is_visible_l (row_with env (journal_title (List.nth journals 1))) in
     Fixtures.validate_graph env)
 
 let () =
@@ -501,17 +503,18 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
-  Fest.Promise.test "query-view-menus-open-at-the-sidebar-copy" (fun () ->
+  Fest.Promise.test "query-view-menus-open-in-their-pane" (fun () ->
     Fixtures.with_page_open (fun env ->
       let* () = Fixtures.new_logseq_page env in
       let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
       let* () = Block.new_blocks env ["Review #Task"; "(tags [[Task]])"] in
       let* () = Util.input_command env "query" in
       let* () = assert_query_count env 1 in
-      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+      let* { Panes.side; main = _ } =
+        Panes.open_beside env (Option.get (Api.get_uuid page ())) in
       let open_menu label item =
         let button = Pw.q env (Printf.sprintf
-          ".sidebar-item-list .custom-query-results button[aria-label='%s']" label) in
+          "%s.custom-query-results button[aria-label='%s']" side label) in
         let* () = Pw.click_l button in
         let* () = E2e_assert.is_visible_l item in
         let bounds loc =
@@ -536,7 +539,7 @@ let () =
       let gallery = Pw.get_by_role env ~name:"Gallery View" "button" in
       let* () = open_menu "View Type" gallery in
       let* () = Pw.click_l gallery in
-      let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-card-item" in
+      let* _ = E2e_assert.is_visible env (side ^ ".ls-card-item") in
       check_fields "Display properties"))
 
 let () =

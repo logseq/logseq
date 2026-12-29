@@ -20,7 +20,7 @@ type menu_item =
   | MLiveCheck : string * 'a Signal.signal * ('a -> bool) * (unit -> unit) -> menu_item
   | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
-  | MCustom of string * Lui_elements.t
+  | MCustom of string * Lui_elements.t * (unit -> bool)
   | MSep
 
 type select_item =
@@ -190,11 +190,18 @@ let is_sub it = match it with MSub _ -> true | _ -> false
    level registers its own keydown handler; while a sub is open the
    parent handler delegates into the sub's (registered under its
    focusable index) so arrows/enter always hit the deepest menu. *)
-let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list) : t =
+let initial_menu_state = { mf = -1; msub = -1; sub_focus = false; mcheck = [] }
+
+let rec menu_level_scoped ?state ~scope ~cls ~register ~on_back (items : menu_item list) : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
-  let mst = Signal.state sched { mf = -1; msub = -1; sub_focus = false; mcheck = [] } in
-  let msig = (Signal.value (mst)) in
+  let mst = match state with
+    | None -> Signal.state sched initial_menu_state
+    | Some state ->
+        (* The parent menu owns the checks. Reopening starts with fresh navigation. *)
+        Signal.update state (fun st -> {initial_menu_state with mcheck = st.mcheck});
+        state in
+  let msig = Signal.value mst in
   let sub_keys : (int, U.ev -> unit) Hashtbl.t = Hashtbl.create 4 in
   let counter = ref 0 in
   let entries =
@@ -221,7 +228,27 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     | Some el -> el.U.focus ()
     | None -> ()
   in
+  let close_timer = ref None in
+  let cancel_close () =
+    Option.iter U.timers_clear_timeout !close_timer;
+    close_timer := None
+  in
+  Signal.on_dispose context.ui_scope cancel_close;
+  let leave_sub i children =
+    let state = Signal.get_state mst in
+    if state.msub = i && not state.sub_focus then (
+      cancel_close ();
+      (* Allow the pointer to cross from the trigger to the detached panel. *)
+      close_timer := Some (U.timers_timeout (fun () ->
+        close_timer := None;
+        let state = Signal.get_state mst in
+        let unsaved = function MCustom (_, _, has_edits) -> has_edits () | _ -> false in
+        if state.msub = i && not state.sub_focus && not (List.exists unsaved children) then (
+          upd (fun st -> { st with msub = -1; mf = if st.mf = i then -1 else st.mf });
+          Runtime.flush ())) 300))
+  in
   let enter_sub ~focus i =
+    cancel_close ();
     let mounted = (Signal.get_state mst).msub = i in
     upd (fun st -> { st with mf = i; msub = i; sub_focus = focus });
     if mounted && focus then focus_sub i
@@ -307,7 +334,9 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
          ~text:label [])
   in
   let check_item group label init on fidx =
-    upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
+    upd (fun st ->
+      if List.mem_assoc fidx st.mcheck then st
+      else { st with mcheck = (fidx, init) :: st.mcheck });
     check_row label fidx (fun _ ->
       match group with
       | Some group ->
@@ -351,7 +380,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
         else
           Menu_item.separator ~key:(Printf.sprintf "%s-sep-%d" scope fidx)
             ~mv:4 ~mh:(-4) ()
-    | MCustom (_, content) -> content
+    | MCustom (_, content, _) -> content
     | MItem (label, on) ->
         cls_of "ui__dropdown-menu-item" fidx
           (Ui_components.menu_item ~key:(item_rid scope fidx)
@@ -373,6 +402,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     | MCheckGroup (group, label, init, on) ->
         check_item (Some group) label init on fidx
     | MSub (label, children) ->
+        let state = Signal.state sched initial_menu_state in
         cls_of "ui__dropdown-menu-sub-trigger" fidx
           (Ui_components.with_props [Ui_components.Prop.accessibility_label label]
           (Ui_components.menu_item ~key:(item_rid scope fidx)
@@ -382,6 +412,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
              ~data_attrs_signal:(row_attrs ~fidx ~role:"menuitem")
              ~on_press:(fun _ -> enter_sub ~focus:false fidx)
              ~on_pointer_enter:(fun _ -> enter_sub ~focus:false fidx)
+             ~on_pointer_leave:(fun _ -> leave_sub fidx children)
              [ Menu_item.submenu_content ~label
              ; if_
                  ~test:(map (fun st -> st.msub = fidx) msig)
@@ -389,11 +420,17 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                     (popover ~key:(sub_rid scope fidx)
                        ~transition:Ui_components.popover_transition
                        ~accessibility_identifier:(sub_rid scope fidx)
+                       ~on_pointer_enter:(fun _ ->
+                         cancel_close ();
+                         upd (fun st -> { st with sub_focus = false }))
+                       ~on_pointer_leave:(fun _ -> leave_sub fidx children)
                        ~on_appear:(fun _ ->
                          let state = Signal.get_state mst in
                          if state.msub = fidx && state.sub_focus then focus_sub fidx)
                        ~target:(Anchor { side = `right; source = Parent;
-                         align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128
+                         align = `start
+                       ; offset = Ui_components.nested_menu_side_offset ~parent_padding:4
+                       ; align_offset = 0. }) ~role:`menu ~min_width:128
                        ~padding:4 ~background:"hsl(var(--popover))"
                        ~border_color:"hsl(var(--border))" ~border_width:1
                        ~corner_radius:6
@@ -401,7 +438,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                        ~data_attrs:
                          [ ("data-keep-selection", ""); ("tabindex", "-1") ]
                        ~on_dismiss:(fun _ -> upd (fun st -> { st with msub = -1 }))
-                       [ menu_level_scoped ~scope:(sub_rid scope fidx) ~cls
+                       [ menu_level_scoped ~state ~scope:(sub_rid scope fidx) ~cls
                            ~register:(fun h -> Hashtbl.replace sub_keys fidx h)
                            ~on_back:(Some (fun () ->
                              upd (fun st -> { st with msub = -1 });
@@ -432,8 +469,8 @@ let rec native_menu_items : 'kind.
     | MCheckGroup (_, text, checked, on) ->
         menu_item ~key ~text ~checked
           ~on_press:(run (fun () -> if not checked then on true)) []
-    | MSub (text, [MCustom (_, content)])
-    | MCustom (text, content) ->
+    | MSub (text, [MCustom (_, content, _)])
+    | MCustom (text, content, _) ->
         menu_item ~key ~text
           ~on_press:(run (fun () -> open_form content)) []
     | MSub (text, items) ->
@@ -493,7 +530,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?(show_check = false)
     ?(selected_values = [])
     ?(input_padding_horizontal = 8)
-    ?(width = 224) ?(fit_results = false) ?limit
+    ?width ?(fit_results = false) ?limit
     ?on_apply ?(extra : (unit -> t option) option)
     ?(wrap_cls = "") ?(align_end = false) ?(footer = [])
     ?(custom_content = fun _ -> None) ?(toggle = false)
@@ -597,9 +634,13 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
              else [])
             @ Option.fold ~none:[] ~some:(fun name -> [icon ~name ~point_size:16
                 ?foreground:(icon_color name) []]) (item_icon it)
-            @ [ text ~key:"label" ~value:it.si_label ~grow:1. ~min_width:0 [] ]
-            @ (if show_check && not multiple && List.mem it.si_value selected_values then
-                 [icon ~name:(Icons.name_ref "check") ~point_size:16 []] else [])) ]))
+            @ [ text ~key:"label" ~value:it.si_label ~grow:1. ~min_width:0 ~white_space:`nowrap [] ]
+            @ (if show_check && not multiple then
+                 [ row ~width:16 ~height:16 ~margin_left:8 ~main:`center ~cross:`center
+                     (if List.mem it.si_value selected_values then
+                        [ icon ~name:(Icons.name_ref "check") ~point_size:16 [] ]
+                      else []) ]
+               else [])) ]))
     in
     let results =
       reactive (fun visible ->
@@ -622,13 +663,17 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
       Ui_components.with_props
         (Ui_components.Prop.max_height_viewport 0.75 :: select_typography)
         (column ~key:("vpsel-" ^ string_of_int id)
-           ~style_class:"cp__select cp__select-main" ~width ~cross:`stretch
+           ~style_class:"cp__select cp__select-main"
+           ?width
+           ?min_width:(if Option.is_some width then None else Some 128)
+           ?max_width:(if Option.is_some width then None else Some 320)
+           ~cross:`stretch
            ([ Ui_components.with_props
                 (Ui_components.Prop.focus_shadow "none" :: select_typography)
                 (Ui_components.input ~key:input_id ~accessibility_identifier:input_id
                    ~style_class:"cp__select-input" ~placeholder
                    ~text:(reactive Fun.id qsig)
-                   ~autofocus:true ~height:32
+                   ~autofocus:true ~height:32 ~min_width:0
                    ?min_height:(if fit_results then Some 32 else None)
                    ~padding_horizontal:input_padding_horizontal ~padding_vertical:4
                    ~background:"transparent" ~border_width:0 ~corner_radius:0

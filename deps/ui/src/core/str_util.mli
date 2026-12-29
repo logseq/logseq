@@ -17,6 +17,8 @@ type source_fence = {
   markdown : bool;
 }
 val source_fence_at : string -> int -> source_fence option
+val src_block_with_save :
+  string -> (string * string * (string -> string) * string) option
 type footnote_definition = {
   name : string;
   body : string;

@@ -7,14 +7,9 @@
    mirror Out's core/src/editor_view.ml, adapted to the db-version run
    layer in {!Edit_runs}.
 
-   UTF-8 stepping level: every caret/selection/insert/delete operation
-   clamps and steps on codepoint boundaries. Caret arrow movement treats
-   common grapheme clusters as one unit — combining marks, variation
-   selectors, emoji skin-tone modifiers, tag characters, ZWJ sequences,
-   regional-indicator (flag) pairs and UAX #29 SpacingMark vowel signs.
-   Prepend is not modeled. Deletion intentionally keeps the platform's
-   narrower unit behavior for Indic vowel signs, matching macOS text
-   controls. *)
+   Selection endpoints snap to scalar boundaries. Arrows step by extended
+   grapheme cluster. Deletion intentionally uses narrower units so macOS
+   backspace can remove an Indic vowel sign without its consonant. *)
 
 module E = Edit_runs
 
@@ -78,185 +73,46 @@ let prev_cp u s c =
   done;
   !i
 
-(* UAX #29 Grapheme_Cluster_Break=SpacingMark ranges (Unicode 16).
-   Indic vowel signs such as U+093F occupy their own codepoint but must not
-   acquire a caret boundary after their consonant base. *)
-let spacing_mark_ranges = [|
-  (0x903, 0x903); (0x93B, 0x93B); (0x93E, 0x940); (0x949, 0x94C);
-  (0x94E, 0x94F); (0x982, 0x983); (0x9BF, 0x9C0); (0x9C7, 0x9C8);
-  (0x9CB, 0x9CC); (0xA03, 0xA03); (0xA3E, 0xA40); (0xA83, 0xA83);
-  (0xABE, 0xAC0); (0xAC9, 0xAC9); (0xACB, 0xACC); (0xB02, 0xB03);
-  (0xB40, 0xB40); (0xB47, 0xB48); (0xB4B, 0xB4C); (0xBBF, 0xBBF);
-  (0xBC1, 0xBC2); (0xBC6, 0xBC8); (0xBCA, 0xBCC); (0xC01, 0xC03);
-  (0xC41, 0xC44); (0xC82, 0xC83); (0xCBE, 0xCBE); (0xCC1, 0xCC1);
-  (0xCC3, 0xCC4); (0xCF3, 0xCF3); (0xD02, 0xD03); (0xD3F, 0xD40);
-  (0xD46, 0xD48); (0xD4A, 0xD4C); (0xD82, 0xD83); (0xDD0, 0xDD1);
-  (0xDD8, 0xDDE); (0xDF2, 0xDF3); (0xE33, 0xE33); (0xEB3, 0xEB3);
-  (0xF3E, 0xF3F); (0xF7F, 0xF7F); (0x1031, 0x1031); (0x103B, 0x103C);
-  (0x1056, 0x1057); (0x1084, 0x1084); (0x17B6, 0x17B6); (0x17BE, 0x17C5);
-  (0x17C7, 0x17C8); (0x1923, 0x1926); (0x1929, 0x192B); (0x1930, 0x1931);
-  (0x1933, 0x1938); (0x1A19, 0x1A1A); (0x1A55, 0x1A55); (0x1A57, 0x1A57);
-  (0x1A6D, 0x1A72); (0x1B04, 0x1B04); (0x1B3E, 0x1B41); (0x1B82, 0x1B82);
-  (0x1BA1, 0x1BA1); (0x1BA6, 0x1BA7); (0x1BE7, 0x1BE7); (0x1BEA, 0x1BEC);
-  (0x1BEE, 0x1BEE); (0x1C24, 0x1C2B); (0x1C34, 0x1C35); (0x1CE1, 0x1CE1);
-  (0x1CF7, 0x1CF7); (0xA823, 0xA824); (0xA827, 0xA827); (0xA880, 0xA881);
-  (0xA8B4, 0xA8C3); (0xA952, 0xA952); (0xA983, 0xA983); (0xA9B4, 0xA9B5);
-  (0xA9BA, 0xA9BB); (0xA9BE, 0xA9BF); (0xAA2F, 0xAA30); (0xAA33, 0xAA34);
-  (0xAA4D, 0xAA4D); (0xAAEB, 0xAAEB); (0xAAEE, 0xAAEF); (0xAAF5, 0xAAF5);
-  (0xABE3, 0xABE4); (0xABE6, 0xABE7); (0xABE9, 0xABEA); (0xABEC, 0xABEC);
-  (0x11000, 0x11000); (0x11002, 0x11002); (0x11082, 0x11082); (0x110B0, 0x110B2);
-  (0x110B7, 0x110B8); (0x1112C, 0x1112C); (0x11145, 0x11146); (0x11182, 0x11182);
-  (0x111B3, 0x111B5); (0x111BF, 0x111BF); (0x111CE, 0x111CE); (0x1122C, 0x1122E);
-  (0x11232, 0x11233); (0x112E0, 0x112E2); (0x11302, 0x11303); (0x1133F, 0x1133F);
-  (0x11341, 0x11344); (0x11347, 0x11348); (0x1134B, 0x1134C); (0x11362, 0x11363);
-  (0x113B9, 0x113BA); (0x113CA, 0x113CA); (0x113CC, 0x113CD); (0x11435, 0x11437);
-  (0x11440, 0x11441); (0x11445, 0x11445); (0x114B1, 0x114B2); (0x114B9, 0x114B9);
-  (0x114BB, 0x114BC); (0x114BE, 0x114BE); (0x114C1, 0x114C1); (0x115B0, 0x115B1);
-  (0x115B8, 0x115BB); (0x115BE, 0x115BE); (0x11630, 0x11632); (0x1163B, 0x1163C);
-  (0x1163E, 0x1163E); (0x116AC, 0x116AC); (0x116AE, 0x116AF); (0x1171E, 0x1171E);
-  (0x11726, 0x11726); (0x1182C, 0x1182E); (0x11838, 0x11838); (0x11931, 0x11935);
-  (0x11937, 0x11938); (0x11940, 0x11940); (0x11942, 0x11942); (0x119D1, 0x119D3);
-  (0x119DC, 0x119DF); (0x119E4, 0x119E4); (0x11A39, 0x11A39); (0x11A57, 0x11A58);
-  (0x11A97, 0x11A97); (0x11C2F, 0x11C2F); (0x11C3E, 0x11C3E); (0x11CA9, 0x11CA9);
-  (0x11CB1, 0x11CB1); (0x11CB4, 0x11CB4); (0x11D8A, 0x11D8E); (0x11D93, 0x11D94);
-  (0x11D96, 0x11D96); (0x11EF5, 0x11EF6); (0x11F03, 0x11F03); (0x11F34, 0x11F35);
-  (0x11F3E, 0x11F3F); (0x1612A, 0x1612C); (0x16F51, 0x16F87);
-|]
-
-let in_ranges ranges cp =
-  let rec search lo hi =
-    if lo > hi then false
-    else
-      let mid = (lo + hi) / 2 in
-      let first, last = ranges.(mid) in
-      if cp < first then search lo (mid - 1)
-      else if cp > last then search (mid + 1) hi
-      else true
-  in
-  search 0 (Array.length ranges - 1)
-
-(* codepoints that glue onto the preceding base in a cluster *)
-let is_extender cp =
-  (cp >= 0x0300 && cp <= 0x036F)       (* combining diacriticals *)
-  || (cp >= 0x1AB0 && cp <= 0x1AFF)    (* combining marks ext. *)
-  || (cp >= 0x1DC0 && cp <= 0x1DFF)
-  || (cp >= 0x20D0 && cp <= 0x20FF)    (* combining marks for symbols *)
-  || (cp >= 0xFE00 && cp <= 0xFE0F)    (* variation selectors *)
-  || (cp >= 0xFE20 && cp <= 0xFE2F)
-  || (cp >= 0x1F3FB && cp <= 0x1F3FF)  (* emoji skin-tone modifiers *)
-  || (cp >= 0xE0020 && cp <= 0xE007F)  (* tag chars (subdivision flags) *)
-
-let is_caret_extender cp = is_extender cp || in_ranges spacing_mark_ranges cp
-
-let zwj = 0x200D
-
-let is_ri cp = cp >= 0x1F1E6 && cp <= 0x1F1FF (* regional indicators *)
-
-(* next caret position: one grapheme-ish cluster forward.
-   ZWJ simplification: UAX #29 GB11 joins only Extended_Pictographic
-   pairs across a ZWJ; here a ZWJ glues any two surrounding codepoints,
-   which over-merges only on hand-typed stray ZWJs. *)
-let next_off u s off =
-  let n = String.length s in
-  if off >= n then n
-  else
-    let i = ref (off + cp_len u s off) in
-    if is_ri (decode_cp u s off) then (
-      (* flags come in pairs: absorb at most one more RI *)
-      if !i < n && is_ri (decode_cp u s !i) then
-        i := !i + cp_len u s !i)
-    else (
-      let more = ref true in
-      while !more && !i < n do
-        let cp = decode_cp u s !i in
-        if is_extender cp then i := !i + cp_len u s !i
-        else if cp = zwj && !i + cp_len u s !i < n then (
-          (* ZWJ joins the following codepoint into this cluster *)
-          i := !i + cp_len u s !i;
-          if !i < n then i := !i + cp_len u s !i)
-        else more := false
-      done);
-    !i
-
-(* count consecutive regional-indicator codepoints ending exactly at c *)
-let count_ri_before u s c =
-  let rec go p k =
-    if p <= 0 then k
-    else
-      let q = prev_cp u s p in
-      if is_ri (decode_cp u s q) then go q (k + 1)
-      else k
-  in
-  go c 0
-
-(* Caret navigation uses full grapheme-ish boundaries. Deletion keeps the
-   platform's narrower unit behavior: macOS removes a trailing Indic vowel
-   sign without also removing its consonant, but arrows must never stop
-   between the two. *)
-let next_caret_off u s off =
-  let n = String.length s in
-  if off >= n then n
-  else
-    let i = ref (off + cp_len u s off) in
-    if is_ri (decode_cp u s off) then (
-      if !i < n && is_ri (decode_cp u s !i) then
-        i := !i + cp_len u s !i)
-    else (
-      let more = ref true in
-      while !more && !i < n do
-        let cp = decode_cp u s !i in
-        if is_caret_extender cp then i := !i + cp_len u s !i
-        else if cp = zwj && !i + cp_len u s !i < n then (
-          i := !i + cp_len u s !i;
-          if !i < n then i := !i + cp_len u s !i)
-        else more := false
-      done);
-    !i
-
-let prev_caret_off u s off =
-  if off <= 0 then 0
-  else
-    let rec back c =
-      if c <= 0 then 0
-      else
-        let cp_c = decode_cp u s c in
-        if is_caret_extender cp_c || cp_c = zwj then back (prev_cp u s c)
-        else
-          let p = prev_cp u s c in
-          let cp_p = decode_cp u s p in
-          if cp_p = zwj then back p
-          else if is_ri cp_p && count_ri_before u s c land 1 = 1 then back p
-          else c
-    in
-    back (prev_cp u s off)
-
-(* previous caret position: one cluster backward. A boundary at [c] is
-   cluster-internal iff the codepoint STARTING at c is an extender or a
-   ZWJ, or the codepoint ENDING at c is a ZWJ or an RI completing an
-   odd-count RI run (flags pair left-to-right). *)
-let prev_off u s off =
-  if off <= 0 then 0
-  else
-    let rec back c =
-      if c <= 0 then 0
-      else
-        let cp_c = decode_cp u s c in
-        if is_extender cp_c || cp_c = zwj then back (prev_cp u s c)
-        else
-          let p = prev_cp u s c in
-          let cp_p = decode_cp u s p in
-          if cp_p = zwj then back p
-          else if is_ri cp_p && count_ri_before u s c land 1 = 1 then
-            back p
-          else c
-    in
-    back (prev_cp u s off)
-
 (* clamp to [0, len] and snap back to a codepoint boundary *)
 let clamp_caret u s off =
   let n = String.length s in
   let off = max 0 (min n off) in
   if off < n && is_cont u s off then prev_cp u s off else off
+
+(* Built on the first arrow move, shared until the source changes. *)
+let boundaries units source =
+  let collect metric text =
+    let offsets = Dynarray.create () in
+    Dynarray.add_last offsets 0;
+    Moji.Grapheme.iter metric
+      (fun span -> Dynarray.add_last offsets (Moji.offset_to_int span.stop)) text;
+    Dynarray.to_array offsets
+  in
+  match units with
+  | Bytes -> collect Moji.Bytes (Ui_text.of_utf8 source)
+  | U16 -> collect Moji.Units (Ui_text.of_string_lossy source)
+
+let caret_positions units source off =
+  let off = clamp_caret units source off in
+  Seq.cons off (Array.to_seq (boundaries units source) |> Seq.drop_while (fun i -> i <= off))
+
+let step offsets ~backward off =
+  let last = Array.length offsets - 1 in
+  let rec search lo hi =
+    if lo >= hi then lo
+    else
+      let mid = (lo + hi) / 2 in
+      if offsets.(mid) < off || (not backward && offsets.(mid) = off)
+      then search (mid + 1) hi
+      else search lo mid
+  in
+  let i = search 0 (last + 1) in
+  offsets.(if backward then max 0 (i - 1) else min last i)
+
+let next_off units source = step (boundaries units source) ~backward:false
+let prev_off units source = step (boundaries units source) ~backward:true
+let next_caret_off = next_off
+
 
 (* --- word boundaries -------------------------------------------------------- *)
 
@@ -352,13 +208,14 @@ let word_bounds u s off =
 
 type t =
   { source : string           (* the db-stored block text *)
+  ; stops : int array option ref
   ; version : int             (* bumped on every buffer change *)
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pending_closer : [ `None | `Ref of int | `Leading_dollar ]
+  ; pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ]
   ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
@@ -421,7 +278,7 @@ let next_word_start m =
 
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
-    { m with source; version = m.version + 1; runs = E.runs source
+    { m with source; stops = ref None; version = m.version + 1; runs = E.runs source
     ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
@@ -435,6 +292,7 @@ let rebuild m source ~caret ~anchor ~dirty =
 
 let create ?(units = Bytes) source =
   { source
+  ; stops = ref None
   ; version = 0
   ; runs = E.runs source
   ; units
@@ -629,7 +487,33 @@ let atomic_starting_at m off =
     (fun (r : E.run) -> r.kind = E.Atomic && r.start_off = off)
     m.runs
 
-(* NB: a caret strictly inside an atomic run deletes per-codepoint —
+let caret_step ~backward m =
+  let offsets =
+    match !(m.stops) with
+    | Some offsets -> offsets
+    | None ->
+        let offsets = boundaries m.units m.source in
+        m.stops := Some offsets;
+        offsets
+  in
+  step offsets ~backward m.caret
+
+(* Keep the editor's scalar deletion for Indic scripts, including vowel
+   signs. Navigation and transposition still use the whole grapheme. *)
+let deletion_target ~backward m =
+  let pos = if backward then prev_cp m.units m.source m.caret else m.caret in
+  let indic i =
+    let cp = decode_cp m.units m.source i in
+    cp >= 0x0900 && cp <= 0x0DFF
+  in
+  if backward && pos > 0 && decode_cp m.units m.source pos = 0x200D
+     && indic (prev_cp m.units m.source pos) then
+    prev_cp m.units m.source pos
+  else if indic pos then
+    if backward then pos else pos + cp_len m.units m.source pos
+  else caret_step ~backward m
+
+(* NB: a caret strictly inside an atomic run deletes raw text —
    the run is already expanded to raw source there; the unit delete
    applies only when the caret sits on the run's boundary *)
 
@@ -642,7 +526,7 @@ let delete_backward m =
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m (prev_off m.units m.source m.caret) m.caret "")
+          splice m (deletion_target ~backward:true m) m.caret "")
 
 let delete_forward m =
   match selection_range m with
@@ -654,7 +538,7 @@ let delete_forward m =
         match atomic_starting_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m m.caret (next_off m.units m.source m.caret) "")
+          splice m m.caret (deletion_target ~backward:false m) "")
 
 let delete_word_backward ?(separate_line_endings = false) m =
   match selection_range m with
@@ -700,11 +584,11 @@ let move_target m d ~extend =
          steps the focus like native editors *)
       match selection_range m with
       | Some (lo, _) when not extend -> lo
-      | _ -> prev_caret_off m.units m.source m.caret)
+      | _ -> caret_step ~backward:true m)
   | Right -> (
       match selection_range m with
       | Some (_, hi) when not extend -> hi
-      | _ -> next_caret_off m.units m.source m.caret)
+      | _ -> caret_step ~backward:false m)
   | Word_left -> word_left m.units m.source m.caret
   | Word_left_in_line -> word_left ~line_endings:`Stay_on_line m.units m.source m.caret
   | Word_right -> word_right m.units m.source m.caret

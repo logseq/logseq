@@ -11,17 +11,19 @@ type context =
   ; export_node_property_values_as_page_refs : bool
   ; export_default_property_values_as_blocks : bool
   ; preserve_block_refs : bool
+  ; asset_base_url : string option
   ; date_formatter : string option
   ; encode_highlight_as_mark : bool }
 
 (* cljs block->content-context used by the markdown mirror. *)
 let mirror_context =
   { export_bullet_indentation = "  "
-  ; excluded_properties = [ "logseq.property/status" ]
+  ; excluded_properties = []
   ; export_properties_as_list_items = true
   ; export_node_property_values_as_page_refs = true
   ; export_default_property_values_as_blocks = true
   ; preserve_block_refs = true
+  ; asset_base_url = None
   ; date_formatter = None
   ; encode_highlight_as_mark = false }
 
@@ -31,7 +33,8 @@ type tree_opts =
   ; include_page_properties : bool
   ; open_blocks_only : bool
   ; heading_to_list : bool
-  ; include_properties : bool }
+  ; include_properties : bool
+  ; include_fenced_tags : bool }
 
 let default_tree_opts =
   { init_level = None
@@ -39,7 +42,8 @@ let default_tree_opts =
   ; include_page_properties = false
   ; open_blocks_only = false
   ; heading_to_list = false
-  ; include_properties = true }
+  ; include_properties = true
+  ; include_fenced_tags = true }
 
 (* Logical export tree used by structured formats. Markdown export remains a
    serialization of this tree, but OPML/HTML must not recover the tree by
@@ -50,6 +54,33 @@ type export_node =
 
 
 let split_lines s = if s = "" then [] else String.split_on_char '\n' s
+
+let decorate_file_format_content db (block : entity) (content : string) : string =
+  let status = Markdown_file_format.task_status_marker db block in
+  let tag_tokens = Markdown_file_format.tag_tokens block in
+  let newline = String.index_opt content '\n' in
+  let first_end = Option.value newline ~default:(String.length content) in
+  let first = String.sub content 0 first_end in
+  (* A task's marker is separate from its title. Status-only blocks can
+     already contain the marker as part of the rendered content. *)
+  let literal_title =
+    match status with
+    | Some marker when Markdown_file_format.content_has_status_marker first marker ->
+        Markdown_file_format.task_object db block
+    | _ -> false
+  in
+  let decorated =
+    Markdown_file_format.decorate_block_content ~literal_title ~status ~tag_tokens (Some first)
+  in
+  match newline with
+  | None -> decorated
+  | Some newline ->
+      let suffix_len = String.length content - newline in
+      let decorated_len = String.length decorated in
+      let output = Bytes.create (decorated_len + suffix_len) in
+      Bytes.blit_string decorated 0 output 0 decorated_len;
+      Bytes.blit_string content newline output decorated_len suffix_len;
+      Bytes.unsafe_to_string output
 
 (* ---------- db-property predicates ---------- *)
 
@@ -261,6 +292,23 @@ let repeated_export_indent (ctx : context) count =
   done;
   Buffer.contents b'
 
+let fenced_tags_content (block : entity) level (ctx : context) : string option =
+  if Markdown_file_format.fenced_file_format_block block then
+    match Markdown_file_format.tag_titles block with
+    | [] -> None
+    | titles ->
+        let spaces_tabs =
+          if level = 0 then ""
+          else repeated_export_indent ctx (level - 1) ^ "  "
+        in
+        Some
+          (property_line_content "tags"
+             (Some
+                (String.concat ", "
+                   (List.map (fun title -> "[[" ^ title ^ "]]") titles)))
+             spaces_tabs ctx)
+  else None
+
 let visible_sorted_properties db (block : entity) (ctx : context)
     : (attr * tx_value) list * entity list =
   let props =
@@ -278,58 +326,84 @@ let visible_sorted_properties db (block : entity) (ctx : context)
   in
   (props, sorted)
 
+let empty_placeholder_value db (v : value) : bool =
+  match v with
+  | Keyword "logseq.property/empty-placeholder" -> true
+  | Ref id ->
+      (match Ldb.ent_of_id db id with
+       | Some e -> Ldb.ident_of e = Some "logseq.property/empty-placeholder"
+       | None -> false)
+  | _ -> false
+
 let rec block_properties_content db ~ancestors (block : entity) level ~(opts : tree_opts)
     (ctx : context) : string option =
   let props, sorted = visible_sorted_properties db block ctx in
-  match props with
-  | [] -> None
-  | props ->
-      let spaces_tabs =
-        if level = 0 then ""
-        else repeated_export_indent ctx (level - 1) ^ "  "
-      in
-      let value_level =
-        level + (if ctx.export_properties_as_list_items then 2 else 1)
-      in
-      let lines =
-        List.filter_map
-          (fun (property : entity) ->
+  let status_is_encoded = Markdown_file_format.task_status_marker db block <> None in
+  let status_is_empty_placeholder =
+    match List.assoc_opt "logseq.property/status" props with
+    | Some tv ->
+        (match tx_values db tv with
+         | [] -> false
+         | vs -> List.for_all (empty_placeholder_value db) vs)
+    | None -> false
+  in
+  let props, sorted =
+    if status_is_encoded || status_is_empty_placeholder then
+      ( List.filter (fun (a, _) -> a <> "logseq.property/status") props
+      , List.filter
+          (fun property ->
              match Ldb.value property "db/ident" with
-             | Some (Keyword ident) ->
-                 (match List.assoc_opt ident props with
-                  | Some tv ->
-                      let property_title =
-                        match Ldb.string_value property "block/title" with
-                        | Some t -> t
-                        | None ->
-                            (match Ldb.string_value property "block/raw-title" with
-                             | Some t -> t
-                             | None -> ident)
-                      in
-                      if default_property_values_as_blocks property tv ctx then
-                        Some
-                          (property_line_content property_title None spaces_tabs ctx
-                           ^ "\n"
-                           ^ property_value_blocks_content db ~ancestors property tv
-                               value_level ~opts ctx)
-                      else
-                        let value =
-                          match tx_values db tv with
-                          | [ v ] -> property_value_to_string db property v ctx
-                          | vs ->
-                              Some
-                                (List.filter_map
-                                   (fun v -> property_value_to_string db property v ctx)
-                                   vs
-                                 |> String.concat ", ")
-                        in
-                        Some
-                          (property_line_content property_title value spaces_tabs ctx)
-                  | None -> None)
-             | _ -> None)
-          sorted
-      in
-      (match lines with [] -> None | _ -> Some (String.concat "\n" lines))
+             | Some (Keyword "logseq.property/status") -> false
+             | _ -> true)
+          sorted )
+    else (props, sorted)
+  in
+  let spaces_tabs =
+    if level = 0 then ""
+    else repeated_export_indent ctx (level - 1) ^ "  "
+  in
+  let value_level =
+    level + (if ctx.export_properties_as_list_items then 2 else 1)
+  in
+  let lines =
+    List.filter_map
+      (fun (property : entity) ->
+         match Ldb.value property "db/ident" with
+         | Some (Keyword ident) ->
+             (match List.assoc_opt ident props with
+              | Some tv ->
+                  let property_title =
+                    match Ldb.string_value property "block/title" with
+                    | Some t -> t
+                    | None ->
+                        (match Ldb.string_value property "block/raw-title" with
+                         | Some t -> t
+                         | None -> ident)
+                  in
+                  if default_property_values_as_blocks property tv ctx then
+                    Some
+                      (property_line_content property_title None spaces_tabs ctx
+                       ^ "\n"
+                       ^ property_value_blocks_content db ~ancestors property tv
+                           value_level ~opts ctx)
+                  else
+                    let value =
+                      match tx_values db tv with
+                      | [ v ] -> property_value_to_string db property v ctx
+                      | vs ->
+                          Some
+                            (List.filter_map
+                               (fun v -> property_value_to_string db property v ctx)
+                               vs
+                             |> String.concat ", ")
+                    in
+                    Some
+                      (property_line_content property_title value spaces_tabs ctx)
+              | None -> None)
+         | _ -> None)
+      sorted
+  in
+  (match lines with [] -> None | _ -> Some (String.concat "\n" lines))
 
 (* property-value-block-title — value entity's title through
    recur-replace-uuid (preserving block refs when context asks). *)
@@ -445,7 +519,7 @@ and image_asset_type (asset_type : value option) : bool =
        [ "gif"; "svg"; "jpeg"; "ico"; "png"; "jpg"; "bmp"; "webp";
          "avif"; "cr2"; "jxl" ]
 
-and asset_export_href (b : entity) : string option =
+and asset_export_href (b : entity) (ctx : context) : string option =
   let external_url =
     match Ldb.value b "logseq.property.asset/external-url" with
     | Some (String s) when Unicode.trim s <> "" -> Some s
@@ -461,14 +535,15 @@ and asset_export_href (b : entity) : string option =
       in
       (match ext, Ldb.value b "block/uuid" with
        | Some ext, Some (Uuid uuid) ->
-           Some ("../" ^ Common_config.local_assets_dir ^ "/" ^ uuid ^ "." ^ ext)
+           let base = Option.value ctx.asset_base_url ~default:("../" ^ Common_config.local_assets_dir) in
+           Some (base ^ "/" ^ uuid ^ "." ^ ext)
        | _ -> None)
 
 (* cljs asset-export-title: image assets keep their hidden file metadata out
    of the property export, so the block title must carry the image reference. *)
-and asset_export_title (b : entity) (title : string) : string option =
+and asset_export_title (b : entity) (title : string) (ctx : context) : string option =
   if Ldb.asset b && image_asset_type (Ldb.value b "logseq.property.asset/type") then
-    match asset_export_href b with
+    match asset_export_href b ctx with
     | Some href ->
         Some
           ("![" ^ markdown_link_label title ^ "](" ^ markdown_link_url href ^ ")")
@@ -485,18 +560,38 @@ and block_title_content db (b : entity) (ctx : context) : string option =
       in
       (match title with
        | Some title ->
-           (match asset_export_title b title with
+           (match asset_export_title b title ctx with
             | Some _ as asset_title -> asset_title
             | None -> Some title)
        | None ->
-           (match asset_export_title b "" with
+           (match asset_export_title b "" ctx with
             | Some _ as asset_title -> asset_title
             | None -> None))
 
 (* ---------- formatting ---------- *)
 
 and indented_block_content content spaces =
-  String.concat ("\n" ^ spaces) (split_lines content)
+  let len = String.length content in
+  let newline_count = ref 0 in
+  for i = 0 to len - 1 do
+    if content.[i] = '\n' then incr newline_count
+  done;
+  if !newline_count = 0 || spaces = "" then content
+  else begin
+    let spaces_len = String.length spaces in
+    let output = Bytes.create (len + (!newline_count * spaces_len)) in
+    let out_pos = ref 0 in
+    for i = 0 to len - 1 do
+      let c = content.[i] in
+      Bytes.set output !out_pos c;
+      incr out_pos;
+      if c = '\n' then begin
+        Bytes.blit_string spaces 0 output !out_pos spaces_len;
+        out_pos := !out_pos + spaces_len
+      end
+    done;
+    Bytes.unsafe_to_string output
+  end
 
 and bounded_heading_level (heading : value option) level =
   match heading with
@@ -609,15 +704,21 @@ and transform_content db ~ancestors (b : entity) level ~(opts : tree_opts) (ctx 
   let prefix = spaces ^ "-" in
   let property_spaces = spaces ^ "  " in
   let content = logical_block_content db b original_level ~opts ctx in
+  let content = decorate_file_format_content db b content in
   let new_content = indented_block_content (Unicode.trim content) property_spaces in
   let sep = if Unicode.trim new_content = "" then "" else " " in
   let content = prefix ^ sep ^ new_content in
-  match
-    (if opts.include_properties then block_properties_content db ~ancestors b level ~opts ctx
-     else None)
-  with
-  | Some props -> content ^ "\n" ^ props
-  | None -> content
+  let props =
+    if opts.include_properties then block_properties_content db ~ancestors b level ~opts ctx
+    else None
+  in
+  let fenced_tags =
+    if opts.include_fenced_tags then fenced_tags_content b level ctx else None
+  in
+  let metadata =
+    String.concat "\n" (List.filter_map Fun.id [ props; fenced_tags ])
+  in
+  if metadata = "" then content else content ^ "\n" ^ metadata
 
 (* ---------- tree render ---------- *)
 
@@ -670,6 +771,7 @@ and node_to_lines db host level ~(opts : tree_opts) ~(ctx : context) ~ancestors 
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
     ; include_properties = opts.include_properties
+    ; include_fenced_tags = opts.include_fenced_tags
     }
   in
   (match content with Some c -> [ c ] | None -> [])
@@ -722,6 +824,7 @@ let rec structured_node db host level ~(opts : tree_opts) ~(ctx : context) ~ance
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
     ; include_properties = opts.include_properties
+    ; include_fenced_tags = opts.include_fenced_tags
     }
   in
   { export_content
@@ -760,6 +863,7 @@ and structured_property_value_node db property (v : value) level
         ; open_blocks_only = opts.open_blocks_only
         ; heading_to_list = false
         ; include_properties = opts.include_properties
+        ; include_fenced_tags = opts.include_fenced_tags
         }
       in
       let children =

@@ -27,9 +27,10 @@ open Promise_ext
 
 let contains = Str_util.contains
 
-let index_ci hay needle =
+let index_ci ?(start = 0) hay needle =
   let lh = String.length hay and ln = String.length needle in
-  if ln = 0 || ln > lh then None
+  if start < 0 || start > lh then invalid_arg "I18n.index_ci start out of bounds";
+  if ln = 0 || start + ln > lh then None
   else
     let first = Char.lowercase_ascii (String.unsafe_get needle 0) in
     let rec match_rest i k =
@@ -45,7 +46,7 @@ let index_ci hay needle =
       else if match_rest i 1 then Some i
       else go (i + 1)
     in
-    go 0
+    go start
 
 let contains_ci hay needle =
   String.length needle = 0 || (index_ci hay needle <> None)
@@ -74,10 +75,23 @@ let current_lang () =
    and runtime strings already use the host's text representation. *)
 let tbl_of arr =
   let h = Hashtbl.create (Array.length arr) in
-  Array.iter (fun (k, v) -> Hashtbl.replace h k (Platform.decode_utf8_bytes v)) arr;
+  let decode s = Ui_text.of_utf8 s |> Ui_text.to_string in
+  Array.iter (fun (k, v) -> Hashtbl.replace h (decode k) (decode v)) arr;
   h
 
 let en_tbl = lazy (tbl_of Dicts_gen.en)
+
+let default_view_title_translations =
+  lazy
+    (Array.map
+       (fun (key, value) -> (key, Platform.decode_utf8_bytes value))
+       Dicts_gen.default_view_title_translations)
+
+let is_default_view_title_translation key title =
+  Array.exists
+    (fun (candidate_key, candidate) ->
+      candidate_key = key && candidate = title)
+    (Lazy.force default_view_title_translations)
 
 (* Dictionaries are loaded on demand through each platform. Unknown
    locales retain English; missing keys fall back to the English table.

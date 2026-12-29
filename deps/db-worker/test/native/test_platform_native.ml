@@ -266,6 +266,113 @@ let test_kv_write_waits_for_sqlite_lock_and_serializes_writers () =
                done)
             [ 0; 1; 2; 3 ]))
 
+(* ---------- platform_node_kv_store_test.cljs ----------
+   cljs gives each graph worker its own kv object over the shared
+   kv-store.json; the native Idb is a single module whose every write
+   re-reads the file under the sqlite write lock, so the "two workers"
+   oracle is the same read-modify-write semantics driven sequentially
+   or from concurrent threads. *)
+
+(* (deftest kv-store-keeps-keys-set-by-two-graph-workers-test ...) *)
+let test_kv_store_keeps_keys_set_by_two_graph_workers () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          (* both workers have read the file before either writes *)
+          check "initial miss for x" (await (Idb.get "any") = None);
+          await (Idb.set "e2ee-password" "pw");
+          await (Idb.set "aes-key###graph-y" "aes-y");
+          check "Graph Y's write keeps the password graph X saved"
+            (await (Idb.get "e2ee-password") = Some "pw");
+          check "aes key survives the password write"
+            (await (Idb.get "aes-key###graph-y") = Some "aes-y")))
+
+(* (deftest kv-store-keeps-every-key-of-concurrent-writes-test ...) —
+   cljs races one writer's promises; native writes are synchronous, so
+   the race is driven from concurrent threads against the shared lock. *)
+let test_kv_store_keeps_every_key_of_concurrent_writes () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let writers =
+            List.init 10 (fun key_id ->
+                Thread.create
+                  (fun () ->
+                    await
+                      (Idb.set (Printf.sprintf "key-%d" key_id)
+                         (string_of_int key_id)))
+                  ())
+          in
+          List.iter Thread.join writers;
+          for key_id = 0 to 9 do
+            check (Printf.sprintf "concurrent write preserved key-%d" key_id)
+              (await (Idb.get (Printf.sprintf "key-%d" key_id))
+               = Some (string_of_int key_id))
+          done))
+
+(* (deftest kv-store-write-leaves-no-temp-files-test ...) *)
+let test_kv_store_write_leaves_no_temp_files () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let kv_path = Filename.concat kv_dir "kv-store.json" in
+          let posix = Sys.os_type <> "Win32" in
+          await (Idb.set "k" "v");
+          if posix then Unix.chmod kv_path 0o600;
+          await (Idb.set "k" "updated");
+          let leftovers =
+            await (File_sys.readdir kv_dir)
+            |> List.filter (fun name ->
+                   let len = String.length name in
+                   len >= 14
+                   && String.sub name 0 10 = ".kv-store-"
+                   && String.sub name (len - 4) 4 = ".tmp")
+          in
+          check "the write replaced kv-store.json and left no temp file"
+            (leftovers = []);
+          check "kv-store.json exists" (Sys.file_exists kv_path);
+          check "value updated" (await (Idb.get "k") = Some "updated");
+          if posix then
+            check "replacing a credentials file keeps it owner-only"
+              ((Unix.stat kv_path).Unix.st_perm land 0o077 = 0)))
+
+(* ---------- logseq.db-worker.daemon-test ---------- *)
+
+let test_daemon_pid_status () =
+  check "current worker is alive"
+    (Db_worker_daemon.pid_status (Node_process.pid ()) = Node_process.Alive);
+  check "an unused PID is not a live worker"
+    (Db_worker_daemon.pid_status 0x3fff_ffff = Node_process.Not_found)
+
+(* (deftest ready-uses-healthz-200-only ...) — cljs rebinds
+   daemon/http-request; the native seam is Native_test_hooks.install_http. *)
+let test_ready_uses_healthz_200_only () =
+  let requested_paths = ref [] in
+  let status = ref 200 in
+  let send (req : Native_test_hooks.http_req) =
+    requested_paths := !requested_paths @ [ req.url ];
+    Db_worker_effect.pure
+      { Native_test_hooks.status = !status
+      ; headers = []
+      ; body = {|{"status":"ready"}|} }
+  in
+  let send_binary _ = Db_worker_effect.pure "" in
+  Native_test_hooks.install_http ~send ~send_binary;
+  Fun.protect
+    (fun () ->
+       check "healthz 200 means ready"
+         (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001));
+       check "the probe hits /healthz"
+         (List.exists
+            (fun url ->
+              let len = String.length url in
+              len >= 8 && String.sub url (len - 8) 8 = "/healthz")
+            !requested_paths);
+       status := 500;
+       check "non-200 is not ready"
+         (not (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001)));
+       status := 204;
+       check "204 is not ready either"
+         (not (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001))))
+    ~finally:(fun () -> Native_test_hooks.restore_http ())
+
 (* ---------- sqlite ops ---------- *)
 
 let open_test_db name =
@@ -396,6 +503,43 @@ let test_nested_transactions_keep_outer_writes_after_inner_rollback () =
       check "inner rollback keeps outer writes"
         (rows_as_strings rows = [ [ "1" ]; [ "3" ] ]))
 
+let test_transactions_are_exclusive_across_threads () =
+  let db, _ = open_test_db "db.sqlite" in
+  Fun.protect
+    ~finally:(fun () -> Sqlite.close db)
+    (fun () ->
+      Sqlite.exec db ~sql:"create table tx_log (value integer)" ~bind:[||];
+      let first_started = Atomic.make false in
+      let first_open = Atomic.make false in
+      let second_entered_while_first_open = Atomic.make false in
+      let first_error = Atomic.make None in
+      let second_error = Atomic.make None in
+      let first = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            Atomic.set first_open true;
+            Atomic.set first_started true;
+            Unix.sleepf 0.15;
+            Atomic.set first_open false)
+        with exn -> Atomic.set first_error (Some (Printexc.to_string exn))) () in
+      let deadline = Unix.gettimeofday () +. 2. in
+      while not (Atomic.get first_started) && Unix.gettimeofday () < deadline do
+        Unix.sleepf 0.005
+      done;
+      if not (Atomic.get first_started) then failwith "first transaction did not start";
+      let second = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            if Atomic.get first_open then
+              Atomic.set second_entered_while_first_open true)
+        with exn -> Atomic.set second_error (Some (Printexc.to_string exn))) () in
+      Thread.join first;
+      Thread.join second;
+      check "transaction threads completed"
+        (Atomic.get first_error = None && Atomic.get second_error = None);
+      check "a concurrent transaction waits for the open transaction"
+        (not (Atomic.get second_entered_while_first_open)))
+
 (* (deftest sqlite-backup-db-creates-importable-copy ...) *)
 let test_sqlite_backup_db_creates_importable_copy () =
   let dir = Filename.temp_dir "platform-node-backup" "" in
@@ -511,10 +655,78 @@ let test_remove_vfs_clears_graph_resources () =
           check "db.sqlite removed" (not (Sys.file_exists db_path));
           check "nested asset removed" (not (Sys.file_exists nested))))
 
+let hex_encode payload =
+  let buf = Buffer.create (String.length payload * 2) in
+  String.iter (fun ch -> Buffer.add_string buf (Printf.sprintf "%02x" (Char.code ch))) payload;
+  Buffer.contents buf
+
+let test_pbkdf2_sha256_vectors_and_allocation () =
+  let vectors =
+    [ "password", "salt", 1, 32,
+      "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    ; "password", "salt", 2, 32,
+      "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+    ; String.make 100 'x', "salt", 3, 32,
+      "59bfa49750dd5462ce38370a1e7abe0736ff334cf1c2f0d84f23a03435d660d1"
+    ; "", "1234567890abcdef", 5, 32,
+      "eac7f0a0195a21c3baa0007d5d1c14d1f45a6ca28b18b517da75384a16ae4e39" ]
+  in
+  List.iter
+    (fun (password, salt, iterations, dk_len, expected) ->
+       let derived = await (Crypto.Pbkdf2.derive_aes_gcm_256 ~password ~salt ~iterations) in
+       check "pbkdf2 vector" (String.length derived = dk_len && hex_encode derived = expected))
+    vectors;
+  let before = Gc.allocated_bytes () in
+  ignore
+    (await
+       (Crypto.Pbkdf2.derive_aes_gcm_256 ~password:"password" ~salt:"salt" ~iterations:4096));
+  let allocated = Gc.allocated_bytes () -. before in
+  check "pbkdf2 allocation stays bounded" (allocated < 1048576.0)
+
+let test_transit_wire_writer_matches_tree_encoding () =
+  let keyword name = Wire.Keyword name in
+  let repeated = Wire.String "shared-cache-token" in
+  let composite_key = Wire.Array [ keyword "key/first"; repeated ] in
+  let value =
+    Wire.Array
+      [ Wire.Map
+          [ Wire.Float 0.0, Wire.String "zero"
+          ; Wire.Float (-0.0), Wire.String "negative-zero"
+          ; keyword "color", keyword "color"
+          ; keyword "escaped", Wire.String "quote\" slash\\ controls\n\t\x00\x1f\x7f unicode-中文"
+          ; keyword "all-bytes", Wire.String (String.init 256 Char.chr)
+          ; keyword "long/cache-key", Wire.Int 1
+          ; keyword "long/cache-key", Wire.Int 2 ]
+      ; Wire.Map [ composite_key, Wire.Set [ repeated; keyword "shared/tag" ] ]
+      ; Wire.List [ Wire.Tagged ("point", Wire.Array [ Wire.Int 1; Wire.Int 2 ]) ]
+      ; Wire.Array
+          [ Wire.Map [ keyword "key/repeated", Wire.Int 1 ]
+          ; Wire.Map [ keyword "key/repeated", Wire.Int 2 ] ]
+      ; Wire.Array
+          (List.init 1950 (fun index ->
+               Wire.Map
+                 [ keyword (Printf.sprintf "key/cache-%d" index), Wire.Int index ]))
+      ]
+  in
+  List.iter
+    (fun mode ->
+      let transit_mode =
+        match mode with Wire.Normal -> Transit_core.Json.Normal | Wire.Verbose -> Transit_core.Json.Verbose
+      in
+      let expected =
+        Transit_native.Transit.Json.to_string ~mode:transit_mode
+          (Wire_transit.to_transit value)
+      in
+      let actual = Wire_transit.to_string ~mode value in
+      Alcotest.(check string) "wire writer matches tree writer" expected actual)
+    [ Wire.Normal; Wire.Verbose ]
+
 let cases =
   List.map
     (fun (n, f) -> Alcotest.test_case n `Quick f)
-    [ (* platform_test.cljs *)
+    [ "pbkdf2-sha256-vectors-and-allocation"
+    , test_pbkdf2_sha256_vectors_and_allocation
+    ; (* platform_test.cljs *)
       "kv-get-normalizes-undefined-to-nil-test"
     , test_kv_get_normalizes_undefined_to_nil
     ; "native-secret-store-falls-back-to-kv"
@@ -543,6 +755,8 @@ let cases =
     , test_transaction_rolls_back_when_callback_throws
     ; "nested-transactions-keep-outer-writes-after-inner-rollback"
     , test_nested_transactions_keep_outer_writes_after_inner_rollback
+    ; "transactions-are-exclusive-across-threads"
+    , test_transactions_are_exclusive_across_threads
     ; "sqlite-backup-db-creates-importable-copy"
     , test_sqlite_backup_db_creates_importable_copy
     ; "storage-list-graphs-ignores-backup-root"
@@ -551,7 +765,20 @@ let cases =
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
     , test_remove_vfs_clears_graph_resources
+    ; "transit-wire-writer-matches-tree-encoding"
+    , test_transit_wire_writer_matches_tree_encoding
     ; "kv-update-preserves-unreadable-state"
     , test_kv_update_preserves_unreadable_state
     ; "kv-write-waits-for-sqlite-lock-and-serializes-writers"
-    , test_kv_write_waits_for_sqlite_lock_and_serializes_writers ]
+    , test_kv_write_waits_for_sqlite_lock_and_serializes_writers
+    ; (* platform_node_kv_store_test.cljs *)
+      "kv-store-keeps-keys-set-by-two-graph-workers-test"
+    , test_kv_store_keeps_keys_set_by_two_graph_workers
+    ; "kv-store-keeps-every-key-of-concurrent-writes-test"
+    , test_kv_store_keeps_every_key_of_concurrent_writes
+    ; "kv-store-write-leaves-no-temp-files-test"
+    , test_kv_store_write_leaves_no_temp_files
+    ; (* logseq.db-worker.daemon-test *)
+      "daemon-pid-status", test_daemon_pid_status
+    ; "daemon-ready-uses-healthz-200-only"
+    , test_ready_uses_healthz_200_only ]

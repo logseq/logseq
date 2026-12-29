@@ -580,6 +580,16 @@ let distinct_ids ids =
        else begin Hashtbl.replace seen id (); true end)
     ids
 
+(* Test instrumentation: cljs property_1522_test counts
+   db-class/get-structured-children queries via with-redefs; the picker
+   must not run one per class of the graph. Counts only the queries this
+   endpoint issues (db_class.ml itself is not instrumented). *)
+let structured_children_queries = ref 0
+
+let count_structured_children db id =
+  incr structured_children_queries;
+  Db_class.get_structured_children db id
+
 let int_child_map db class_ids =
   Wire.Map
     (List.map
@@ -587,7 +597,7 @@ let int_child_map db class_ids =
           ( Wire.Int cid
           , Wire.Array
               (List.map (fun i -> Wire.Int i)
-                 (Db_class.get_structured_children db cid)) ))
+                 (count_structured_children db cid)) ))
        class_ids)
 
 let class_selector_data db (property : prop_view) (block : entity option)
@@ -698,7 +708,7 @@ let scoped_node_data db (property : prop_view) (block : entity option)
   let roots = List.map (fun (c : entity) -> c.id) classes in
   let children_list =
     List.map
-      (fun id -> (id, Db_class.get_structured_children db id))
+      (fun id -> (id, count_structured_children db id))
       roots
   in
   let children_of id =
@@ -1337,7 +1347,6 @@ let get_display_properties_endpoint args =
              Display_properties.display_properties ~cache db block
                ~gallery_view:(opt_bool opts "gallery-view?" ~default:false)
                ~page_title:(opt_bool opts "page-title?" ~default:false)
-               ~sidebar_properties:(opt_bool opts "sidebar-properties?" ~default:false)
                ~tag_dialog:(opt_bool opts "tag-dialog?" ~default:false)
                ~publishing:(opt_bool opts "publishing?" ~default:false)
                ~state_hide_empty_properties:

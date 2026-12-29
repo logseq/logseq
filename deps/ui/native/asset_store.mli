@@ -5,16 +5,17 @@ val publish_resource_context : repo:string -> unit
 val write_file :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val unlink : pfs -> string -> unit Js.Promise.t
+val response_binary : Fetch.Response.t -> string Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 val utf8_bytes : string -> bytes
 val upload_body : bytes -> Fetch.BodyInit.t
 val read_asset : repo:string -> name:string -> bytes Js.Promise.t
 val publish_image_variants :
   mime:string -> bytes -> (int * int * bytes) list Js.Promise.t
-val utf16_length : String.t -> int
 val write_asset : repo:string -> name:string -> u8:bytes -> unit Js.Promise.t
 val write_asset_path : repo:string -> path:string -> u8:bytes -> unit Js.Promise.t
 val delete_asset : repo:string -> name:string -> unit Js.Promise.t
+val clear_repo_urls : repo:string -> unit
 val install_image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) -> unit
 val sdk_graph_path : string -> string
 val graph_dir : string -> string

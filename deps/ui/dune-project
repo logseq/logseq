@@ -1,4 +1,6 @@
 (lang dune 3.23)
+(implicit_transitive_deps false)
+(using directory-targets 0.1)
 
 (using melange 1.0)
 
@@ -21,8 +23,14 @@
  (depends
   (ocaml (= 5.5.2))
   (melange (= 7.0.1-55))
+  base64
+  bigstringaf
   codemirror-ml
   digestif
+  spawn
+  eqaf
+  httpun
+  httpun-ws
   imagelib
   logseq-native-http
   logseq-native-modes
@@ -35,6 +43,14 @@
   melange-transit-melange
   melange-transit-native
   melange-webapi
+  ca-certs-nss
+  domain-name
+  tls
+  mirage-crypto-pk
+  mirage-crypto-rng
+  mldoc
+  moji
+  moji-melange
   mtime
   ocaml-signal
   ptime

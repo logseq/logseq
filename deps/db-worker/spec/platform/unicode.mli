@@ -6,13 +6,12 @@ val nfc : string -> string
 val nfkc : string -> string
 val nfd : string -> string
 
-(* Full-Unicode lowercase — cljs clojure.string/lower-case
-   (String.prototype.toLowerCase on melange, uucp on native). *)
 val lowercase : string -> string
-
-(* Full-Unicode uppercase — cljs clojure.string/upper-case
-   (String.prototype.toUpperCase on melange, uucp on native). *)
 val uppercase : string -> string
+
+(* Project nonempty UTF-16 spans of the lowercase text onto the original.
+   For highlighting only: a partial expansion covers the whole scalar. *)
+val lowercase_source_range : string -> (int * int -> int * int)
 
 (* ECMAScript String.prototype.trim — strips WhiteSpace and
    LineTerminator code points (incl. U+00A0, U+1680, U+2000-200A,
@@ -33,6 +32,10 @@ val capitalize : string -> string
    BMP code points count 1, astral 2 (surrogate pair). *)
 val js_length : string -> int
 
+(* Build once per source. Map UTF-8 scalar boundaries to String.sub
+   indices, clipping positions beyond the last byte to the end. *)
+val utf8_byte_to_string_index : string -> (int -> int)
+
 (* Convert text to JavaScript UTF-16 code units, including surrogate pairs. *)
 val utf16_units : string -> int array
 
@@ -43,3 +46,10 @@ val of_utf16_units : int array -> string
    encode a lone surrogate, so a boundary falling inside an astral
    character keeps/drops the whole character. *)
 val js_sub : string -> int -> int -> string
+
+(* Packed UTF-8 payloads and scalar-safe file / log budgets. *)
+val encode_utf8 : string -> string
+val decode_utf8_strict : string -> string option
+val decode_utf8 : string -> string
+val utf8_length : string -> int
+val truncate_utf8 : ?max_units:int -> max_bytes:int -> string -> string

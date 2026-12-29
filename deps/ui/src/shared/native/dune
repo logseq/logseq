@@ -1,0 +1,9 @@
+(copy_files ../*.ml)
+(copy_files ../*.mli)
+
+(library
+ (name logseq_ui_shared)
+ (wrapped false)
+ (modes byte native)
+ (libraries moji (re_export logseq_ui_contracts))
+ (preprocess (pps lui.ppx)))

@@ -5,6 +5,8 @@ val workspace_new_hook : (unit -> unit) ref
 val workspace_close_hook : (unit -> unit) ref
 val workspace_cycle_hook : (int -> unit) ref
 val workspace_index_hook : (int -> unit) ref
+val pane_split_hook : (unit -> unit) ref
+val pane_focus_hook : (int -> unit) ref
 module Find_in_page :
   sig
     type state = {
@@ -83,8 +85,10 @@ type view = {
   open_ : bool;
   input : string;
   results_query : string;
+  results_error : bool;
   move_mode : bool;
   editing_at_open : string option;
+  return_current : (unit -> bool) option;
   restore_edit_at_open : Svs.editor_target option;
   restore_selection_at_open : Svs.selection_target option;
   groups : group list;
@@ -97,9 +101,8 @@ type view = {
   recents : item list;
   files : item list;
   edited : bool;
-  tip : int;
-  sidebar : bool;
 }
+
 type t = {
   vs : view Signal.state;
   req : Ui_effect.request;
@@ -163,7 +166,8 @@ val apply_results :
   ?source_rows:Wire.t list ->
   ?files:item list ->
   ?keep_highlight:bool ->
-  ?provisional:bool -> t -> String.t -> 'a -> 'b -> item list -> int -> unit
+  ?provisional:bool ->
+  ?results_error:bool -> t -> String.t -> 'a -> 'b -> item list -> int -> unit
 val refresh : ?clear:bool -> ?coalesce:bool -> t -> unit
 val upsert_create : ?source_rows:Wire.t list -> view -> view
 val search_debounce_ms : int
@@ -173,23 +177,16 @@ val cancel_requests : t -> unit
 val open_palette : ?move:bool -> t -> unit
 val close : t -> unit
 val clear_filter : t -> unit
-val make_sidebar : Signal.scheduler -> Svs.t -> string -> t
-val open_search_sidebar : t -> unit
 val clear_or_close : t -> bool
 val set_hl : t -> int -> bool -> unit
 val move_hl : t -> int -> unit
 val toggle_expand : t -> group_id -> bool -> unit
 val toast : t -> string -> string -> unit
-type block_reveal = {
-  target_uuid : string;
-  page_uuid : string option;
-  zoom : bool;
-}
 val goto_today_journal : t -> string -> unit Ui_task.t
 val created_uuid : Wire.t -> string option
 val editor_action : t -> string -> (unit -> unit) option
-val run_item : ?destination:[ `Current | `Sidebar | `Tab ] -> t -> item -> unit
-val run_highlighted : ?destination:[ `Current | `Sidebar | `Tab ] -> t -> unit
+val run_item : ?destination:[ `Current | `Split | `Tab ] -> t -> item -> unit
+val run_highlighted : ?destination:[ `Current | `Split | `Tab ] -> t -> unit
 val copy_highlighted_ref : t -> bool
 val open_current_item_link : t -> unit
 val open_commands : t -> unit

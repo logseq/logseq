@@ -65,7 +65,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "assetTypes"; "network"; "renderers" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "assetTypes"; "network"; "localServices"; "renderers" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -99,6 +99,7 @@ let capability_of_string = function
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
   | "assets" -> Some Plugin_protocol.Assets
+  | "local-services" -> Some (Plugin_protocol.Local_services { commands = []; sockets = []; source_hash = None })
   | "network" -> Some (Plugin_protocol.Network { Plugin_protocol.network_domains = []; network_private = false })
   | _ -> None
 
@@ -110,6 +111,7 @@ let capability_to_string = function
   | Plugin_protocol.Graph_write -> "graph-write"
   | Plugin_protocol.Assets -> "assets"
   | Plugin_protocol.Network _ -> "network"
+  | Plugin_protocol.Local_services _ -> "local-services"
 
 let required_string json key =
   match Json.get key json with
@@ -142,13 +144,29 @@ let parse_capabilities json =
       loop [] [] 0
   | Some _ -> Error (Invalid_field "capabilities")
 
-(* semver-ish "x.y.z" (or "x.y") of digits and dots only; exact version
-   policy (minimum host comparison) is the host's decision, the manifest
-   only guarantees a parseable shape. *)
+(* Package labels can contain prerelease tags. Host requirements are numeric. *)
 let valid_version s =
   s <> ""
   && String.length s <= 64
   && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = '-' || (c >= 'a' && c <= 'z')) s
+
+let host_release text =
+  let component s =
+    if s <> "" && String.length s <= 9 && String.for_all (function '0'..'9' -> true | _ -> false) s
+    then int_of_string_opt s else None in
+  match List.map component (String.split_on_char '.' text) with
+  | [Some a; Some b] -> Some (a, b, 0)
+  | [Some a; Some b; Some c] -> Some (a, b, c)
+  | _ -> None
+
+let check_host ~version manifest =
+  match manifest.min_host_version with
+  | None -> Ok manifest
+  | Some minimum ->
+      match host_release minimum, host_release version with
+      | Some required, Some host when host >= required -> Ok manifest
+      | None, _ -> Error (Invalid_field "minHostVersion")
+      | _ -> Error (Version_not_supported minimum)
 
 let valid_ext s =
   let n = String.length s in
@@ -297,6 +315,30 @@ let validate json =
                     (parse_network ())
               | false, None -> Ok capabilities
               | false, Some _ -> Error (Invalid_field "network")
+            in
+            let* capabilities =
+              let requested = List.exists (function Plugin_protocol.Local_services _ -> true | _ -> false) capabilities in
+              let invalid = Error (Invalid_field "localServices") in
+              match requested, kind, Json.get "localServices" json with
+              | false, _, None -> Ok capabilities
+              | true, Headless, Some (Json.Object fields)
+                when List.for_all (fun (key, _) -> key = "commands" || key = "sockets") fields ->
+                  let items key valid =
+                    match List.assoc_opt key fields with
+                    | None -> Ok []
+                    | Some (Json.Array xs) when Array.length xs <= 32 &&
+                        Array.for_all (function Json.String s -> valid s | _ -> false) xs ->
+                        Ok (Array.to_list (Array.map (function Json.String s -> s | _ -> assert false) xs))
+                    | _ -> invalid
+                  in
+                  let* commands = items "commands" Plugin_protocol.valid_command in
+                  let* sockets = items "sockets" Plugin_protocol.valid_socket_url in
+                  if commands = [] && sockets = [] then invalid
+                  else Ok (List.map (function
+                    | Plugin_protocol.Local_services _ ->
+                        Plugin_protocol.Local_services { commands; sockets; source_hash = None }
+                    | other -> other) capabilities)
+              | _ -> invalid
             in
             let* main =
               match kind with

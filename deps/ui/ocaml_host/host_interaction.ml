@@ -22,6 +22,12 @@ let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
     | "n", true -> Some `New_window
     | _ -> None
 
+(* Alt+Shift+K / J leave a native code block. macOS also reports Option
+   chords as text input, which must not reach the destination editor. *)
+let code_block_leave_chord (key : Lui_window.Input.key) (mods : Lui_window.Input.mods) =
+  mods.alt && mods.shift && not (mods.ctrl || mods.meta)
+  && match key with Lui_window.Input.Other (13 | 14) -> true | _ -> false
+
 let text_entry kind =
   match kind with
   | "input" | "search-field" | "text-field" | "secure-field"
@@ -56,6 +62,12 @@ let navigation_offset ~offset ~cap ~height ~scale step =
     | `Line direction -> offset +. direction *. 40. *. scale in
   Float.max 0. (Float.min cap target)
 
+let outliner_vertical_key_first ~menu_open ~overlay_open ~selection_bar_chrome
+    ~selection_active ~initial_selection_available ~focused_in_main =
+  not menu_open
+  && (not overlay_open || selection_bar_chrome)
+  && (selection_active || (initial_selection_available && focused_in_main))
+
 (* During a preserve-scroll zoom transition the host scale is published
    before layout rescales the mounted scroll offsets. Read those still
    old-scale device pixels with the scale that produced them. *)
@@ -63,11 +75,23 @@ let logical_scroll_offset ~current_scale ~pending_rescale offset =
   let scale = Option.value pending_rescale ~default:current_scale in
   offset /. scale
 
+(* A pane can remain mounted, with its own focus and scroll state, after
+   the user switches panes using the keyboard. *)
+let rec in_active_pane store id =
+  if id = 0 then true
+  else if Option.is_some (Lui_query.data_attr store id "data-leaf-id") then
+    Lui_query.data_attr store id "data-active" = Some "true"
+  else match Lui_store.parent store id with
+    | None -> true
+    | Some parent -> in_active_pane store parent
+
 (* A popup owns its own keys. A modal may page its contents, but
    must never fall through to the document behind it. *)
 let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
   if overlay = 0 then
-    if focused_pane = 0 then main () else focused_pane
+    if focused_pane <> 0 && in_active_pane store focused_pane then focused_pane
+    else let target = main () in
+      if in_active_pane store target then target else 0
   else if modal <> Some overlay then 0
   else if focused_pane <> 0 && Lui_query.in_scope store ~scope:overlay focused_pane then
     focused_pane
@@ -78,6 +102,48 @@ let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
 let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
+
+let property_menu_trigger store id =
+  id <> 0 && Lui_store.kind store id = "menu-item"
+  && Option.fold ~none:false ~some:(String.starts_with ~prefix:"property-submenu-trigger-")
+       (Lui_store.string_prop store id "accessibility-identifier")
+
+(* Closing a property submenu restores focus to its trigger for keyboard
+   navigation. Pointer dismissal must not paint that focus as a hover. *)
+let property_menu_paint_state store ~keyboard ~hovered id (state : Lui_paint.state) =
+  if (state.focused || state.hovered) && not keyboard && property_menu_trigger store id then
+    let over = hovered = id || (hovered <> 0 && Lui_query.is_desc store hovered id) in
+    {state with hovered=over; focused=false; focus_within=false; focus_visible=false}
+  else state
+
+(* Only rows inside an open menu can expand on hover. A gap between
+   panels is not an exit. Crossing a sibling row closes the child. *)
+let hover_submenu ui store path =
+  let module Ui = Lui_window.Ui in
+  let menu = Ui.open_menu ui in
+  if menu <> 0 && Ui.pressed ui = 0 then
+    match List.find_opt (Lui_paint.menu_row store) path with
+    | None -> ()
+    | Some row ->
+        let parent = Lui_overlay.parent_menu store row in
+        if parent <> Some menu && Option.exists (Lui_query.is_desc store menu) parent then
+          Ui.dismiss_menu_on_outside_press ui store path;
+        if parent = Some (Ui.open_menu ui) && Lui_paint.submenu_trigger store row
+           && Ui.accepts_accessibility_input ui store row then
+          ignore (Ui.open_accessible_menu ui store row)
+
+let handle_menu_pointer ui store path input dispatch =
+  match input with
+  | Lui_window.Input.Move _ ->
+      (* The first move back to a sibling must reach the parent menu. *)
+      hover_submenu ui store path;
+      dispatch ()
+  | Button_up (_, _, Left, _) ->
+      let actions = dispatch () in
+      (* A trigger opened by hover stays open when clicked. *)
+      hover_submenu ui store path;
+      actions
+  | _ -> dispatch ()
 
 let native_menu_position store menu ~rect_of ~window_scale =
   let parent = Lui_store.parent store menu in
@@ -302,17 +368,36 @@ let prepare_paint ui host =
     if Lui_store.mem_prop store id "hover-foreground" then
       Lui_store.iter_preorder ~root:id store repaint
     else repaint id) hard;
-  Hashtbl.iter (fun id () -> Lui_host.note_moved host id) soft
+  let rec mark_direct_boxed parent =
+    List.iter (fun child ->
+      Lui_host.note_moved host child;
+      if Lui_paint.unboxed store child then mark_direct_boxed child)
+      (Lui_store.child_ids store parent)
+  in
+  Hashtbl.iter (fun id () ->
+    if Hashtbl.mem hard id then mark_direct_boxed id
+    else
+      let parent = Lui_store.parent_id store id in
+      if parent = 0 || not (Hashtbl.mem soft parent) then
+        Lui_host.note_moved host id) soft
 
 let rec attribute_matches payload name i j =
   j = String.length name ||
-  (payload.[i + j] = name.[j] && attribute_matches payload name i (j + 1))
+  (String.unsafe_get payload (i + j) = String.unsafe_get name j
+   && attribute_matches payload name i (j + 1))
 
-let rec attribute_found payload name i =
-  i + String.length name <= String.length payload &&
-  (attribute_matches payload name i 0 || attribute_found payload name (i + 1))
+let rec attribute_scan payload name first limit i =
+  if i > limit then false
+  else if String.unsafe_get payload i = first
+          && attribute_matches payload name i 1 then true
+  else attribute_scan payload name first limit (i + 1)
 
-let has_attribute payload name = attribute_found payload name 0
+let has_attribute payload name =
+  let nlen = String.length name and plen = String.length payload in
+  if nlen = 0 then true
+  else if nlen > plen then false
+  else
+    attribute_scan payload name (String.unsafe_get name 0) (plen - nlen) 0
 
 let prop_has_attribute store id name prop =
   match Lui_store.string_prop store id prop with
@@ -345,6 +430,9 @@ type geometry_nodes = {
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
+  mutable pdf_nodes : Node_ids.t;
+  mutable canvas_wheel_nodes : Node_ids.t;
+  mutable fit_containers : Node_ids.t;
   viewport : viewport_markers;
 }
 
@@ -353,6 +441,9 @@ let geometry_nodes () =
   ; scrollables = Node_ids.empty
   ; drag_candidates = Node_ids.empty
   ; autofocus_fields = Node_ids.empty
+  ; pdf_nodes = Node_ids.empty
+  ; canvas_wheel_nodes = Node_ids.empty
+  ; fit_containers = Node_ids.empty
   ; viewport = { markers = Node_map.empty; in_order = Some [] } }
 
 (* The store already reflects the entire batch. Reclassify only nodes whose
@@ -363,18 +454,37 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     nodes.scrollables <-
       if Lui_window.Ui.scrollable store id then Node_ids.add id nodes.scrollables
       else Node_ids.remove id nodes.scrollables in
-  let classify_drag id =
+  let classify_drag ?data_attrs id =
+    let is_titlebar = match data_attrs with
+      | Some (Some attrs) -> has_attribute attrs "data-window-titlebar"
+      | Some None -> false
+      | None -> titlebar_node store id in
     nodes.drag_candidates <-
-      if titlebar_node store id || window_control store id then Node_ids.add id nodes.drag_candidates
+      if is_titlebar || window_control store id then Node_ids.add id nodes.drag_candidates
       else Node_ids.remove id nodes.drag_candidates in
   let classify_autofocus id =
     nodes.autofocus_fields <-
       if Lui_store.bool_prop store id "autofocus" then Node_ids.add id nodes.autofocus_fields
       else Node_ids.remove id nodes.autofocus_fields in
-  let classify_viewport id =
+  let classify_canvas_wheel ?data_attrs id =
+    let has = match data_attrs with
+      | Some (Some attrs) -> has_attribute attrs "data-plugin-canvas-wheel"
+      | Some None -> false
+      | None -> prop_has_attribute store id "data-plugin-canvas-wheel" "data-attrs" in
+    nodes.canvas_wheel_nodes <-
+      if has then Node_ids.add id nodes.canvas_wheel_nodes
+      else Node_ids.remove id nodes.canvas_wheel_nodes in
+  let classify_viewport ?data_attrs id =
+    let data = match data_attrs with
+      | Some d -> d
+      | None -> Lui_store.string_prop store id "data-attrs" in
+    let attrs = Lui_store.string_prop store id "attrs" in
+    let has name =
+      (match attrs with Some a -> has_attribute a name | None -> false)
+      || (match data with Some d -> has_attribute d name | None -> false) in
     let marker =
-      if node_has_attribute store id "data-lazy-mount" then Some Lazy_row
-      else if node_has_attribute store id "data-virt-count" then Some Pagination
+      if has "data-lazy-mount" then Some Lazy_row
+      else if has "data-virt-count" then Some Pagination
       else None in
     nodes.viewport.markers <- match marker with
       | Some value -> Node_map.add id value nodes.viewport.markers
@@ -382,31 +492,49 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   let viewport_before = nodes.viewport.markers in
   let structural = ref false in
   let order_changed = ref false in
+  let created = ref Node_ids.empty in
   List.iter (function
     | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
         structural := true;
+        created := Node_ids.add id !created;
+        let kind = Lui_store.kind store id in
+        let data_attrs = Lui_store.string_prop store id "data-attrs" in
         classify_scroll id;
-        classify_drag id;
+        classify_drag ~data_attrs id;
         classify_autofocus id;
-        classify_viewport id
+        nodes.pdf_nodes <-
+          if kind = "extension:logseq-pdf" then Node_ids.add id nodes.pdf_nodes
+          else Node_ids.remove id nodes.pdf_nodes;
+        classify_canvas_wheel ~data_attrs id;
+        nodes.fit_containers <-
+          if kind = "view-that-fits" then Node_ids.add id nodes.fit_containers
+          else Node_ids.remove id nodes.fit_containers;
+        classify_viewport ~data_attrs id
     | DropNode _ | DetachSubtree _ -> structural := true
     | SetProp (id, FrameEnabled, _) | RemoveProp (id, FrameEnabled) ->
         if Lui_store.bool_prop store id "frame-enabled" then Hashtbl.replace nodes.frames id None
         else Hashtbl.remove nodes.frames id
     | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
     | SetExtensionProp (id, ("overflow" | "role"), _)
-    | RemoveExtensionProp (id, ("overflow" | "role")) -> classify_scroll id
+    | RemoveExtensionProp (id, ("overflow" | "role")) ->
+        if not (Node_ids.mem id !created) then classify_scroll id
     | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
     | SetExtensionProp (id, "data-attrs", _) | RemoveExtensionProp (id, "data-attrs") ->
-        classify_drag id; classify_viewport id
-    | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") -> classify_viewport id
+        if not (Node_ids.mem id !created) then begin
+          let data_attrs = Lui_store.string_prop store id "data-attrs" in
+          classify_drag ~data_attrs id;
+          classify_canvas_wheel ~data_attrs id;
+          classify_viewport ~data_attrs id
+        end
+    | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") ->
+        if not (Node_ids.mem id !created) then classify_viewport id
     | SetProp (id, (PressEnabled | PointerCapture), _) | RemoveProp (id, (PressEnabled | PointerCapture))
     | SetExtensionProp (id, ("press-enabled" | "pointer-capture"), _)
     | RemoveExtensionProp (id, ("press-enabled" | "pointer-capture")) ->
-        classify_drag id
+        if not (Node_ids.mem id !created) then classify_drag id
     | SetProp (id, Autofocus, _) | RemoveProp (id, Autofocus)
     | SetExtensionProp (id, "autofocus", _) | RemoveExtensionProp (id, "autofocus") ->
-        classify_autofocus id
+        if not (Node_ids.mem id !created) then classify_autofocus id
     | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
     | _ -> ()) batch.ops;
   if !structural then begin
@@ -416,6 +544,9 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
+    nodes.pdf_nodes <- Node_ids.filter (Lui_store.mem store) nodes.pdf_nodes;
+    nodes.canvas_wheel_nodes <- Node_ids.filter (Lui_store.mem store) nodes.canvas_wheel_nodes;
+    nodes.fit_containers <- Node_ids.filter (Lui_store.mem store) nodes.fit_containers;
     nodes.viewport.markers <- Node_map.filter (fun id _ -> Lui_store.mem store id) nodes.viewport.markers
   end;
   if !structural || !order_changed || viewport_before != nodes.viewport.markers then
@@ -486,16 +617,18 @@ let refresh_changed_rects ~moved ~touched ~store ~base ~shift rects =
 
 let seal_overlay (scene : Lui_scene.t) = scene.glyphs <- List.rev scene.glyphs
 
+module Int_tbl = Hashtbl.Make (Int)
+
 let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
-  let shifts = Hashtbl.create 256 in
+  let shifts : (float * float) Int_tbl.t = Int_tbl.create 256 in
   let revision = ref (-1) and epoch = ref (-1) in
   let rec read id =
     let current_store = store () in
     let current_revision = Lui_store.revision current_store and current_epoch = scroll_epoch () in
     if !revision <> current_revision || !epoch <> current_epoch then begin
-      Hashtbl.reset shifts; revision := current_revision; epoch := current_epoch
+      Int_tbl.reset shifts; revision := current_revision; epoch := current_epoch
     end;
-    match Hashtbl.find shifts id with
+    match Int_tbl.find shifts id with
     | shift -> shift
     | exception Not_found ->
       let shift = match Lui_store.parent current_store id with
@@ -506,22 +639,35 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
           if dx=0. && dy=0. then inherited
           else let x,y = inherited in x +. dx, y +. dy
       in
-      Hashtbl.replace shifts id shift;
+      Int_tbl.replace shifts id shift;
       shift
   in
   read
 
-(* Both frames and ancestor viewports are in scroll-shifted device pixels. *)
-let rec clip_to_scroll_ancestors ~store ~rect_of id frame =
-  match Lui_store.parent store id with
-  | None -> frame
-  | Some parent ->
-    let frame =
-      if Lui_window.Ui.scrollable store parent then
-        Lui_scene.rect_intersect frame (rect_of parent)
-      else frame
+(* Both frames and ancestor viewports are in scroll-shifted device pixels.
+   A promoted popup surface escapes clipping by its own ancestors — the
+   paint and hit walks give it a fresh overlay clip context — so the
+   surface itself is never clipped here. Descendants inside the popup are
+   still clipped by the popup surface when it scrolls, but the ascent
+   stops at that boundary instead of continuing into the popup's
+   ancestors. *)
+let clip_to_scroll_ancestors ~store ~rect_of id frame =
+  let promoted id = Lui_paint.promotes store id (Lui_store.kind store id) in
+  if promoted id then frame
+  else
+    let rec ascend id frame =
+      match Lui_store.parent store id with
+      | None -> frame
+      | Some parent ->
+        let frame =
+          if Lui_window.Ui.scrollable store parent then
+            Lui_scene.rect_intersect frame (rect_of parent)
+          else frame
+        in
+        if promoted parent then frame
+        else ascend parent frame
     in
-    clip_to_scroll_ancestors ~store ~rect_of parent frame
+    ascend id frame
 
 let content_bounds = Lui_window.content_bounds
 
@@ -697,14 +843,13 @@ let overlay_cached cache ~key (scene : Lui_scene.t) draw =
     ops
 
 let pointer_cursor ?(shift=false) ui store rects node =
-  let shift_target id kind =
+  let shift_target id =
     match Lui_store.string_prop store id "style-class" with
     | Some classes ->
       let tokens = String.split_on_char ' ' classes in
       let class_is cls = List.mem cls tokens in
       class_is "journal-title" || class_is "page-title" || class_is "ls-page-title"
       || class_is "block-ref" || class_is "page-ref"
-      || (kind = "link" && class_is "tag")
       || (class_is "bullet-container" && class_is "cursor")
     | None -> false
   in
@@ -715,7 +860,9 @@ let pointer_cursor ?(shift=false) ui store rects node =
       if (match Lui_store.string_prop store id "style-class" with
           | Some ("image-resize" | "ls-table-resize-handle") -> true
           | _ -> false) then "col-resize"
-      else if shift && shift_target id kind then "e-resize"
+      else if shift && (kind = "link" || shift_target id) then "e-resize"
+      else if kind = "row" && Lui_query.data_attr store id "role" = Some "separator"
+              && Lui_query.data_attr store id "aria-orientation" = Some "vertical" then "col-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c
@@ -727,7 +874,8 @@ let pointer_cursor ?(shift=false) ui store rects node =
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
         then "text"
-        else if kind = "link" || kind = "button" || kind = "menu-item"
+        else if kind = "link" || (kind = "row" && shift_target id) then "pointer"
+        else if kind = "button" || kind = "menu-item"
                 || kind = "toggle" || kind = "checkbox"
         then "default"
         else if kind = "split" &&
@@ -740,6 +888,4 @@ let pointer_cursor ?(shift=false) ui store rects node =
           | None -> "default")
   in
   if Lui_window.Ui.resizing_split ui then "col-resize"
-  else match up node 0 with
-    | "pointer" -> "default"
-    | cursor -> cursor
+  else up node 0

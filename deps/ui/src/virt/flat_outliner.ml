@@ -49,9 +49,9 @@ let section_of_row = function
   | P.Header section | P.Footer section -> section
   | _ -> invalid_arg "Projected section changed its semantic kind"
 
-let section_page_title route (page : Model.page) =
-  match route with
-  | Model.Block_zoom uuid ->
+let section_page_title (page : Model.page) =
+  match P.zoom_root page with
+  | Some uuid ->
       (* The zoom heading displays the block's text. Query inputs still use
          the containing page, even when the zoom root is itself a link. *)
       (* Breadcrumb ancestors are root first. The closest page is the
@@ -227,18 +227,39 @@ let short_title title = String.length title <= 160
 
 (* Only defer rows whose preview can paint their content. Rich rows need
    their actual height in the virtualizer before the next scroll event. *)
-let can_preview_journal = function
-  | P.Block {block; ancestors; _} ->
-      (* Both ends of a guide need the live threading geometry. *)
-      ancestors = [] && S.children_of block = []
-      && not (Properties_state.block_needs_area block || block.block_is_query || Render.is_query_block block)
-      && short_title block.block_title
-      && (not (String.contains block.block_title '\n')
-          || (block.block_heading = None
-              && Option.is_some (Render_inline.plain_text ~allow_newlines:true block.block_title)))
+let can_preview_block ~measured = function
+  | P.Block {block; depth; _} ->
+      let no_panel, chip_chars =
+        if not (Properties_state.block_needs_area block) then true, 0
+        else if block.block_db_collapsable || block.block_has_reactions then false, 0
+        else match block.block_uuid with
+          | Some uuid ->
+              (match Properties_state.primed_area ("block:" ^ uuid) with
+               | Some d when d.below = [] && d.rows = [] && d.hidden = [] ->
+                   true, (List.length d.left * 6) + (List.length d.right * 8)
+               | _ -> false, 0)
+          | None -> false, 0 in
+      let tag_chars =
+        List.fold_left (fun acc t -> acc + String.length t + 3) 0 block.block_tags in
+      let width = Ui_services.dom_viewport_width () in
+      let line_budget =
+        if width >= 1200. then 104
+        else if width >= 900. then 84
+        else 64 in
+      let max_unmeasured = max 32 (line_budget - (depth * 5) - tag_chars - chip_chars) in
+      no_panel
+      && not (block.block_is_query || Render.is_query_block block)
+      && block.block_heading = None
+      && (measured
+          || (String.length block.block_title <= max_unmeasured
+              && (not (String.contains block.block_title '\n')
+                  || Option.is_some (Render_inline.plain_text ~allow_newlines:true block.block_title))))
       && media_box block = None
       && Render.title_outer_kind block = Some `inline
   | Header _ | Footer _ -> false
+
+let can_preview_journal = can_preview_block ~measured:false
+let can_preview_measured = can_preview_block ~measured:true
 
 (* Keep the measured gap while painting inline titles without editor controls. *)
 let outline_preview ~journals ~library item height =
@@ -273,15 +294,31 @@ let outline_preview ~journals ~library item height =
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
                   Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
                     (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
-                       [Render.content ?heading:b.block_heading ~self:uuid title])
+                       [Render.content ?heading:(Model.heading_level b) ~self:uuid title])
               | None ->
                   box ~margin_top:8 ~width:(min 420 (String.length title * 7))
                     ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in
-        let content = box ~grow:1. ~min_width:0 [placeholder] in
+        let content =
+          if Ui_services.env_native_block_controls () then
+            row ~width:0 ~grow:1. ~min_width:0 [box ~grow:1. ~min_width:0 [placeholder]]
+          else box ~grow:1. ~min_width:0 [placeholder] in
+        let needs_area = uuid <> "" && Properties_state.block_needs_area b in
+        let primed =
+          if not needs_area then None
+          else Properties_state.primed_area ("block:" ^ uuid) in
         let line =
-          if uuid = "" || not (Properties_state.block_needs_area b) then content
-          else Lui_elements.scoped (fun ctx ->
-            Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
+          if not needs_area then content
+          else match primed with
+          | Some d when d.left = [] && d.right = [] && d.task_time = None ->
+              if b.Model.block_tags = [] || Comments.is_comments_area b then content
+              else
+                row ~grow:1. ~gap:4 ~cross:`start ~min_width:0
+                  [ content
+                  ; row ~shrink:0. ~min_height:24 ~gap:4 ~cross:`center
+                      [ Tree.tags_el uuid b ] ]
+          | _ ->
+              Lui_elements.scoped (fun ctx ->
+                Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
         in
         let indent = Tree.children_indent * item.depth - 20 in
         let below =
@@ -291,26 +328,62 @@ let outline_preview ~journals ~library item height =
               (Views_view.query_settings_on_page ~page_title:None ~block_uuid:uuid
                :: List.map (Ui_components.with_props [Ui_components.Prop.padding_left 42])
                     (Option.to_list (Views_view.query_preview uuid)))]
-          else if Properties_state.block_needs_area b && Properties_state.block_area_primed uuid then
-            column ~margin_left:(indent + 42) ~margin_right:4 ~min_width:0
-              [Properties_area.block_below_pills ~scope:item.scope ~uuid]
-            :: (if not journals then [] else
-              [column ~margin_left:indent
-                [Properties_area.block_area ~scope:item.scope ~uuid
-                   ~guide:(Tree.property_guide ~library ~flat:true b)]])
+          else match primed with
+          | Some d ->
+              (if d.below = [] then []
+               else
+                 [column ~margin_left:(indent + 42) ~margin_right:4 ~min_width:0
+                   [Properties_area.block_below_pills ~scope:item.scope ~uuid]])
+              @ (if not journals || (d.rows = [] && d.hidden = []) then []
+                 else
+                   [column ~margin_left:indent
+                     [Properties_area.block_area ~scope:item.scope ~uuid
+                        ~guide:(Tree.property_guide ~library ~flat:true b)]])
+          | None -> [] in
+        let static_guide ~top inset =
+          Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_top top
+            ; Ui_components.Prop.inset_bottom 0.
+            ; Ui_components.Prop.inset_left
+                (float_of_int (inset - 22) +. Tree.guide_line_left ~width:1 2.) ]
+            (box ~style_class:"block-children-indent-guide" ~width:1 ~inert:true
+               ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []) in
+        let ancestor_guides =
+          List.map (fun g -> static_guide ~top:0. g.inset) (guides ~library item) in
+        let child_guide =
+          if S.children_of b <> [] && not (S.effective_collapsed ~scope:item.scope b) then
+            let inset =
+              Tree.children_indent * List.length item.ancestors
+              + Tree.children_indent + Tree.guide_offset ~library b in
+            let offset = Tree.heading_control_offset (Tree.block_heading_lvl b) in
+            let half_height = float_of_int (Tree.bullet_height ~library b) /. 2. in
+            let top =
+              14. +. half_height +. float_of_int (Option.value offset ~default:0)
+              +. bullet_guide_gap in
+            [static_guide ~top inset]
           else [] in
-        [row ~margin_left:indent ~margin_right:(if Platform.desktop then 4 else 0)
-           ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
-           [Tree.preview_marker ~library ~scope:item.scope uuid b; line]] @ below
+        ancestor_guides @ child_guide
+        @ [row ~margin_left:indent ~margin_right:(if Platform.desktop then 4 else 0)
+             ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
+             [Tree.preview_marker ~library ~scope:item.scope uuid b; line]] @ below
     | Footer section when section.page.page_outline_pending ->
         List.map (fun width ->
           box ~margin_top:16 ~margin_left:20 ~width ~height:12 ~corner_radius:4
             ~background:"hsl(var(--secondary))" []) [240; 320; 180]
     | Footer _ -> [] in
   let attrs = ["aria-hidden", "true"; "data-outline-preview", ""] in
-  if Float.is_integer height then Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-    (box ~height:(int_of_float height) ~data_attrs:attrs contents)
-  else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
+  let font_family =
+    Settings_state.editor_font_family ~apple:false
+      (Settings_state.current_editor_font ()).ftype in
+  let props = [Ui_components.Prop.font_family font_family; Ui_components.Prop.overflow `hidden] in
+  let props = match item with
+    | Outliner_projection.Block {ancestors; block; _}
+      when ancestors <> [] || S.children_of block <> [] ->
+        Ui_components.Prop.position `relative :: props
+    | _ -> props in
+  Ui_components.with_props props
+    (box ~height:(int_of_float (Float.round height)) ~data_attrs:attrs contents)
 
 let journal_preview ~library = outline_preview ~journals:false ~library
 
@@ -365,14 +438,11 @@ let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
     | Some (Block_count n) -> Signal.set count n
     | _ -> load ()
   end;
-  let open_in_sidebar uuid =
-    Sidebar_state.open_block_references
-      (Sidebar_state.ensure (Option.get !Runtime.model_source)) uuid in
   let extras : Tree.row_extras =
     { right_of_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         Some (Tree.reference_button ~uuid:(Option.get block.block_uuid)
-          ~count:block.block_ref_count ~expanded ~open_in_sidebar ()))
+          ~count:block.block_ref_count ~expanded ()))
     ; below_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
         let uuid = Option.get block.block_uuid in
@@ -496,13 +566,12 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
       ~source:block_source in
-  let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
     | Some (P.Header section) when row.scope <> section.scope ->
-        section_page_title route section.page
+        section_page_title section.page
     | _ -> None in
   let content =
     match embed_page_title (P.Block initial) (Signal.get projection) with
@@ -608,8 +677,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
-  let zoom_root = match (Signal.get state.model).Model.route with
-    | Model.Block_zoom uuid -> Some uuid
+  let zoom_root = match (Signal.get state.projection).sections with
+    | [section] -> P.zoom_root section.section.page
     | _ -> None in
   let setup = reference_rows ?zoom_root ctx in
   let mount ?measured source =
@@ -719,6 +788,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
       Lazy_children.main_rows ?can_preview_journal:(if journals then Some can_preview_journal else None)
+        ?can_preview_measured:(if journals then Some can_preview_measured else None)
         ~preview:(outline_preview ~journals ~library)
         ~mount:(fun ~measured -> mount ?measured) ~active_key:active
         ~estimate_height:(if journals then journal_height else estimate_height) ~estimate_block_height

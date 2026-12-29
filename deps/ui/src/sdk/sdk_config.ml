@@ -100,12 +100,6 @@ let string_or_false_or_string_vector value =
   | Wire.Array values -> List.for_all is_string values
   | _ -> false
 
-let string_or_string_vector value =
-  match value with
-  | Wire.String _ -> true
-  | Wire.Array values -> List.for_all is_string values
-  | _ -> false
-
 let string_keyword_or_symbol = function
   | Wire.String _ | Wire.Keyword _ | Wire.Symbol _ -> true
   | _ -> false
@@ -171,6 +165,11 @@ let config_schema_rules =
   ; ("feature/enable-search-remove-accents?", is_bool, "a boolean")
   ; ("feature/markdown-mirror?", is_bool, "a boolean")
   ; ("feature/enable-flashcards?", is_bool, "a boolean")
+  ; ("feature/enable-layout?", is_bool, "a boolean")
+  ; ("feature/enable-left-sidebar?", is_bool, "a boolean")
+  ; ("feature/enable-chats?", is_bool, "a boolean")
+  ; ("feature/enable-terminal?", is_bool, "a boolean")
+  ; ("feature/enable-browser?", is_bool, "a boolean")
   ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")
   ; ("scheduled/future-days", is_int, "an integer")
   ; ("start-of-week", schema_week_day, "an integer between zero and six")
@@ -181,8 +180,7 @@ let config_schema_rules =
   ; ("publishing/all-pages-public?", is_bool, "a boolean")
   ; ("default-home",
      optional_map
-       [ ("page", is_string)
-       ; ("sidebar", string_or_string_vector) ],
+       [ ("page", is_string) ],
      "a valid default-home map")
   ; ("shortcuts", map_of is_keyword string_or_false_or_string_vector,
      "a keyword map of shortcut strings, false, or string vectors")
@@ -240,11 +238,6 @@ let filter_map_entries key_pred value_pred entries =
   | [] -> None
   | entries -> Some (Wire.Map entries)
 
-let sanitize_string_or_string_vector = function
-  | Wire.String _ as value -> Some value
-  | Wire.Array values -> non_empty_array (List.filter is_string values)
-  | _ -> None
-
 let sanitize_optional_entry entries_spec (key, value) =
   match key with
   | Wire.Keyword name -> (
@@ -253,9 +246,6 @@ let sanitize_optional_entry entries_spec (key, value) =
       | Some pred when pred value -> Some (key, value)
       | Some _ ->
           (match name, value with
-           | "sidebar", _ ->
-               Option.map (fun value -> key, value)
-                 (sanitize_string_or_string_vector value)
            | "journals", Wire.Array rows ->
                Option.map (fun value -> key, value)
                  (non_empty_array (List.filter is_map rows))
@@ -284,7 +274,7 @@ let sanitize_schema_value name value =
       filter_map_entries string_keyword_or_symbol is_string entries
   | "default-home", Wire.Map entries ->
       sanitize_optional_map
-        [ ("page", is_string); ("sidebar", string_or_string_vector) ]
+        [ ("page", is_string) ]
         entries
   | "default-queries", Wire.Map entries ->
       sanitize_optional_map [ ("journals", vector_all is_map) ] entries
@@ -415,12 +405,12 @@ let validate_config_file_structure config =
       | Wire.Map entries -> entries
       | _ -> invalid_arg "Graph configuration must be an EDN map")
 
-let read_repo_config_text repo =
+let read_repo_config_text ?(empty="{}") repo =
   let* content = Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
     (Wire.String config_path) in
   let config = match content with
-    | Wire.Nil -> "{}"
-    | Wire.String text when String.trim text="" -> "{}"
+    | Wire.Nil -> empty
+    | Wire.String text when String.trim text="" -> empty
     | Wire.String text -> text
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
@@ -558,22 +548,28 @@ let serialize_config_mutation repo operation =
        |> Js.Promise.catch (fun _ -> finished ();Js.Promise.resolve ()));
     result
 
-let persist_config repo (cfg, content) =
-  let runtime_cfg=validate_runtime_config cfg in
-  let now_ms = Int64.of_float (Js.Date.now ()) in
+let persist_config ?backup repo (cfg, content) =
+  let runtime_cfg = validate_runtime_config cfg in
+  let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
+  let file uuid path text =
+    Wire.Map
+      [ Wire.kw "block/uuid", Wire.Uuid uuid
+      ; Wire.kw "file/path", Wire.String path
+      ; Wire.kw "file/content", Wire.String text
+      ; Wire.kw "file/created-at", now
+      ; Wire.kw "file/last-modified-at", now ] in
+  let config = file (Ui_services.env_random_uuid ()) config_path content in
+  (* Keep the original and the repair in one graph transaction. A failed
+     backup must never leave the replacement as the only surviving copy. *)
+  let files = match backup with
+    | None -> [config]
+    | Some original ->
+        let uuid = Ui_services.env_random_uuid () in
+        [file uuid ("logseq/config.edn.bak-" ^ uuid) original; config] in
   let* result =
     Runtime.invoke "thread-api/transact"
       [ Wire.String repo
-      ; Wire.Array
-          [ Wire.Map
-              (* file-block schema requires :block/uuid *)
-              [ (Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ()))
-              ; (Wire.kw "file/path", Wire.String config_path)
-              ; (Wire.kw "file/content", Wire.String content)
-              ; (Wire.kw "file/created-at", Wire.Date_ms now_ms)
-              ; (Wire.kw "file/last-modified-at", Wire.Date_ms now_ms)
-              ]
-          ]
+      ; Wire.Array files
       ; Wire.Map []
       ; Wire.Nil
       ]
@@ -589,8 +585,17 @@ let write_config repo cfg =
 
 let mutate_config repo transform =
   serialize_config_mutation repo (fun () ->
-    let* text = read_repo_config_text repo in
-    persist_config repo (edit_config text transform))
+    let default_text = Graph_config_template.content in
+    let* text = read_repo_config_text ~empty:default_text repo in
+    let source, backup =
+      try
+        ignore (validate_config_file_structure (Edn.parse_exact text));
+        text, None
+      with
+      | (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _) as error ->
+          report_config_error error;
+          default_text, Some text in
+    persist_config ?backup repo (edit_config source transform))
 
 (* :app.getCurrentGraphConfigs [...keys] -> value at key path.
    Variadic: each positional arg is one key, so collect all of them. *)

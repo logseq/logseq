@@ -40,7 +40,8 @@ type overlay_alignment =
    re-associates slots with the owning runtime when dispatching events. *)
 type callback_ref = int
 
-type button_variant = Default | Primary | Outline | Ghost | Destructive
+type action_tone = Accent | Danger | Warning | Info | Success
+type button_variant = Default | Primary | Secondary | Outline | Ghost | Destructive | Toned of action_tone
 
 type media_kind = Audio_media | Video_media
 
@@ -64,8 +65,24 @@ type path_command =
       y : float;
     }
 
+type navigation_item = { id : string; label : string; icon : string option }
+type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
+type navigation_kind = Shortcut_dock | Tab_list
+type navigation = {
+  kind : navigation_kind;
+  items : navigation_item list;
+  selected : string option;
+  heading : string option;
+  heading_actions : navigation_action list;
+  empty_label : string option;
+  on_select : callback_ref;
+  on_close : callback_ref option;
+  on_reorder : callback_ref option;
+}
+
 type node =
   | Text of { content : string; style : text_style }
+  | Navigation of navigation
   | Button of {
       label : string;
       on_press : callback_ref;
@@ -74,6 +91,8 @@ type node =
       children : node array;
     }
   | Text_input of {
+      search : bool;
+      multiline : bool;
       value : string;
       placeholder : string;
       on_change : callback_ref;
@@ -174,14 +193,14 @@ type node =
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
-  | Scroll of { child : node; orientation : scroll_orientation }
+  | Scroll of { child : node; viewport : ([ `Start | `End ] * int) option; orientation : scroll_orientation }
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
   | Block of { uuid : string; editable : bool }
     (* host-rendered outliner block embed: the plugin names a block by
        uuid, the host renders and edits it with the same machinery the
-       sidebar uses — plugins never reimplement block rendering *)
+       panes use — plugins never reimplement block rendering *)
   | Rich_text of { runs : inline_run array }
   | Drop_target of drag_target
   | Drag_source of drag_source
@@ -289,7 +308,7 @@ let valid_color s =
 
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
-  && String.length s <= 2048 && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
+  && Plugin_protocol.fits_bytes 2048 s && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
 
 let valid_asset_segment segment =
   let n = String.length segment in
@@ -347,11 +366,18 @@ let unknown_keys allowed obj =
 
 let get_string key obj =
   match List.assoc_opt key obj with
-  | Some (Json.String s) when String.length s <= max_string -> Some s
+  | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Some s
   | _ -> None
 
 let valid_slot slot =
   slot >= 1. && slot < 1e15 && Float.floor slot = slot
+
+let tone_name = function
+  | Accent -> "accent" | Danger -> "danger" | Warning -> "warning"
+  | Info -> "info" | Success -> "success"
+
+let action_tone name =
+  List.find_opt (fun tone -> tone_name tone = name) [Accent; Danger; Warning; Info; Success]
 
 let get_callback key obj =
   match List.assoc_opt key obj with
@@ -381,8 +407,7 @@ let decode_length = function
   | _ -> Error Invalid_length
 
 let valid_canvas_key s =
-  let n = String.length s in
-  n > 0 && n <= 128
+  s <> "" && Plugin_protocol.fits_bytes 128 s
   && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) s)
 
 let valid_canvas_coordinate n =
@@ -449,6 +474,72 @@ let decode_path_commands budget json =
           | Move_to _ -> Ok commands
           | _ -> Error (Invalid_field "commands")))
   | _ -> Error (Invalid_field "commands")
+
+let navigation_icon name =
+  name <> "" && String.length name <= 64 &&
+  String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) name
+
+let decode_navigation budget kind obj =
+  let ( let* ) = Result.bind in
+  let optional key fields =
+    match List.assoc_opt key fields with
+    | None -> Ok None
+    | Some _ -> (match get_string key fields with
+        | Some s -> Ok (Some s)
+        | None -> Error (Invalid_field key))
+  in
+  let* on_select = get_callback "onSelect" obj in
+  let* on_select = Option.to_result ~none:(Invalid_field "onSelect") on_select in
+  let* on_close = get_callback "onClose" obj in
+  let* on_reorder = get_callback "onReorder" obj in
+  let* selected = optional "selected" obj in
+  let* heading = optional "heading" obj in
+  let* empty_label = optional "emptyLabel" obj in
+  let* heading_actions = match List.assoc_opt "headingActions" obj, heading with
+    | None, _ -> Ok []
+    | Some (Json.Array actions), Some title when title <> "" && Array.length actions <= 3 ->
+        let rec decode i acc =
+          if i = Array.length actions then Ok (List.rev acc)
+          else match actions.(i) with
+            | Json.Object fields ->
+                let* slot = get_callback "onPress" fields in
+                (match unknown_keys ["icon"; "label"; "onPress"] fields,
+                       get_string "icon" fields, get_string "label" fields, slot with
+                 | [], Some action_icon, Some action_label, Some action_slot
+                   when navigation_icon action_icon && action_label <> "" ->
+                     decode (i + 1) ({action_icon; action_label; action_slot} :: acc)
+                 | _ -> Error (Invalid_field "headingActions"))
+            | _ -> Error (Invalid_field "headingActions") in
+        decode 0 []
+    | _ -> Error (Invalid_field "headingActions") in
+  match List.assoc_opt "items" obj with
+  | Some (Json.Array items) ->
+      let n = Array.length items in
+      if n > max_children || n > !budget then Error Resource_limit else begin
+        budget := !budget - n;
+        let seen = Hashtbl.create n in
+        let rec loop index acc =
+          if index = n then Ok (Navigation {kind; items = List.rev acc; selected;
+            heading; heading_actions; empty_label; on_select; on_close; on_reorder})
+          else match items.(index) with
+          | Json.Object fields ->
+              let* icon = optional "icon" fields in
+              (match unknown_keys ["id"; "label"; "icon"] fields,
+                     get_string "id" fields, get_string "label" fields with
+               | (_ :: _ as keys), _, _ -> Error (Unknown_keys keys)
+               | [], Some id, Some label when id <> "" && label <> ""
+                   && Plugin_protocol.fits_bytes 256 id && not (Hashtbl.mem seen id) ->
+                   (match icon with
+                    | Some name when not (navigation_icon name) ->
+                        Error (Invalid_field "icon")
+                    | _ ->
+                        Hashtbl.add seen id ();
+                        loop (index + 1) ({id; label; icon} :: acc))
+               | _ -> Error (Invalid_field "items"))
+          | _ -> Error (Invalid_field "items")
+        in loop 0 []
+      end
+  | _ -> Error (Invalid_field "items")
 
 (* [with_budget] counts nodes against a shared budget reference so deeply
    nested or wide trees fail closed instead of consuming renderer memory *)
@@ -700,6 +791,11 @@ and decode_kind budget depth kind obj =
              (match style.color with
               | Some c when not (valid_color c) -> Error (Invalid_color c)
               | _ -> Ok (Text { content; style })))
+  | "shortcut-dock" ->
+      finish ["items"; "onSelect"] (decode_navigation budget Shortcut_dock obj)
+  | "tab-list" ->
+      finish ["items"; "onSelect"; "selected"; "heading"; "headingActions"; "emptyLabel"; "onClose"; "onReorder"]
+        (decode_navigation budget Tab_list obj)
   | "button" ->
       finish [ "label"; "onPress"; "variant"; "icon"; "children" ]
         (match get_string "label" obj, get_callback "onPress" obj with
@@ -708,9 +804,11 @@ and decode_kind budget depth kind obj =
                | None -> Some Default
                | Some (Json.String "default") -> Some Default
                | Some (Json.String "primary") -> Some Primary
+               | Some (Json.String "secondary") -> Some Secondary
                | Some (Json.String "outline") -> Some Outline
                | Some (Json.String "ghost") -> Some Ghost
                | Some (Json.String "destructive") -> Some Destructive
+               | Some (Json.String name) -> Option.map (fun tone -> Toned tone) (action_tone name)
                | Some _ -> None
              in
              let icon = match List.assoc_opt "icon" obj with
@@ -906,22 +1004,34 @@ and decode_kind budget depth kind obj =
              | Error error -> Error error)
          | None -> Ok (Spacer { size = Hug }))
   | "scroll" ->
-      finish [ "child"; "orientation" ]
+      finish [ "child"; "orientation"; "anchor"; "resetToken" ]
         (match List.assoc_opt "child" obj with
          | Some child -> (
              match decode_node budget (depth + 1) child with
              | Ok node -> (
-                 match List.assoc_opt "orientation" obj with
-                 | None | Some (Json.String "vertical") -> Ok (Scroll { child = node; orientation = Scroll_vertical })
-                 | Some (Json.String "horizontal") -> Ok (Scroll { child = node; orientation = Scroll_horizontal })
-                 | Some _ -> Error (Invalid_field "orientation"))
+                 let viewport = List.assoc_opt "anchor" obj, List.assoc_opt "resetToken" obj in
+                 match List.assoc_opt "orientation" obj, viewport with
+                 | (None | Some (Json.String "vertical")), (None, None) ->
+                     Ok (Scroll { child = node; orientation = Scroll_vertical; viewport = None })
+                 | Some (Json.String "horizontal"), (None, None) ->
+                     Ok (Scroll { child = node; orientation = Scroll_horizontal; viewport = None })
+                 | (None | Some (Json.String "vertical")),
+                   (Some (Json.String (("start" | "end") as anchor)), Some (Json.Number n))
+                   when Float.is_integer n && n >= 0. && n <= 2147483647. ->
+                     Ok (Scroll { child = node; orientation = Scroll_vertical; viewport = Some ((if anchor = "end" then `End else `Start), int_of_float n) })
+                 | _, (None, None) -> Error (Invalid_field "orientation")
+                 | _, _ -> Error (Invalid_field "viewport"))
              | Error error -> Error error)
          | None -> Error (Invalid_field "child"))
-  | "text-input" ->
-      finish [ "value"; "placeholder"; "onChange"; "onSubmit" ]
-        (match get_callback "onChange" obj, get_callback "onSubmit" obj with
+  | "text-input" | "search-field" ->
+      let fields = [ "value"; "placeholder"; "onChange"; "onSubmit" ] in
+      finish (if kind = "text-input" then "multiline" :: fields else fields)
+        (let ( let* ) = Result.bind in
+         let* multiline = get_bool "multiline" false obj in
+         match get_callback "onChange" obj, get_callback "onSubmit" obj with
          | Ok (Some on_change), Ok on_submit ->
              Ok (Text_input {
+               search = kind = "search-field"; multiline;
                value = (match get_string "value" obj with Some v -> v | None -> "");
                placeholder = (match get_string "placeholder" obj with Some v -> v | None -> "");
                on_change; on_submit })
@@ -1111,6 +1221,9 @@ let rec callbacks node =
       @ option_callbacks source.on_drop
       @ option_callbacks source.on_drag_cancel
       @ callbacks source.source_child
+  | Navigation nav ->
+      nav.on_select :: (option_callbacks nav.on_close @ option_callbacks nav.on_reorder
+        @ List.map (fun action -> action.action_slot) nav.heading_actions)
   | Button button -> [ button.on_press ]
   | Slider slider -> [ slider.on_change ]
   | Text_input input ->

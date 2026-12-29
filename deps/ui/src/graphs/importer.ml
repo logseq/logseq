@@ -29,11 +29,33 @@ let graph_export_payload data =
       && map classes && map properties
       && (match pages with Some (Wire.Array _ | Wire.List _) | None -> true | _ -> false)
 
-let finish_import repo =
-  Toast.success (T.t "import/file-finished");
+let finish_import ~nav_at_start repo =
+  (* Acknowledge only after the imported graph is visible in durable local
+     metadata; navigation can be interrupted or delayed by the user. *)
+  (match Graphs_ops.remember_open repo with
+   | () -> Toast.success (T.t "import/file-finished")
+   | exception error ->
+       Ui_services.log_error ("Failed to save imported graph metadata", error);
+       Toast.warning (T.t "import/graph-metadata-warning");
+       ignore (Graphs_ops.refresh ()));
+  let auto_open_req = Graphs_ops.register_pending_auto_open repo in
   Ui_services.timers_later ~ms:4000 (fun () ->
-      ignore (Graphs_ops.refresh ());
-      ignore (Graphs_ops.navigate_journal repo))
+      let finish () = Graphs_ops.finish_pending_auto_open repo auto_open_req in
+      if Graphs_ops.is_pending_auto_open repo auto_open_req &&
+         !Graphs_ops.nav_req = nav_at_start &&
+         not (Option.exists Editor_state.is_draft (Editor_state.editing ())) then
+        ignore
+          ((let* repos = Graphs_ops.refresh () in
+            let open_existing =
+              Graphs_ops.is_pending_auto_open repo auto_open_req &&
+              !Graphs_ops.nav_req = nav_at_start &&
+              not (Option.exists Editor_state.is_draft (Editor_state.editing ())) &&
+              List.mem repo repos
+            in
+            finish ();
+            if open_existing then ignore (Graphs_ops.navigate_journal repo);
+            Js.Promise.resolve ()))
+      else finish ())
 
 
 type import_activity =
@@ -93,6 +115,10 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
       else (
         Dialogs_state.close_prompt ();
         let repo = Graph.full_graph_name name in
+        let nav_at_start = !Graphs_ops.nav_req in
+        let directory_start = match preview with
+          | Some { file_graph = Some _; _ } -> Some (Ui_services.time_now ())
+          | _ -> None in
         let progress_key = "import-running-" ^ repo in
         Toast.show ~kind:"info" ~key:progress_key ~duration:0 (T.t "import/loading");
         ignore
@@ -106,15 +132,21 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
           in
           Runtime.send (Action.Toast_dismiss_key progress_key);
           Runtime.flush ();
-          if ok then
-            if restored then Toast.success (T.t "import/file-finished")
-            else finish_import repo;
+          if ok then begin
+            match directory_start with
+            | Some start ->
+                let seconds = Printf.sprintf "%.3f" ((Ui_services.time_now () -. start) /. 1000.) in
+                Ui_services.log_info (T.sub (T.en_text "import/file-graph-success") [seconds]);
+                Toast.success (T.t1 "import/file-graph-success" seconds)
+            | None when restored -> Toast.success (T.t "import/file-finished")
+            | None -> finish_import ~nav_at_start repo
+          end;
           Js.Promise.resolve ())))
   ()
 
 let import_sqlite_binary repo payload =
   let* result =
-    Editor_actions.after_pending_input (fun () ->
+    Editor_actions.after_pending_input ~dismiss_drafts:false (fun () ->
      Runtime.invoke3 "thread-api/import-db-binary"
        (Wire.String repo)
        (Wire.Binary payload) (Wire.Map [Wire.kw "fresh?", Wire.Bool true]))
@@ -291,7 +323,7 @@ let file_item_lazy (path, (file : Ui_services.file)) =
 
 let read_import_file_content (path : string) =
   match Hashtbl.find_opt import_file_handles path with
-  | None -> Js.Promise.resolve Wire.Nil
+  | None -> Js.Promise.reject (Failure "Import file handle missing")
   | Some file ->
     let asset = is_import_asset path in
     let read = if asset then file.file_binary else file.file_text in
@@ -444,7 +476,7 @@ let run_file_graph_import ?scan_cache ~options repo config files =
     (* Only a successful creation proves this import made the target:
        creation is rejected when the graph already exists, and rolling
        back then must never delete a graph this import did not create. *)
-    let* _ = Graph.create_graph ~background:true ~create_only:true (Graphs_ops.short_name repo) in
+    let* _ = Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" (Graphs_ops.short_name repo) in
     attaching := true;
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
@@ -646,7 +678,7 @@ let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
   if crc = e.e_crc then Js.Promise.resolve data
   else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
-let restore_with_assets repo ~database ~read assets =
+let restore_with_assets ?(practice=false) repo ~database ~read assets =
   (* Validate the full destination tree before creating a graph. *)
   let* () = Js.Promise.resolve () in
   validate_asset_restore assets;
@@ -656,8 +688,14 @@ let restore_with_assets repo ~database ~read assets =
   let rec copy copied failed = function
     | [] ->
         if copied > 0 then Toast.success (T.import_assets_imported copied);
-        if failed > 0 then Toast.warning (T.import_assets_skipped failed);
-        Js.Promise.resolve true
+        if practice && failed > 0 then begin
+          ignore (Graphs_ops.refresh ());
+          Toast.warning (T.t "help.handbook/practice-incomplete");
+          Js.Promise.resolve false
+        end else begin
+          if failed > 0 then Toast.warning (T.import_assets_skipped failed);
+          Js.Promise.resolve true
+        end
     | (path, source) :: rest ->
         let* written =
           (let* data = read source in
@@ -672,16 +710,50 @@ let restore_with_assets repo ~database ~read assets =
   in
   copy 0 0 assets
 
-let import_sqlite_zip repo (file : Ui_services.file) =
-  let* buf = promise_of (file.Ui_services.file_binary ()) in
+let import_sqlite_archive ?practice repo buf =
   let entries = Zip.entries buf in
   match sqlite_zip_entry entries with
   | None ->
       Toast.warning (T.t "import/zip-missing-db-sqlite");
       Js.Promise.resolve false
   | Some entry ->
-      restore_with_assets repo ~database:(fun () -> zip_entry_data buf entry)
+      restore_with_assets ?practice repo ~database:(fun () -> zip_entry_data buf entry)
         ~read:(zip_entry_data buf) (List.filter_map named_zip_asset entries)
+
+let import_sqlite_zip repo (file : Ui_services.file) =
+  let* buf = promise_of (file.Ui_services.file_binary ()) in
+  import_sqlite_archive repo buf
+
+(* Only shipped examples may supply database bytes. A Handbook link can
+   select a lesson, but cannot supply a download URL or a graph name. *)
+let practice_sample = function
+  | "examples/engineer" -> Some ("Engineer", "engineer.zip",
+      "d04667345fc6b4a73246243b0cb1823e81f0d2287105e6c599a60a060db0b722")
+  | "examples/personal" -> Some ("Personal", "personal.sqlite",
+      "944031d077fbcbbfa83c20c5e6ae8288e5c5905239f3a27633e55a14ac209194")
+  | "examples/researcher" -> Some ("Researcher", "researcher.zip",
+      "8c4d116f4f88b5a08fe2d4a3497f44bb11d1113e0f43372083be72f8d596e213")
+  | "examples/student" -> Some ("Student", "student.zip",
+      "cddff924f89af403beee81edd29c0a885b333292683ba94935d13b64d9829d43")
+  | "examples/writer" -> Some ("Writer", "writer.sqlite",
+      "25877e6aa7e45a3f1d969e57d8efabe51740f41a8f4b29f59a46459967c32ba0")
+  | _ -> None
+
+let practice_graph topic =
+  Option.map (fun (name, file, digest) () ->
+    let default_value = I18n.tf "help.handbook/practice-name" [name] in
+    ask_name_and_run ~default_value (fun repo ->
+      let url = "https://raw.githubusercontent.com/logseq/docs/c3b764cdd5b7bd29e63d7482694e4d9a7c496101/site/public/demo-graphs/" ^ file in
+      let* response = Fetch.fetch url in
+      if not (Fetch.Response.ok response) then failwith "Could not download practice graph";
+      let* bytes = Asset_store.response_binary response in
+      let* actual = Asset_store.sha256_hex (Str_util.binary_to_u8 bytes) in
+      if actual <> digest then failwith "Unexpected practice graph contents";
+      if String.ends_with ~suffix:".zip" file then import_sqlite_archive ~practice:true repo bytes
+      else
+        let* () = import_sqlite_binary repo bytes in
+        Js.Promise.resolve true))
+    (practice_sample topic)
 
 let restore_sqlite ?default_value database files =
   ask_name_and_run ?default_value (fun repo ->
@@ -1027,7 +1099,7 @@ let run_files kind files =
 let ink = "var(--lx-gray-12, var(--ls-secondary-text-color))"
 let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
 
-let source_button active (source : import_source) =
+let source_button active pick_source (source : import_source) =
   let symbol =
     match source.symbol with
     | Logo url -> image ~url ~alt:"" ~width:30 ~height:30 ~corner_radius:7 []
@@ -1040,8 +1112,7 @@ let source_button active (source : import_source) =
     (Ui_components.button ~key:source.id ~accessibility_identifier:source.id
        ~label:source.label ~text:"" ~variant:`ghost ~text_alignment:`start
        ~disabled:(reactive Option.is_some active)
-       ~on_press:(fun () -> Ui_services.files_pick_files ~accept:source.accept
-           ~directory:source.directory (run_files source.id))
+       ~on_press:(fun () -> pick_source source)
        ~main:`start ~cross:`center ~gap:12 ~min_width:0 ~padding_horizontal:10
        ~padding_vertical:6 ~corner_radius:8
        [ symbol
@@ -1053,13 +1124,13 @@ let source_button active (source : import_source) =
                ~line_height:"18px" ~min_width:0 ~white_space:`normal ~foreground:muted [] ]
        ; icon ~name:(`app "chevron-right") ~point_size:16 ~foreground:muted [] ])
 
-let source_group active (title, sources) =
+let source_group active pick_source (title, sources) =
   column ~gap:7 ~min_width:0
     [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~line_height:"18px"
         ~font_weight:500 ~foreground:muted ~margin:0 ~value:title []
     ; column ~min_width:0 ~padding:4 ~corner_radius:12 ~border_width:1
         ~border_color:"var(--lx-gray-06, var(--ls-border-color))"
-        (List.map (source_button active) sources) ]
+        (List.map (source_button active pick_source) sources) ]
 
 let progress ctx state =
   let active = Signal.value state in
@@ -1082,6 +1153,17 @@ let progress ctx state =
 
 let article ctx =
   let state = active_import_st ctx in
+  let picker_generation = ref 0 in
+  let pick_source source =
+    incr picker_generation;
+    let request = !picker_generation in
+    let prompt = (Dialogs_state.value ()).prompt in
+    Ui_services.files_pick_files ~accept:source.accept ~directory:source.directory
+      (fun files ->
+        if Ui_effect.alive ctx.Lui_ui.ui_scope && request = !picker_generation
+           && (Dialogs_state.value ()).prompt == prompt then
+          run_files source.id files)
+  in
   column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:18
     [ column ~gap:5 ~min_width:0
         [ heading ~level:`h1 ~as_:`H1 ~font_size:"26px" ~line_height:"34px"
@@ -1090,7 +1172,7 @@ let article ctx =
             ~white_space:`normal ~value:(T.t "import/destination") [] ]
     ; progress ctx state
     ; column ~accessibility_identifier:"import-choices" ~gap:18 ~min_width:0
-        (List.map (source_group (Signal.value state)) (groups ())) ]
+        (List.map (source_group (Signal.value state) pick_source) (groups ())) ]
 
 let view () : t =
   Lui_elements.scoped (fun ctx ->

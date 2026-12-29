@@ -40,6 +40,11 @@ type task_opts = {
   status : string option;
   priority : string option;
   content : string option;
+  tags : string Rrbvec.t;
+  scheduled_from : Time.date option;
+  scheduled_to : Time.date option;
+  deadline_from : Time.date option;
+  deadline_to : Time.date option;
 }
 
 type node_opts = {

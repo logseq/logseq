@@ -3,6 +3,8 @@ type node = {
   title : string;
   description : string option;
   content : string option;
+  aliases : string list;
+  body_text : string;
   cover : string option;
   demos : string list;
   color : string option;
@@ -37,6 +39,28 @@ let sequence name = function
   | _ -> invalid name
 let strings name values = List.map (function Wire.String value -> value | _ -> invalid name) values
 
+let rec plain_text = function
+  | Render_html.Text value -> Render_html.decode_entities value
+  | Render_html.Elem (_,_,children) -> String.concat "" (List.map plain_text children)
+
+let sections nodes =
+  List.filter_map (function
+    | Render_html.Elem (("h2"|"h3" as tag),attrs,_) as heading ->
+        Option.map (fun id -> id, plain_text heading, tag="h3") (List.assoc_opt "id" attrs)
+    | _ -> None) nodes
+
+(* Fuzzy operates on UTF-8 bytes on both hosts. Keep punctuation such as # and / searchable. *)
+let normalize value =
+  Fuzzy.search_normalize (Fuzzy.lowercase (Fuzzy.utf8_bytes (String.trim value)))
+
+let shortcut value =
+  let replace pat rep value = Str_util.replace_all value ~pat ~rep in
+  value |> replace " " "" |> replace "+" "" |> replace "-" ""
+  |> replace (Fuzzy.utf8_bytes {js|⌘|js}) "mod" |> replace (Fuzzy.utf8_bytes {js|⇧|js}) "shift"
+  |> replace "command" "mod" |> replace "cmd" "mod" |> replace "ctrl" "mod"
+  |> replace "control" "mod" |> replace "mod" "mod+" |> replace "shift" "shift+"
+  |> String.split_on_char '+' |> List.sort String.compare |> String.concat "+"
+
 let parse source =
   let root_fields=fields (Edn.parse source) in
   let rec parse_node ~root value =
@@ -48,9 +72,18 @@ let parse source =
       | None | Some Wire.Nil -> []
       | Some (Wire.String value) -> [value]
       | Some value -> strings "demos" (sequence "demos" value) in
+    let aliases=match field "aliases" fields with
+      | None -> []
+      | Some value -> strings "aliases" (sequence "aliases" value) in
+    let content=optional_string "content" fields in
+    let body_text=match content with
+      | None -> ""
+      | Some source ->
+          let nodes,_=Render_html.parse_nodes source 0 (String.length source) [] in
+          normalize (String.concat " " (List.map plain_text nodes)) in
     {key=(if root then "__root" else normalize_key (required_string "key" fields));
      title=required_string "title" fields;
-     description=optional_string "description" fields;content=optional_string "content" fields;
+     description=optional_string "description" fields;content;aliases;body_text;
      cover=optional_string "cover" fields;demos;
      color=optional_string "color" fields;icon=optional_string "icon" fields;children} in
   let root=parse_node ~root:true (Wire.Map root_fields) in
@@ -121,15 +154,29 @@ let encode_uri value =
 let asset_url value =
   let value=String.trim value in
   if String.starts_with ~prefix:"https://" value || String.starts_with ~prefix:"http://" value then encode_uri value
-  else "https://handbooks.pages.dev/" ^ encode_uri (collapse_path value)
+  else "https://docs.logseq.com/db/" ^ encode_uri (collapse_path value)
 
 let search ?within catalog query =
   let query=String.trim query in
-  if query="" then [] else
+  let needle=normalize query in
+  if needle="" then [] else
   let candidates=match within with
     | None -> List.filter (fun node -> node.key<>"__root") catalog.entries
     | Some key -> List.concat_map (fun node -> node::node.children) (require catalog key).children in
-  Fuzzy.fuzzy_search ~extract:(fun node -> node.title) ~limit:30 candidates query
+  let chord=shortcut needle in
+  let matches text=Str_util.contains (normalize text) needle in
+  let alias value =
+    let name=normalize value in
+    name=needle || (chord<>"" && (Str_util.contains name "+" || name="tab") && shortcut name=chord) in
+  let exact,rest=List.partition (fun node ->
+    normalize node.title=needle || List.exists alias node.aliases) candidates in
+  let titles,rest=List.partition (fun node -> matches node.title) rest in
+  let fields,rest=List.partition (fun node ->
+    List.exists matches node.aliases || Option.exists matches node.description) rest in
+  let body,rest=List.partition (fun node -> Str_util.contains node.body_text needle) rest in
+  let fuzzy=if Fuzzy.prepare query="" then [] else
+    Fuzzy.fuzzy_search ~extract:(fun node -> node.title) ~limit:30 rest query in
+  List.take 30 (exact @ titles @ fields @ body @ fuzzy)
 
 let reading_node catalog key =
   let rec first node=match node.children with [] -> node | child::_ -> first child in

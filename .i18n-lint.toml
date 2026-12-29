@@ -12,7 +12,7 @@
 project_root = ".."
 
 # OCaml translation calls are checked through compiler-libs by the BB task.
-ocaml_source_dirs = ["deps/ui/src", "deps/ui/subs", "deps/ui/native", "deps/ui/ocaml_host"]
+ocaml_source_dirs = ["deps/ui/src", "deps/ui/subs", "deps/ui/native", "deps/ui/ocaml_host", "core_plugins"]
 
 # Directories to scan (relative to project_root).
 include_dirs = [
@@ -333,6 +333,7 @@ always_used_key_patterns = [
   # Consumed by the OCaml web UI (deps/ui), outside cljs scan scope.
   "^:account/sign-in-error$",
   "^:asset/invalid-ext-error$",
+  "^:context-menu/open-link-in-new-window$",
   "^:editor/link-label-placeholder$",
   "^:editor/link-url-placeholder$",
   "^:editor/redo-error$",

@@ -85,9 +85,9 @@ let panel ~key ?(style_class = "panel-wrap") ?margin_bottom children =
   C.group ~key ~style_class ?margin_bottom ~dividers:false ~gap:14 children
 
 let file_row ~key ~label ~button file =
-  C.action_row ~key ~label:(T.t label)
+  C.action_row ~key ~label
     ~actions:[Ui_components.button ~key:(key ^ "-open") ~variant:`outline ~size:`sm
-       ~text:(T.t button) ~on_press:(fun _ ->
+       ~text:button ~on_press:(fun _ ->
          Dialogs_state.close_named "settings";
          !S.open_file file) []] ()
 
@@ -107,10 +107,10 @@ let general_pane ctx =
     ; A.group ~shortcut_hint ~compact:false ctx
     ; C.group ~key:"typography" [A.editor_font_row ()]
     ; C.group ~key:"configuration"
-      [ file_row ~key:"cfg" ~label:"settings.general/custom-configuration"
-          ~button:"settings.general/edit-config-edn" `Config
-      ; file_row ~key:"css" ~label:"settings.general/custom-theme"
-          ~button:"settings.general/edit-custom-css" `Css ] ]
+      [ file_row ~key:"cfg" ~label:(T.t "settings.general/custom-configuration")
+          ~button:(T.t "settings.general/edit-config-edn") `Config
+      ; file_row ~key:"css" ~label:(T.t "settings.general/custom-theme")
+          ~button:(T.t "settings.general/edit-custom-css") `Css ] ]
 
 (* ---- editor pane ---- *)
 
@@ -373,13 +373,14 @@ let features_pane ctx =
           else [])
         ~on:(S.plugin_system ()) ~on_checked:S.set_plugin_system ()
     ; (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then markdown_mirror_row ctx else Logseq_el.fragment [])
-    ; C.toggle_row ~key:"cards"
-        ~label:(T.t "settings.features/enable-flashcards")
-        ~on:(S.config_bool "feature/enable-flashcards?" ~default:true)
-        ~on_checked:(fun checked ->
-          S.config_set_bool "feature/enable-flashcards?" checked)
-        ()
     ]
+
+let core_plugins_pane () =
+  let row (plugin : Core_plugins.plugin) =
+    cfg_row ~key:plugin.key ~label:(T.t plugin.label)
+      ~detail:[toggle_detail ~key:(plugin.key ^ "-description") plugin.description]
+      ~cfg:plugin.config ~default:true () in
+  panel ~key:"pane-core-plugins" (List.map row (Core_plugins.available ()))
 
 module Account_settings = struct
   let enabled = false
@@ -934,7 +935,8 @@ let nav_items () =
     ; item "editor" "writing" "#287bd3"
     ; item "keymap" "keyboard" "#7354c6"
     ; item "advanced" "bulb" "#b58a15"
-    ; item "features" "app-feature" "#d76a22" ]
+    ; item "features" "app-feature" "#d76a22"
+    ; item "core-plugins" "puzzle" "#287bd3" ]
   @ (if Rtc_flows.logged_in () then
        [ item "collaboration" "users" "#159486"; item "encryption" "lock" "#36934e" ]
      else [])
@@ -949,6 +951,7 @@ let pane_of ~keymap ms ctx tab =
       Settings_shortcuts.keymap_pane ~state:keymap ~placement:`Settings ()
   | "advanced" -> advanced_pane ()
   | "features" -> features_pane ctx
+  | "core-plugins" -> core_plugins_pane ()
   | "developer" -> developer_pane ()
   | "account" when Account_settings.enabled -> Account_settings.account
   | "encryption" when Rtc_flows.logged_in () -> Account_settings.encryption

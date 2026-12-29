@@ -1,7 +1,10 @@
+(copy_files ../unicode_common.ml)
+
 (library
  (name logseq_db_worker_platform_melange)
  (implements logseq_db_worker_platform_spec)
  (modes melange)
+ (melange.runtime_deps query_sci.js)
  (preprocess
   (pps melange.ppx))
  (libraries
@@ -9,6 +12,9 @@
   datascript-ocaml-melange.storage
   melange-transit-melange
   melange-fetch
+  moji-melange
   melange.js
   melange.node
   rrbvec))
+
+(copy_files ../../sci/query_sci.js)

@@ -1,5 +1,5 @@
 val contains : string -> string -> bool
-val index_ci : string -> string -> int option
+val index_ci : ?start:int -> string -> string -> int option
 val contains_ci : string -> string -> bool
 val replace_all : string -> pat:string -> rep:string -> string
 val sub : string -> string list -> string
@@ -9,6 +9,7 @@ val tbl_of_text : string -> string -> (string, string) Hashtbl.t
 val load : string -> unit Js.Promise.t
 val init : unit -> unit Js.Promise.t
 val en_text : string -> string
+val is_default_view_title_translation : string -> string -> bool
 val t_locale : string -> string option
 val t : string -> string
 val tf : string -> string list -> string

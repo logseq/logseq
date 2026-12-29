@@ -18,16 +18,19 @@
 (documentation https://url/to/documentation)
 
 (pin
- (url "git+https://github.com/logseq/melange-edn.git#main")
+ (url "git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8")
+ (package (name moji-melange)))
+(pin
+ (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-core) (version 0.5.0)))
 (pin
- (url "git+https://github.com/logseq/melange-edn.git#main")
+ (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-melange) (version 0.5.0)))
 (pin
- (url "git+https://github.com/logseq/melange-transit.git#main")
+ (url "git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2")
  (package (name melange-transit-core) (version 0.1.2)))
 (pin
- (url "git+https://github.com/logseq/melange-transit.git#main")
+ (url "git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2")
  (package (name melange-transit-melange) (version 0.1.2)))
 (pin
  (url "git+https://github.com/rcmerci/humanize.git#main")
@@ -36,7 +39,7 @@
  (url "git+https://github.com/logseq/rrbvec.git#main")
  (package (name rrbvec)))
 (pin
- (url "git+https://github.com/logseq/stm_spec.git#616e92496246592318b08d20d517e55a02fb3f42")
+ (url "git+https://github.com/logseq/stm_spec.git#bc6c139c2126f4a8413c6ec5a5506d18463836a5")
  (package (name stm_spec_melange) (version dev)))
 
 (package
@@ -47,6 +50,7 @@
   (ocaml (= 5.5.2))
   (melange (= 7.0.1-55))
   melange-fetch
+  moji-melange
   melange-transit-melange
   melange-edn-melange
   melange-fest

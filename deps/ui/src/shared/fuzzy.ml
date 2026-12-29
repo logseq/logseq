@@ -1,57 +1,17 @@
-(* Port of src/main/frontend/common/search_fuzzy.cljs (score +
-   fuzzy-search) so [[ ]] and # popups rank like cljs. Accent handling:
-   NFD + strip combining marks approximates the remove-accents lib for
-   Latin input; CJK is unaffected. Normalize host text to UTF-8 at the
-   scoring boundary, then compare complete Unicode characters.
-
-   Portability: String.prototype.normalize('NFKC') and
-   String.prototype.toLowerCase() are implemented over the generated
-   Unicode_data per-codepoint tables so the module compiles in byte,
-   native, and Melange modes. Sequence-level NFKC details (canonical
-   ordering of combining marks, composition) are outside the search
-   use-case: precomposed Latin input decomposes identically. *)
-
-(* Native text is UTF-8; Melange text contains UTF-16 code units. The
-   normalization tables below contain UTF-8 bytes on every backend. *)
+(* Keep UTF-8 at the scoring boundary: the match loop compares scalars
+   and uses byte offsets for substring bonuses on both platforms. *)
 let utf8_bytes text =
-  match Sys.backend_type with
-  | Native | Bytecode -> text
-  | Other "Melange" ->
-      if not (String.exists (fun c -> Char.code c >= 0x80) text) then text
-      else
-        let buffer = Buffer.create (String.length text) in
-        let index = ref 0 in
-        while !index < String.length text do
-          let first = Char.code text.[!index] in
-          incr index;
-          let codepoint =
-            if first >= 0xD800 && first <= 0xDBFF
-               && !index < String.length text then
-              let second = Char.code text.[!index] in
-              if second >= 0xDC00 && second <= 0xDFFF then begin
-                incr index;
-                0x10000 + ((first - 0xD800) lsl 10) + second - 0xDC00
-              end else first
-            else first in
-          Buffer.add_utf_8_uchar buffer (Uchar.of_int codepoint)
-        done;
-        Buffer.contents buffer
-  | Other backend -> invalid_arg ("Fuzzy: unsupported text backend " ^ backend)
+  if String.for_all (fun c -> Char.code c < 0x80) text then text
+  else Ui_text.of_string_lossy text |> Moji.Utf8.encode |> Bytes.unsafe_to_string
 
 let hanzi_initials text =
-  let bytes = utf8_bytes text in
   let result = Buffer.create (String.length text) in
-  let offset = ref 0 and source_offset = ref 0 and word_start = ref true in
-  while !offset < String.length bytes do
-    let decoded = String.get_utf_8_uchar bytes !offset in
-    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-    let width = Uchar.utf_decode_length decoded in
-    let source_width = match Sys.backend_type with
-      | Other "Melange" -> if cp > 0xffff then 2 else 1
-      | _ -> width in
+  let word_start = ref true in
+  Moji.iter (fun scalar ->
+    let cp = Uchar.to_int scalar in
     if (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) then begin
       let initial = Pinyin_data.initials.[cp - 0x3400] in
-      if initial = '.' then Buffer.add_substring result text !source_offset source_width
+      if initial = '.' then Buffer.add_string result (Ui_text.to_string (Moji.of_scalar scalar))
       else Buffer.add_char result initial;
       word_start := true
     end else if cp = 0x20 then word_start := true
@@ -59,49 +19,26 @@ let hanzi_initials text =
          || (cp >= 0x30 && cp <= 0x39) then begin
       if !word_start then Buffer.add_char result (Char.lowercase_ascii (Char.chr cp));
       word_start := false
-    end;
-    offset := !offset + width;
-    source_offset := !source_offset + source_width
-  done;
+    end
+  ) (Ui_text.of_string_lossy text);
   Buffer.contents result
 
-(* Internal normalization helpers consume UTF-8 bytes. Public scoring
-   and search functions accept host text and return original items. *)
+(* The old search tables mapped each scalar independently, without
+   reordering marks across scalars or applying contextual sigma rules. *)
+let map_non_ascii transform ascii s =
+  if String.for_all (fun c -> Char.code c < 0x80) s then String.map ascii s
+  else
+    let b = Buffer.create (String.length s) in
+    Moji.iter (fun scalar ->
+      if Uchar.to_int scalar < 0x80 then Buffer.add_char b (ascii (Uchar.to_char scalar))
+      else Moji.of_scalar scalar |> transform |> Moji.Utf8.encode |> Buffer.add_bytes b)
+      (Ui_text.of_utf8 s);
+    Buffer.contents b
 
-(* binary search in a sorted (codepoint, replacement) table *)
-let lookup table cp =
-  let lo = ref 0 and hi = ref (Array.length table - 1) and hit = ref None in
-  while !lo <= !hi && !hit = None do
-    let mid = (!lo + !hi) / 2 in
-    let k, v = table.(mid) in
-    if k = cp then hit := Some v
-    else if k < cp then lo := mid + 1
-    else hi := mid - 1
-  done;
-  !hit
+let nfkd = map_non_ascii (Moji.Normalize.apply NFKD) Fun.id
 
-let map_codepoints table s =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    let decoded = String.get_utf_8_uchar s !i in
-    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-    let w = Uchar.utf_decode_length decoded in
-    (match lookup table cp with
-     | Some rep -> Buffer.add_string b rep
-     | None -> Buffer.add_substring b s !i w);
-    i := !i + w
-  done;
-  Buffer.contents b
-
-(* String.prototype.normalize('NFKC'), per codepoint *)
-let nfkd s = map_codepoints Unicode_data.nfkd s
-
-(* String.prototype.toLowerCase(): per codepoint, plus the
-   string-final sigma fix (U+03C3 -> U+03C2). *)
 let lowercase s =
-  let r = map_codepoints Unicode_data.lower s in
+  let r = map_non_ascii Moji.Case.lowercase Char.lowercase_ascii s in
   let n = String.length r in
   if n >= 2 && Char.code r.[n - 2] = 0xCF && Char.code r.[n - 1] = 0x83 then begin
     let b = Bytes.of_string r in
@@ -109,39 +46,43 @@ let lowercase s =
     Bytes.unsafe_to_string b
   end else r
 
-(* ---- original implementation (unchanged semantics) ---- *)
+let lowercase_host s =
+  utf8_bytes s |> lowercase |> Ui_text.of_utf8 |> Ui_text.to_string
 
 let strip_combining s =
   let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    let c = Char.code s.[!i] in
-    if c = 0xCC && !i + 1 < n then
-      (* U+0300–U+036F encode as 0xCC 0x80–0xBF *)
-      let c2 = Char.code s.[!i + 1] in
-      if c2 >= 0x80 && c2 <= 0xBF then i := !i + 2
-      else begin
-        Buffer.add_char b s.[!i];
-        incr i
-      end
-    else begin
-      Buffer.add_char b s.[!i];
-      incr i
-    end
-  done;
-  Buffer.contents b
+  let rec next_mark i =
+    if i + 1 >= n then n
+    else if Char.code s.[i] = 0xCC && Char.code s.[i + 1] land 0xC0 = 0x80 then i
+    else next_mark (i + 1)
+  in
+  let first = next_mark 0 in
+  if first = n then s
+  else
+    let b = Buffer.create n in
+    let rec copy start mark =
+      Buffer.add_substring b s start (mark - start);
+      if mark = n then Buffer.contents b
+      else copy (mark + 2) (next_mark (mark + 2))
+    in
+    copy 0 first
 
 let clean_str s =
   let s = lowercase s in
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      match c with
-      | '[' | ']' | ' ' | '\\' | '/' | '_' | '(' | ')' -> ()
-      | _ -> Buffer.add_char b c)
-    s;
-  Buffer.contents b
+  let removable = function
+    | '[' | ']' | ' ' | '\\' | '/' | '_' | '(' | ')' -> true
+    | _ -> false
+  in
+  if not (String.exists removable s) then s
+  else begin
+    let b = Buffer.create (String.length s) in
+    let i = ref 0 in
+    while !i < String.length s do
+      if not (removable s.[!i]) then Buffer.add_char b s.[!i];
+      incr i
+    done;
+    Buffer.contents b
+  end
 
 let search_normalize s = strip_combining (nfkd s)
 
@@ -160,16 +101,30 @@ let str_len_distance s1 s2 =
 
 let starts_with s prefix =
   let n = String.length prefix in
-  String.length s >= n && String.sub s 0 n = prefix
+  if String.length s < n then false
+  else
+    let rec loop i =
+      i = n || (String.unsafe_get s i = String.unsafe_get prefix i && loop (i + 1))
+    in
+    loop 0
 
 let index_of s sub =
   let n = String.length s and m = String.length sub in
-  let rec scan i =
-    if i + m > n then None
-    else if String.sub s i m = sub then Some i
-    else scan (i + 1)
-  in
-  if m = 0 then Some 0 else scan 0
+  if m = 0 then Some 0
+  else
+    let first = String.unsafe_get sub 0 in
+    let rec match_rest i j =
+      j = m
+      || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+          && match_rest i (j + 1))
+    in
+    let rec scan i =
+      if i + m > n then None
+      else if String.unsafe_get s i <> first then scan (i + 1)
+      else if match_rest i 1 then Some i
+      else scan (i + 1)
+    in
+    scan 0
 
 let prepare text = search_normalize (clean_str (utf8_bytes text))
 
@@ -201,6 +156,7 @@ let score oquery ostr = score_prepared (prepare oquery) (prepare ostr)
    0, stable sort by score desc then first-field score desc, take
    `limit` *)
 let fuzzy_search_multi ~extract_fns ~limit data query =
+  let prepared_query = prepare query in
   data
   |> List.filter_map (fun item ->
          let field_scores =
@@ -208,7 +164,7 @@ let fuzzy_search_multi ~extract_fns ~limit data query =
            |> List.map (fun f ->
                   match f item with
                   | "" -> None
-                  | s -> Some (score query s))
+                  | s -> Some (score_prepared prepared_query (prepare s)))
          in
          let best = List.filter_map Fun.id field_scores |> List.fold_left Float.max 0.0 in
          let first_score = match field_scores with Some s :: _ -> s | _ -> 0.0 in

@@ -223,6 +223,7 @@ let write_all (fd : Unix.file_descr) (data : string) : unit =
   go 0
 
 let status_reason = function
+  | 101 -> "Switching Protocols"
   | 200 -> "OK"
   | 202 -> "Accepted"
   | 204 -> "No Content"
@@ -301,7 +302,7 @@ let write_head (res : res) ~status ~headers : unit =
      if res.res_ended || res.res_head_sent then invalid_arg "write_head after end"
      else begin
        res.res_head_sent <- true;
-       res.res_chunked <- not (header_present headers "Content-Length");
+       res.res_chunked <- status <> 101 && not (header_present headers "Content-Length");
        let b = Buffer.create 512 in
        Buffer.add_string b
          (Printf.sprintf "HTTP/1.1 %d %s\r\n" status (status_reason status));
@@ -321,12 +322,26 @@ let write_head (res : res) ~status ~headers : unit =
      raise exn);
   Mutex.unlock res.res_mu
 
+let upgrade res ~headers handle =
+  write_head res ~status:101 ~headers;
+  res.res_ended <- true;
+  res.res_close <- true;
+  handle res.res_conn.conn_fd
+
 let write (res : res) (data : string) : unit =
   Mutex.lock res.res_mu;
   (try
      if not res.res_ended then
-       if res.res_chunked then
-         res_send_raw res (Printf.sprintf "%x\r\n%s\r\n" (String.length data) data)
+       if res.res_chunked then begin
+         let len = String.length data in
+         if len <= 16384 then
+           res_send_raw res (Printf.sprintf "%x\r\n%s\r\n" len data)
+         else begin
+           res_send_raw res (Printf.sprintf "%x\r\n" len);
+           res_send_raw res data;
+           res_send_raw res "\r\n"
+         end
+       end
        else res_send_raw res data
    with exn ->
      Mutex.unlock res.res_mu;

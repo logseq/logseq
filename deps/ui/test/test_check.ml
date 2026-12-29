@@ -64,6 +64,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_default_collapsed = false
   ; block_asset_type = None
   ; block_asset_url = None
+  ; block_asset_remote_metadata = false
   ; block_asset_width = None
   ; block_asset_height = None
   ; block_asset_resize = None
@@ -119,3 +120,9 @@ let page blocks : Model.page =
 
 let titles (p : Model.page) =
   List.map (fun (b : Model.block) -> b.block_title) p.page_blocks
+
+let rec cmds_after n f =
+  ignore
+    (Js.Promise.(resolve () |> then_ (fun () ->
+         if n <= 0 then (f (); Js.Promise.resolve ())
+         else (cmds_after (n - 1) f; Js.Promise.resolve ()))))

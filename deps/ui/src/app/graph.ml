@@ -81,15 +81,18 @@ let build_search_index repo =
          Js.Promise.resolve ())
   |> ignore
 
-let create_graph ?(remote = false) ?(background = false) ?(create_only = false) name =
+let create_graph ?(remote = false) ?(background = false) ?(create_only = false) ?import_type name =
   Editor_actions.after_pending_input (fun () ->
   let repo = full_graph_name name in
   let* created =
     Runtime.invoke2 "thread-api/create-or-open-db" (Wire.String repo)
       (Wire.Map
          ([ (Wire.kw "config", Wire.String default_config)
-          ; (Wire.kw "graph-git-sha", Wire.Nil)
+          ; (Wire.kw "graph-git-sha", Wire.String (Version.revision ()))
           ]
+          @ (match import_type with
+             | Some import_type -> [ (Wire.kw "import-type", Wire.Keyword import_type) ]
+             | None -> [])
          (* cljs repo-handler/new-db! passes {:creating-remote-graph? true}
             when the graph will sync — the worker seeds client-ops local-tx
             on that flag, which db-sync-start requires *)

@@ -53,14 +53,26 @@ end
 
 let map f task = bind task (fun value -> pure (f value))
 
-let rec map_s f values =
-  match Rrbvec.pop_front values with
-  | None -> pure Rrbvec.empty
-  | Some (value, rest) ->
-      bind (f value) (fun mapped ->
-          map
-            (fun mapped_rest -> Rrbvec.push_front mapped_rest mapped)
-            (map_s f rest))
+(* A synchronous bind per item grows the JS stack. Drain ready values
+   tail-recursively and resume the same result when a pending item settles. *)
+let map_s f values =
+  let result, resolver = wait () in
+  let rec loop acc remaining =
+    match Rrbvec.pop_front remaining with
+    | None -> wakeup resolver acc
+    | Some (value, rest) ->
+        let task = try f value with exn -> error exn in
+        match task.state with
+        | Resolved next -> loop (Rrbvec.push_back acc next) rest
+        | Rejected exn -> reject resolver exn
+        | Pending ->
+            on_state task (function
+              | Resolved next -> loop (Rrbvec.push_back acc next) rest
+              | Rejected exn -> reject resolver exn
+              | Pending -> assert false)
+  in
+  loop Rrbvec.empty values;
+  result
 
 let both left right =
   bind left (fun left_value ->

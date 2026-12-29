@@ -52,6 +52,7 @@ let context_of_value (v : value) : Export_file.context =
   ; export_default_property_values_as_blocks =
       b "export-default-property-values-as-blocks?"
   ; preserve_block_refs = b "preserve-block-refs?"
+  ; asset_base_url = s "asset-base-url"
   ; date_formatter = s "date-formatter"
   ; encode_highlight_as_mark = b "encode-highlight-as-mark?" }
 
@@ -73,6 +74,10 @@ let tree_opts_of_value (v : value) : Export_file.tree_opts =
       (match Sqlite_build.bm_get_opt m "open-blocks-only?" with
        | Some v -> Sqlite_build.truthy v
        | None -> false)
+  ; include_fenced_tags =
+      (match Sqlite_build.bm_get_opt m "include-fenced-tags?" with
+       | Some (Bool x) -> x
+       | _ -> true)
   ; include_properties =
       (match Sqlite_build.bm_get_opt m "include-properties?" with
        (* cljs {:or {include-properties? true}} — nil falls back to true *)
@@ -311,6 +316,7 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
     Map
       [ Keyword "open-blocks-only?", Bool open_blocks_only
       ; Keyword "include-properties?", Bool include_properties
+      ; Keyword "include-fenced-tags?", Bool (not (List.mem "tag" remove_options))
       ; Keyword "include-page-content?", Clj_value.map_get options_v "include-page-content?" ]
   in
   let format_string = function Keyword f | String f -> f | _ -> "markdown" in

@@ -1,3 +1,5 @@
+(copy_files ../src/plugins/page_navigation.ml*)
+(copy_files ../src/plugins/plugin_slots.ml)
 
 ; Generate native/dicts_gen.ml from the shared cljs dicts — same shape as
 ; the src/ rule; the dicts dir lives outside this dune-project
@@ -22,7 +24,6 @@
    sh
    -c
    "%{exe:../tools/emoji_gen.exe} \"$DUNE_SOURCEROOT/../../resources/js/emoji-data.js\" %{target}")))
-
 
 (rule
  (copy ../subs/action.ml action.ml))
@@ -120,18 +121,6 @@
  (copy ../src/virt/flat_outliner.ml flat_outliner.ml))
 (rule
  (copy ../src/virt/flat_outliner.mli flat_outliner.mli))
-(rule
- (copy ../src/cards/cards_state.ml cards_state.ml))
-(rule
- (copy ../src/cards/cards_state.mli cards_state.mli))
-(rule
- (copy ../src/cards/cards_view.ml cards_view.ml))
-(rule
- (copy ../src/cards/cards_view.mli cards_view.mli))
-(rule
- (copy ../src/cards/fsrs_sched.ml fsrs_sched.ml))
-(rule
- (copy ../src/cards/fsrs_sched.mli fsrs_sched.mli))
 (rule
  (copy ../src/cmdk/commands_data.ml commands_data.ml))
 (rule
@@ -369,6 +358,8 @@
 (rule
  (copy ../src/graphs/rtc_flows.mli rtc_flows.mli))
 (rule
+ (copy ../src/shell/index_progress.ml index_progress.ml))
+(rule
  (copy ../src/graphs/rtc_indicator.ml rtc_indicator.ml))
 (rule
  (copy ../src/graphs/rtc_indicator.mli rtc_indicator.mli))
@@ -567,17 +558,17 @@
 (rule
  (copy ../src/settings/settings_view.mli settings_view.mli))
 (rule
- (copy ../src/sidebar/left_sidebar_view.ml left_sidebar_view.ml))
+ (copy ../src/pages/help_view.ml help_view.ml))
 (rule
- (copy ../src/sidebar/left_sidebar_view.mli left_sidebar_view.mli))
+ (copy ../src/pages/help_view.mli help_view.mli))
 (rule
- (copy ../src/sidebar/right_sidebar_view.ml right_sidebar_view.ml))
+ (copy ../src/sdk/plugin_popup_view.ml plugin_popup_view.ml))
 (rule
- (copy ../src/sidebar/right_sidebar_view.mli right_sidebar_view.mli))
+ (copy ../src/sdk/plugin_popup_view.mli plugin_popup_view.mli))
 (rule
- (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
+ (copy ../src/layout/pane_document.ml pane_document.ml))
 (rule
- (copy ../src/sidebar/sidebar_state.mli sidebar_state.mli))
+ (copy ../src/layout/pane_document.mli pane_document.mli))
 (rule
  (copy ../src/layout/layout_model.ml layout_model.ml))
 (rule
@@ -593,6 +584,15 @@
 (rule
  (copy ../src/layout/layout_state.mli layout_state.mli))
 
+(rule
+ (copy ../src/layout/layout_plugin.ml layout_plugin.ml))
+(rule
+ (copy ../src/layout/layout_plugin.mli layout_plugin.mli))
+
+(rule
+ (copy ../src/layout/pane_driver.ml pane_driver.ml))
+(rule
+ (copy ../src/layout/pane_drag.ml pane_drag.ml))
 (rule
  (copy ../src/layout/pane_items.ml pane_items.ml))
 (rule
@@ -660,20 +660,24 @@
   (run %{exe:../tools/katex_gen.exe} %{dep:katex.min.js} %{dep:mhchem.min.js} %{dep:katex_font_metrics.js} %{dep:katex_layout.js} %{target})))
 
 (library
- (name logseq_ui_native)
+ (name logseq_ui_host_native)
+ (modules (:standard \ installed_plugins native_plugins chrome view layout_view native_embed))
  (wrapped false)
- (modules (:standard \ native_embed))
  (modes native)
+ (foreign_stubs
+  (language c)
+  (names plugin_channel_stubs))
  (libraries
+   moji
    lui
    lui.plugin_fetch
    lui.scene
    lui.store
    lui.window
    logseq_ui_contracts
-   logseq_ui_native_services
-   logseq_ui_shared
-   logseq_plugin_quickjs
+   (re_export logseq_ui_native_services)
+   (re_export logseq_ui_shared)
+   (re_export logseq_plugin_quickjs)
    codemirror-ml.unicode
    ocaml-signal
    melange-transit-core
@@ -686,9 +690,38 @@
    uri
    unix
    threads.posix
-   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
+   mirage-crypto-rng.unix
+   base64 bigstringaf httpun httpun-ws
+   digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))
 
 (rule
  (copy ../src/graphs/workflowy_xml.mli workflowy_xml.mli))
+
+(rule (copy ../src/plugins/core_plugins.ml core_plugins.ml))
+(rule (copy ../src/plugins/core_plugins.mli core_plugins.mli))
+
+(rule (copy ../src/plugins/split_picker.ml split_picker.ml))
+(rule (copy ../src/plugins/split_picker.mli split_picker.mli))
+
+(rule (copy ../src/layout/pane_content.ml pane_content.ml))
+(rule (copy ../src/layout/pane_content.mli pane_content.mli))
+(rule (copy ../src/plugins/pane_plugins.ml pane_plugins.ml))
+(rule (copy ../src/plugins/pane_plugins.mli pane_plugins.mli))
+
+(rule (copy ../core_plugins/layout/core_bundle.ml layout_bundle.ml))
+(rule (copy ../core_plugins/sidebar/core_bundle.ml sidebar_bundle.ml))
+(rule (copy ../core_plugins/flashcards/core_bundle.ml flashcards_bundle.ml))
+(rule (copy ../src/sdk/workspace_sdk.ml workspace_sdk.ml))
+
+(copy_files ../app/*.ml)
+
+(library
+ (name logseq_ui_native)
+ (wrapped false)
+ (modes native)
+ (modules installed_plugins native_plugins chrome view layout_view)
+ (libraries (re_export logseq_ui_host_native) logseq_plugin_api_native
+   core_layout_native core_sidebar_native core_flashcards_native core_chats_native core_browser_native core_terminal_native)
+ (preprocess (pps lui.ppx)))

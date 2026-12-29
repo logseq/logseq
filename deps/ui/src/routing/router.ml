@@ -35,7 +35,11 @@ let parse_path (p : string) : Model.route =
           let seg = String.sub p 0 i in
           let rest = String.sub p (i + 1) (String.length p - i - 1) in
           match seg with
-          | "page" -> Model.Page (decode rest)
+          | "page" -> (
+              match String.split_on_char '/' rest with
+              | [ name; "block"; block_route_name ] ->
+                  Model.Page_block (decode name, decode block_route_name)
+              | _ -> Model.Page (decode rest))
           | "file" -> Model.File (decode rest)
           | "plugin" -> Model.Plugin_page (decode rest)
           | "all-journals" | "journals" -> Model.Journals
@@ -204,7 +208,7 @@ let journal_call request invoke =
 
 (* Initial days and days reached by scrolling share the same tree loader. *)
 let journal_tree ~source_repo ~current ~publish_collapsed page =
-  let* blocks = Outliner_ops.fetch_page_tree_for ~current ~plain:false ~prefetch_refs:false
+  let* blocks = Outliner_ops.fetch_page_tree_for ~current ~prefetch_refs:false
       ~publish_collapsed source_repo page in
   Js.Promise.resolve {page with Model.page_outline_pending=false;
                                 page_blocks=Model.merge_blocks page.page_blocks blocks}
@@ -232,12 +236,23 @@ let collect_journals request pages =
    trees and reference views before publishing the days that own them. *)
 let prepare_journals ~current route pages =
   let pages = List.filter (fun page -> not page.Model.page_outline_pending) pages in
+  let page_areas =
+    Js.Promise.all (Array.of_list (List.map Properties_state.prepare_page_area pages)) in
   let views = !prepare_views ~current route pages in
+  let blocks = List.concat_map (fun p -> p.Model.page_blocks) pages in
+  if blocks <> [] then
+    ignore
+      (Outliner_ops.prefetch_anchor_refs_for ~current (repo ()) blocks
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
   let height = Ui_services.dom_viewport_height () in
   let rows, _ = Outliner_projection.initial_journal_window ~height pages in
   let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
   let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
-  views
+  let* publish_areas = page_areas in
+  let* publish_views = views in
+  Js.Promise.resolve (fun () ->
+    Array.iter (fun publish -> publish ()) publish_areas;
+    publish_views ())
 
 let journal_summaries w =
   match w with
@@ -246,6 +261,20 @@ let journal_summaries w =
          identities and icons. Apply the same chip rules as a page route. *)
       List.filter_map Decode.page_of_route_info xs
   | _ -> invalid_arg "Invalid latest journals response"
+
+let pane_journals ~source_repo ~current =
+  let* wire = Runtime.invoke2 "thread-api/get-latest-journals"
+      (Wire.String source_repo) (Wire.Int journals_initial) in
+  Outliner_ops.check_loader_result wire;
+  if not (current ()) then Js.Promise.resolve () else
+  let collapsed = ref Editor_state.String_set.empty in
+  let publish_collapsed ~current:_ flags =
+    collapsed := Editor_state.String_set.union !collapsed flags in
+  let* pages = journal_trees ~source_repo ~current ~publish_collapsed (journal_summaries wire) in
+  if current () then Runtime.publish_together (fun () ->
+    Outliner_ops.merge_collapsed !collapsed Editor_state.String_set.empty;
+    Runtime.send (Action.Journals_spliced pages));
+  Js.Promise.resolve ()
 
 (* a journals list shorter than the scroller fires no scroll event —
    after each commit, pull the next chunk until the content overflows
@@ -365,7 +394,7 @@ let reload_current_view_owned origin =
         else Js.Promise.resolve Runtime.Reload_superseded
     | Model.All_pages | Model.All_graphs | Model.Import
     | Model.Bug_report | Model.Bug_report_clipboard
-    | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login
+    | Model.File _ | Model.Not_found _ | Model.Page_block _ | Model.Settings | Model.Plugins | Model.Login
     | Model.Plugin_page _ ->
         Js.Promise.resolve (Runtime.Reload_unchanged origin)
 
@@ -439,8 +468,11 @@ let load_more_journals () : unit Js.Promise.t =
         changes the position of every later date during a fling. *)
      let* loaded, collapsed = collect_journals request fresh in
      let current () = journal_current request in
-     let* publish_views = journal_await request
-         (prepare_journals ~current origin.reload_route loaded) in
+     let loaded_blocks = List.concat_map (fun page -> page.Model.page_blocks) loaded in
+     let areas_p = Properties_state.prime_block_tree_areas ~current loaded_blocks in
+     let views_p = prepare_journals ~current origin.reload_route loaded in
+     let* publish_views = journal_await request views_p in
+     let* () = journal_await request areas_p in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
@@ -451,8 +483,6 @@ let load_more_journals () : unit Js.Promise.t =
         publish_journals request (!Runtime.current_journals @ loaded)) in
       if Runtime.reload_result_current result then begin
         let still_current () = Runtime.reload_result_current result in
-        Properties_state.prime_tree_in_background ~current:still_current
-          (List.concat_map (fun page -> page.Model.page_blocks) loaded);
         maybe_fill_journals ~current:still_current ()
       end
     end;
@@ -563,6 +593,22 @@ let redirect_alias requested uuid =
     !Layout_state.st_ref;
   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
 
+(* A journal title is display text. A graph may store the same day under
+   another format, so retry by UUID instead of repeatedly creating a title. *)
+let resolve_missing_journal ~source_repo ~current name =
+  let d, m, y = Option.get (Dates.journal_title_parts name) in
+  let find () =
+    let* page = Runtime.invoke2 "thread-api/get-journal-page-by-day"
+      (Wire.String source_repo) (Wire.Int (y * 10000 + m * 100 + d)) in
+    Outliner_ops.check_loader_result page;
+    Js.Promise.resolve (Wire.map_get_uuid page "block/uuid") in
+  let* existing = find () in
+  match existing with
+  | None when current () ->
+      let* _ = Outliner_ops.apply_create_page name in
+      if current () then find () else Js.Promise.resolve None
+  | _ -> Js.Promise.resolve existing
+
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   if accept_missing then loaded_route := None;
@@ -622,8 +668,12 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          keep the inline :page/not-found *)
       match ref_v with
       | Wire.String n when Dates.is_journal_title n && not (Ui_services.env_publishing ()) ->
-          (let* _ = Outliner_ops.apply_create_page n in
-           load_page_ref for_route ref_v)
+          (let* uuid = resolve_missing_journal ~source_repo:(repo ())
+               ~current:(fun () -> not (is_stale ())) n in
+           if is_stale () then Js.Promise.resolve ()
+           else match uuid with
+             | Some uuid -> load_page_ref ~accept_missing for_route (Wire.Uuid uuid)
+             | None -> Runtime.send Action.Page_load_failed; Js.Promise.resolve ())
       | _ ->
           if (not (is_stale ())) && (accept_missing || !loaded_route <> Some for_route)
           then Runtime.send Action.Page_load_failed;
@@ -634,34 +684,22 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~current ~source_repo uuid =
-  let* wire =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
-      (Wire.Array [Wire.Map
-        [ Wire.String "id", Wire.Uuid uuid
-        ; Wire.String "opts", Wire.Map
-            [ Wire.Keyword "children?", Wire.Bool true
-            ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
-  in
-  Outliner_ops.check_loader_result wire;
-  let block = match Wire.elems wire with
-    | [pair] -> (match Decode.nest_get_blocks pair with
-        | Some _ as nested -> nested
-        | None -> Wire.block_of_pair pair)
-    | _ -> None in
-  match block with
-  | Some (Wire.Map _ as wire) ->
+let fetch_block_zoom ?publish_collapsed ~current ~source_repo uuid =
+  let* wire = Outliner_ops.fetch_zoom_blocks source_repo uuid in
+  match Wire.elems wire with
+  | [Wire.Map _ as wire] ->
       let b = Decode.block_of_wire wire in
       let parents = Outliner_ops.fetch_page_parents source_repo uuid in
       let ancestors = Option.to_list b.Model.block_db_id in
       let collapsed = ref Editor_state.String_set.empty in
-      let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
+      let* blocks = Outliner_ops.fill_embed_children ~current source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
       (* Zoom expands the root, so its children are part of the first view. *)
       let exposed = List.map (fun (block : Model.block) ->
         {block with block_default_collapsed = false}) page_blocks in
       let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
+      Option.iter (fun publish -> publish ~current !collapsed) publish_collapsed;
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
         ; page_navigation_title = None
@@ -750,7 +788,19 @@ let load_route route =
 (* A page hash can resolve to a zoomed block, and Home can resolve to a
    configured page. *)
 let resolved_hash = ref None
+
+(* Retain the last committed request and destination while the next route
+   loads. A graph switch can already be showing a Home placeholder. *)
+let committed_route = ref None
 let initial_route_ready = ref (fun () -> ())
+
+let () =
+  Editor_actions.History_ui.route_for_snapshot := (fun () ->
+    let displayed = Runtime.route () in
+    match !committed_route with
+    | Some (source_repo, requested, resolved)
+      when source_repo = repo () && resolved = displayed -> requested
+    | _ -> displayed)
 
 let notify_initial_route_ready () =
   let ready = !initial_route_ready in
@@ -771,8 +821,20 @@ let open_sidebar_page target info =
     Ui_services.nav_set_hash hash;
     Ui_services.dom_dispatch "ls:navigate")
 
+(* Activating a mounted pane changes the route asynchronously. A click can
+   already have opened the destination editor by the time navigation commits. *)
+let flush_departing_editor route =
+  if not (Layout_state.owns_editor route) then Editor_actions.flush_edit ()
+
 let navigate ?boot_config ?sidebar_page requested =
   let source_repo = repo () and origin_route = Runtime.route () in
+  (* History and workspace changes update the layout before requesting
+     a route. A new navigation updates it only when the route commits. *)
+  let context =
+    if Option.is_none boot_config
+       && Option.exists (fun st -> Layout_state.shows st requested) !Layout_state.st_ref
+    then Layout_state.Stored_position else Layout_state.Fresh_route_commit in
+  let owner = Option.map Layout_state.leaf_of_focus !Layout_state.st_ref in
   let ticket = ref () in
   pending_navigation := Some (source_repo, requested, ticket);
   let current () =
@@ -786,18 +848,39 @@ let navigate ?boot_config ?sidebar_page requested =
   let publish_collapsed ~current:_ flags =
     collapsed := Editor_state.String_set.union !collapsed flags
   in
+  (* A click can activate a mounted journal pane and start editing before its
+     reload returns. The reload lacks those edits, so the days on screen win. *)
+  let keep_edited_journals route = function
+    | Some (Action.Journals_loaded pages) when Layout_state.owns_editor route ->
+        let shown = List.to_seq (Runtime.model ()).Model.journals
+          |> Seq.map (fun page -> Runtime.journal_item_key page, page) |> Hashtbl.of_seq in
+        Some (Action.Journals_loaded (List.map (fun page ->
+          Option.value (Hashtbl.find_opt shown (Runtime.journal_item_key page)) ~default:page)
+          pages))
+    | result -> result in
   let commit route result publish_views =
     let publish () =
       if current () then begin
+        let result = keep_edited_journals route result in
         pending_navigation := None;
-        resolved_hash :=
-          (if route = requested then None else Some (source_repo, requested, route));
+        let previous_route = match !committed_route with
+          | Some (_, _, previous) -> previous
+          | None -> origin_route in
+        committed_route := Some (source_repo, requested, route);
+        resolved_hash := (if route = requested then None else !committed_route);
         loading_route := None;
         loaded_route := None;
         arm_route route;
         let owns_route () = repo () = source_repo && Runtime.route () = route in
         (* The retained source can receive new edits while navigation loads. *)
-        if route <> origin_route then Editor_actions.flush_edit ();
+        if route <> origin_route then flush_departing_editor route;
+        (* A pane without a URL can take focus while the previous document
+           is loading. Publishing its data must not navigate the new pane. *)
+        Option.iter (fun st ->
+          if Some (Layout_state.leaf_of_focus st) <> owner && Layout_state.current_hash st = None
+          then st.Layout_state.last_synced_route <- Some route
+          else if Option.is_none boot_config then Layout_state.ensure_route_target st route)
+          !Layout_state.st_ref;
         Runtime.publish_together (fun () ->
           if route <> origin_route || Option.is_some boot_config then
             ignore (Runtime.dispatch_action (Action.Navigate_to route));
@@ -819,7 +902,7 @@ let navigate ?boot_config ?sidebar_page requested =
           publish_views ();
           Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
         notify_initial_route_ready ();
-        if requested <> origin_route || route <> origin_route then
+        if requested <> previous_route || route <> previous_route then
           Plugin_host.fire_route_changed requested;
         if route <> Model.Settings then Settings_state.deactivate ();
         Option.iter jump_to_anchor (route_anchor ());
@@ -838,12 +921,12 @@ let navigate ?boot_config ?sidebar_page requested =
              finish_zoom_edit ~scope:"main" page
          | _ -> ());
         Option.iter
-          (fun st -> Layout_state.route_committed st route)
+          (fun st -> Layout_state.route_committed ~context st route)
           !Layout_state.st_ref
       end;
       Js.Promise.resolve () in
     if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
-      Editor_actions.after_pending_input publish
+      Editor_actions.after_pending_input ~keep_editor:(fun () -> Layout_state.owns_editor route) publish
     else publish ()
   in
   let commit_static route result =
@@ -855,34 +938,30 @@ let navigate ?boot_config ?sidebar_page requested =
   let page route summary =
     let initial_viewport = Ui_services.env_paints_caret () in
     let properties = Properties_state.prepare_page_area summary in
-    let defer_footer = initial_viewport && not summary.Model.page_is_tag
-        && not summary.Model.page_is_property in
-    let views = if defer_footer then None else
-        Some (!prepare_views ~current ~linked_references:(not initial_viewport) route [summary]) in
+    let views =
+      if initial_viewport && not summary.Model.page_is_tag
+         && not summary.Model.page_is_property
+      then !prepare_views ~current route []
+      else !prepare_views ~current ~linked_references:(not initial_viewport) route [summary] in
     let* page = hydrate_page ~current ~source_repo ~publish_collapsed
         ~initial_viewport ~prime_queries:(not initial_viewport) summary in
     if not (current ()) then Js.Promise.resolve () else
     let height = Ui_services.dom_viewport_height () in
-    let counts, footer_visible, query_rows =
+    let counts, query_rows =
       if initial_viewport then
-        let rows, footer_visible = Outliner_projection.initial_page_window
+        let rows, _ = Outliner_projection.initial_page_window
             ~collapsed:!collapsed ~height page in
-        Views_db.Journal_refs.prime_page source_repo rows, footer_visible, rows
-      else Js.Promise.resolve (), false, [] in
-    let views = match views with
-      | Some views -> views
-      | None ->
-          (* The footer mounts its own reference view when scrolled into view. *)
-          let pages = if footer_visible then [page] else [] in
-          !prepare_views ~current route pages in
-    let* () = counts in
-    let* publish_properties = properties in
-    let* publish_views = views in
-    let* () =
+        Views_db.Journal_refs.prime_page source_repo rows, rows
+      else Js.Promise.resolve (), [] in
+    let queries =
       if initial_viewport && query_rows <> [] && current () then
         let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
         Outliner_ops.prime_query_rows ~current ~collapsed:!collapsed ~visible_query_rows query_rows
       else Js.Promise.resolve () in
+    let* () = counts in
+    let* publish_properties = properties in
+    let* publish_views = views in
+    let* () = queries in
     if not (current ()) then Js.Promise.resolve () else
     commit route (Some (Action.Page_loaded page)) (fun () ->
         publish_properties ();
@@ -909,8 +988,11 @@ let navigate ?boot_config ?sidebar_page requested =
         | Some summary, _ -> page route summary
         | None, Wire.String name when
             Dates.is_journal_title name && not (Ui_services.env_publishing ()) ->
-            let* _ = Outliner_ops.apply_create_page name in
-            if current () then load_page route ref_v else Js.Promise.resolve ()
+            let* uuid = resolve_missing_journal ~source_repo ~current name in
+            if not (current ()) then Js.Promise.resolve ()
+            else (match uuid with
+              | Some uuid -> load_page route (Wire.Uuid uuid)
+              | None -> missing route)
         | None, _ -> missing route)
   in
   let zoom uuid =
@@ -925,8 +1007,11 @@ let navigate ?boot_config ?sidebar_page requested =
   in
   let journals route =
     Ui_services.perf_mark "nav:journals";
+    let limit = match Layout_state.focused_split route with
+      | Some _ -> max journals_initial (List.length (Runtime.model ()).Model.journals)
+      | None -> journals_initial in
     let* wire = Runtime.invoke2 "thread-api/get-latest-journals"
-        (Wire.String source_repo) (Wire.Int journals_initial) in
+        (Wire.String source_repo) (Wire.Int limit) in
     Outliner_ops.check_loader_result wire;
     if not (current ()) then Js.Promise.resolve () else
     let summaries = journal_summaries wire in
@@ -954,13 +1039,32 @@ let navigate ?boot_config ?sidebar_page requested =
        | ref_v when sidebar_page <> None ->
            load_page ?info:(Option.join sidebar_page) requested ref_v
        | Wire.Uuid uuid as ref_v ->
-           let* info = Runtime.invoke2 "thread-api/get-block-page-info"
-                        (Wire.String source_repo) ref_v in
+           let block_page =
+             Runtime.invoke2 "thread-api/get-block-page-info"
+               (Wire.String source_repo) ref_v
+           in
+           let route_info = page_info ref_v in
+           let* info = block_page in
            if not (current ()) then Js.Promise.resolve () else
            (match Wire.map_get_uuid info "block/uuid" with
             | Some page_uuid when page_uuid <> uuid -> zoom uuid
-            | _ -> load_page requested ref_v)
+            | _ ->
+                let* route_info = route_info in
+                if not (current ()) then Js.Promise.resolve ()
+                else load_page ~info:route_info requested ref_v)
        | ref_v -> load_page requested ref_v)
+   | Model.Page_block (page_lookup, route_name) ->
+       let* resolved =
+         Runtime.invoke3 "thread-api/get-block-by-page-name-and-block-route-name"
+           (Wire.String source_repo)
+           (Wire.String page_lookup)
+           (Wire.String route_name)
+       in
+       if not (current ()) then Js.Promise.resolve ()
+       else (
+         match Wire.map_get_uuid resolved "block/uuid" with
+         | Some uuid -> zoom uuid
+         | None -> missing requested)
    | Model.Library -> load_page requested (Wire.String "Library")
    | Model.Block_zoom uuid -> zoom uuid
    | Model.Journals -> journals requested
@@ -1003,6 +1107,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
        (remapped || (displayed = route &&
         (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending)))
     then begin
+      Option.iter (fun st -> Layout_state.ensure_route_target st displayed) !Layout_state.st_ref;
       (* Search can change only the block anchor, with no model update. *)
       (match route, !Layout_state.st_ref with
        | Model.Page _, Some st when not remapped -> Layout_state.sync_pane_from_route st route
@@ -1011,12 +1116,12 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
       Option.iter jump_to_anchor (route_anchor ())
     end
     else if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
-      ignore (Editor_actions.after_pending_input (fun () ->
+      ignore (Editor_actions.after_pending_input ~keep_editor:(fun () -> Layout_state.owns_editor route) (fun () ->
           if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))
     else begin
       let proceed () =
-        Editor_actions.flush_edit ();
+        flush_departing_editor route;
         if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
                                       !Layout_state.st_ref) then
           Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
@@ -1059,6 +1164,7 @@ let leave_recycled_page () =
 let canonicalize_page uuid =
   let route = Model.Page uuid in
   resolved_hash := None;
+  committed_route := Some (repo (), route, route);
   loaded_route := Some route;
   loading_route := None;
   arm_route route;

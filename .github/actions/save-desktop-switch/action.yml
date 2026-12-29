@@ -12,7 +12,7 @@ runs:
   steps:
     - shell: bash
       run: bash .github/scripts/desktop-switch-archive.sh save
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v6
       with:
         name: toolchain-${{ inputs.family }}${{ inputs.key }}
         path: ${{ runner.temp }}/desktop-switch/*.tar.zst

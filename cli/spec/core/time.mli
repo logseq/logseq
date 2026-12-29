@@ -15,6 +15,10 @@ val zero_span : span
 val compare_span : span -> span -> int
 val add_span_value : span -> span -> span
 val add_span : date -> span -> date option
+val repeat_units : (string * string) list
+val repeat_types : (string * string) list
+val parse_repeat_interval : string -> ((string * string) option * int * string) option
+val task_date : int64 -> int * int * int
 val local_date : date -> int * int * int
 val utc_date_time : date -> int * int * int * int * int * int
 val non_negative_diff : start_time:date -> end_time:date -> span

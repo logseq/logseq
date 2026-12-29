@@ -89,7 +89,6 @@ type t =
   ; is_mac : unit -> bool
   ; matches_shortcut : string -> key_ev -> bool
   ; dev_build : unit -> bool
-  ; random : unit -> float
   ; now_ms : unit -> float
   ; console_error : string -> exn -> unit
   ; i18n : string -> string
@@ -105,7 +104,6 @@ type t =
   ; shift_journal_day : int -> int -> int
   ; journal_title_of_day : int -> string (* page title for a yyyymmdd day *)
     (* -- model reads --------------------------------------------------- *)
-  ; search_revision : unit -> int * string option * bool
   ; repo : unit -> string option
   ; route_is_page : unit -> bool (* Page | Block_zoom route *)
   ; route_is_block_zoom : unit -> bool
@@ -120,7 +118,6 @@ type t =
   ; on_page_loaded : string -> (unit -> unit) -> unit
   ; journals_target : unit -> string Ui_task.t
   ; resolve_route : unit -> unit
-  ; jump_to_anchor : string -> unit
     (* -- document ------------------------------------------------------ *)
   ; set_input_value : string -> unit (* .cp__cmdk-search-input *)
   ; focus_search_input : unit -> unit
@@ -148,6 +145,7 @@ type t =
   ; editor_ready : unit -> bool
   ; editing_uuid : unit -> string option
   ; editing_target : unit -> editor_target option
+  ; capture_focus_return : unit -> (unit -> bool)
   ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
   ; selection_target : unit -> selection_target option
@@ -186,14 +184,8 @@ type t =
   ; config_bool : string -> bool -> bool
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
-  ; sidebar_add_search : string -> unit
-  ; sidebar_open_uuid : string -> unit
   ; layout_open_tab_uuid : string -> unit
-  ; sidebar_open_today : unit -> unit
-  ; sidebar_open_uuids : string list -> unit (* right-open + open each *)
-  ; sidebar_clear : unit -> unit
-  ; sidebar_close_top : unit -> unit
-  ; sidebar_ensure_contents : unit -> unit
+  ; layout_open_beside : string -> unit
   ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)
@@ -225,7 +217,6 @@ type t =
   ; ensure_comments : repo:string -> uuids:string list -> unit
     (* -- misc app effects -------------------------------------------------------- *)
   ; toggle_left_sidebar : unit -> unit
-  ; toggle_right_sidebar : unit -> unit
   ; toggle_help : unit -> unit
   ; rtc_start : string -> unit
   ; rtc_stop : unit -> unit

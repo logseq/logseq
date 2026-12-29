@@ -116,6 +116,9 @@ let plain_render_block ~cache db (block : entity) : bool =
   |> ( = ) []
 
 let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
+  let own_property_ids, direct_value =
+    Render_snapshot.direct_block_property_lookup ~cache db block.id
+  in
   Wire.Map
     (List.map
        (fun (position, idents) ->
@@ -128,10 +131,8 @@ let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
        (Render_snapshot.block_positioned_property_idents_by_position
           ~cache
           ~tag_ids:(Render_snapshot.tag_ids_of db block.id)
-          ~own_property_ids:
-            (Render_snapshot.direct_block_property_ids db block.id)
-          ~direct_value:(fun a ->
-            Property_maps.entity_direct_value db block.id a)
+          ~own_property_ids
+          ~direct_value
           db
           block.id))
 
@@ -169,7 +170,7 @@ let render_property_parts ~state_hide_empty_properties ~cache db (block : entity
   else
     block_positioned_properties_map ~cache db block,
     Display_properties.display_properties ~cache db block ~gallery_view:false
-      ~page_title:false ~sidebar_properties:false ~tag_dialog:false
+      ~page_title:false ~tag_dialog:false
       ~publishing:false ~state_hide_empty_properties ~show_empty_and_hidden_properties
 
 let assoc_render_property_data ~cache db (block : entity)
@@ -210,7 +211,7 @@ let assoc_root_render_data ~cache db (block : entity)
      |> Plain_value.assoc "block.temp/page-display-properties"
           (Display_properties.display_properties ~cache db block
              ~gallery_view:false ~page_title:true
-             ~sidebar_properties:false ~tag_dialog:false ~publishing:false
+             ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
              ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/bidirectional-properties"
@@ -329,6 +330,8 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
                let child_map_base =
                  Plain_value.entity_forward_map db child
                    ~include_derived:(not opts.gb_include_property_block)
+                   ~resolved:cache.Render_snapshot.title_refs_pages
+                   ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
                in
                let child_map =
                  match opts.gb_render_data with
@@ -361,10 +364,13 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
              large pages. *)
           render_data_block_map db block
         else
+          let all_datoms = List.of_seq (datoms db Eavt ~e:block.id ()) in
           let forward =
             Plain_value.entity_forward_map db block
+              ~all_datoms
               ~properties:opts.gb_properties
               ~include_derived:(not opts.gb_include_property_block)
+              ~resolved:cache.Render_snapshot.title_refs_pages
               ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
           in
           let merged =
@@ -383,7 +389,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               Wire.Map
                 (Plain_value.assoc "block/properties"
                    (Wire.Map
-                      (Display_properties.display_properties_for_block ~cache db
+                      (Display_properties.display_properties_for_block ~cache ~all_datoms db
                          block))
                    (Wire.as_map merged))
             else merged
@@ -394,7 +400,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               (Plain_value.assoc "block.temp/property-keys"
                  (Wire.Array
                     (List.map Wire.keyword
-                       (Display_properties.block_property_keys ~cache db block)))
+                       (Display_properties.block_property_keys ~cache ~all_datoms db block)))
                  (Wire.as_map merged))
       in
       let block_map =
@@ -1464,7 +1470,9 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
       let inline_ast = lazy
         (Gp_mldoc.to_edn_format ~content:(Unicode.trim title) ~format:"markdown") in
       let parsed =
-        if Clj_value.truthy display_type_v || Unicode.trim title = "" then bm
+        (* Quotes are prose and carry ordinary content refs; only source
+           display types suppress extraction. *)
+        if code_or_math || Unicode.trim title = "" then bm
         else parse_block_extract ~user_config ?date_formatter db bm title
             (Lazy.force inline_ast)
       in
@@ -1481,6 +1489,12 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
         match Block_map.attr_value bm "block/uuid" with
         | Some u -> Block_map.put merged "block/uuid" u
         | None -> merged
+      in
+      let merged =
+        match Block_map.attr_value bm "logseq.property.node/display-type" with
+        | Some display_type when Clj_value.truthy display_type ->
+            Block_map.put merged "logseq.property.node/display-type" display_type
+        | _ -> merged
       in
       let merged =
         match Block_map.attr_value bm "block/level" with

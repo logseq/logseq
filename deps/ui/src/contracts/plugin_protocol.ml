@@ -77,12 +77,19 @@ type settings_entry = {
   settings_title : string;
   settings_default : Json.t option;
 }
-type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
+type surface_kind = Popup_surface | Pane_surface | Sidebar_surface | Sidebar_widget | Review_widget
 type surface_descriptor = {
+  surface_kind : surface_kind;
+  instance_slot : int option;
+  (* V2 factories use the same callback for lifecycle and scoped actions.
+     Children retain the dispatcher but are never themselves factories. *)
+  pane_dispatcher : int option;
+  observe_frame : bool;
+  opening : (string * int) option;
+  agent_open : bool;
   surface_key : string;
   surface_title : string;
-  surface_kind : surface_kind;
   surface_chrome : surface_chrome;
   (* optional popup size as a fraction of the host viewport, in (0, 1].
      Absent means the host default: small anchored popovers for toolbar
@@ -97,7 +104,9 @@ type network_capability = {
   network_domains : string list;
   network_private : bool;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type channel_target = Command of string * string list | Socket of string | Interval of int
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
 
 type network_request = {
@@ -123,13 +132,15 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 
 type bullet_threading_config =
   { threading_enabled : bool
   ; threading_width : float option
   ; threading_color : string option
   }
+
+type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
 
 type request =
   | Get_editing_context
@@ -153,6 +164,8 @@ type request =
   | Get_block_children of identity
   | Schema_read of schema_read
   | Mutate of mutation
+  | Query_window of int * int * int * query
+  | Release_window of int
   | Datascript_query of query
   | Simple_query of query
   | Log of log_level * string
@@ -168,10 +181,11 @@ type request =
   | Get_settings
   | Update_setting of string * Json.t
   | Navigate of navigation_target
-  | Open_sidebar of navigation_target
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Workspace_request of string * string * string
+  | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -181,6 +195,10 @@ type request =
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
+  | Channel_open of channel_target
+  | Channel_exec of string * string list
+  | Channel_write of int * bool * string
+  | Channel_close of int
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
@@ -208,6 +226,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Workspace_registered
   | Event_subscribed
   | Properties of Json.t
   | Mutation_applied
@@ -310,8 +329,9 @@ let host_methods = [
   host_method "getSettings" 39 0;
   host_method "updateSetting" 40 2;
   host_method "navigate" 41 1;
-  host_method "openInSidebar" 42 1;
   host_method "getHostInfo" 43 0;
+  host_method "workspace" 66 3;
+  host_method "queryWindow" 67 1;
   host_method ~callback_argument:1 "registerChrome" 44 2;
   host_method ~callback_argument:1 "subscribeEvent" 45 2;
   host_method "setSurfaceVisible" 46 2;
@@ -320,6 +340,12 @@ let host_methods = [
   host_method "navigateForward" 49 0;
   host_method "exportSurfacePng" 54 2;
   host_method "exportSurfaceSvg" 55 2;
+  host_method "processSpawn" 68 2;
+  host_method "socketConnect" 69 1;
+  host_method "channelWrite" 70 3;
+  host_method "channelClose" 71 1;
+  host_method "processExec" 72 2;
+  host_method "channelTimer" 73 1;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
   host_method "setSurfaceAnchor" 58 2;
@@ -328,6 +354,7 @@ let host_methods = [
   host_method "showToast" 62 2;
   host_method "graphSchema" 63 1;
   host_method "releaseCallbacks" 64 1;
+  host_method ~callback_argument:2 ~entry_only:true "registerWorkspaceProvider" 65 3;
 ]
 
 let host_method_operation name =
@@ -361,60 +388,19 @@ let max_network_stream_bytes = 1024 * 1024
 let network_fetch_timeout_ms = 8000
 let network_stream_timeout_ms = 120000
 
-(* true UTF-8 byte length of the payload. Native strings are already
-   UTF-8 byte sequences, so String.length is exact there. Melange strings
-   are UTF-16 code units underneath (charCodeAt semantics, and Char.code
-   keeps the full unit), so that backend must derive the encoded byte
-   count from the units instead. *)
-let melange_string_units = Sys.backend_type = Other "Melange"
-
-let utf8_byte_length text =
-  if not melange_string_units then String.length text
-  else
-    let length = String.length text in
-    let rec loop i acc =
-      if i >= length then acc
-      else
-        let c = Char.code text.[i] in
-        if c < 0x80 then loop (i + 1) (acc + 1)
-        else if c < 0x800 then loop (i + 1) (acc + 2)
-        else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
-        else loop (i + 1) (acc + 3)
-    in
-    loop 0 0
-
 let ( let* ) = Result.bind
 
-let valid_utf8 text =
-  let length = String.length text in
-  let byte i = Char.code text.[i] in
-  let between i lo hi = i < length && byte i >= lo && byte i <= hi in
-  let continuation i = between i 0x80 0xbf in
-  let rec loop i =
-    if i = length then true
-    else
-      let first = byte i in
-      if first < 0x80 then loop (i + 1)
-      else if first >= 0xc2 && first <= 0xdf then
-        continuation (i + 1) && loop (i + 2)
-      else if first >= 0xe0 && first <= 0xef then
-        let lo, hi =
-          if first = 0xe0 then 0xa0, 0xbf
-          else if first = 0xed then 0x80, 0x9f
-          else 0x80, 0xbf
-        in
-        between (i + 1) lo hi && continuation (i + 2) && loop (i + 3)
-      else if first >= 0xf0 && first <= 0xf4 then
-        let lo, hi =
-          if first = 0xf0 then 0x90, 0xbf
-          else if first = 0xf4 then 0x80, 0x8f
-          else 0x80, 0xbf
-        in
-        between (i + 1) lo hi && continuation (i + 2)
-        && continuation (i + 3) && loop (i + 4)
-      else false
-  in
-  loop 0
+let valid_utf8 text = Result.is_ok (Plugin_text.of_string text)
+
+let text_bytes text =
+  match Plugin_text.of_string text with
+  | Error _ -> Error Invalid_request
+  | Ok value -> Ok (Moji.measure Bytes value |> Moji.length_to_int)
+
+let utf8_byte_length text = Result.get_ok (text_bytes text)
+
+let fits_bytes limit text =
+  match text_bytes text with Ok n -> n <= limit | Error _ -> false
 
 let network_url_host url =
   let length = String.length url in
@@ -719,8 +705,7 @@ let valid_network_header_name name =
        name
 
 let valid_network_header_value value =
-  utf8_byte_length value <= max_network_header_value_bytes
-  && valid_utf8 value
+  fits_bytes max_network_header_value_bytes value
   && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) value)
 
 let forbidden_network_header name =
@@ -734,7 +719,7 @@ let validate_network_request request =
   let body_valid =
     match request.network_body with
     | None -> true
-    | Some body -> valid_utf8 body && utf8_byte_length body <= max_network_body_bytes
+    | Some body -> fits_bytes max_network_body_bytes body
   in
   let headers_valid =
     List.length request.network_headers <= max_network_header_count
@@ -746,7 +731,8 @@ let validate_network_request request =
     && (let lowercase_names = List.map (fun (name, _) -> String.lowercase_ascii name) request.network_headers in
         List.length (List.sort_uniq String.compare lowercase_names) = List.length lowercase_names)
   in
-  if utf8_byte_length request.network_url > max_network_url_bytes then Error Resource_limit
+  let* url_bytes = text_bytes request.network_url in
+  if url_bytes > max_network_url_bytes then Error Resource_limit
   else if not method_valid || not headers_valid then Error Invalid_request
   else if not body_valid then Error Resource_limit
   else
@@ -826,10 +812,11 @@ let network_response_value response =
 let validate_value value =
   let nodes = ref 0 and bytes = ref 0 in
   let string text =
-    bytes := !bytes + String.length text;
-    if String.length text > max_string_bytes || !bytes > max_message_bytes then
+    let* size = text_bytes text in
+    bytes := !bytes + size;
+    if size > max_string_bytes || !bytes > max_message_bytes then
       Error Resource_limit
-    else if valid_utf8 text then Ok () else Error Invalid_request
+    else Ok ()
   in
   let rec visit depth value =
     incr nodes;
@@ -882,15 +869,50 @@ let valid_surface_key key =
   in
   String.length key >= 1 && String.length key <= 64 && String.for_all valid key
 
+let valid_opening_key key =
+  let length = String.length key in
+  length >= 2 && length <= 20 && key.[0] = ':' && key.[1] <> '0' &&
+  String.for_all (function '0'..'9' -> true | _ -> false) (String.sub key 1 (length - 1))
+
 let surface_descriptor value =
   let* () = validate_value value in
   match value with
   | Json.Object _ -> (
       match Json.get "key" value, Json.get "title" value with
       | Some (Json.String key), Some (Json.String title)
-        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
+        when valid_surface_key key && String.length title >= 1 && fits_bytes 128 title -> (
+          let* action_slot = match Json.get "actionSlot" value with
+            | None -> Ok None
+            | Some (Json.Number n) when Json.get "instanceSlot" value = None &&
+                Float.is_integer n && n >= 1. && n <= float max_callback_slots ->
+                Ok (Some (int_of_float n))
+            | _ -> Error Invalid_request in
           match Json.get "kind" value with
-          | None | Some (Json.String "panel") | Some (Json.String "popup") as kind -> (
+          | Some (Json.String (("pane" | "sidebar" | "sidebar-widget" | "review-widget") as kind)) when
+              List.for_all (fun key -> Json.get key value = None) ["width"; "height"; "chrome"] ->
+              let surface_kind = match kind with
+                | "pane" -> Pane_surface
+                | "sidebar" -> Sidebar_surface
+                | "sidebar-widget" -> Sidebar_widget
+                | _ -> Review_widget in
+              let* instance_slot = match Json.get "instanceSlot" value with
+                | None -> Ok None
+                | Some (Json.Number n) when kind = "pane" && Float.is_integer n &&
+                    n >= 1. && n <= float max_callback_slots -> Ok (Some (int_of_float n))
+                | _ -> Error Invalid_request in
+              let* pane_dispatcher = match Json.get "instanceVersion" value, instance_slot with
+                | None, _ -> Ok action_slot
+                | Some (Json.Number (2. | 3.)), Some _ -> Ok instance_slot
+                | _ -> Error Invalid_request in
+              let* agent_open = match Json.get "agentOpen" value with
+                | None -> Ok false
+                | Some (Json.Bool enabled) when kind = "pane" -> Ok enabled
+                | _ -> Error Invalid_request in
+              Ok { surface_key = key; surface_title = title; surface_kind;
+                   instance_slot; pane_dispatcher; opening = None; agent_open;
+                   observe_frame = (Json.get "instanceVersion" value = Some (Json.Number 3.));
+                   surface_chrome = Frameless; surface_width = None; surface_height = None }
+          | Some (Json.String "popup") when Json.get "instanceVersion" value = None -> (
               let fraction name =
                 match Json.get name value with
                 | None -> Ok None
@@ -905,18 +927,31 @@ let surface_descriptor value =
               in
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
-                  let kind =
-                    match kind with
-                    | Some (Json.String "popup") -> Popup
-                    | _ -> Panel
-                  in
-                  Ok { surface_key = key; surface_title = title; surface_kind = kind;
+                  Ok { surface_key = key; surface_title = title; surface_kind = Popup_surface;
+                       instance_slot = None; observe_frame = false; pane_dispatcher = action_slot; opening = None; agent_open = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let surface_instance_slot d = d.instance_slot
+let surface_pane_dispatcher d = d.pane_dispatcher
+let surface_event d ~slot ~args =
+  match d.pane_dispatcher with
+  | None -> slot, args
+  | Some dispatcher ->
+      dispatcher, Json.Object [
+        "key", Json.String d.surface_key;
+        "action", Json.Number (float_of_int slot); "args", args ]
+let surface_opening d = d.opening
+let surface_observes_frame d = d.observe_frame
+let surface_agent_open d = d.agent_open
+let open_pane d ~leaf ~token =
+  { d with opening = Some (d.surface_key, leaf); surface_key = ":" ^ string_of_int token;
+           instance_slot = None; agent_open = false }
+
+let surface_kind descriptor = descriptor.surface_kind
 let surface_key descriptor = descriptor.surface_key
 
 (* assets-relative path validation: segments of safe characters, no
@@ -936,7 +971,6 @@ let valid_asset_path path =
 
 (* the empty path lists the assets root — valid only for List_assets *)
 let valid_asset_dir path = path = "" || valid_asset_path path
-let surface_kind_of descriptor = descriptor.surface_kind
 let surface_chrome_of descriptor = descriptor.surface_chrome
 let surface_width_of descriptor = descriptor.surface_width
 let surface_height_of descriptor = descriptor.surface_height
@@ -951,7 +985,7 @@ let settings_entry value =
       match Json.get "key" value, Json.get "type" value with
       | Some (Json.String key), Some (Json.String kind) when valid_settings_key key -> (
           let title = match Json.get "title" value with
-            | Some (Json.String title) when String.length title <= 256 -> title
+            | Some (Json.String title) when fits_bytes 256 title -> title
             | _ -> "" in
           let settings_default = Json.get "default" value in
           let valid_default valid =
@@ -965,14 +999,14 @@ let settings_entry value =
           | "number" when valid_default (function Json.Number _ -> true | _ -> false) ->
               Ok { settings_key = key; settings_type = Settings_number;
                    settings_title = title; settings_default }
-          | "string" when valid_default (function Json.String s -> String.length s <= 4096 | _ -> false) ->
+          | "string" when valid_default (function Json.String s -> fits_bytes 4096 s | _ -> false) ->
               Ok { settings_key = key; settings_type = Settings_string;
                    settings_title = title; settings_default }
           | "enum" -> (
               match Json.get "choices" value with
               | Some (Json.Array choices)
                 when Array.length choices >= 1 && Array.length choices <= 64
-                     && Array.for_all (function Json.String s -> String.length s <= 256 | _ -> false) choices ->
+                     && Array.for_all (function Json.String s -> fits_bytes 256 s | _ -> false) choices ->
                   let choice_list = List.filter_map (function Json.String s -> Some s | _ -> None)
                     (Array.to_list choices) in
                   let default_valid = match settings_default with
@@ -997,7 +1031,7 @@ let valid_setting_value entry value =
   match entry.settings_type with
   | Settings_boolean -> (match value with Json.Bool _ -> true | _ -> false)
   | Settings_number -> (match value with Json.Number _ -> true | _ -> false)
-  | Settings_string -> (match value with Json.String s -> String.length s <= 4096 | _ -> false)
+  | Settings_string -> (match value with Json.String s -> fits_bytes 4096 s | _ -> false)
   | Settings_enum choices -> (match value with Json.String s -> List.mem s choices | _ -> false)
 
 let surface_title descriptor = descriptor.surface_title
@@ -1011,18 +1045,17 @@ let command_descriptor value =
   | Json.Object fields when List.length fields = 2 ->
       (match Json.get "key" value, Json.get "label" value with
       | Some (Json.String key), Some (Json.String label) ->
-          let rec controls index =
-            index < String.length label &&
-            (Char.code label.[index] < 32 || Char.code label.[index] = 127 ||
-             (Char.code label.[index] = 194 && index + 1 < String.length label &&
-              Char.code label.[index + 1] >= 128 && Char.code label.[index + 1] <= 159) ||
-             controls (index + 1)) in
-          if String.length key > 64 || String.length label > 128 then Error Resource_limit
+          let label_text = Result.get_ok (Plugin_text.of_string label) in
+          let controls = Moji.Utf16.fold_units
+            (fun found code -> found || code < 32 || (code >= 127 && code <= 159))
+            false label_text in
+          if String.length key > 64 || Moji.length_to_int (Moji.measure Bytes label_text) > 128
+          then Error Resource_limit
           else if key = "" || label = "" ||
             not (String.for_all (function
               | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> true
               | _ -> false) key) ||
-            controls 0
+            controls
           then Error Invalid_request
           else Ok { key; label }
       | _ -> Error Invalid_request)
@@ -1062,7 +1095,7 @@ let chrome_descriptor value =
       else (
         match Json.get "kind" value, Json.get "key" value, Json.get "label" value with
         | Some (Json.String kind), Some (Json.String key), Some (Json.String label)
-          when key <> "" && label <> "" && String.length key <= 64 && String.length label <= 128
+          when key <> "" && label <> "" && String.length key <= 64 && fits_bytes 128 label
                && String.for_all (function
                     | 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' | '.' -> true
                     | _ -> false) key -> (
@@ -1077,15 +1110,19 @@ let chrome_descriptor value =
             | Some chrome_kind ->
                 let binding = (match Json.get "binding" value with Some (Json.String b) -> Some b | _ -> None) in
                 let icon = (match Json.get "icon" value with Some (Json.String i) -> Some i | _ -> None) in
-                let text = (match Json.get "text" value with Some (Json.String t) when t <> "" && String.length t <= 8 -> Some t | _ -> None) in
-                let text_valid = (match Json.get "text" value with None -> true | Some (Json.String t) -> t <> "" && String.length t <= 8 | _ -> false) in
+                let* text =
+                  match Json.get "text" value with
+                  | None -> Ok None
+                  | Some (Json.String t) when t <> "" && fits_bytes 8 t -> Ok (Some t)
+                  | _ -> Error Invalid_request
+                in
                 let flip = (match Json.get "flip" value with Some (Json.Bool b) -> b | _ -> false) in
                 let flip_valid = (match Json.get "flip" value with None | Some (Json.Bool _) -> true | _ -> false) in
                 if chrome_kind = Chrome_shortcut && (match binding with Some b -> not (valid_binding b) | None -> true) then
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if not text_valid || not flip_valid then
+                else if not flip_valid then
                   Error Invalid_request
                 else if text <> None && icon <> None then
                   Error Invalid_request
@@ -1362,9 +1399,12 @@ let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
   | "db" -> Ok Event_db_changed
+  | "query" -> Ok Event_query_changed
+  | "workspace" -> Ok Event_workspace_changed
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
+  | "channel" -> Ok Event_channel
   | "link-hover" -> Ok Event_link_hover
   | "macro-render" -> Ok Event_macro_render
   | "external-model" -> Ok Event_external_model
@@ -1377,10 +1417,8 @@ let decode_asset_write value =
   match value with
   | Json.Array [|Json.String path; Json.String encoding; Json.String data|]
     when valid_asset_path path ->
-      (* the payload arrives as decoded text, not bytes — there is no
-         invalid utf-8 to reject at this boundary; the cap is measured
-         in real utf-8 bytes *)
-      if utf8_byte_length data > max_asset_bytes then Error Resource_limit
+      let* size = text_bytes data in
+      if size > max_asset_bytes then Error Resource_limit
       else (
         match encoding with
         | "utf8" -> Ok (Write_asset (path, Asset_utf8, data))
@@ -1397,8 +1435,7 @@ let decode_asset_request operation value =
   | _ -> Error Invalid_request
 
 let valid_export_filename name =
-  let n = String.length name in
-  n >= 1 && n <= 120
+  name <> "" && fits_bytes 120 name
   && String.for_all (fun c ->
        let code = Char.code c in
        code >= 32 && c <> '/' && c <> '\\') name
@@ -1531,6 +1568,27 @@ let decode_schema = function
        | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let valid_command name =
+  name <> "" && String.length name <= 64
+  && String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' -> true | _ -> false) name
+
+(* Only canonical loopback URLs. Neither DNS nor a redirect can change the peer. *)
+let valid_socket_url url =
+  let prefix = "ws://127.0.0.1:" in
+  String.starts_with ~prefix url && String.length url <= 1024
+  && match String.index_from_opt url (String.length prefix) '/' with
+     | None -> false
+     | Some slash ->
+         let port = String.sub url (String.length prefix) (slash - String.length prefix) in
+         match int_of_string_opt port with
+         | Some n when n > 0 && n <= 65535 && string_of_int n = port ->
+             String.for_all (function
+               | 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '_' | '-' | '/' -> true
+               | _ -> false) (String.sub url slash (String.length url - slash))
+         | _ -> false
+
+let valid_channel_id id = Float.is_integer id && id > 0. && id <= 2147483647.
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
@@ -1571,6 +1629,17 @@ let decode_request ~operation value =
         | _ -> Error Invalid_request in
       let* properties = property_set properties in
       Ok (Mutate (Insert_page_block (identity, text, edge, properties)))
+  | 67, Json.Array [|Json.Array [|Json.Number id|]|]
+      when Float.is_integer id && id >= 1. && id <= 1e9 ->
+      Ok (Release_window (int_of_float id))
+  | 67, Json.Array [|Json.Array [|Json.Number id; Json.Number revision; Json.Number limit;
+      Json.String text; Json.Array inputs|]|]
+      when Float.is_integer id && id >= 1. && id <= 1e9 &&
+           Float.is_integer revision && revision >= 0. && revision <= 1e9 &&
+           Float.is_integer limit && limit > 0. && limit <= 128. ->
+      let* q = query ~text ~inputs in
+      Ok (Query_window (int_of_float id, int_of_float revision, int_of_float limit, q))
+  | 67, _ -> Error Invalid_request
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
   | 60, Json.Array [|Json.Object fields|] -> (
@@ -1633,7 +1702,7 @@ let decode_request ~operation value =
   | 22, Json.Array [|value|] ->
       let* identity = decode_identity ~page:true value in Ok (Mutate (Delete_page identity))
   | 8, Json.Array [|Json.String level; Json.String text|] ->
-      if String.length text > 8192 then Error Resource_limit
+      if utf8_byte_length text > 8192 then Error Resource_limit
       else
         (match level with
         | "debug" -> Ok (Log (Log_debug, text))
@@ -1643,7 +1712,7 @@ let decode_request ~operation value =
         | _ -> Error Invalid_request)
   | 36, Json.Array [|descriptor|] ->
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
-  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
+  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key || valid_opening_key key ->
       Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
@@ -1653,6 +1722,17 @@ let decode_request ~operation value =
   | 55, Json.Array [|Json.String key; Json.String filename|]
     when valid_surface_key key && valid_export_filename filename ->
       Ok (Export_surface_svg (key, filename))
+  | (68 | 72), Json.Array [|Json.String command; Json.Array args|]
+    when valid_command command && Array.length args <= 64
+         && Array.for_all (function Json.String s -> not (String.contains s '\000') | _ -> false) args ->
+      let args = Array.to_list (Array.map (function Json.String s -> s | _ -> assert false) args) in
+      Ok (if operation = 68 then Channel_open (Command (command, args)) else Channel_exec (command, args))
+  | 69, Json.Array [|Json.String url|] when valid_socket_url url -> Ok (Channel_open (Socket url))
+  | 70, Json.Array [|Json.Number id; Json.Bool binary; Json.String data|] when valid_channel_id id ->
+      Ok (Channel_write (int_of_float id, binary, data))
+  | 73, Json.Array [|Json.Number ms|] when Float.is_integer ms && ms >= 500. && ms <= 60000. ->
+      Ok (Channel_open (Interval (int_of_float ms)))
+  | 71, Json.Array [|Json.Number id|] when valid_channel_id (abs_float id) -> Ok (Channel_close (int_of_float id))
   | 56, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
@@ -1677,7 +1757,7 @@ let decode_request ~operation value =
              | Some (Json.Number value) -> Some value
              | _ -> None in
            let color = match field "color" with
-             | Some (Json.String value) when String.length value <= 64 -> Some value
+             | Some (Json.String value) when fits_bytes 64 value -> Some value
              | _ -> None in
            Ok (Set_bullet_threading { threading_enabled = enabled; threading_width = width; threading_color = color })
        | _ -> Error Invalid_request)
@@ -1692,14 +1772,23 @@ let decode_request ~operation value =
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
   | 43, Json.Array [||] -> Ok Get_host_info
+  | 66, Json.Array [|Json.String op; Json.String id; Json.String before|]
+      when fits_bytes 96 id && fits_bytes 96 before &&
+           (op = "moveTab" || before = "") &&
+           (match op with
+            | "snapshot" -> id = ""
+            | "activateTab" | "closeTab" | "moveTab" | "focusPane" | "closePane"
+            | "split" | "newTab" -> id <> ""
+            | _ -> false) -> Ok (Workspace_request (op, id, before))
+  | 66, _ -> Error Invalid_request
   | 48, Json.Array [||] -> Ok Navigate_backward
   | 49, Json.Array [||] -> Ok Navigate_forward
-  | (41 | 42) as operation, Json.Array [|target|] ->
+  | 41, Json.Array [|target|] ->
       let* target = navigation_target target in
-      Ok (if operation = 41 then Navigate target else Open_sidebar target)
+      Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -1710,12 +1799,22 @@ let capability_name = function
   | Graph_write -> "graph_write"
   | Assets -> "assets"
   | Network _ -> "network"
+  | Local_services _ -> "local_services"
 
 let reply_value = function
   | Editing_context context -> editing_context_value context
   | Plugin_info (id, capabilities) ->
       let normalized_capabilities = List.sort_uniq Stdlib.compare capabilities in
       Json.Object ["id", Json.String id; "runtime", Json.String "quickjs";
+        "workspace", Json.Object [
+          "version", Json.Number 1.;
+          "granted", Json.Bool (List.mem Editor_command capabilities);
+          "operations", Json.Array (Array.map (fun op -> Json.String op)
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "Workspace.snapshot"; "Workspace.onChanged";
+              "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane";
+              "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget";
+              "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout";
+              "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]
   | Editing_state (Some context) -> editing_context_value context
@@ -1725,7 +1824,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
+  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Workspace_registered | Event_subscribed -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value
@@ -1746,7 +1845,8 @@ let program actions =
     | [] -> Ok actions
     | _ when count >= max_calls -> Error Resource_limit
     | (Insert_text text | Replace_block text) :: rest ->
-        let bytes = bytes + String.length text in
+        let* size = text_bytes text in
+        let bytes = bytes + size in
         if bytes > max_message_bytes then Error Resource_limit
         else let* () = validate_value (Json.String text) in loop (count + 1) bytes rest
     | [Show_date_picker] | [Exit_editing] -> Ok actions

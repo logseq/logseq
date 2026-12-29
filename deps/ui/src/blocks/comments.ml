@@ -36,7 +36,9 @@ let ensure_for uuids = Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids
    block or the current selection *)
 let add_comment () =
   match S.editing () with
-  | Some e when String.trim e.S.buffer = "" ->
+  | Some e when String.trim e.S.buffer = ""
+                && Option.is_none (!S.code_buffer_of e.S.uuid)
+                && not (Option.exists Outliner_ops.is_source_block (S.find e.S.uuid)) ->
       let repo = Runtime.repo () in
       ignore
         (let* () =
@@ -57,23 +59,24 @@ let add_comment () =
            Comments_ops.reveal_if_requested e.S.uuid
          end;
          Js.Promise.resolve ())
-  | _ -> (
+  | Some e ->
+      let repo = Runtime.repo () in
+      Editor_actions.exit_editing_session e (fun () ->
+          if Runtime.repo () = repo && S.editing () = None then ensure_for [ e.S.uuid ])
+  | None ->
       Editor_actions.exit_edit ~select:false;
       let uuids =
-        match S.editing_uuid () with
-        | Some u -> [ u ]
-        | None -> (
-            match Editor_actions.selected_uuids () with
-            | [] when (S.selection_state ()).selected_footer <> None -> []
-            | [] -> (
-                (* cmdk opens after the editor already blur-committed;
-                   cljs still sees the edit block as the context *)
-                match !(Editor_actions.last_edit_uuid) with
-                | Some u -> [ u ]
-                | None -> [])
-            | sel -> sel)
+        match Editor_actions.selected_uuids () with
+        | [] when (S.selection_state ()).selected_footer <> None -> []
+        | [] -> (
+            (* cmdk opens after the editor already blur-committed;
+               cljs still sees the edit block as the context *)
+            match !(Editor_actions.last_edit_uuid) with
+            | Some u -> [ u ]
+            | None -> [])
+        | sel -> sel
       in
-      match uuids with [] -> () | _ -> ensure_for uuids)
+      (match uuids with [] -> () | _ -> ensure_for uuids)
 
 (* ---- view ---- *)
 

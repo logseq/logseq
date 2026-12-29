@@ -166,7 +166,7 @@ let () =
     let* () = Keyboard.enter env in
     let* _ = E2e_assert.is_visible_l
       (has_text env "First inline object" ".ls-view-body .ls-table-row") in
-    let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 0 in
     let* () = Pw.refresh env in
     let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 3 in
     let* () = E2e_assert.have_count_l
@@ -209,11 +209,11 @@ let () =
     let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
       ".ls-table-cell:focus:has(.table-block-title)") in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "table-multi-value-edit-and-sidebar-scrolling" (fun () ->
+  Fest.Promise.test "table-multi-value-edit-and-pane-scrolling" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* container = Ls_page.get_page_name env in
@@ -240,23 +240,24 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-block textarea:focus" in
     let* () = Keyboard.esc env in
     let* page = Api.ls_api_call env "editor.getPage" [| Api.str tag |] in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
-    let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-table-row" in
-    let* (aligned : bool) = Pw.eval_js env
-      {|(async () => {
-        const sidebar = document.querySelector('.sidebar-item-list');
-        const main = document.getElementById('main-content-container');
+    let* { Panes.side; main } =
+      Panes.open_beside env (Option.get (Api.get_uuid page ())) in
+    let* _ = E2e_assert.is_visible env (side ^ ".ls-table-row") in
+    let* (aligned : bool) = Pw.eval_js_arg env
+      {|(async ([side, other]) => {
+        const pane = document.querySelector(side + '.ls-pane-scroll');
+        const main = document.querySelector(other + '.ls-pane-scroll');
         const previous = main.scrollTop;
-        const top = sidebar.getBoundingClientRect().top;
-        const table = sidebar.querySelector('.ls-table-rows');
+        const top = pane.getBoundingClientRect().top;
+        const table = pane.querySelector('.ls-table-rows');
         const header = table.querySelector('.ls-table-header');
-        sidebar.scrollTop += table.getBoundingClientRect().top - top + 150;
+        pane.scrollTop += table.getBoundingClientRect().top - top + 150;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return table.getBoundingClientRect().top < top && main.scrollTop === previous &&
           Math.abs(header.getBoundingClientRect().top - top) <= 1;
-      })()|} in
+      })|} [| side; main |] in
     Fest.equal aligned true Fest.expect;
-    let* () = Pw.click env ".toggle-right-sidebar" in
+    let* () = Panes.close_all env in
     let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
     (* Wait for the debounced filter to take effect before adding an excluded row. *)
     let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note 1" in
@@ -266,7 +267,7 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
     let* () = Util.press_seq env "Outside results" in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" ".cp__right-sidebar.open") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" Panes.selected) in
     Fixtures.validate_graph env)
 
 let regex_quote s =
@@ -463,7 +464,7 @@ let () =
       let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
       let* () = Keyboard.enter env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
-      let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+      let* () = E2e_assert.have_count env ".ls-pane" 0 in
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
       Fixtures.validate_graph env))
@@ -744,7 +745,7 @@ let () =
       let choose ?modifiers row =
         let* () = Pw.hover_l row in
         Pw.click_l ?modifiers (Pw.sub row "[aria-label='Select row']") in
-      let title row = Pw.text_of_l (Pw.sub row "a.page-ref") in
+      let title row = Pw.text_of_l (Pw.sub row "a.page-ref[data-uuid]") in
       let* start = title first in
       let* () = choose first in
       let* () = scroll `Bottom in
@@ -1211,8 +1212,22 @@ let () =
     let* () =
       Pw.click_l (has_text env "Rename" "[role='menuitem']")
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* original = Pw.input_value env ".block-title-wrap input" in
+    let* () = Pw.fill env ".block-title-wrap input" "Discard this draft" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* restored = Pw.input_value env ".block-title-wrap input" in
+    Fest.deep_equal restored original Fest.expect;
     let* () = Pw.click env "[role='menu'] .block-title-wrap" in
     let* () = Util.press_seq env view_title in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
     let* () = Keyboard.enter env in
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
@@ -1442,7 +1457,7 @@ let () =
         (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
     in
     let* () = Pw.click_l (view_action_button env "plus") in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     let* () = Util.wait_editor_visible env in
     let* () = Util.press_seq env "New table object" in
     let* () = Util.exit_edit env in
@@ -1450,6 +1465,38 @@ let () =
       E2e_assert.is_visible_l
         (has_text env "New table object" ".ls-view-body .ls-table-row")
     in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-property-picker-anchors-and-submenus-dismiss-on-leave" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* _ = seed_table_view env "table-picker-controls" in
+    let trigger = "button[id^='view-add-property-']" in
+    let input = ".ls-property-select-input" in
+    let* () = Pw.click env trigger in
+    let* _ = E2e_assert.is_visible env input in
+    let* (anchored : bool) = Pw.eval_js env
+      {|(() => {
+        const button = document.querySelector("button[id^='view-add-property-']").getBoundingClientRect();
+        const picker = document.querySelector('.ls-property-select-input').getBoundingClientRect();
+        return picker.left < button.right && picker.right >= button.left - 32
+          && Math.abs(picker.top - button.bottom) < 40;
+      })()|} in
+    Fest.deep_equal anchored true Fest.expect;
+    let* () = Pw.fill env input "Table test field" in
+    let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
+    let* () = Pw.click_l (Util.get_by_text env "Text" true) in
+    let* _ = E2e_assert.is_visible_l (has_text env "Table test field" ".ls-table-header-cell") in
+    let* () = open_view_more_actions env in
+    let* () = open_view_submenu env "Columns visibility" in
+    let* () = Pw.hover_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ~timeout:3000. "[role='menuitemcheckbox']" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* () = Keyboard.esc env in
     Fixtures.validate_graph env)
 
 let () =
@@ -1468,12 +1515,17 @@ let () =
         (has_text env "Status" ".ls-table-header-cell")
         0
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env "[role='menuitemcheckbox']" in
+    let* () = Pw.hover_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']") in
     let* () = Util.double_esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Columns visibility" in
     let* () =
       Pw.click_l
-        (has_text env "Status" "[role='menuitemcheckbox']")
+        (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']")
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -1509,6 +1561,17 @@ let () =
         (has_text env "Closed" ".ls-view-body")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (Playwright.locator_nth (Pw.q env "button[id^='view-add-property-']") 1) in
+    let* _ = E2e_assert.is_visible env ".ls-property-select-input" in
+    let* (second_header : bool) = Pw.eval_js env
+      {|(() => {
+        const buttons = document.querySelectorAll("button[id^='view-add-property-']");
+        const picker = document.querySelector('.ls-property-select-input').closest('.ls-property-dialog').getBoundingClientRect();
+        const button = buttons[1].getBoundingClientRect();
+        return Math.min(Math.abs(picker.top - button.bottom), Math.abs(picker.bottom - button.top)) < 24;
+      })()|} in
+    Fest.deep_equal second_header true Fest.expect;
+    let* () = Keyboard.esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Sort groups by" in
     let* () =

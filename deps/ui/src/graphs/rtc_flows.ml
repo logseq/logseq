@@ -385,6 +385,12 @@ let on_online () = if Ui_services.env_online () then emit None
 
 let sign_out () =
   let open Promise_ext in
+  let* _ =
+    Runtime.invoke "thread-api/clear-e2ee-password" []
+    |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("clear-e2ee-password failed", error);
+           Js.Promise.resolve Wire.Nil)
+  in
   let* () = Platform.clear_auth_tokens () in
   (* Native clear already invalidated the matching session on all workers.
      An unconditional stop here could stop a concurrent login. *)

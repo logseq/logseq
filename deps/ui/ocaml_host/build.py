@@ -257,6 +257,29 @@ def bundle_linux_decor(libraries, resources, env):
     shutil.copy2("/usr/share/doc/libdecor-0-plugin-1-cairo/copyright", licenses / "LICENSE")
 
 
+def bundle_linux_jpeg(host, libraries, resources, env):
+    # A system library with the same SONAME may lack libjpeg-turbo's ICC API.
+    needed = subprocess.check_output(
+        ["patchelf", "--print-needed", host], text=True, env=env).splitlines()
+    jpeg, = [name for name in needed if name.startswith("libjpeg.so.")]
+    libdir = subprocess.check_output(
+        ["pkg-config", "--variable=libdir", "libjpeg"], text=True, env=env).strip()
+    shutil.copy2(Path(libdir) / jpeg, libraries / jpeg)
+
+    license_override = env.get("LIBJPEG_LICENSE_FILE")
+    candidates = [Path(license_override)] if license_override else [
+        Path("/usr/share/doc/libjpeg-turbo8/copyright"),
+        Path("/usr/share/doc/libjpeg62-turbo/copyright"),
+        Path("/usr/share/licenses/libjpeg-turbo/LICENSE.md"),
+    ]
+    license_file = next((path for path in candidates if path.is_file()), None)
+    if license_file is None:
+        raise ValueError("Set LIBJPEG_LICENSE_FILE to the license notice for libjpeg-turbo")
+    licenses = resources / "licenses/libjpeg-turbo"
+    licenses.mkdir(parents=True)
+    shutil.copy2(license_file, licenses / "LICENSE")
+
+
 def bundle_linux_webp(libraries, resources, env):
     def pkg_variable(package, variable):
         return Path(subprocess.check_output(
@@ -387,6 +410,12 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
+def generate_build_metadata(environment):
+    run(sys.executable, ROOT / "deps/db-worker/scripts/build_metadata.py",
+        "--repo-root", ROOT, ROOT / "deps/db-worker/bin/build_metadata.ml",
+        env=environment)
+
+
 def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
@@ -406,6 +435,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
         if build_environment.get("PKG_CONFIG_PATH"):
             pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
         build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
+    generate_build_metadata(build_environment)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,
@@ -414,11 +444,14 @@ def build(output, lui_source=None, build_root=None, identity=None):
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
+    worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
+                              build_root / "db" if build_root is not None else None)
+    host_target = "ocaml_host/logseq_native.so" if sys.platform == "darwin" else "ocaml_host/logseq_native.exe"
+    if sys.platform == "darwin":
+        build_environment["LOGSEQ_MACOS_FONTS"] = "resources"
     symlink_originals = materialize_windows_symlink_placeholders()
     try:
-        worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
-                                  build_root / "db" if build_root is not None else None)
-        host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
+        host_build = dune_build(HERE.parent, host_target, build_environment,
                                 build_root / "ui" if build_root is not None else None)
     finally:
         restore_windows_symlink_placeholders(symlink_originals)
@@ -437,11 +470,16 @@ def build(output, lui_source=None, build_root=None, identity=None):
         resources = contents / "Resources"
         binaries.mkdir(parents=True)
         resources.mkdir()
-        host = binaries / ("LogseqNative.exe" if windows else "LogseqNative")
+        launcher = binaries / ("LogseqNative.exe" if windows else "LogseqNative")
+        host = launcher
+        if sys.platform == "darwin":
+            frameworks = contents / "Frameworks"
+            frameworks.mkdir()
+            host = frameworks / "libLogseqNative.dylib"
         worker = binaries / "logseq-db-worker.exe" if windows else resources / "logseq-db-worker"
         # Dune outputs can be read-only, which prevents replacing a Windows package.
         copy_executable = shutil.copyfile if windows else shutil.copy2
-        copy_executable(host_build / "default/ocaml_host/logseq_native.exe", host)
+        copy_executable(host_build / "default" / host_target, host)
         copy_executable(worker_build / "default/bin/main.exe", worker)
         if sdl_dir is not None:
             shutil.copy2(sdl_dir / "bin/SDL3.dll", binaries)
@@ -472,15 +510,19 @@ def build(output, lui_source=None, build_root=None, identity=None):
                 "logseq_dirty": bool(subprocess.check_output(
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
+            # Strip only the staged ELF files, before patchelf moves sections.
+            for binary in (host, worker):
+                binary.chmod(binary.stat().st_mode | 0o200)
+                run("strip", "--strip-unneeded", binary, env=build_environment)
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             bundle_little_cms(staged / "lib", resources, build_environment)
+            bundle_linux_jpeg(host, staged / "lib", resources, build_environment)
             bundle_linux_webp(staged / "lib", resources, build_environment)
             sdl = Path(subprocess.check_output(
                 ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
             shutil.copy2(sdl / "libSDL3.so.0", staged / "lib/libSDL3.so.0")
             bundle_linux_decor(staged / "lib", resources, build_environment)
             bundle_linux_file_chooser(resources)
-            host.chmod(host.stat().st_mode | 0o200)
             run("patchelf", "--set-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
             (resources / "icons").mkdir()
@@ -536,9 +578,14 @@ def build(output, lui_source=None, build_root=None, identity=None):
                 ["pkg-config", "--variable=libdir", "sdl3"],
                 text=True, env=build_environment).strip()
             run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-s", sdl_libdir,
-                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/",
+                "-d", frameworks, "-p", "@executable_path/../Frameworks/",
                 input=b"quit\n")
-            frameworks = contents / "Frameworks"
+            # Both launchers are one directory below Contents. Load the same
+            # runtime directly so argv and the process identity stay intact.
+            run("install_name_tool", "-id", f"@executable_path/../Frameworks/{host.name}", host)
+            ocaml_include = subprocess.check_output(
+                ["opam", "exec", "--", "ocamlc", "-where"], text=True, env=build_environment).strip()
+            run("cc", "-Os", "-I", ocaml_include, HERE / "macos_launcher.c", host, "-o", launcher)
             code_editor_source = host_build / "default/native/code_editor/logseq_code_editor.cmxs"
             code_editor = frameworks / code_editor_source.name
             shutil.copy2(code_editor_source, code_editor)
@@ -551,7 +598,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
             alias = frameworks / "libSDL3.dylib"
             if alias != runtimes[0] and not alias.exists():
                 alias.symlink_to(runtimes[0].name)
-            for binary in [host, worker, code_editor, *frameworks.glob("*.dylib")]:
+            for binary in [launcher, worker, code_editor, *frameworks.glob("*.dylib")]:
                 dependencies = subprocess.check_output(["otool", "-L", binary], text=True)
                 if "libSDL2" in dependencies:
                     raise ValueError("SDL2 is forbidden in SDL3 native releases")
@@ -565,7 +612,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
             # A symlink resolves back into the main bundle when reopening
             # from the Dock. Sign a standalone entry with the same rpaths.
             editor = helpers / "LogseqQuickAdd"
-            shutil.copy2(host, editor)
+            shutil.copy2(launcher, editor)
             for binary in [worker, capture, editor, code_editor, *frameworks.glob("*.dylib")]:
                 if not binary.is_symlink():
                     run(*sign, binary)

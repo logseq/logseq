@@ -21,7 +21,9 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
+external process_exited : int -> bool = "logseq_native_process_exited"
 
 external read_online : unit -> bool option = "logseq_native_network_online"
 
@@ -49,19 +51,38 @@ let asset_path path =
     in
     Filename.concat root path
 
+let file_url ~windows ~external_link path =
+  let path = if windows then String.map (function '\\' -> '/' | c -> c) path else path in
+  let path =
+    if not (windows && external_link) then path
+    else if String.starts_with ~prefix:"//?/UNC/" path then
+      "//" ^ String.sub path 8 (String.length path - 8)
+    else if String.starts_with ~prefix:"//?/" path then
+      String.sub path 4 (String.length path - 4)
+    else path
+  in
+  let host, path =
+    if windows && external_link && String.starts_with ~prefix:"//" path then
+      (* Clipboard consumers require a UNC authority. Internal loaders keep
+         the server in the path so their local-file round trip is lossless. *)
+      match String.index_from_opt path 2 '/' with
+      | Some i when i > 2 && i + 1 < String.length path ->
+          String.sub path 2 (i - 2), String.sub path i (String.length path - i)
+      | _ -> invalid_arg "A Windows share file URL requires a host and share"
+    else if windows && not (String.starts_with ~prefix:"/" path) then "", "/" ^ path
+    else "", path
+  in
+  let encoded = Uri.pct_encode ~component:(`Custom (`Path, "/", "")) path in
+  Uri.to_string (Uri.make ~scheme:"file" ~host ~path:encoded ())
+
 let resource_url path =
   let resource_path = asset_path path in
   let absolute_path =
     if Filename.is_relative resource_path then Filename.concat (Sys.getcwd ()) resource_path
     else resource_path in
-  let absolute_path =
-    if Sys.win32 then
-      let path = String.map (function '\\' -> '/' | c -> c) absolute_path in
-      if String.starts_with ~prefix:"/" path then path else "/" ^ path
-    else absolute_path
-  in
-  let encoded = Uri.pct_encode ~component:(`Custom (`Path, "/", "")) absolute_path in
-  Uri.to_string (Uri.make ~scheme:"file" ~host:"" ~path:encoded ())
+  file_url ~windows:Sys.win32 ~external_link:false absolute_path
+
+let external_file_url ~windows path = file_url ~windows ~external_link:true path
 
 let file_uri_path uri =
   let path = Uri.pct_decode (Uri.path uri) in
@@ -358,6 +379,17 @@ let local_storage_set k v =
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";
   update_preferences (fun () -> Hashtbl.remove ls k)
+
+let content_zoom_key = "desktop-content-zoom"
+
+let content_zoom () =
+  match Option.bind (local_storage_get content_zoom_key) float_of_string_opt with
+  | Some value when value >= 0.5 && value <= 3. -> value
+  | _ -> 1.
+
+let save_content_zoom value =
+  if value = 1. then local_storage_remove content_zoom_key
+  else local_storage_set content_zoom_key (Printf.sprintf "%.17g" value)
 
 let session : (string, string) Hashtbl.t = Hashtbl.create 16
 

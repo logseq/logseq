@@ -123,7 +123,7 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false)
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview)
     ?query_function ?highlight ?parsed s : t =
   let plain_text s =
     match highlight, parsed with
@@ -140,7 +140,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     match parsed with
     | Some children -> children
     | None ->
-        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ?highlight s
+        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ~asset_context ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -152,7 +152,8 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
       if String.trim before = "" then children
       else
         D.el ~tag:"div" ~style_class:"video-inline-text"
-          (Render_inline.parse ~self ?query_function ~display_math_row:`Outline_width ?highlight before)
+          (Render_inline.parse ~self ?query_function ~display_math_row:`Outline_width
+             ~asset_context:(Render_inline.nested_asset_context asset_context) ?highlight before)
           :: children
     in
     let rec segments start children = function
@@ -246,67 +247,7 @@ let deprecated_latex_export s =
 let deprecated_warning key =
   box ~style_class:"warning" [ text ~value:(I18n.t key) [] ]
 
-(* #+BEGIN_SRC lang\n...\n#+END_SRC or a markdown ```lang\n...\n``` fence —
-   code block; plain pre.CodeMirror-line fallback (real CodeMirror mount
-   is a separate editor concern). *)
-let src_block_with_save s =
-  let finish markdown_fence prefix_end body s =
-    let prefix = String.sub s 0 prefix_end in
-    let suffix_start = prefix_end + String.length body in
-    let suffix =
-      String.sub s suffix_start (String.length s - suffix_start)
-    in
-    let drop_prefix n = String.sub suffix n (String.length suffix - n) in
-    let line_separator, suffix =
-      if markdown_fence && String.starts_with ~prefix:"\r\n" suffix then
-        "\r\n", drop_prefix 2
-      else if String.starts_with ~prefix:"\n" suffix then
-        "\n", drop_prefix 1
-      else if markdown_fence && String.ends_with ~suffix:"\r\n" prefix then
-        "\r\n", suffix
-      else "\n", suffix
-    in
-    let save_source value =
-      let value =
-        (* A one-line source has no separator of its own. Use the
-           enclosing Markdown fence's separator for newly added lines. *)
-        if line_separator = "\r\n" && not (String.contains body '\n')
-           && String.contains value '\n' then begin
-          let buffer = Buffer.create (String.length value) in
-          String.iteri (fun i c ->
-            if c = '\n' && (i = 0 || value.[i - 1] <> '\r') then
-              Buffer.add_char buffer '\r';
-            Buffer.add_char buffer c) value;
-          Buffer.contents buffer
-        end else value
-      in
-      let separator =
-        if value = "" then ""
-        else if suffix <> "" && markdown_fence then line_separator
-        else if suffix = ""
-             || (String.length value > 0 && value.[String.length value - 1] = '\n')
-        then ""
-        else "\n"
-      in
-      prefix ^ value ^ separator ^ suffix
-    in
-    save_source
-  in
-  match Str_util.source_fence_at s 0 with
-  | None -> None
-  | Some fence ->
-      let { Str_util.marker_end; body_start; body_end; stop; markdown } = fence in
-      let lang = String.trim (Render_inline.sub s marker_end (body_start - marker_end - 1)) in
-      let n = String.length s in
-      let source_end =
-        if markdown && body_end < n && body_end > body_start && s.[body_end - 1] = '\n' then
-          if body_end - 1 > body_start && s.[body_end - 2] = '\r'
-          then body_end - 2 else body_end - 1
-        else body_end
-      in
-      let body = Render_inline.sub s body_start (source_end - body_start) in
-      let trailing = Render_inline.sub s stop (n - stop) in
-      Some (lang, body, finish markdown body_start body s, trailing)
+let src_block_with_save = Str_util.src_block_with_save
 
 let src_block s =
   match src_block_with_save s with
@@ -383,7 +324,7 @@ let code_block_actions ~self ~instance_key ~calc lang =
         ~style_class:"select-language"
         ~accessibility_identifier:("code-language-" ^ self)
         ~text:
-          (if lang <> "" then lang
+          (if lang <> "" then Code_mirror.language_label lang
            else I18n.t "editor/code-language-placeholder")
         ~icon:(`app "chevron-down") ~icon_placement:`trailing
         ~on_press:(fun _ -> Code_mirror.open_lang_picker self)
@@ -678,17 +619,19 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
             (String.concat "\n" (List.rev ls)))
     segs
 
+let heading_content ?heading s =
+  (* Template copies can retain a Markdown prefix alongside the same
+     heading property. Consume the marker once, as for a raw title. *)
+  match heading, heading_level s with
+  | Some lvl, Some (prefix, rest) when prefix = lvl -> (rest, Some lvl)
+  | Some lvl, _ when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
+  | _, Some (lvl, rest) -> (rest, Some lvl)
+  | _, None -> (s, None)
+
 (* content for a (possibly quoted) body — headings nest inside quote *)
 let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
-    ?(prefix : t option = None) ?(source_offsets = false) ?highlight s =
-  let rest, lvl =
-    match heading with
-    | Some lvl when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
-    | _ -> (
-        match heading_level s with
-        | Some (lvl, rest) -> (rest, Some lvl)
-        | None -> (s, None))
-  in
+    ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview) ?highlight s =
+  let rest, lvl = heading_content ?heading s in
   let video_macros = Render_inline.video_macros rest in
   if video_macros <> [] then
     (* cljs: video titles render div.block-title-wrap.has-video-embed
@@ -698,13 +641,13 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
       ~cls:
         ("block-title-wrap has-video-embed"
          ^ match lvl with Some _ -> " as-heading" | None -> "")
-      ~self ?query_function ~wrap_attrs ~prefix ~video_macros ?highlight rest
+      ~self ?query_function ~wrap_attrs ~prefix ~video_macros ~asset_context ?highlight rest
   else
     match lvl with
     | Some lvl ->
         let heading_line =
           wrap ~tag:("h" ^ string_of_int lvl)
-            ~cls:"block-title-wrap as-heading" ~self ?query_function ~wrap_attrs ~prefix
+            ~cls:"block-title-wrap as-heading" ~asset_context ~self ?query_function ~wrap_attrs ~prefix
             ?highlight
         in
         (match String.index_opt rest '\n' with
@@ -721,7 +664,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
                with_body (heading_line (String.sub rest 0 i))
                  (wrap ~cls:"block-body" ~self ?query_function ?highlight body)
              else
-               let first, body = Render_inline.heading_lines ~self ?query_function ?highlight rest in
+               let first, body = Render_inline.heading_lines ~asset_context ~self ?query_function ?highlight rest in
                let heading = heading_line ~parsed:first "" in
                match body with
                | None -> heading
@@ -732,7 +675,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
             ~style_class:"block-title-wrap" ~attrs:wrap_attrs
             ((match prefix with Some p -> [ p ] | None -> [])
              @ [ text ~key:"btw-empty-line" ~value:{js|​|js} [] ])
-        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ?highlight rest
+        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ~asset_context ?highlight rest
 
 
 (* @@html:<fragment> whole-title — parsed into real elements so the e2e
@@ -770,13 +713,13 @@ let quote_body s =
     Some (String.trim stripped)
   else None
 
-let quote_el ~self ?query_function body : t =
+let quote_el ~asset_context ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
     [ quote_surface
       [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
             (Render_inline.parse ~self ?query_function ~display_math_row:`Text_width
-               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
+               ~hard_breaks:true ~asset_context body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >
@@ -855,10 +798,87 @@ let rule_el ~self : t =
      ~height:1 ~border_width:0
      ~background:"var(--lx-gray-05, var(--ls-border-color, var(--rx-gray-05)))" []))))
 
-let body_el ~self ?query_function s : t option =
+(* Keep the marker position in the original title. Equal labels, formatting and
+   references must not affect which checkbox is toggled. *)
+let checklist s =
+  let n = String.length s in
+  let rec indent i = if i < n && (s.[i] = ' ' || s.[i] = '\t') then indent (i + 1) else i in
+  let paragraph start stop acc =
+    if start >= stop then acc
+    else `Paragraph (Render_inline.sub s start (stop - start)) :: acc
+  in
+  let rec scan start i acc =
+    if i >= n then
+      match acc with [] -> None | _ -> Some (List.rev (paragraph start n acc))
+    else match Str_util.source_fence_at s i with
+    | Some fence -> scan start fence.stop acc
+    | None ->
+        let stop = Option.value (String.index_from_opt s i '\n') ~default:n in
+        let first = indent i in
+        let mark = indent (first + 1) in
+        if first + 1 < mark && mark + 3 <= stop && List.mem s.[first] ['-'; '*'; '+']
+           && s.[mark] = '[' && List.mem s.[mark + 1] [' '; 'x'; 'X'] && s.[mark + 2] = ']'
+           && (mark + 3 = stop || s.[mark + 3] = ' ' || s.[mark + 3] = '\t')
+        then
+          let label = indent (mark + 3) in
+          let item = `Item (mark + 1, s.[mark + 1] <> ' ', Render_inline.sub s label (stop - label)) in
+          scan (stop + 1) (stop + 1) (item :: paragraph start (i - 1) acc)
+        else scan start (stop + 1) acc
+  in
+  if String.contains s '[' && (String.contains s '\n' || List.mem s.[0] ['-'; '*'; '+'; ' '; '\t'])
+  then scan 0 0 [] else None
+
+let checklist_el ~self ~editable ~source ~source_pos ~render lines =
+  let editable = editable && self <> "" && not (Ui_services.env_publishing ()) in
+  let line = function
+    | `Paragraph body -> render body
+    | `Item (index, checked, label) ->
+        let on_toggle checked =
+          (* A folded row renders only the first line. Always edit the full title. *)
+          let full = Editor_actions.display_title self in
+          if editable && (full = source || Render_inline.first_line full = source) then
+            let mark = source_pos index in
+            let title = Render_inline.sub full 0 mark ^ (if checked then "x" else " ")
+              ^ Render_inline.sub full (mark + 1) (String.length full - mark - 1) in
+            ignore (Editor_actions.commit_result self title)
+        in
+        [row ~cross:`center ~gap:6
+          [ Ui_components.checkbox ~checked ~label
+              ~disabled:(not editable) ~on_toggle []
+          ; column ~grow:1. ~min_width:0 (render label) ]]
+  in
+  column ~cross:`stretch ~gap:2 (List.concat_map line lines)
+
+let admonition s =
+  let prefix = "#+begin_" in
+  if not (Str_util.starts_with_ci s prefix) then None else
+  let s = String.trim s in
+  match String.index_opt s '\n', String.rindex_opt s '\n' with
+  | Some first, Some last when last > first ->
+      let start = String.length prefix in
+      let kind = Render_inline.sub s start (first - start) |> String.trim |> String.lowercase_ascii in
+      let closing = Render_inline.sub s (last + 1) (String.length s - last - 1) |> String.lowercase_ascii in
+      if closing <> "#+end_" ^ kind then None else
+      Option.map (fun name -> name, Render_inline.sub s (first + 1) (last - first - 1))
+        (List.assoc_opt kind
+          ["note", "info-circle"; "tip", "bulb"; "important", "alert-circle";
+           "caution", "alert-octagon"; "warning", "alert-triangle"; "pinned", "pin"])
+  | _ -> None
+
+let admonition_el ~render (name, body) =
+  row ~cross:`center ~padding:8 ~margin_vertical:8 ~gap:16
+    [ icon ~name:(`app name) ~point_size:22 ~foreground:"var(--lx-accent-11)" []
+    ; box ~width:1 ~min_height:24 ~background:"var(--ls-border-color)" []
+    ; column ~grow:1. ~min_width:0 (render body) ]
+
+let body_el ~editable ~self ?query_function s : t option =
   if horizontal_rule s then Some (rule_el ~self)
   else match quote_body s with
-  | Some rest -> Some (quote_el ~self ?query_function rest)
+  | Some rest ->
+      let asset_context =
+        if editable && Ui_services.env_native_block_controls () then Render_inline.Standalone_reference
+        else Render_inline.Preview in
+      Some (quote_el ~asset_context ~self ?query_function rest)
   | None -> Option.map (table_el ~self ?query_function) (table_parts s)
 
 (* cljs block-title picks the .block-head-wrap carrier by
@@ -876,65 +896,92 @@ let title_outer_kind (b : Model.block) =
     | Some "math" -> None
     | _ ->
         let s = b.Model.block_title in
-        if src_block s <> None || src_eval_parts s <> None then
-          Some `flex
-        else if quote_body s <> None || horizontal_rule s || table_parts s <> None
-             || snd (Str_util.footnote_parts s) <> [] then Some `block
-        else Some `inline
+        match src_block_with_save s with
+        | Some (_, _, _, trailing) when checklist trailing <> None -> Some `block
+        | Some _ -> Some `flex
+        | None ->
+            if src_eval_parts s <> None then Some `flex
+            else if quote_body s <> None || horizontal_rule s || table_parts s <> None
+                 || admonition s <> None || checklist s <> None
+                 || snd (Str_util.footnote_parts s) <> [] then Some `block
+            else Some `inline
 
 (* self: uuid of the block whose title this is — seeds the ref chain
    (cljs :ref-set) that suppresses self/cycle references.
    is_cards: class-Cards blocks append "Practice". *)
-let rec title ?heading ?(is_cards = false)
+let title ?heading ?(is_cards = false)
     ?(card_eid : int option = None) ?(self = "") ?query_function
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight
-    ?(editable = true) ?(source_offsets = true) (s : string) : t list =
-  match html_body s with
+    ?(editable = true) ?(source_offsets = true) (source : string) : t list =
+  match html_body source with
   | Some frag -> Render_html.els_of_string frag
-
   | None ->
-      let body, notes = Str_util.footnote_parts s in
-      if notes <> [] then
-        (if body = "" then [] else
-         if src_block body <> None then
-           (* Footnote extraction changed the editor's source. Render the
-              fence as a preview so edits use the original full title. *)
-           [ content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body ]
-         else title ?heading ~card_eid ~self ?query_function ~wrap_attrs ~prefix ?highlight ~editable
-                ~source_offsets:false body)
+      let body, notes = Str_util.footnote_parts source in
+      let practice () = if is_cards then [practice_el ~eid:card_eid] else [] in
+      let source_pos index =
+        (* Definitions are removed in source order. Each preceding range shifts
+           subsequent markers back to their original position. *)
+        List.fold_left (fun pos (note : Str_util.footnote_definition) ->
+          if pos < note.source_start then pos else pos + note.source_stop - note.source_start)
+          index notes
+      in
+      let with_notes elements =
+        elements
         @ List.mapi (fun index {Str_util.name; body; _} ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
               (Render_inline.parse ~self ?query_function body
                @ [Render_inline.footnote_anchor ~back:true name])) notes
-        @ (if is_cards then [practice_el ~eid:card_eid] else [])
-      else if deprecated_quote s then
-        [ (* data-node-type attr is an e2e selector *)
-          box ~key:"rc-quote"
-            ~data_attrs:[ ("data-node-type", "quote") ]
-            [ deprecated_warning "block/deprecated-quote" ] ]
-      else if deprecated_query s then
-        [ deprecated_warning "block/deprecated-query-syntax" ]
-      else if deprecated_latex_export s then
-        [ deprecated_warning "block/deprecated-latex-export" ]
-      else
-        match body_el ~self ?query_function s with
-        (* block-level mldoc constructs render as the head's direct
-           content — no .block-title-wrap line (cljs mldoc puts
-           .block-body inside .block-content-inner) *)
-        | Some body -> [ body ]
-        | None -> (
+        @ practice ()
+      in
+      (* Nested paragraphs share the title renderer, but only the whole
+         title owns its heading, editor offsets and Practice control. *)
+      let inline s render =
+        let nested = render ~heading:None ~prefix:None ~wrap_attrs:[] ~source_offsets:false ~tail:[] in
+        let markup ~source_pos ~tail s plain =
+          match checklist s with
+          | Some lines ->
+              checklist_el ~self ~editable ~source ~source_pos ~render:nested lines :: tail
+          | None -> plain s
+        in
         match src_block_with_save s with
         | Some (lang, code, save_source, trailing) ->
+            let start = String.length s - String.length trailing in
             code_block ~self ~editable ~save_source lang code
             :: (if String.trim trailing = "" then []
-                else [ content ~self ?query_function ?highlight trailing ])
-        | None -> (
-            (* {{query}} is a normal inline macro — macro_el renders the
-               deprecation .warning inside .block-title-wrap like cljs *)
-            let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
+                else markup ~source_pos:(fun pos -> start + pos) ~tail:[] trailing nested)
+        | None ->
+            let tail = if notes = [] then practice () else [] in
+            match admonition s with
+            | Some block -> admonition_el ~render:nested block :: tail
+            | None ->
+                markup ~source_pos ~tail s
+                  (render ~heading ~prefix ~wrap_attrs ~source_offsets:(source_offsets && notes = []) ~tail)
+      in
+      let render s =
+        if deprecated_quote s then
+          [ box ~key:"rc-quote"
+              ~data_attrs:[ ("data-node-type", "quote") ]
+              [ deprecated_warning "block/deprecated-quote" ] ]
+        else if deprecated_query s then [ deprecated_warning "block/deprecated-query-syntax" ]
+        else if deprecated_latex_export s then [ deprecated_warning "block/deprecated-latex-export" ]
+        else
+          match body_el ~editable ~self ?query_function s with
+          | Some body -> [body]
+          | None -> (
+          inline s (fun ~heading ~prefix ~wrap_attrs ~source_offsets ~tail s ->
             content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
+              ~asset_context:(if editable then Standalone_reference else Preview)
               ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
+      in
+      if notes = [] then render source
+      else
+        with_notes
+          (if body = "" then []
+           else if src_block body <> None then
+             (* A fence exposed by removing definitions is a preview. *)
+             [content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body]
+           else render body)
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
@@ -943,7 +990,7 @@ let rec title ?heading ?(is_cards = false)
 let title_block ?(self = "") ?resolved ?(annot = false) ?query_function ?highlight
     ?(editable = true) (b : Model.block) : t list =
   let s = b.Model.block_title in
-  let heading = b.Model.block_heading in
+  let heading = Model.heading_level b in
   (* cljs block-title: Pdf-annotation ref blocks prepend .prefix-link
      (.hl-page "P<n>" + optional .hl-area) and stamp data-hl-type on
      .block-title-wrap *)

@@ -1,5 +1,7 @@
 module S = Editor_state
 module Ops = Outliner_ops
+val code_document : Model.block -> string * (string -> string)
+val code_source : string -> string -> string
 val live_buffer : string -> string
 val edit_model : string -> Edit_model.t option
 val update_model : string -> (Edit_model.t -> Edit_model.t) -> unit
@@ -65,6 +67,7 @@ val run_structure :
   ?current_guard:structure_guard ->
   restore:S.editing option -> unit Js.Promise.t -> (unit -> unit) -> unit
 val with_focus_after :
+  ?recover:(bool -> S.editing option) ->
   restore:S.editing option -> string -> int -> unit Js.Promise.t -> unit
 val model_title : String.t -> string
 val display_title : String.t -> string
@@ -75,6 +78,7 @@ val save_if_dirty : String.t -> unit
 val pending_blur_uuid : string option ref
 val clear_pending_blur : unit -> unit
 val scope_of_el : Ui_services.el -> string
+val scope_of_uuid : string -> string
 val drain_navigation_input : (unit -> unit) ref
 val enter_edit :
   ?scope:string ->
@@ -90,10 +94,11 @@ val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a
 val escape_edit_exit_in_progress : unit -> bool
 val exit_edit : select:bool -> unit
+val exit_editing_session : Editor_state.editing -> (unit -> unit) -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
 val after_pending_input :
-  ?dismiss_drafts:bool -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
+  ?dismiss_drafts:bool -> ?keep_editor:(unit -> bool) -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
 val enter_draft :
   uuid:string -> scope:string -> buffer:string -> owner:S.draft_owner -> unit
 val schedule_blur_commit : ?keep:(unit -> bool) -> unit -> unit
@@ -144,6 +149,7 @@ val show_action_bar : unit -> unit
 val hide_action_bar : unit -> unit
 val shift_arrow_select : bool -> unit
 val select_parent : unit -> unit
+val initial_selection_available : unit -> bool
 val move_selection_focus : bool -> unit
 val select_footer : scope:string -> string -> unit
 val indent_or_outdent : indent:bool -> unit
@@ -214,18 +220,13 @@ val toggle_open_blocks : unit -> unit
 module History_ui :
   sig
     val map : (string * Wire.t) list -> Wire.t
-    val sidebar_snapshot : (unit -> (string * Wire.t) list) ref
-    val restore_sidebar : (Wire.t -> unit Js.Promise.t) ref
-    val paused : bool ref
-    val restore_task : unit Js.Promise.t ref
-    val restore_epoch : int ref
+    val route_for_snapshot : (unit -> Model.route) ref
     val snapshot : Model.route -> Wire.t
+    val current_snapshot : unit -> Wire.t
     val href : Wire.t -> string option
     val restoring : string option ref
     val record_states : Wire.t -> Wire.t -> unit
     val record_navigation : before:Model.route -> after:Model.route -> unit
-    val record_sidebar :
-      before:(string * Wire.t) list -> after:(string * Wire.t) list -> unit
     val restore : Wire.t -> bool
   end
 val restore_history : Wire.t -> unit Js.Promise.t

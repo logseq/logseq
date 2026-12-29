@@ -4,6 +4,10 @@ val register_title_commit :
 val cancel_title_navigation : unit -> unit
 val open_recycle : unit -> unit
 val after_title_edit : (unit -> unit) -> unit
+val try_open_pdf_annotation :
+  ?open_pdf:(Model.block -> unit) -> string -> bool Js.Promise.t
+val open_ref_in_new_window :
+  ?open_pdf:(Model.block -> unit) option -> string -> unit
 val cloud_graph : sync_server:string option -> string -> bool
 val copy_url : ?block:bool -> string option -> unit
 val set_public : string -> bool -> unit Js.Promise.t

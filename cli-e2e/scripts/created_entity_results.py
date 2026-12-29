@@ -52,7 +52,7 @@ def main():
                       "--content", "Parent")["result"]
         position = ("--target-id", str(parent), "--pos", "last-child")
         empty, = run("upsert", "block", *position, "--content", "Placeholder")["result"]
-        run("upsert", "block", "--id", str(empty), "--update-properties", '{:block/title ""}')
+        run("upsert", "block", "--id", str(empty), "--content", "")
         original = entity(empty)
         assert original["block/title"] == "", original
 

@@ -71,6 +71,7 @@ jobs:
       - name: Set up Babashka
         uses: DeLaGuardo/setup-clojure@13.5
         with:
+          cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
       - name: Fetch pnpm deps
@@ -175,6 +176,7 @@ jobs:
       - name: Set up Babashka
         uses: DeLaGuardo/setup-clojure@13.5
         with:
+          cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
       - name: Set up OCaml

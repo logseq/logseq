@@ -50,14 +50,14 @@ let assert_class_navigations env =
   go pairs
 
 let () =
-  Fest.Promise.test "sidebar-toggles-keep-matching-icon-sizes" (fun () ->
+  Fest.Promise.test "header-toggles-keep-matching-icon-sizes" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let check_sizes () =
-      let* () = Pw.wait_for env ".toggle-right-sidebar svg" in
+      let* () = Pw.wait_for env "#split-add svg" in
       let* () = Pw.wait_for env "#left-menu svg" in
       let* (sizes : int array) = Pw.eval_js env {js|
-        ["#left-menu", ".toggle-right-sidebar"].flatMap(selector => {
+        ["#left-menu", "#split-add"].flatMap(selector => {
           const button = document.querySelector(selector)
           const icon = button.querySelector("svg").getBoundingClientRect()
           return [button.offsetWidth, button.offsetHeight, icon.width, icon.height]

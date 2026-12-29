@@ -114,6 +114,37 @@ let run command_source read_source url_base =
   Plugin_packages.write_active_theme_pref None;
   let command_source = read_file command_source in
 
+  let contribute id broken =
+    let main_text = Printf.sprintf {|export async function run(host) {
+      await host.registerSurface({key:"notes", title:"Notes", kind:"sidebar-widget"});
+      await host.setUiTree("notes", {type:"text", content:"Notes"});
+      await host.registerSurface({key:"review", title:"Study", kind:"review-widget"});
+      %s
+      return [];
+    }|} (if broken then "" else
+       {|await host.setUiTree("review", {type:"text", content:"Study"});|}) in
+    ignore (Result.get_ok (Plugin_packages.install_files ~theme_text:None
+      ~manifest_text:(manifest ~id ~caps:["editor-command"] ()) ~main_text));
+    ignore (Plugin_packages.scan ());
+    task (Plugin_packages.load_package (Option.get (Plugin_packages.find id))) in
+  let count id =
+    Plugin_host.portable_surfaces ()
+    |> List.filter (fun s -> s.Plugin_host.surface_id = id && s.surface_tree <> None)
+    |> List.length in
+  let a = "widget-a" and b = "widget-b" and faulty = "widget-faulty" in
+  check "independent widget owners" (contribute a false = Ok () && contribute b false = Ok ());
+  check "incomplete activation rolls back only its own widgets"
+    (Result.is_error (contribute faulty true) && count faulty = 0 && count a = 2 && count b = 2);
+  Plugin_packages.uninstall faulty;
+  Plugin_packages.set_disabled a true;
+  check "first widget owner disabled" (count a = 0 && count b = 2);
+  Plugin_packages.set_disabled a false;
+  spin (fun () -> count a = 2);
+  Plugin_packages.uninstall b;
+  check "removing second widget owner preserves first" (count a = 2 && count b = 0);
+  Plugin_packages.uninstall a;
+  check "no widgets left behind" (count a = 0);
+
   (* install validation failures *)
   check "invalid json rejected"
     (error_is "manifest:invalid-json"
@@ -214,6 +245,40 @@ let run command_source read_source url_base =
         String.sub text 0 i ^ target
         ^ String.sub text (i + plen) (String.length text - i - plen)
   in
+  let future = replace_first (manifest ()) "{"
+    {|{"minHostVersion":"9999.0.0",|} in
+  check "incompatible update cannot replace a running package"
+    (error_is "manifest:version-not-supported"
+       (Plugin_packages.install_files ~theme_text:None ~manifest_text:future ~main_text:"throw 0")
+     && loaded () && read_file main_path = command_source
+     && List.mem "lifecycle-echo" (portable_command_keys ()));
+  let manifest_path = Filename.concat (Filename.dirname main_path) "manifest.json" in
+  let pending () = List.find (fun p -> p.Package_host.id = "lifecycle-probe") (Package_host.list ()) in
+  write_file manifest_path (manifest ~caps:["editor-command"] ());
+  let changed = pending () in
+  check "scanning a reduced grant shows both the active and pending access"
+    (changed.capabilities = [Plugin_protocol.Editor_command] &&
+     changed.running = Some ("0.0.1", [Plugin_protocol.Editor_command; Plugin_protocol.Editor_read]));
+  write_file manifest_path (manifest ());
+  check "reverting a pending manifest clears the restart prompt without reload"
+    ((pending ()).running = None && loaded ());
+  write_file manifest_path (manifest ~caps:["editor-command"] ());
+  check "manifest-only update reloads" (task (Plugin_packages.check_reload ()) = [] &&
+     (pending ()).running = None);
+  write_file manifest_path (manifest ());
+  check "restoring requested access leaves running permissions alone"
+    ((pending ()).running = Some ("0.0.1", [Plugin_protocol.Editor_command]));
+  check "restore manifest" (task (Plugin_packages.check_reload ()) = []);
+  write_file manifest_path (manifest ~caps:["graph-write"] ());
+  check "invalid capability combination unloads the running command"
+    (List.length (task (Plugin_packages.check_reload ())) = 1 &&
+     not (loaded ()) && not (List.mem "lifecycle-echo" (portable_command_keys ())));
+  check "unchanged invalid grants are attempted once"
+    (task (Plugin_packages.check_reload ()) = [] && not (loaded ()));
+  write_file manifest_path (manifest ());
+  check "restoring the exact manifest reloads its command"
+    (task (Plugin_packages.check_reload ()) = [] && loaded () &&
+     List.mem "lifecycle-echo" (portable_command_keys ()));
   let swapped = replace_first command_source "lifecycle-echo" "lifecycle-echO2" in
   check "rewrite actually differs" (swapped <> command_source);
   write_file main_path swapped;

@@ -30,8 +30,9 @@ let write_zip output files =
   let entries = List.map write_entry files in
   output_string output (Zip.directory ~cd_offset:(pos_out output) entries)
 
-let write_archive ~graph ~database ~destination =
-  let assets = Graph_assets.backup_files (Asset_store.asset_dir graph) in
+let write_archive ~graph ~database ~destination ~include_file =
+  let assets = Graph_assets.backup_files (Asset_store.asset_dir graph)
+    |> List.filter (fun (name, _) -> include_file name) in
   let stage, output = Filename.open_temp_file ~mode:[Open_binary]
       ~temp_dir:(Filename.dirname destination) ".logseq-download-" ".tmp" in
   try
@@ -43,10 +44,10 @@ let write_archive ~graph ~database ~destination =
     Sys.remove stage;
     raise error
 
-let archive ~graph ~database ~destination =
+let archive ~graph ~database ~destination ~include_file =
   let promise, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
-    match write_archive ~graph ~database ~destination with
+    match write_archive ~graph ~database ~destination ~include_file with
     | () -> Host.enqueue resolve
     | exception error -> Host.enqueue (fun () -> reject error)) ());
   promise
@@ -80,12 +81,22 @@ let save ~graph ~filename format =
         | `Zip -> Filename.get_temp_dir_name () in
       let database = Filename.temp_file ~temp_dir ".logseq-download-" ".tmp" in
       (let* () = Js.Promise.resolve () in
-       let* () = Native_backup.snapshot graph database in
+       let* snapshot =
+         match format with
+         | `Sqlite ->
+             let* () = Native_backup.snapshot graph database in
+             Js.Promise.resolve Wire.Nil
+         | `Zip ->
+             Runtime.invoke3 "thread-api/backup-db-sqlite" (Wire.String graph)
+               (Wire.String database) Graphs_ops.zip_options
+       in
        if (Unix.stat database).st_size = 0 then failwith "Worker returned an empty database snapshot";
        match format with
        | `Sqlite -> Unix.rename database destination; Js.Promise.resolve ()
        | `Zip ->
-           let* () = archive ~graph ~database ~destination in
+           if Wire.map_get_string snapshot "path" <> Some database then failwith "Database backup failed";
+           let include_file = Graphs_ops.zip_asset_filter snapshot in
+           let* () = archive ~graph ~database ~destination ~include_file in
            Sys.remove database;
            Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->

@@ -5,13 +5,21 @@
 
 #if defined(_WIN32)
 #define COBJMACROS
+#include <caml/unixsupport.h>
+#include <mstcpip.h>
 #include <windows.h>
 #include <netlistmgr.h>
+#include <shlobj.h>
+#include <caml/osdeps.h>
+#include <caml/threads.h>
 #elif defined(__linux__) || defined(__APPLE__)
+#include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdbool.h>
+#include <sys/types.h>
 
 static bool has_usable_address(const struct sockaddr *address) {
   if (address == NULL) return false;
@@ -30,6 +38,51 @@ static bool has_usable_address(const struct sockaddr *address) {
 }
 #endif
 
+CAMLprim value logseq_native_reveal_in_explorer(value path) {
+#if defined(_WIN32)
+  wchar_t *filename = caml_stat_strdup_to_utf16(String_val(path));
+  caml_enter_blocking_section();
+  HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  HRESULT status = init;
+  if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE) {
+    PIDLIST_ABSOLUTE item = NULL;
+    status = SHParseDisplayName(filename, NULL, &item, 0, NULL);
+    if (SUCCEEDED(status)) {
+      // A single absolute item with zero children selects it in its parent.
+      status = SHOpenFolderAndSelectItems(item, 0, NULL, 0);
+      CoTaskMemFree(item);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+  }
+  caml_stat_free(filename);
+  caml_leave_blocking_section();
+  if (FAILED(status)) caml_failwith("Could not select the asset in Explorer");
+  return Val_unit;
+#else
+  (void)path;
+  caml_invalid_argument("Explorer is only available on Windows");
+#endif
+}
+
+CAMLprim value logseq_native_prepare_worker_probe(value fd) {
+#if defined(_WIN32)
+  /* Windows retries even a refused loopback connection for about two
+     seconds. A stale registry entry should cost one SYN. */
+  TCP_INITIAL_RTO_PARAMETERS options = {
+    TCP_INITIAL_RTO_DEFAULT_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+  };
+  DWORD bytes;
+  if (WSAIoctl(Socket_val(fd), SIO_TCP_INITIAL_RTO, &options, sizeof(options),
+               NULL, 0, &bytes, NULL, NULL) == SOCKET_ERROR) {
+    caml_win32_maperr(WSAGetLastError());
+    caml_uerror("SIO_TCP_INITIAL_RTO", Nothing);
+  }
+#else
+  (void)fd;
+#endif
+  return Val_unit;
+}
+
 CAMLprim value logseq_native_process_id(value process) {
 #if defined(_WIN32)
   /* OCaml's Windows create_process returns a HANDLE for waitpid. */
@@ -38,6 +91,20 @@ CAMLprim value logseq_native_process_id(value process) {
   return Val_long(pid);
 #else
   return process;
+#endif
+}
+
+CAMLprim value logseq_native_process_exited(value process_id) {
+#if defined(_WIN32)
+  HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)Long_val(process_id));
+  if (process == NULL)
+    return Val_bool(GetLastError() == ERROR_INVALID_PARAMETER);
+  DWORD status = WaitForSingleObject(process, 0);
+  CloseHandle(process);
+  return Val_bool(status == WAIT_OBJECT_0);
+#else
+  if (kill((pid_t)Long_val(process_id), 0) == 0) return Val_false;
+  return Val_bool(errno == ESRCH);
 #endif
 }
 

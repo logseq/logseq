@@ -180,7 +180,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
   let panel_id = Printf.sprintf "property-submenu-panel-%d" key_id in
-  (* The panel overlaps its trigger, so entering either can precede leaving the other. *)
+  (* The panel sits beside its parent menu; either side may be entered
+     first while the pointer crosses between them. *)
   let over_trigger = ref false in
   let over_panel = ref false in
   let close_timer = ref None in
@@ -308,8 +309,12 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
-                       align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
-            ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
+                       align = `start
+                     ; offset = Ui_components.nested_menu_side_offset
+                         ~parent_padding:Ui_components.property_menu_padding
+                     ; align_offset = 0. }) ~role ~min_width:128 ?width ~padding
+            ~data_attrs:(("data-property-menu-part", "nested")
+               :: (if native_menu then ["data-app-menu", "true"] else []))
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
               match Ui_services.dom_by_id panel_id with
@@ -491,7 +496,8 @@ let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger con
              ~target:(Anchor {side=`below; source=Parent; align;
                  offset=4.; align_offset=0.})
              ~role ~width ~padding ~background:"hsl(var(--popover))"
-             ~data_attrs:(if role = `menu then ["data-app-menu", "true"] else [])
+             ~data_attrs:(("data-property-menu-part", "nested")
+               :: (if role = `menu then ["data-app-menu", "true"] else []))
              ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
              ~transition:Ui_components.popover_transition
              ~on_pointer_enter:(fun _ -> hover.cancel_close ())
@@ -773,7 +779,7 @@ let displayed_choices ctx show_hidden choices =
   let visible, hidden = partition_choices ctx choices in
   visible @ if show_hidden then hidden else []
 
-let choices_pane_view m hover ~close_menu : t =
+let choices_pane_view m hover ~default_choice_id ~close_menu : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched (closed_values m) in
@@ -854,8 +860,6 @@ let choices_pane_view m hover ~close_menu : t =
           publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
         ~drop ~on_cancel:clear_insertion)
   in
-  let default_choice_id = ref (Option.bind
-    (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
   let refresh () = S.refresh_all (); refetch () in
   let choice_children choice close ctx =
     let cid = D.entity_id_of choice in
@@ -873,11 +877,12 @@ let choices_pane_view m hover ~close_menu : t =
     in
     (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
        | ("default" | "number"), false, Some pu, Some cid ->
-           let is_default = !default_choice_id = Some cid in
+           let selected id = id = Some cid in
            [ Ui_components.menu_item ~text:(I18n.t "property/set-default-choice")
-               ~checked:is_default
+               ~checked:(reactive selected (Signal.value default_choice_id))
                ~on_press:(fun _ ->
                  let ident = "logseq.property/default-value" in
+                 let is_default = selected (Runtime.signal_get default_choice_id) in
                  let write =
                    if is_default then D.remove_block_property ~block_uuid:pu ~ident
                    else D.set_block_property ~block_uuid:pu ~ident ~value:(W.Int cid)
@@ -885,7 +890,7 @@ let choices_pane_view m hover ~close_menu : t =
                  (* The worker broadcasts the localized validation toast. *)
                  ignore (let* result = write in
                    Outliner_ops.check_loader_result result;
-                   default_choice_id := (if is_default then None else Some cid);
+                   Runtime.signal_set default_choice_id (if is_default then None else Some cid);
                    close ();
                    refresh ();
                    Js.Promise.resolve ()))
@@ -1307,7 +1312,7 @@ let show_as_checkbox_item m : t =
             [ config_content ~icon_name:"checkbox" ~toggle:on title ]))
      (Signal.value checked)))
 
-let main_items coordinator context m ~update ~close =
+let main_items coordinator context m ~default_choice_id ~update ~close =
   let toggle_view label ident_key =
     let checked = Signal.state context.Lui_ui.ui_scheduler
       (D.getb (prop_entity m) ident_key) in
@@ -1383,7 +1388,7 @@ let main_items coordinator context m ~update ~close =
                  | vs -> I18n.t1 "property/choices-count" (string_of_int (List.length vs)))
           (fun hover ->
             let close_menu () = if Ui_effect.alive context.ui_scope then close () in
-            [choices_pane_view m hover ~close_menu]) ] else [])
+            [choices_pane_view m hover ~default_choice_id ~close_menu]) ] else [])
     @ (if D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
       [ checkbox_mapping_item coordinator m ] else [])
@@ -1443,9 +1448,25 @@ let fields_with changes = function
               key = W.Keyword changed || key = W.String changed) changes)) fields)
   | _ -> invalid_arg "Expected property fields"
 
-let menu_body_view ~more_options ~with_title m ~close : t =
+let menu_body_view ?anchor ~more_options ~with_title m ~close : t =
   Lui_elements.scoped (fun context ->
+    (* A nested popover only dismisses itself. Close the owning menu on a
+       press outside all its panels, leaving Escape to unwind one level. *)
+    Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope
+      ~capture:true "mousedown" (fun ev ->
+        match ev.Ui_services.target with
+        | Some target when Option.is_none (target.closest "[data-property-menu-part]")
+                           && Option.is_none (target.closest ".ls-property-dropdown")
+                           && not (Option.exists (fun anchor -> anchor.Ui_services.contains target) anchor) ->
+            close ()
+        | _ -> ());
     let row = Signal.state context.Lui_ui.ui_scheduler m.row in
+    (* The property page loads a raw reference, while display rows include the entity. *)
+    let default_choice_id = Signal.state context.ui_scheduler
+      (match D.getf (prop_entity m) "logseq.property/default-value" with
+       | Some (W.Int id) -> Some id
+       | Some entity -> D.entity_id_of entity
+       | None -> None) in
     let coordinator = submenu_coordinator () in
     let update changes =
       if Ui_effect.alive context.ui_scope then (
@@ -1461,8 +1482,9 @@ let menu_body_view ~more_options ~with_title m ~close : t =
           (text ~style_class:"ls-menu-h3" ~value:(I18n.t "property/configure") []) ]
       else [] in
     reactive (fun row ->
-      column ~gap:0 (title @ more_options
-        @ main_items coordinator context {m with row} ~update ~close))
+      column ~gap:0 ~data_attrs:["data-property-menu-part", "root"]
+        (title @ more_options
+          @ main_items coordinator context {m with row} ~default_choice_id ~update ~close))
       (Signal.value row))
 
 let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
@@ -1494,7 +1516,8 @@ let open_menu ~(anchor : Ui_services.el) ~owner_uuid ~owner_id
   in
   let show ?key ?generation ?keep_anchor () =
     let close = ref (fun () -> ()) in
-    let content = menu_body_view ~more_options ~with_title m ~close:(fun () -> !close ()) in
+    let content = menu_body_view ~anchor
+        ~more_options ~with_title m ~close:(fun () -> !close ()) in
     let key =
       Properties_popup.open_anchored ?key ?generation ?keep_anchor
         ~role:`menu ~cls:menu_root_class

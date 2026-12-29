@@ -3,7 +3,7 @@
 type control
 
 val empty_patch : Ui_services.server_config_patch
-val init : lifecycle:(Native_api_dispatcher.lifecycle -> unit) -> Native_api_dispatcher.invoke -> control
+val init : ?loopback:Native_desktop_server.loopback -> lifecycle:(Native_api_dispatcher.lifecycle -> unit) -> Native_api_dispatcher.invoke -> control
 val autostart : control -> unit
 val receive_switches : control -> http:bool -> mcp:bool -> status:string -> unit
 val shutdown : unit -> unit
@@ -14,3 +14,7 @@ val stop : control -> (unit, string) result
 val restart : control -> (unit, string) result
 val set_config : control -> Ui_services.server_config_patch -> (unit, string) result
 val get_state : control -> Ui_services.server_state
+
+(** Register an in-memory loopback MCP grant. Revoke on disable or server stop. *)
+val register_agent : live:bool Atomic.t -> requests:Native_mcp_transport.requests -> Mcp_kit.Server.t ->
+  (string * (unit -> unit), string) result

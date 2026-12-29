@@ -1,6 +1,8 @@
 module T = I18n
 val repos : unit -> string list
 val snapshot : string -> string Js.Promise.t
+val zip_options : Wire.t
+val zip_asset_filter : Wire.t -> string -> bool
 type transfer = Downloading of string | Uploading of string
 val active_transfer : transfer option ref
 val transfer_signal :
@@ -47,6 +49,9 @@ val navigate_journal : ?drain:bool -> string -> unit Js.Promise.t
 val create_remote : string -> bool -> string Js.Promise.t
 val download_remote : remote_graph -> unit Js.Promise.t
 val remember_open : string -> unit
+val register_pending_auto_open : string -> int
+val finish_pending_auto_open : string -> int -> unit
+val is_pending_auto_open : string -> int -> bool
 val delete_graph : string -> unit Js.Promise.t
 val ask_delete : string -> unit
 val ask_delete_remote :

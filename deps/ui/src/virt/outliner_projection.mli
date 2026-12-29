@@ -5,6 +5,7 @@ type section = {
   page : Model.page;
   is_last : bool;
 }
+val zoom_root : Model.page -> string option
 type ancestor = { ancestor_block : Model.block; ancestor_scope : string; }
 type block_row = {
   block : Model.block;

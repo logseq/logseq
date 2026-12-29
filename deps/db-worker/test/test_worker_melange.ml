@@ -9,6 +9,40 @@ external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]
 
 external mkdtemp : string -> string = "mkdtempSync" [@@mel.module "fs"]
 
+external rm_sync : string -> < recursive : bool ; force : bool > Js.t -> unit = "rmSync"
+  [@@mel.module "fs"]
+
+let cleanup_dir directory =
+  if Node.Fs.existsSync directory then
+    rm_sync directory [%mel.obj { recursive = true; force = true }]
+
+(* The node runtime deliberately uses synchronous fs calls. These narrow
+   test hooks rebind the corresponding fs methods only for the duration of
+   a fault-injection test; no asynchronous production seam is required. *)
+module Fs_hook = struct
+  type fs
+
+  external fs : fs = "fs" [@@mel.module]
+
+  external rename_sync : fs -> (string -> string -> unit [@u]) = "renameSync"
+    [@@mel.get]
+
+  external set_rename_sync : fs -> (string -> string -> unit [@u]) -> unit
+    = "renameSync" [@@mel.set]
+
+  external read_file_sync : fs -> (string -> string -> string [@u]) = "readFileSync"
+    [@@mel.get]
+
+  external set_read_file_sync
+    : fs -> (string -> string -> string [@u]) -> unit = "readFileSync"
+    [@@mel.set]
+end
+
+let outcome_of_task task =
+  Db_worker_effect.catch
+    (Db_worker_effect.map (fun () -> None) task)
+    (fun exn -> Db_worker_effect.pure (Some exn))
+
 let promise_of_task t =
   Js.Promise.make (fun ~resolve ~reject ->
       Db_worker_effect.on_any t (fun v -> resolve v [@u]) (fun e -> reject e [@u]))
@@ -27,6 +61,38 @@ external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalT
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
 external buffer_utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"]
+
+external url_can_parse : string -> bool = "canParse" [@@mel.scope "URL"]
+
+type navigator_object
+
+external navigator_global : navigator_object = "navigator"
+  [@@mel.scope "globalThis"]
+
+external navigator_locks : navigator_object -> Js.Json.t Js.Undefined.t = "locks"
+  [@@mel.get]
+
+external set_navigator_locks : navigator_object -> 'a -> unit = "locks"
+  [@@mel.set]
+
+let lock_request
+  : string -> Js.Json.t -> (Js.Json.t -> unit Js.Promise.t [@u])
+    -> unit Js.Promise.t [@u]
+  = fun [@u] _name _options callback -> callback Js.Json.null [@u]
+
+let lock_query () =
+  Js.Promise.resolve [%mel.obj { held = [||]; pending = [||] }]
+
+(* Node has no Web Locks implementation. Browser-runtime tests only need
+   immediate exclusive ownership; production still requires the real API. *)
+let install_browser_locks_stub () =
+  match Js.Undefined.toOption (navigator_locks navigator_global) with
+  | Some _ -> ()
+  | None ->
+      set_navigator_locks navigator_global
+        [%mel.obj { request = lock_request; query = lock_query }]
+
+let () = install_browser_locks_stub ()
 
 let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
 
@@ -47,6 +113,28 @@ let archive_page_component path =
   String.sub path (String.length prefix) (String.length path - String.length prefix)
 
 let () =
+  Fest.test "bounded tool reads charge UTF-8 bytes for complete rows" (fun () ->
+    let open Datascript in
+    let uuid = "10000000-0000-4000-8000-000000000001" in
+    let read operation title =
+      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+      ignore (transact_conn conn
+        [Entity { db_id = Some (Entity_id 1);
+                  attrs = ["block/uuid", One_value (Uuid uuid);
+                           "block/title", One_value (String title)] }]);
+      let selector = if operation = "inspect" then Wire.Array [Wire.Uuid uuid] else Wire.Uuid uuid in
+      match Endpoint_cli.agent_read (Conn.db conn) Wire.Nil operation selector with
+      | Wire.Array [_; status; Wire.Array rows] -> status, List.length rows
+      | _ -> failwith "Unexpected tool read response"
+    in
+    List.iter (fun (op, overhead) ->
+      let suffix = {js|中😀|js} in
+      let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
+      Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
+      Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
+      Fest.deep_equal (read op (String.make 1_000_000 'a')) (Wire.String "bytes", 0) Fest.expect)
+      ["getBlock", 96; "inspect", 128]);
+
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
     let text = {js|Â£中😀|js} in
     let rows = Wire.Array [Wire.String text] in
@@ -74,12 +162,36 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "mirror names stop at a whole Unicode scalar" (fun () ->
+    let fit = String.make 158 'a' ^ {js|😀|js} in
+    let split = String.make 159 'a' in
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem fit) (Some fit) Fest.expect;
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem (split ^ {js|😀|js})) (Some split) Fest.expect);
+  Fest.test "utf8_length matches Node Buffer.byteLength" (fun () ->
+    let lone_high = Js.String.fromCharCode 0xd800 in
+    let lone_low = Js.String.fromCharCode 0xdc00 in
+    List.iter
+      (fun text ->
+         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+      [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.test "url parser accepts master host edge cases" (fun () ->
+    Fest.equal (Ns_util.url_parses {js|https://例え.テスト/|js}) true Fest.expect;
+    Fest.equal (Ns_util.url_parses "file://C:/docs/sample.pdf") true Fest.expect;
+    Fest.equal (Ns_util.url_parses "http://127/") true Fest.expect);
+  Fest.test "IPv6 URL literals match Node URL.canParse" (fun () ->
+    List.iter
+      (fun (input, expected) ->
+         Fest.equal (url_can_parse input) expected Fest.expect;
+         Fest.equal (Ns_util.url_parses input) expected Fest.expect)
+      [ "http://[192.0.2.1::1]/", false
+      ; "http://[192.0.2.1::]/", false
+      ; "http://[::ffff:192.0.2.1]/", true ]);
   Fest.Promise.test "Markdown archive page filenames obey the ZIP UTF-8 byte budget" (fun () ->
     Worker_core.init ();
     let exact_title = repeat_text 84 {js|日|js} in
@@ -203,6 +315,122 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "Unicode paths, file URLs, query splits and replacements" (fun () ->
+    let check name ok = if not ok then failwith name in
+    let key = "~E4~B8~AD~F0~9F~98~80" in
+    check "Unicode matching preserves distinct page names"
+      (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
+       = {js|[[id1]] [[Noteſ]] [[id1]]|js});
+    check "page names normalize accents and trim one slash per boundary"
+      (Common_util.page_name_sanity {js|/Café/中😀/|js} = {js|Café/中😀|js}
+       && Ldb.page_name_sanity_lc {js|/Café/中😀/|js} = {js|café/中😀|js}
+       && Common_util.page_name_sanity "//Notes//" = "/Notes/");
+    check "graph keys use UTF-8 and round trip"
+      (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
+       && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
+       && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
+    check "URL components encode bytes and decode exactly once"
+      (Common_util.encode_uri_component {js|中😀|js} = "%E4%B8%AD%F0%9F%98%80"
+       && Common_util.decode_uri_component {js|中%F0%9F%98%80%2520|js} = Some {js|中😀%20|js}
+       && Common_util.decode_uri_component "%ED%A0%80" = None
+       && Common_util.decode_uri_component "%2" = None);
+    check "joining a URL preserves escaped separators and encoded names"
+      (Common_path.url_join "file:///a%23b/%2F/%2520" [{js|中😀.pdf|js}]
+       = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
+    check "file graph import decodes complete scalars and keeps malformed escapes"
+      (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = {js|中%FF😀|js});
+    let replace pattern input =
+      Regexp.replace_all (Regexp.compile pattern) input
+        ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
+    check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
+      (replace "^." {js|中A|js} = "|A"
+       && replace {js|[中]|js} {js|中😀|js} = {js||😀|js}
+       && replace {js|[一-龥]+|js} {js|中山😀|js} = {js||😀|js}
+       && replace "." {js|中😀|js} = "||"
+       && replace "\\ud83d\\ude00" {js|😀x|js} = "|x"
+       && replace "\\s" {js|a b|js} = "a|b"
+       && replace "(?:)" {js|中😀x|js} = {js||中|😀|x||js});
+    check "PDF annotation names preserve Unicode and remove control characters"
+      (Gp_exporter.pdf_annotation_md_name {js|assets/中文😀.pdf|js} = {js|hls__中文😀.md|js});
+    check "split preserves the text after a matched scalar"
+      (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+         {js|(fn [_] (clojure.string/split "中A" #"^."))|js} []
+       = Wire.Array [ Wire.String ""; Wire.String "A" ]
+       && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+            {js|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|js} []
+          = Wire.Array [ Wire.String {js|😀|js}; Wire.String "A" ]);
+    ());
+  Fest.test "SCI partitions entity tuples using the current query snapshot" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id); Wire.Int id] in
+    let transform =
+      {|(fn [rows] (->> rows (partition-by (fn [[e _]] (e :block/title))) (map first)))|}
+    in
+    let apply second =
+      let entity_attr id = function
+        | "block/title" -> Datascript.String (if id = 2 then second else {js|中文😀|js})
+        | _ -> Datascript.Nil
+      in
+      Edn_eval.apply_edn ~entity_attr transform [row 1; row 2; row 3]
+    in
+    Fest.deep_equal (apply {js|中文😀|js}) (Wire.Array [row 1]) Fest.expect;
+    Fest.deep_equal (apply "changed") (Wire.Array [row 1; row 2; row 3]) Fest.expect);
+  Fest.test "SCI orders entity tuples by database id" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id)] in
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        "(fn [rows] (sort-by first rows))" [row 12; row 2] in
+    Fest.deep_equal result (Wire.Array [row 2; row 12]) Fest.expect;
+    let rejected source =
+      try
+        ignore (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) source [row 1]);
+        false
+      with Failure _ -> true
+    in
+    Fest.equal (rejected "(fn [[[e]]] (compare e 1))") true Fest.expect;
+    Fest.equal (rejected "(fn [[[e]]] (compare 1 e))") true Fest.expect);
+  Fest.test "SCI lazy rows use query arrays and explicit lists retain their tag" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {|(fn [rows] (concat (map #(map string/upper-case %) rows) [(list "literal")]))|}
+        [Wire.Array [Wire.String "notes"]] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String "NOTES"]; Wire.List [Wire.String "literal"]]) Fest.expect);
+  Fest.test "SCI compares entity idents in either operand position" (fun () ->
+    let entity_attr _ = function
+      | "db/ident" -> Datascript.Keyword "logseq.class/Page"
+      | _ -> Datascript.Nil
+    in
+    let result = Edn_eval.apply_edn ~entity_attr
+        "(fn [[e]] [(= e :logseq.class/Page) (= :logseq.class/Page e) (not= e 1)])"
+        [Wire.Tagged ("datascript/Entity", Wire.Int 1)] in
+    Fest.deep_equal result (Wire.Array [Wire.Bool true; Wire.Bool true; Wire.Bool true]) Fest.expect);
+  Fest.test "SCI limits lazy functions and isolates query definitions" (fun () ->
+    let run source = Edn_eval.eval_function_macro [] source in
+    let fails source = try ignore (run source); false with Failure _ -> true in
+    Fest.equal (fails "(count (repeat 100001 1))") true Fest.expect;
+    Fest.equal (fails "(do (def query-local 1) (throw (ex-info \"stop\" {})))") true Fest.expect;
+    Fest.equal (fails "query-local") true Fest.expect;
+    Fest.deep_equal (run "(range 3)") (Wire.Array [Wire.Int 0; Wire.Int 1; Wire.Int 2]) Fest.expect);
+  Fest.test "SCI empty separators preserve astral characters" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {js|(fn [_] [(string/split "😀ab" #"" 3) (string/split "😀" "")])|js} [] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String ""; Wire.String {js|😀|js}; Wire.String "ab"];
+                   Wire.Array [Wire.String {js|😀|js}]]) Fest.expect);
+  Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
+      let path repo = Asset_store.path ~repo ~name:"file" in
+      List.iter (fun (a, b) ->
+          Fest.equal (Graph_dir.same_repo a b) false Fest.expect;
+          Fest.equal (path a <> path b) true Fest.expect)
+        [ "logseq_db_A B", "logseq_db_A%20B"
+        ; {js|logseq_db_é|js}, {js|logseq_db_Ã©|js}
+        ; {js|logseq_db_图😀|js}, {js|logseq_db_图😁|js} ]);
+  Fest.test "OPFS directory limits count the leading dot and UTF-8 bytes" (fun () ->
+    let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
+    List.iter (fun name ->
+      let repo = "logseq_db_" ^ name in
+      let bytes = buffer_utf8_length ("." ^ Graph_dir.pool_name repo) in
+      Fest.equal (Endpoint_lifecycle.pool_dir_too_long repo) (bytes > 255) Fest.expect)
+      [String.make 242 'a'; String.make 243 'a'; repeat 80 {js|中|js} ^ "ab";
+       repeat 81 {js|中|js}; repeat 60 {js|😀|js} ^ "ab"; repeat 61 {js|😀|js}]);
   Fest.test "browser runtime reads worker URL flags" (fun () ->
     let previous_process = browser_process in
     let previous_location = browser_location in
@@ -291,6 +519,178 @@ let () =
                    (fun decoded -> Fest.equal decoded payload Fest.expect)
                    (Sync_crypt.decrypt_uint8array_impl (Wire.Binary key) encrypted))))))
 
+external file_lstat : string -> Js.Json.t Js.Promise.t = "lstat" [@@mel.module "fs/promises"]
+
+let () =
+  Fest.Promise.test "Node asset publication preserves a competing file" (fun () ->
+    let open Db_worker_effect.Infix in
+    let repo = "logseq_db_" ^ Uuid_gen.uuid () and name = "image.png" in
+    let path = Asset_store.path ~repo ~name in
+    let payload = String.init 256 Char.chr in
+    let run =
+      Asset_store.write_bytes_if_absent ~repo ~name payload >>= fun created ->
+      Asset_store.write_bytes_if_absent ~repo ~name "different" >>= fun replaced ->
+      Asset_store.read_bytes ~repo ~name >>= fun actual ->
+      Fest.equal created true Fest.expect;
+      Fest.equal replaced false Fest.expect;
+      Fest.equal actual payload Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run)
+      (fun [@u] () -> cleanup_dir (Filename.dirname (Filename.dirname path))))
+
+let () =
+  Fest.Promise.test "browser asset publication tolerates a concurrent mkdir" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
+    let created = ref false in
+    let writes = ref 0 in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun path ->
+          if not !created && Filename.basename path = "assets" then
+            Js.Promise.reject (Failure "missing directory")
+          else Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        mkdir = (fun _path ->
+          created := true;
+          Js.Promise.reject (Failure "directory already created"));
+        lstat = (fun path ->
+          if Filename.basename path = "unreadable" then Js.Promise.reject (Failure "denied")
+          else file_lstat missing);
+        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ());
+        flush = (fun () -> Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let publish name = Asset_store.write_bytes_if_absent ~repo:"logseq_db_first" ~name "data" in
+    let run =
+      publish "file" >>= fun written ->
+      Fest.equal written true Fest.expect;
+      outcome_of_task (Db_worker_effect.map ignore (publish "unreadable")) >>= fun error ->
+      Fest.equal (Option.is_some error) true Fest.expect;
+      Fest.equal !writes 1 Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
+let () =
+  Fest.Promise.test "browser asset writes flush metadata before completion" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let after_write, signal_after_write = Db_worker_effect.wait () in
+    let flush_gate, finish_flush = Db_worker_effect.wait () in
+    let events = ref [] in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        writeFile = (fun _path _payload ->
+          events := "write" :: !events;
+          let byte_write = Js.Promise.resolve () in
+          (* The first turn is attached before the production write handler,
+             so its continuation is queued behind that handler. The second
+             turn therefore observes the state after the production write
+             continuation without using timers or arbitrary delays. *)
+          let first_turn =
+            Js.Promise.then_ (fun () -> Js.Promise.resolve ()) byte_write
+          in
+          ignore
+            (Js.Promise.then_ (fun () ->
+               Db_worker_effect.wakeup signal_after_write ();
+               Js.Promise.resolve ()) first_turn);
+          byte_write);
+        flush = (fun () ->
+          events := "flush" :: !events;
+          promise_of_task flush_gate) }]);
+    let write = Asset_store.write_bytes ~repo:"logseq_db_durable" ~name:"image.png" "bytes" in
+    let write_promise = promise_of_task write in
+    let write_completion =
+      Js.Promise.then_ (fun () ->
+        if Db_worker_effect.is_pending flush_gate then
+          failwith "asset write completed before its metadata flush";
+        Js.Promise.resolve ()) write_promise
+    in
+    let run =
+      Js.Promise.then_ (fun () ->
+        Fest.equal (Db_worker_effect.is_pending write) true Fest.expect;
+        Db_worker_effect.wakeup finish_flush ();
+        Js.Promise.then_ (fun () ->
+          Fest.equal (String.concat "," (List.rev !events)) "write,flush" Fest.expect;
+          Js.Promise.resolve ()) write_completion)
+        (promise_of_task after_write)
+    in
+    promise_finally run (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
+let () =
+  Fest.Promise.test "browser asset I/O never adopts a deleted graph's encoded files" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let files = Hashtbl.create 3 in
+    Hashtbl.add files "/A%20B/assets/file" "orphan";
+    Hashtbl.add files "/Field%2fNotes/assets/file" "existing";
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
+      stat = (fun _ -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+      readFile = (fun path ->
+          Js.Promise.resolve (U8a.buffer (U8a.of_string (Hashtbl.find files path))));
+      writeFile = (fun path data ->
+          Hashtbl.replace files path (U8a.to_string data);
+          Js.Promise.resolve ());
+      flush = (fun () -> Js.Promise.resolve ());
+      unlink = (fun path -> Hashtbl.remove files path; Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let run =
+      let a = "logseq_db_A B" and b = "logseq_db_A%20B" in
+      Asset_store.read_bytes ~repo:"logseq_db_Field%2fNotes" ~name:"file" >>= fun existing ->
+      Fest.equal existing "existing" Fest.expect;
+      Asset_store.write_bytes ~repo:a ~name:"file" "first" >>= fun () ->
+      Asset_store.write_bytes ~repo:b ~name:"file" "second" >>= fun () ->
+      Asset_store.read_bytes ~repo:a ~name:"file" >>= fun first ->
+      Asset_store.delete ~repo:a ~name:"file" >>= fun () ->
+      Asset_store.read_bytes ~repo:b ~name:"file" >>= fun second ->
+      Fest.equal first "first" Fest.expect;
+      Fest.equal second "second" Fest.expect;
+      Fest.equal (Hashtbl.find files "/A%20B/assets/file") "orphan" Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs));
+  Fest.Promise.test "browser graph cleanup removes only its owned asset tree" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let removed = ref [] in
+    let root = "/Delete fixture/assets" in
+    let remove path = removed := path :: !removed; Js.Promise.resolve () in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
+      lstat = (fun path -> Js.Promise.resolve
+          (Js.Dict.fromList ["type", if Filename.basename path = "x.png" then "file" else "dir"]));
+      readdir = (fun path ->
+        if path = "/A%20B/assets-v2" then Js.Promise.resolve [||]
+        else if path = root then Js.Promise.resolve [|"nested"|]
+        else if path = root ^ "/nested" then Js.Promise.resolve [|"x.png"|]
+        else failwith "Unexpected graph cleanup path");
+      unlink = remove;
+      rmdir = remove }]);
+    let open Db_worker_effect.Infix in
+    let run =
+      Asset_store.remove_graph_files ~repo:"logseq_db_." >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_.." >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_other/.." >>= fun () ->
+      Fest.equal (Asset_store.path ~repo:"logseq_db_A B" ~name:"x.png")
+        "/A B/assets/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:"logseq_db_A%20B" ~name:"x.png")
+        "/A%20B/assets-v2/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:{js|logseq_db_中😀|js} ~name:"x.png")
+        {js|/中😀/assets/x.png|js} Fest.expect;
+      Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
+      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"; "/A%20B/assets-v2"]) true Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
 let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
     Worker_core.init ();
@@ -314,21 +714,34 @@ let () =
     in
     let started, signal_started = Db_worker_effect.wait () in
     let completion, finish = Db_worker_effect.wait () in
+    let written = ref None in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
     set_browser_process browser_global Js.Undefined.empty;
     set_browser_self browser_global (Js.Undefined.return
       [%mel.obj { postMessage = (fun _payload -> ()) }]);
     set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
-      { stat = (fun _path -> Js.Promise.resolve [%mel.obj { size = 0.; type_ = "dir" }]);
-        writeFile = (fun _path _payload -> Db_worker_effect.wakeup signal_started ();
-                     promise_of_task completion) }]);
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        lstat = (fun _path -> match !written with
+          | None -> file_lstat missing
+          | Some _ -> Js.Promise.resolve Js.Json.null);
+        writeFile = (fun _path payload ->
+          Db_worker_effect.wakeup signal_started ();
+          promise_of_task (Db_worker_effect.map (fun () ->
+              written := Some (U8a.to_string payload)) completion));
+        flush = (fun () -> Js.Promise.resolve ()) }]);
     Worker_state.set_datascript_conn repo source;
     let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
     let run = Db_worker_effect.bind started (fun () ->
+        let competing = Asset_store.write_bytes_if_absent ~repo ~name:"image.png" "other bytes" in
         let reset = Dispatcher.invoke "thread-api/reset-db" [ Wire.String repo; Wire.String snapshot ] in
         let waited = Db_worker_effect.is_pending reset in
         let original_was_open = Sync_util.get_graph_id repo = Some before in
         Db_worker_effect.wakeup finish ();
-        Db_worker_effect.bind write (fun () -> Db_worker_effect.map (fun _ ->
+        Db_worker_effect.bind (Db_worker_effect.both write competing) (fun results ->
+          Db_worker_effect.map (fun _ ->
+            Fest.equal (fst results) true Fest.expect;
+            Fest.equal (snd results) false Fest.expect;
+            Fest.equal !written (Some "pending bytes") Fest.expect;
             Fest.equal waited true Fest.expect;
             Fest.equal original_was_open true Fest.expect;
             Fest.equal (Sync_util.get_graph_id repo = Some after) true Fest.expect) reset)) in
@@ -506,6 +919,196 @@ let () =
           set_env "LOGSEQ_WORKER_KV_DIR" "";
           cleanup ()));
 
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest failed-rename-cleans-up-the-temporary-kv-file ...) *)
+  Fest.Promise.test "failed-rename-cleans-up-the-temporary-kv-file" (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-rename-failure-") in
+      let kv_path = Filename.concat directory "kv-store.json" in
+      let original_rename = Fs_hook.rename_sync Fs_hook.fs in
+      let injection_message = "Injected rename failure" in
+      let restore () =
+        Fs_hook.set_rename_sync Fs_hook.fs original_rename;
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let run =
+        Db_worker_effect.bind (Idb.set "key" "before") (fun () ->
+            Fs_hook.set_rename_sync Fs_hook.fs
+              (fun [@u] from to_path ->
+                 if to_path = kv_path then Js.Exn.raiseError injection_message;
+                 original_rename from to_path [@u]);
+            Db_worker_effect.bind (outcome_of_task (Idb.set "key" "failed"))
+              (fun rejected ->
+                Fs_hook.set_rename_sync Fs_hook.fs original_rename;
+                Db_worker_effect.bind (Idb.get "key") (fun previous ->
+                    let leftovers =
+                      Array.to_list (Node.Fs.readdirSync directory)
+                      |> List.filter (fun name ->
+                             String.length name >= 19
+                             && String.sub name 0 19 = ".kv-store.json.tmp-")
+                    in
+                    Fest.expect
+                    |> Fest.equal
+                         (match rejected with
+                          | Some (Js.Exn.Error err) ->
+                              Js.Exn.message err = Some injection_message
+                          | _ -> false)
+                         true;
+                    Fest.expect |> Fest.equal previous (Some "before");
+                    Fest.expect |> Fest.equal (leftovers = []) true;
+                    Db_worker_effect.bind (Idb.set "key" "retry") (fun () ->
+                        Db_worker_effect.map
+                          (fun value -> Fest.expect |> Fest.equal value (Some "retry"))
+                          (Idb.get "key")))))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-existing-keys-when-a-write-cannot-read-them ...)
+     File_sys.wrap intentionally converts the js read exception into a
+     Failure carrying its message, so this port checks rejection and state
+     preservation rather than object identity. *)
+  Fest.Promise.test
+    "kv-store-keeps-existing-keys-when-a-write-cannot-read-them"
+    (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-read-failure-") in
+      let kv_path = Filename.concat directory "kv-store.json" in
+      let original_read = Fs_hook.read_file_sync Fs_hook.fs in
+      let restore () =
+        Fs_hook.set_read_file_sync Fs_hook.fs original_read;
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let run =
+        Db_worker_effect.bind (Idb.set "existing" "kept") (fun () ->
+            Fs_hook.set_read_file_sync Fs_hook.fs
+              (fun [@u] path encoding ->
+                 if path = kv_path then Js.Exn.raiseError "Injected read I/O failure";
+                 original_read path encoding [@u]);
+            Db_worker_effect.bind (outcome_of_task (Idb.set "next" "pending"))
+              (fun rejected ->
+                Fs_hook.set_read_file_sync Fs_hook.fs original_read;
+                Db_worker_effect.bind (Idb.get "existing") (fun existing ->
+                    Db_worker_effect.bind (Idb.get "next") (fun next ->
+                        Fest.expect
+                        |> Fest.equal
+                             (match rejected with
+                              | Some (Failure message) ->
+                                  message = "Injected read I/O failure"
+                              | _ -> false)
+                             true;
+                        Fest.expect |> Fest.equal existing (Some "kept");
+                        Fest.expect |> Fest.equal next None;
+                        Db_worker_effect.bind (Idb.set "next" "retry") (fun () ->
+                            Db_worker_effect.bind (Idb.get "existing")
+                              (fun existing_after_retry ->
+                                Db_worker_effect.map
+                                  (fun next_after_retry ->
+                                    Fest.expect |> Fest.equal existing_after_retry (Some "kept");
+                                    Fest.expect |> Fest.equal next_after_retry (Some "retry"))
+                                  (Idb.get "next")))))))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-both-writes-when-a-writer-pauses-before-rename ...)
+     Not portable as written: the node implementation uses synchronous
+     fs.renameSync inside write_private_atomic. Rebinding that method cannot
+     yield the effect while preserving the synchronous call contract, and
+     blocking inside it would freeze the event loop before a peer writer
+     could start. There is no narrow seam for pausing after temp-file write
+     and before rename; the lock-contended overlap oracle is covered by the
+     next test together with "node kv write waits for the shared sqlite
+     lock". *)
+
+  (* cljs platform_node_kv_store_test.cljs:
+     (deftest kv-store-keeps-every-key-of-overlapping-writers-test ...)
+     Node file IO in this runtime is synchronous, so writes cannot overlap
+     between read and rename. Holding the sqlite write lock makes every
+     writer overlap while waiting for the critical section; releasing it
+     exercises the same shared-lock ordering oracle. *)
+  Fest.Promise.test "kv-store-keeps-every-key-of-overlapping-writers-test" (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-overlap-") in
+      let restore () =
+        set_env "LOGSEQ_WORKER_KV_DIR" "";
+        cleanup_dir directory
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let lock_path = Filename.concat directory ".kv-store-write.sqlite" in
+      let lock_db = Sqlite.open_db ~path:lock_path in
+      Sqlite.exec lock_db ~sql:"begin immediate" ~bind:[||];
+      let writer_keys writer =
+        List.init 5 (fun key -> Printf.sprintf "writer-%d-key-%d" writer key)
+      in
+      let all_keys = List.concat_map writer_keys [ 0; 1; 2; 3 ] in
+      let writes =
+        Db_worker_effect.all
+          (List.map (fun key -> Idb.set key key) all_keys)
+      in
+      let all_pending_before_release =
+        Db_worker_effect.is_pending writes
+      in
+      (try Sqlite.exec lock_db ~sql:"rollback" ~bind:[||] with _ -> ());
+      Sqlite.close lock_db;
+      let run =
+        Db_worker_effect.bind writes (fun _ ->
+            Db_worker_effect.map
+              (fun values ->
+                Fest.expect |> Fest.equal all_pending_before_release true;
+                Fest.expect |> Fest.deep_equal values (List.map Option.some all_keys))
+              (Db_worker_effect.all (List.map Idb.get all_keys)))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
+  (* cljs db_worker_test.cljs:
+     (deftest temp-sqlite-open-failure-removes-allocated-pool ...)
+     The cljs test stubs install-temp-storage-pool/sqlite-open/
+     remove-storage-pool. LUI's filesystem runtimes have no OPFS pool, so
+     the port forces the pooled branch through the narrow Sync_temp_sqlite
+     seams and verifies the same resource-cleanup contract. *)
+  Fest.Promise.test "temp-sqlite-open-failure-removes-allocated-pool" (fun () ->
+      let graph_id = "temp-open-failure" in
+      let repo = Sync_temp_sqlite.upload_temp_repo graph_id in
+      let open_error = Failure "simulated SQLite open failure" in
+      let removed = ref [] in
+      let prev_pooled = !Sync_temp_sqlite.pooled_runtime_fn in
+      let prev_prepare = !Sync_temp_sqlite.prepare_pool_fn in
+      let prev_open = !Sync_temp_sqlite.open_db_pool_fn in
+      let prev_remove = !Sync_temp_sqlite.remove_vfs_fn in
+      let restore () =
+        Sync_temp_sqlite.pooled_runtime_fn := prev_pooled;
+        Sync_temp_sqlite.prepare_pool_fn := prev_prepare;
+        Sync_temp_sqlite.open_db_pool_fn := prev_open;
+        Sync_temp_sqlite.remove_vfs_fn := prev_remove
+      in
+      Sync_temp_sqlite.pooled_runtime_fn := (fun () -> true);
+      Sync_temp_sqlite.prepare_pool_fn := (fun ~name:_ ->
+          (* Drop the initial stale-pool cleanup from the count; assertions
+             below cover only cleanup after the failed open. *)
+          removed := [];
+          Db_worker_effect.pure ());
+      Sync_temp_sqlite.open_db_pool_fn := (fun ~name:_ ~path:_ -> raise open_error);
+      Sync_temp_sqlite.remove_vfs_fn := (fun ~repo ->
+          removed := repo :: !removed;
+          Db_worker_effect.pure ());
+      let run =
+        Db_worker_effect.map
+          (fun rejected ->
+            Fest.expect
+            |> Fest.equal
+                 (match rejected with
+                  | Some exn when exn == open_error -> true
+                  | _ -> false)
+                 true;
+            Fest.expect |> Fest.deep_equal !removed [ repo ])
+          (outcome_of_task
+             (Db_worker_effect.map ignore
+                (Sync_temp_sqlite.create_temp_sqlite_db graph_id)))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
   Fest.test "storage addresses decode persisted JSON arrays" (fun () ->
       List.iter
         (fun (json, expected) ->
@@ -534,6 +1137,21 @@ let () =
           (Wire.Array [ Wire.Keyword "db/add"; Wire.Int (-1); Wire.Keyword "block/name"; Wire.String "x" ])
       in
       Fest.expect |> Fest.equal edn "[:db/add -1 :block/name \"x\"]");
+
+  Fest.test "stale rebase only suppresses missing entity errors" (fun () ->
+      let check name ok = if not ok then failwith name in
+      let log_rebase_error code =
+        let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+        Db_tx.log_transact_failed
+          [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+      in
+      let before = Worker_log.entries () in
+      log_rebase_error "entity-id/missing";
+      check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+      log_rebase_error "transact/unique";
+      let after = Worker_log.entries () in
+      check "stale rebase logs other errors"
+        (after <> before && (List.hd (List.rev after)).message = "transact-failed"));
 
   Fest.test "dispatcher registers endpoints" (fun () ->
       Worker_core.init ();
@@ -861,6 +1479,17 @@ let () =
     ; "Chinese query", {js|今天学习中文|js}, {js|中文|js}, {js|今天学习|js} ^ marked {js|中文|js}
     ; "accented text and emoji", {js|Repro · café 😀 中文|js}, "repro",
       marked "Repro" ^ {js| · café 😀 中文|js}
+    ; "expanding case after adjacent Latin characters",
+      {js|Ã©İ|js}, {js|©|js}, {js|Ã|js} ^ marked {js|©|js} ^ {js|İ|js}
+    ; "multiple original spans after astral characters and case expansion",
+      {js|😀\n😀İ One é TWO 中|js}, "one two",
+      {js|😀\n😀İ |js} ^ marked "One" ^ {js| é |js} ^ marked "TWO" ^ {js| 中|js}
+    ; "expanded case after an astral character",
+      {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
+    ; "two terms in one expanded letter",
+      {js|İ|js}, {js|i \u0307|js}, marked {js|İ|js}
+    ; "partial surrogate hit after case expansion",
+      {js|İ😀|js}, Js.String.fromCharCode 0xd83d, {js|İ|js} ^ marked {js|😀|js}
     ; "astral query", {js|中文 😀 search|js}, {js|😀|js}, {js|中文 |js} ^ marked {js|😀|js} ^ " search" ];
   Fest.test "search snippets preserve Chinese in a distant match window" (fun () ->
       let title = String.concat "" (List.init 300 (fun _ -> {js|中|js})) ^ {js| target 中文内容|js} in
@@ -868,6 +1497,41 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "bare tags resolve at the end of titles and beside ideographic commas" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      Fest.expect |> Fest.equal (replace "#Red") "#[[id]]";
+      Fest.expect |> Fest.equal (replace "#Blue #Red") "#Blue #[[id]]";
+      Fest.expect |> Fest.equal (replace {js|🚀 #Red、#Red|js}) {js|🚀 #[[id]]、#[[id]]|js};
+      Fest.expect |> Fest.equal (replace {js|#Red、#Red #Red|js}) {js|#[[id]]、#[[id]] #[[id]]|js};
+      Fest.expect |> Fest.equal (replace "#Reddish") "#Reddish");
+  Fest.test "tag token boundaries exclude nested code and adjacent quotes" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      let rewrite text = Gp_block.map_tag_tokens text replace in
+      Fest.expect |> Fest.equal (rewrite {js|🚀 "#Red、#Red"|js}) {js|🚀 "#[[id]]、#[[id]]"|js};
+      List.iter (fun delimiter ->
+          let code = delimiter ^ {js|`foo、#Red、bar`|js} ^ delimiter in
+          Fest.expect |> Fest.equal (rewrite ({js|🚀 #Red、#Red |js} ^ code))
+            ({js|🚀 #[[id]]、#[[id]] |js} ^ code))
+        ["**"; "*"; "~~"]);
+  Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
+      let id = "11111111-1111-1111-1111-111111111111" in
+      let missing = "[[22222222-2222-2222-2222-222222222222]]" in
+      let link = "[[" ^ id ^ "]]" in
+      let input = {js|🚀#|js} ^ link ^ link ^ missing ^ {js|尾|js} in
+      let title = {js|🌳中文|js} in
+      let expected = {js|🚀#🌳中文[[🌳中文]]|js} ^ missing ^ {js|尾|js} in
+      let refs = [id, title] in
+      Fest.expect |> Fest.equal
+        (Db_content.replace_title_refs_once input (fun uuid -> List.assoc_opt uuid refs)) expected;
+      Fest.expect |> Fest.equal (Search_index.replace_title_refs_once input refs) expected);
+  Fest.test "UTF-16 cursor preserves JavaScript units and lone surrogates" (fun () ->
+      let expected = [|0x61; 0xd83d; 0xde00; 0x301; 0xdc00; 0x4e2d; 0xd800|] in
+      let text = Array.to_list expected |> List.map Js.String.fromCharCode |> String.concat "" in
+      let cursor = Worker_text.make_unit_cursor text in
+      Array.iter (fun unit ->
+          Fest.expect |> Fest.equal (Worker_text.next_unit cursor) unit) expected;
+      Fest.expect |> Fest.equal (Worker_text.next_unit cursor) (-1);
+      Fest.expect |> Fest.equal cursor.units_read (Array.length expected));
   Fest.test "fuzzy search distinguishes Chinese text and counts astral characters" (fun () ->
       Fest.expect |> Fest.equal (Search_fuzzy.utf16_length {js|中文😀|js}) 4;
       Fest.expect |> Fest.equal

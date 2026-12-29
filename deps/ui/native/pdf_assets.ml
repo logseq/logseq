@@ -131,10 +131,10 @@ let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
   Pdf_state.set_current
     (Some (inflate ~uuid:b.block_uuid ~db_id:b.block_db_id ~external_url ~path))
 
-let open_inline_pdf ~src =
+let resolve_inline_pdf ~src =
   match inline_pdf_reference ~windows:Sys.win32 src with
   | `Local_file uri ->
-      Option.iter show_external_pdf (local_link_path uri)
+      Option.map (fun path -> path, Some (Platform_native.resource_url path)) (local_link_path uri)
   | `Graph_asset path ->
       let name =
         match Str_util.index_of path "/assets/" with
@@ -148,8 +148,11 @@ let open_inline_pdf ~src =
         try Some (Asset_store.asset_path (repo ()) name)
         with Invalid_argument _ -> None
       in
-      Option.iter show_pdf path
-  | `Unsupported -> ()
+      Option.map (fun path -> path, None) path
+  | `Unsupported -> None
+
+let open_inline_pdf ~src =
+  Option.iter (fun (path, external_url) -> show_pdf ?external_url path) (resolve_inline_pdf ~src)
 
 let request_popout ~uuid ?dbid ?page ?highlight ?external_url ?path () =
   let module J = Js.Json in
@@ -167,6 +170,10 @@ let request_popout ~uuid ?dbid ?page ?highlight ?external_url ?path () =
     @ number "dbid" dbid @ number "page" page @ optional "highlight" highlight
     @ optional "external_url" external_url @ optional "path" path in
   Platform.request_host "pdf-popout" (J.stringify (J.object_list fields))
+
+let open_inline_pdf_in_new_window ~src =
+  Option.iter (fun (path, external_url) ->
+    request_popout ~uuid:path ~path ?external_url ()) (resolve_inline_pdf ~src)
 
 let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
   request_popout ~uuid ?dbid:b.block_db_id ?external_url:b.block_asset_url ()

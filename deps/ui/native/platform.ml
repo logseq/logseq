@@ -1,5 +1,6 @@
 let publishing () = false
 let desktop = true
+let supports_chats () = true
 
 let text_width_hook :
     (font_family:string -> font_size:string -> string list -> float option) ref =
@@ -7,6 +8,27 @@ let text_width_hook :
 
 let text_width ~font_family ~font_size labels =
   !text_width_hook ~font_family ~font_size labels
+
+(* Uri.of_string moves malformed port suffixes into the path. Check the
+   original authority before relying on its normalized host and port. *)
+let network_authority =
+  Str.regexp {|^[^:]+://\([^/?#]*@\)?\(\[[^]]+\]\|[^][:/?#@ 	]+\)\(:\([0-9]+\)?\)?\([/?#]\|$\)|}
+
+let parses_url value =
+  let url = Uri.of_string value in
+  match Uri.scheme url with
+  | None -> false
+  | Some ("http" | "https" | "ftp" | "ws" | "wss") ->
+      Str.string_match network_authority value 0
+      && (match Str.matched_group 4 value with
+          | exception Not_found -> true
+          | port -> Option.exists (fun n -> n <= 65535) (int_of_string_opt port))
+      && Option.exists (fun host -> host <> "" && not (String.exists (fun c -> c <= ' ') host))
+        (Uri.host url)
+  | Some "file" ->
+      not (String.starts_with ~prefix:"file://" (String.lowercase_ascii value))
+      || Str.string_match (Str.regexp {|^[^:]+://\(\[[^]]+\]\|[^][:/?#@ ]*\)\([/?#]\|$\)|}) value 0
+  | Some _ -> true
 
 let is_file_url s =
   String.length s >= 5 && String.lowercase_ascii (String.sub s 0 5) = "file:"
@@ -516,8 +538,18 @@ let open_url (u : string) = Host.open_url u
 
 let decode_uri = Uri.pct_decode
 let decode_graph_dir_name = Graph_dir.decode_graph_dir_name
-let discoverable_graph_name name =
-  Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
+
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+let validate_graph_name name =
+  let encoded = Graph_dir.encode_graph_dir_name name in
+  if String.length encoded > 255 then Some Name_too_long
+  else if Option.is_none (Daemon_client.listed_graph_name encoded) then
+    Some Reserved_name
+  else None
 
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
 let encode_utf8_bytes s = s

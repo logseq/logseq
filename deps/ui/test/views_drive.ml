@@ -803,6 +803,46 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
           "failed-plain-query", "Rejected search", Some "search unavailable";
           "plain-query", "Search seed parity", None]
 
+let query_filter_title_collapse () =
+  let module V = Views_state in
+  let filter_clause =
+    { V.c_prop = "block/title"; c_op = "is"; c_val = Some (W.String "x") }
+  in
+  let query_state source filters_open =
+    let inst =
+      V.make ~sched:(Signal.scheduler ())
+        ~kind:(V.KQuery { block_uuid = "titled-query-filters" })
+        ~feature:"query-result" ~owner:W.Nil
+    in
+    let ent =
+      Option.get
+        (Views_wire.decode_view_ent
+           (view_ent "titled-query-filters" "" "logseq.property.view/type.table"))
+    in
+    let state =
+      V.apply_view_entity
+        { (V.empty_vstate ()) with V.qsrc = source }
+        ent
+    in
+    inst, { state with V.filters = [ filter_clause ]; V.filters_open = filters_open }
+  in
+  let shown source filters_open =
+    let inst, state = query_state source filters_open in
+    V.filters_shown inst state
+  in
+  let untitled = {|{:query [:find ?b :where [?b :block/title "x"]]}|} in
+  let titled = {|{:title "Chosen query title" :query [:find ?b :where [?b :block/title "x"]]}|} in
+  check "Untitled advanced queries initially show their filter row"
+    (shown untitled None);
+  check "Advanced query titles in query source initially collapse the filter row"
+    (not (shown titled None));
+  check "A blank query source title does not count as a user title"
+    (shown {|{:title "  " :query []}|} None);
+  check "Manually opening filters overrides an initial query-title collapse"
+    (shown titled (Some true));
+  check "Manually closing filters overrides the untitled-query default"
+    (not (shown untitled (Some false)))
+
 let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_flush = !Runtime.app_flush in
@@ -1268,10 +1308,14 @@ let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~
   Views_view.load_view_data ~fetch_limit:1000 inst;
   h.after 30 (fun () ->
     let prefix = loaded () in
+    let delayed = List.nth rows 500 in
+    Hashtbl.remove (Views_state.get inst).blocks delayed;
     Views_view.load_more_rows inst;
     let pending = loaded () in
     h.after 30 (fun () ->
       let paginated = loaded () in
+      check "Pagination includes rows still awaiting their first block fetch"
+        (Hashtbl.mem (Views_state.get inst).blocks delayed);
       Views_view.refresh inst;
       h.after 30 (fun () ->
         check "Class objects retain their rows while loading and refreshing past the worker window limit"
@@ -1368,13 +1412,59 @@ let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
             ignore (Lui_app.dispose s.S.app);
             finish ())))))
 
+
+(* Regression: a mounted linked-references view whose first fetch is still
+   in flight when the main route's initial context commits (the reload
+   sidebar-restore ordering) must still materialize its rows. The instance
+   is owned by its sidebar pane, not by the route context — before the fix,
+   fetch_fresh dropped the load silently and the restored pane rendered an
+   empty references section until the next sync broadcast. *)
+let linked_refs_outlive_context_bump (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_flush = !Runtime.app_flush in
+  let uuid = "context-bump-view" in
+  let rows = ["context-ref-a","Context Ref A";"context-ref-b","Context Ref B"] in
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "context-bump"; context_revision=0});
+  Hashtbl.replace view_rows uuid rows;
+  List.iter (fun (u,title) -> Hashtbl.replace titles u title) rows;
+  install_worker ();
+  let instance = ref None in
+  let mounted = S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+    ~initial:Model.initial ~reducer:Update.update
+    ~view:(fun context _ _ ->
+      let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:(W.Uuid "context-bump-owner") in
+      Views_state.update inst (fun s -> {s with view_uuid=uuid;display_type="list"});
+      instance:=Some inst; Views_view.body_el inst) () in
+  Runtime.app_flush := (fun () -> S.flush mounted);
+  let inst = Option.get !instance in
+  Views_view.refresh inst;
+  (* The initial route commits while the first load is in flight — same
+     graph, same live pane, only the main view's context revision moves. *)
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "context-bump"; context_revision=1});
+  h.after 30 (fun () ->
+    S.flush mounted;
+    let state = Views_state.get inst in
+    check "In-flight linked references survive the initial route context commit"
+      (Views_wire.row_count state.data = List.length rows
+       && state.view_error = None
+       && List.for_all (fun (uuid,_) -> List.exists (fun node ->
+         M.string_prop node "accessibility-identifier" = Some ("ls-block-" ^ uuid))
+         (M.all_nodes mounted.S.tree)) rows);
+    ignore (Lui_app.dispose mounted.S.app);
+    Hashtbl.remove view_rows uuid;
+    List.iter (fun (uuid,_) -> Hashtbl.remove titles uuid) rows;
+    Runtime.worker := previous_worker; Runtime.read_model := previous_model;
+    Runtime.app_flush := previous_flush; finish ())
+
 let run ~session ~finish =
   query_result_replacement ();
+  query_filter_title_collapse ();
   let h = host () in
-  plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> configured_journal_queries h
+  plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
         class_objects_beyond_worker_limit h ~finish:(fun () ->
-          view_tab_order h ~finish))))))))
+          view_tab_order h ~finish)))))))))

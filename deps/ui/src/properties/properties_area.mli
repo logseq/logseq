@@ -18,6 +18,7 @@ val block_data : Lui_ui.ui_context -> S.String_set.elt -> S.area
 val block_area : scope:string -> uuid:S.String_set.elt -> guide:Lui_elements.t -> Lui_elements.t
 val block_below_pills :
   scope:string -> uuid:S.String_set.elt -> Lui_elements.t
+val open_positioned_menu : reference:(string * string) option -> Ui_services.el -> unit
 val block_left_chips :
   page_title:bool ->
   first_line:(int * int) option ->
@@ -29,15 +30,12 @@ val block_right_chips :
   scope:string -> uuid:S.String_set.elt -> Lui_elements.t
 val page_key : string -> string
 val title_actions :
+  ?pane_scope:string ->
   hover:bool Signal.state ->
   ?slots:Lui_elements.t list -> Model.page -> Lui_elements.t
 val page_state : Lui_ui.ui_context -> Model.page -> S.area_data Signal.state
 val page_area : scope:string -> Model.page -> Lui_elements.t
 val bidi_area : Model.page -> Lui_elements.t
-val sidebar_area :
-  scope:string ->
-  uuid:S.String_set.elt ->
-  db_id:int option -> title:string -> is_tag:bool -> Lui_elements.t
 val tag_dialog_area :
   scope:string ->
   uuid:S.String_set.elt -> db_id:int -> title:string -> Lui_elements.t

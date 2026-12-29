@@ -34,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       build: ${{ steps.meta.outputs.build }}
+      build_time: ${{ steps.meta.outputs.build_time }}
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
@@ -41,7 +42,7 @@ jobs:
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Test toolchain selection
@@ -90,11 +91,13 @@ jobs:
           version=$(node -p 'require("./resources/package.json").version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           build=$(date +%s)
+          build_time=$(date -u -d "@$build" +%Y-%m-%dT%H:%M:%SZ)
           lui=$(sed -n 's/.*lui\.git#\([0-9a-f]\{40\}\).*/\1/p' deps/ui/scripts/install-opam-deps.sh | head -1)
           test -n "$lui"
           {
             echo "lui=$lui"
             echo "build=$build"
+            echo "build_time=$build_time"
             echo "tag=native-$TARGET-$version-$build"
             if [[ "$TARGET" == non-release ]]; then TARGET=beta; fi
             echo "channel=$TARGET"
@@ -113,6 +116,7 @@ jobs:
     timeout-minutes: 150
     env:
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
+      LOGSEQ_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -128,23 +132,24 @@ jobs:
         run: |
           git config --global core.symlinks true
           git config --global core.longpaths true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: logseq/lui
           ref: ${{ needs.prepare.outputs.lui }}
           path: .release-lui
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-query-sci
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - uses: maxim-lobanov/setup-xcode@v1
@@ -153,42 +158,32 @@ jobs:
           xcode-version: '26.3'
       - name: Restore pinned SDL3
         if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         id: sdl
         with:
           path: ${{ runner.temp }}/sdl3
           key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
-      # Intel runners build the keg-only libffi formula from source.
-      - name: Locate Intel Homebrew libffi
-        if: matrix.os == 'macos-15-intel'
-        id: ffi
+      - name: Apple silicon libraries
+        if: matrix.os == 'macos-15'
         run: |
-          if ! brew list --formula --versions libffi > /dev/null; then
-            echo "prefix=$(brew --prefix)"
-            echo "image=$ImageVersion"
-          fi >> "$GITHUB_OUTPUT"
-      - name: Cache Intel Homebrew libffi
-        if: steps.ffi.outputs.prefix != ''
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.ffi.outputs.prefix }}/Cellar/libffi
-            ${{ steps.ffi.outputs.prefix }}/opt/libffi
-          key: desktop-libffi-${{ matrix.os }}-${{ steps.ffi.outputs.image }}
-      - name: macOS libraries
-        if: runner.os == 'macOS'
-        run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          formulae=(pkgconf sqlite gmp libffi dylibbundler webp)
-          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
-            formulae+=(sdl3)
-          fi
-          for formula in "${formulae[@]}"; do
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          for formula in pkgconf sqlite gmp libffi dylibbundler webp sdl3; do
             brew list --formula --versions "$formula" || brew install "$formula"
           done
-          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
-            echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
-          fi
+          echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
+      - name: Intel macOS libraries and bundler
+        if: matrix.os == 'macos-15-intel'
+        working-directory: ${{ runner.temp }}
+        run: |
+          # The runner already provides these libraries. Homebrew no longer supports Intel installs.
+          pkg-config --print-errors --exists sqlite3 gmp libwebp libwebpdemux libffi
+          # pkgconf can reference an older Command Line Tools SDK than the selected Xcode.
+          echo "C_INCLUDE_PATH=$(xcrun --show-sdk-path)/usr/include/ffi${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 https://github.com/auriamg/macdylibbundler/archive/refs/tags/1.0.5.tar.gz -o dylibbundler.tar.gz
+          echo "13384ebe7ca841ec392ac49dc5e50b1470190466623fa0e5cd30f1c634858530  dylibbundler.tar.gz" | shasum -a 256 -c -
+          tar -xzf dylibbundler.tar.gz
+          make -C macdylibbundler-1.0.5 -j4
+          echo "$PWD/macdylibbundler-1.0.5" >> "$GITHUB_PATH"
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -211,7 +206,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Save pinned SDL3
         if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/sdl3
           key: ${{ steps.sdl.outputs.cache-primary-key }}
@@ -219,6 +214,8 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
+          # Only pacman and cygpath need a shell. Keep WebP's static libraries matched to OCaml's MinGW compiler.
+          msystem: MSYS
           path-type: inherit
           install: mingw-w64-x86_64-libwebp mingw-w64-x86_64-pkgconf
       - name: Locate Windows libraries
@@ -264,35 +261,19 @@ jobs:
           prefix: ${{ steps.switch.outputs.prefix }}
           key: ${{ steps.switch.outputs.key }}
           restore-keys: ${{ steps.switch.outputs.restore }}
-      - uses: ocaml/setup-ocaml@v3
-        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
+      - name: Set up OCaml compiler and build tools
+        uses: ./.github/actions/setup-desktop-compiler
         with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          windows-compiler: mingw
-          windows-environment: cygwin
-          opam-pin: false
-      - name: Install pinned opam and select local switch
-        if: runner.os != 'Windows' || steps.deps.outputs.cache-matched-key
-        env:
-          CACHE_HIT: ${{ steps.deps.outputs.cache-matched-key != '' }}
-        run: bash .github/scripts/desktop-opam.sh
-      - name: Make the OCaml tools independent of the Dune sandbox PATH
-        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
-        shell: pwsh
-        run: |
-          # The virtual-library inspection action runs ocamlobjinfo without
-          # the switch PATH. Keep its imported libzstd beside the compiler.
-          $bin = (opam var bin).Trim()
-          $zstd = (opam exec -- where.exe libzstd.dll | Select-Object -First 1)
-          if (!$zstd) { throw 'Missing OCaml compression runtime' }
-          if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
-          $env:PATH = "$env:SystemRoot\System32"
-          & "$bin\ocamlobjinfo.opt.exe" -help
+          source: desktop
+          exact: ${{ steps.deps.outputs.cache-hit }}
+          restored: ${{ steps.deps.outputs.cache-matched-key != '' }}
+      - name: Use the macOS SDK libffi for the Intel switch
+        if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
+        run: opam option --switch=. 'depext-bypass+="libffi"'
       - name: Install native theme generator dependencies
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
-      - name: Pin Dune 3.24.2
-        if: steps.deps.outputs.cache-hit != 'true'
-        run: opam pin add --no-action --yes dune 3.24.2
+      - name: Install workspace plugin bundler
+        run: pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
@@ -325,7 +306,7 @@ jobs:
         run: sh scripts/install-opam-deps.sh
       - name: Preserve completed Windows worker dependencies on UI setup failure
         if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: &switch-paths |
             ${{ steps.switch.outputs.root }}
@@ -338,21 +319,22 @@ jobs:
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
       - name: Cache OCaml dependencies before building
         if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: *switch-paths
           key: ${{ steps.switch.outputs.key }}
       - name: Restore Dune compilation cache
         id: dune
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           # Intel macOS and Windows keep the incremental build trees, isolated
           # from the packaged apps. Dune rechecks sources on every build.
           path: &dune-path ${{ runner.temp }}/${{ steps.switch.outputs.family && 'native-build' || 'desktop-dune' }}
           key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
+          restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
-        uses: apple-actions/import-codesign-certs@v3
+        uses: apple-actions/import-codesign-certs@v6
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_P12 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATES_P12_PASSWORD }}
@@ -391,6 +373,18 @@ jobs:
             python3 deps/ui/ocaml_host/build.py
             opam exec -- dune cache trim --size=150MB
           fi
+      - name: Exercise Ghostty and ConPTY on Windows
+        if: runner.os == 'Windows'
+        working-directory: deps/ui
+        timeout-minutes: 10
+        run: |
+          dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
+          sdl=$(cygpath -u "$SDL3_DIR")
+          export PATH="$sdl/bin:$PATH"
+          for test in ghostty_test terminal_pty_test; do
+            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "core_plugins/terminal/test/$test.exe"
+          done
       - name: Persist validated desktop toolchains
         continue-on-error: true
         if: steps.deps.outputs.persist == 'true'
@@ -400,7 +394,7 @@ jobs:
           family: ${{ steps.switch.outputs.family }}
       - name: Save Dune compilation cache
         if: steps.dune.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: *dune-path
           key: ${{ steps.dune.outputs.cache-primary-key }}
@@ -461,7 +455,7 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path "$env:DIST/logseq-native" -DestinationPath "builds/Logseq-win-x64-$env:TAG.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: desktop-${{ matrix.os }}
           path: builds/
@@ -480,7 +474,7 @@ jobs:
       CHANNEL: ${{ needs.prepare.outputs.channel }}
       DRAFT: ${{ inputs.is-draft }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: desktop-*
           merge-multiple: true

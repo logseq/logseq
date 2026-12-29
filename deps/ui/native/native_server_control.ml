@@ -174,12 +174,12 @@ let receive_switches t ~http ~mcp ~status =
     t.state <- {t.state with server_feature_enabled = http; server_mcp_enabled = mcp; server_status = status});
   publish t
 
-let init ~lifecycle invoke =
+let init ?loopback ~lifecycle invoke =
   match !control with
   | Some t -> t
   | None ->
       let t =
-        { server = Native_desktop_server.create ~lifecycle invoke
+        { server = Native_desktop_server.create ?loopback ~lifecycle invoke
         ; mutex = Mutex.create ()
         ; state = initial_state ()
         ; listeners = []
@@ -208,3 +208,8 @@ let shutdown () =
   match !control with
   | Some t -> Native_desktop_server.stop t.server
   | None -> ()
+
+let register_agent ~live ~requests server =
+  match !control with
+  | None -> Error "Desktop server unavailable"
+  | Some t -> Native_desktop_server.register_agent t.server ~live ~requests server

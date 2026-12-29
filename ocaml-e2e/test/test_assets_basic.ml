@@ -4,6 +4,9 @@ open Fest.Promise
 
 let env = Fixtures.shared_open_page ()
 
+external random_uuid : unit -> string = "randomUUID"
+  [@@mel.scope "crypto"]
+
 let asset_path rel =
   Node.Path.normalize (Node.Path.join2 "../" rel)
 
@@ -20,12 +23,30 @@ let () =
     let primary_env = Env.make primary in
     let graph_name = Printf.sprintf "asset-events-%.0f" (Js.Date.now ()) in
     let* () = Graph.new_graph primary_env graph_name ~enable_sync:false () in
+    (* These notifications arrive as transient worker messages. They are not
+       persisted in the plugin settings store. Observe the receiving tab. *)
+    let* () = Playwright.add_init_script context
+      {|(() => {
+        window.assetEvents = [];
+        const post = Worker.prototype.postMessage;
+        const record = ({data}) => {
+          if (typeof data !== "string" || !data.startsWith('["~:')) return;
+          const [event, payload] = JSON.parse(data);
+          if (event === "~:rtc-asset-upload-download-progress" || event === "~:asset-file-write-finish")
+            window.assetEvents.push(payload);
+        };
+        Worker.prototype.postMessage = function (...args) {
+          this.addEventListener("message", record);
+          return post.apply(this, args);
+        };
+      })()|}
+    in
     let* secondary = Fixtures.context_open_page context in
     let run () =
       let* _ =
         Playwright.evaluate primary
-          {|(() => {
-            const repo = logseq.api.get_current_graph().url;
+          {|(async () => {
+            const repo = (await logseq.api.get_current_graph()).url;
             const channel = new BroadcastChannel('shared-service-common-channel-' + repo);
             const id = '00000000-0000-4000-8000-000000000123';
             for (const [direction, loaded] of [['upload', 0], ['upload', 68], ['download', 68]]) {
@@ -42,32 +63,27 @@ let () =
       in
       let* _ =
         Playwright.wait_for_function secondary
-          {|(() => {
-            const repo = logseq.api.get_current_graph().url;
-            const id = '00000000-0000-4000-8000-000000000123';
-            const progress = logseq.api.get_state_from_store('rtc/asset-upload-download-progress')?.[repo]?.[id];
-            const written = logseq.api.get_state_from_store('assets/asset-file-write-finish')?.[repo]?.[id];
-            return progress?.direction === 'download' && progress.loaded === 68 && progress.total === 68 && written === 12345;
-          })()|}
-      in
-      let* _ =
-        Playwright.evaluate secondary
           {|(async () => {
-            frontend.state.set_state_BANG_(cljs.core.keyword('search/index-build'), null);
-            const repo = logseq.api.get_current_graph().url;
-            await frontend.state._LT_invoke_db_worker(
-              cljs.core.keyword('thread-api/search-build-blocks-indice-in-worker'), repo, true);
+            const repo = (await logseq.api.get_current_graph()).url;
+            const id = '00000000-0000-4000-8000-000000000123';
+            const field = (row, key) => {
+              const index = row.indexOf('~:' + key);
+              return index === -1 ? undefined : row[index + 1];
+            };
+            const events = window.assetEvents.filter(e =>
+              field(e, 'repo') === repo && field(e, 'asset-id') === id);
+            return events.some(e => {
+              const p = field(e, 'progress');
+              return p && field(p, 'direction') === '~:download'
+                && field(p, 'loaded') === 68 && field(p, 'total') === 68;
+            }) && events.some(e => field(e, 'ts') === 12345);
           })()|}
       in
-      let* _ =
-        Playwright.wait_for_function secondary
-          {|(() => {
-            const state = logseq.api.get_state_from_store('search/index-build');
-            return state?.repo === logseq.api.get_current_graph().url &&
-              state.status === 'completed' && state.progress === 100 && !state['running?'];
-          })()|}
-      in
-      Js.Promise.resolve ()
+      let env = Env.make secondary in
+      let* _ = Util.cmdk_open env in
+      let* () = Util.fill_cmdk_search env "Rebuild search index" in
+      let* () = Pw.click_l (Playwright.locator_first (Util.get_by_text env "Rebuild search index" true)) in
+      E2e_assert.is_visible_l (Util.get_by_text env "Search indices rebuilt successfully!" true)
     in
     run ()
     |> Js.Promise.then_ (fun () -> Playwright.page_close secondary)
@@ -152,28 +168,40 @@ let () =
         const container = document.querySelector('#main-content-container .asset-container').getBoundingClientRect();
         return Math.abs(image.left + image.right - container.left - container.right) < 2;
       }|} in
-    let* () = Playwright.hover frame in
-    let* center, width = bounds () in
-    let handle = Playwright.locator_first (Pw.q env "#main-content-container .image-resize.handle-right") in
-    let* () = Playwright.hover handle in
-    let* x, y = Pw.bounding_xy_l handle in
-    let mouse = Playwright.page_mouse page in
-    let* () = Playwright.mouse_move mouse (x +. 3.) (y +. 10.) in
-    let* () = Playwright.mouse_down mouse in
-    let* () = Playwright.mouse_move mouse (x +. 23.) (y +. 10.) in
-    let check_resize () =
-      let* midpoint, size = bounds () in
-      Fest.equal (Float.abs (midpoint -. center) < 1.) true Fest.expect;
-      Fest.equal (Float.abs (size -. width -. 40.) < 1.) true Fest.expect;
-      Js.Promise.resolve ()
+    let resize_centered count =
+      let* () = Playwright.hover frame in
+      let* center, width = bounds () in
+      let handle = Playwright.locator_first (Pw.q env "#main-content-container .image-resize.handle-right") in
+      let* () = Playwright.hover handle in
+      let* x, y = Pw.bounding_xy_l handle in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 3.) (y +. 10.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 23.) (y +. 10.) in
+      let check_resize () =
+        let* midpoint, size = bounds () in
+        Fest.equal (Float.abs (midpoint -. center) < 1.) true Fest.expect;
+        Fest.equal (Float.abs (size -. width -. 40.) < 1.) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_resize () in
+      let* () = Playwright.mouse_up mouse in
+      let* () = Util.wait_timeout env 250. in
+      let* () = check_resize () in
+      let* () = Pw.refresh env in
+      let* () = E2e_assert.have_count env img_q count in
+      check_resize ()
     in
-    let* () = check_resize () in
-    let* () = Playwright.mouse_up mouse in
-    let* () = Util.wait_timeout env 250. in
-    let* () = check_resize () in
-    let* () = Pw.refresh env in
-    let* () = E2e_assert.have_count env img_q 3 in
-    let* () = check_resize () in
+    let* () = resize_centered 3 in
+    (* The source asset is absent from the new page's editor tree. Its
+       reference must still resize symmetrically about the same center. *)
+    let* (asset_uuid : string) = Pw.eval_js env
+      "document.querySelector('#main-content-container [id^=asset-menu-btn-]').id.slice('asset-menu-btn-'.length)" in
+    let* reference_page = Fixtures.create_page env in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str reference_page; Api.str ("[[" ^ asset_uuid ^ "]]") |] in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* () = resize_centered 1 in
     let* asset_tag =
       Api.ls_api_call env "editor.getTag"
         [| Api.str "logseq.class/Asset" |]
@@ -263,6 +291,63 @@ let () =
     let container =
       Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
     in
+    let* (asset_uuid : string) =
+      Pw.eval_js env
+        "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
+    in
+    let check_zip expected =
+      let* (included : bool) =
+        Pw.eval_js_arg env
+          {|async uuid => {
+            const original = window.showSaveFilePicker;
+            const post = Worker.prototype.postMessage;
+            let bytes, binarySize = 0;
+            const workers = new Set();
+            const record = ({data}) => {
+              const value = data?.value;
+              if (Array.isArray(value) && value[0] instanceof Uint8Array)
+                binarySize = value[0].byteLength;
+            };
+            try {
+              Worker.prototype.postMessage = function (...args) {
+                workers.add(this);
+                this.addEventListener("message", record);
+                return post.apply(this, args);
+              };
+              window.showSaveFilePicker = async () => ({
+                createWritable: async () => ({
+                  write: async data => { bytes = data; }, close: async () => {}
+                })
+              });
+              await logseq.api.download_graph_pages();
+              if (!bytes) throw new Error("Missing ZIP download");
+              const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+              const names = [];
+              let offset = 0;
+              while (view.getUint32(offset, true) === 0x04034b50) {
+                const size = view.getUint32(offset + 18, true);
+                const length = view.getUint16(offset + 26, true);
+                const extra = view.getUint16(offset + 28, true);
+                const start = offset + 30;
+                const name = new TextDecoder().decode(bytes.subarray(start, start + length));
+                if (name === "db.sqlite" && (!binarySize || binarySize !== size))
+                  throw new Error("ZIP database did not arrive as a binary worker payload");
+                names.push(name);
+                offset = start + length + extra + size;
+              }
+              if (!names.includes("db.sqlite")) throw new Error("Missing ZIP database");
+              return names.includes("assets/" + uuid + ".png");
+            } finally {
+              Worker.prototype.postMessage = post;
+              for (const worker of workers) worker.removeEventListener("message", record);
+              window.showSaveFilePicker = original;
+            }
+          }|}
+          asset_uuid
+      in
+      Fest.equal included expected Fest.expect;
+      Js.Promise.resolve ()
+    in
     let* () = Playwright.hover container in
     let* () =
       Pw.click_l
@@ -283,4 +368,126 @@ let () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* () = check_zip false in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* () = check_zip true in
+    let* () = Block.redo env in
+    let* () = E2e_assert.have_count env img_q 0 in
+    let* () = check_zip false in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* () = check_zip true in
+    let* (asset_file_exists : bool) =
+      Pw.eval_js_arg env
+        {|async uuid => {
+          const repo = (await logseq.api.get_current_graph()).url;
+          const graph = repo.replace(/^logseq_db_/, '');
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        asset_uuid
+    in
+    Fest.equal asset_file_exists true Fest.expect;
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "local-graph-delete-removes-retained-asset-test"
+    (fun () -> Fixtures.with_page_open (fun env ->
+    let page = Env.page env in
+    let graph_name = "asset-cleanup-" ^ random_uuid () in
+    let* () = Graph.new_graph env graph_name ~enable_sync:false () in
+    let* () = Fixtures.new_logseq_page env in
+    let file = asset_path_abs "resources/icons/logseq.png" in
+    let chooser_handler (fc : Playwright.file_chooser) =
+      ignore (Playwright.file_chooser_set_files fc [| file |])
+    in
+    Playwright.on_event page "filechooser" chooser_handler;
+    let* () = Block.new_block env "image retained for graph deletion" in
+    let* () = Util.input_command env "Upload an asset" in
+    let* () = E2e_assert.have_count env img_q 1 in
+    Playwright.off_event page "filechooser" chooser_handler;
+    let* () = Util.double_esc env in
+    let container =
+      Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
+    in
+    let* (asset_uuid : string) =
+      Pw.eval_js env
+        "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
+    in
+    let* () = Playwright.hover container in
+    let* () =
+      Pw.click_l
+        (Playwright.locator_first
+           (Pw.q env "#main-content-container .asset-container button[id^=asset-menu-btn-]"))
+    in
+    let* () =
+      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
+    in
+    let* () =
+      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
+    in
+    let* () = E2e_assert.have_count env img_q 0 in
+    let* (asset_file_exists_before_graph_delete : bool) =
+      Pw.eval_js_arg env
+        {|async key => {
+          const sep = key.indexOf('|');
+          const graph = key.slice(0, sep);
+          const uuid = key.slice(sep + 1);
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        (graph_name ^ "|" ^ asset_uuid)
+    in
+    Fest.equal asset_file_exists_before_graph_delete true Fest.expect;
+    let* () = Graph.remove_local_graph env graph_name in
+    let card =
+      Pw.q env (Printf.sprintf "div[data-testid='logseq_db_%s']" graph_name)
+    in
+    let* () = E2e_assert.have_count_l card 0 in
+    let* (assets_state : string) =
+      Pw.eval_js_arg env
+        {|async key => {
+          const sep = key.indexOf('|');
+          const graph = key.slice(0, sep);
+          const uuid = key.slice(sep + 1);
+          try {
+            const file = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return file.type === 'file' ? 'file-present' : 'unexpected';
+          } catch (error) {
+            if (!String(error).includes("ENOENT")) throw error;
+          }
+          try {
+            await pfs.stat('/' + graph + '/assets');
+            return 'assets-dir-present';
+          } catch (error) {
+            if (!String(error).includes("ENOENT")) throw error;
+            return 'missing';
+          }
+        }|}
+        (graph_name ^ "|" ^ asset_uuid)
+    in
+    Fest.equal assets_state "missing" Fest.expect;
+    Js.Promise.resolve ()))

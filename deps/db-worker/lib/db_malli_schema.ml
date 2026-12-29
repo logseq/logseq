@@ -443,6 +443,48 @@ let attr_value_final = function
 
 exception Unordered_datoms
 
+(* EAVT orders attrs through datascript's namespace-aware comparator.  Its
+   normalized byte key is the attr with the last '/' treated as NUL, so this
+   direct scan is equivalent without allocating a key for every adjacent
+   attr comparison. *)
+let indexed_attr_key_len text last_slash =
+  (* A no-namespace key prepends NUL; a namespaced key replaces the last
+     slash with NUL without changing length. *)
+  String.length text + if last_slash = None then 1 else 0
+
+let indexed_attr_byte_at text last_slash index =
+  match last_slash with
+  | None ->
+      if index = 0 then 0 else Char.code text.[index - 1]
+  | Some slash ->
+      if index = slash then 0 else Char.code text.[index]
+
+let rec compare_indexed_attr_order_loop
+    left left_last_slash left_len right right_last_slash right_len shared_len index =
+  if index = shared_len then compare left_len right_len
+  else
+    let cmp =
+      compare
+        (indexed_attr_byte_at left left_last_slash index)
+        (indexed_attr_byte_at right right_last_slash index)
+    in
+    if cmp <> 0 then cmp
+    else
+      compare_indexed_attr_order_loop
+        left left_last_slash left_len right right_last_slash right_len shared_len (index + 1)
+
+let compare_indexed_attr_order left right =
+  if left == right || String.equal left right then 0
+  else begin
+    let left_last_slash = String.rindex_opt left '/' in
+    let right_last_slash = String.rindex_opt right '/' in
+    let left_len = indexed_attr_key_len left left_last_slash in
+    let right_len = indexed_attr_key_len right right_last_slash in
+    compare_indexed_attr_order_loop
+      left left_last_slash left_len right right_last_slash right_len
+      (min left_len right_len) 0
+  end
+
 let entity_maps_in_order (datoms : datom list) : (entity_id * ent_map) list option =
   try
     let entities_rev = ref [] in
@@ -478,7 +520,7 @@ let entity_maps_in_order (datoms : datom list) : (entity_id * ent_map) list opti
          | Some _ -> ());
         (match !current_attr with
          | Some a when a = d.a -> ()
-         | Some a when String.compare a d.a > 0 -> raise Unordered_datoms
+         | Some a when compare_indexed_attr_order a d.a > 0 -> raise Unordered_datoms
          | _ ->
              flush_attr ();
              current_attr := Some d.a;

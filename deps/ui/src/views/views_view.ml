@@ -48,10 +48,22 @@ let row_uuids_of (d : Wr.view_data) : string list =
   | Wr.VEmpty -> []
 
 let title_of_uuid inst u =
+  let nonempty_prop_text v =
+    let text = Wr.prop_text v in
+    if text = "" then None else Some text
+  in
+  let fallback () =
+    Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+  in
   match Hashtbl.find_opt (V.get inst).V.blocks u with
   | Some b ->
-      Wr.prop_text (Option.value (W.get b "block/title") ~default:W.Nil)
-  | None -> Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+      (match nonempty_prop_text (Option.value (W.get b "block/title") ~default:W.Nil) with
+       | Some text -> text
+       | None ->
+           (match Option.bind (W.get b "logseq.property/value") nonempty_prop_text with
+            | Some text -> text
+            | None -> fallback ()))
+  | None -> fallback ()
 
 (* ---------- :view hiccup wire -> elements ---------- *)
 
@@ -172,7 +184,10 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.query_has_settings = b.V.query_has_settings
   && a.V.qsrc = b.V.qsrc
   && a.V.view_uuid = b.V.view_uuid
-  && a.V.views = b.V.views
+  (* Saving a column width refreshes the view catalog. Table widths are
+     bound to the live state, so keep the measured header and any new
+     pointer capture while that write comes back. *)
+  && (a.V.display_type = "table" || a.V.views = b.V.views)
   && a.V.asset_class = b.V.asset_class
 
 let body_eq = body_equal ~live_rows:false
@@ -596,18 +611,33 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
       ~on_error:fail (fun bs ->
+        if not (fresh ()) then finally () else
         ignore ((let* row_pairs, collapse_updates =
           hydrate_list_row_models ~current:fresh (Db.repo ()) child_uuids bs
         in
+        if not (fresh ()) then Js.Promise.resolve (finally ()) else begin
         List.iter (fun b ->
           match W.map_get_uuid b "block/uuid" with
           | Some uuid -> Hashtbl.replace blocks uuid b
           | None -> ()) bs;
         let rows = List.map snd row_pairs in
         List.iter (fun (uuid, row) -> Hashtbl.replace list_models uuid row) row_pairs;
-        let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
+        let titles =
+          let rec collect_block acc (b : Model.block) =
+            List.fold_left collect_block (b.Model.block_title :: acc) b.Model.block_children
+          in
+          let acc = List.fold_left collect_block [] rows in
+          List.fold_left (fun acc b ->
+            match W.map_get_string b "block/title" with
+            | Some t -> t :: acc
+            | None -> acc) acc bs
+        in
+        let refs = Outliner_ops.prefetch_title_refs ~current:fresh (Db.repo ()) titles in
+        let areas = Properties_state.prime_block_tree_areas ~current:fresh rows in
+        let* () = refs in
+        let* () = areas in
         apply ?collapse_updates blocks list_models;
-        Js.Promise.resolve ())
+        Js.Promise.resolve () end)
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
@@ -620,7 +650,7 @@ let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
       watch_loaded_blocks inst blocks list_models;
       f ())
 
-let fetch_column_properties inst ~fresh ~on_error all_props f =
+let fetch_column_properties ?asset_class:known_asset_class inst ~fresh ~on_error all_props f =
   let apply asset_class props =
     if fresh () then begin
       List.iter
@@ -636,21 +666,33 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
   | V.KTagPage owner_uuid ->
       (* cljs objects.cljs build-class-object-columns: the Asset class
          gets an extra "File" column — detect it by the class ident *)
-      Db.pull_many "[:db/ident]" [ owner_uuid ] ~on_error (fun ents ->
-        if fresh () then begin
-          let asset_class =
-            match ents with
-            | [ e ] ->
-                W.as_keyword
-                  (Option.value (W.get e "db/ident") ~default:W.Nil)
-                = Some "logseq.class/Asset"
-            | _ -> false
-          in
-          (* thread-api entity refs take lookup-refs, not bare uuids *)
-          Db.get_class_properties
-            ~on_error
-            (W.List [ W.Keyword "block/uuid"; W.Uuid owner_uuid ])
-            (apply asset_class) end)
+      let asset_class = ref known_asset_class and class_props = ref None in
+      let finish () =
+        match !asset_class, !class_props with
+        | Some is_asset, Some props -> apply is_asset props
+        | _ -> ()
+      in
+      (if !asset_class = None then
+         Db.pull_many "[:db/ident]" [ owner_uuid ] ~on_error (fun ents ->
+           if fresh () then begin
+             asset_class := Some (
+               match ents with
+               | [ e ] ->
+                   W.as_keyword
+                     (Option.value (W.get e "db/ident") ~default:W.Nil)
+                   = Some "logseq.class/Asset"
+               | _ -> false);
+             finish ()
+           end));
+      (* thread-api entity refs take lookup-refs, not bare uuids *)
+      Db.get_class_properties
+        ~on_error
+        (W.List [ W.Keyword "block/uuid"; W.Uuid owner_uuid ])
+        (fun props ->
+          if fresh () then begin
+            class_props := Some props;
+            finish ()
+          end)
   | V.KPropertyPage owner_uuid ->
       (* cljs build-property-object-columns: the property itself is the
          only property column *)
@@ -659,6 +701,25 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
         else acc) all_props [] in
       apply false props
   | _ -> apply false []
+
+let hydrate_rows ~current ~metadata ~batch inst rows =
+  let data = (V.get inst).V.data in
+  let fresh () =
+    current () && Runtime.repo () = inst.V.mounted_repo && (V.get inst).V.data == data
+  in
+  let rec load ~retry size = function
+    | [] -> ()
+    | rows ->
+        let on_error () =
+          if fresh () then
+            if retry then load ~retry:false size rows
+            else Ui_services.log_error_message "[views] Failed to load remaining table rows"
+        in
+        load_blocks ~merge:true ~metadata ~fresh ~on_error
+          inst (List.take size rows)
+          (fun () -> load ~retry:true (2 * size) (List.drop size rows))
+  in
+  load ~retry:true batch rows
 
 (* Fetch using the next configuration, then install it with the result. *)
 let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
@@ -712,20 +773,16 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
   let hydrate_metadata = ref true in
   (* Start before the first paint so the rest of the table is ready when it
      scrolls into view. The rows nearest the viewport arrive first; batches
-     double, so long tables still take few requests. The first mount does not
-     refetch, so a failure here must reload the query. *)
+     double, so long tables still take few requests. *)
+  let pending_hydration () =
+    match !hydrate_batch, !remaining_rows with
+    | Some batch, (_ :: _ as rows) -> Some (!hydrate_metadata, batch, rows)
+    | _ -> None
+  in
   let hydrate_remaining () =
-    let data = (V.get inst).V.data in
-    let metadata = !hydrate_metadata in
-    let rec load size = function
-      | [] -> ()
-      | rows ->
-          load_blocks ~merge:true ~metadata ~fresh:(fun () -> (V.get inst).V.data == data)
-            ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
-            inst (List.take size rows)
-            (fun () -> load (2 * size) (List.drop size rows))
-    in
-    Option.iter (fun size -> load size !remaining_rows) !hydrate_batch in
+    Option.iter
+      (fun (metadata, batch, rows) -> hydrate_rows ~current:(fun () -> V.fetch_fresh inst gen) ~metadata ~batch inst rows)
+      (pending_hydration ()) in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
@@ -738,7 +795,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         | V.KQuery _ when on_journals (Runtime.route ()) -> share_journal_result result
         | _ -> result in
       match on_ready with
-      | Some ready -> ready (update (V.get inst), collapse)
+      | Some ready -> ready (update (V.get inst), collapse, pending_hydration ())
       | None ->
           collapse ~current:fresh;
           V.update inst update;
@@ -756,7 +813,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
     end else
       finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
   in
-  let apply ?(windows = []) = function
+  let apply ?(windows = []) ?known_asset_class = function
     | _ when not (fresh ()) -> ()
     | None -> on_error ()
     | Some v when row_offset > 0 && W.get v "error" <> None -> on_error ()
@@ -833,13 +890,20 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           match !blocks_ready, !columns_ready with
           | Some (blocks, list_models, collapse), Some (all_props, asset_class, columns)
               ->
-              let targets = List.concat_map (fun (clause : V.filter_clause) ->
-                if List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns
-                then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
-                else []) state.V.filters
-                |> List.filter_map (fun uuid ->
-                  Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
-                    Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
+              let references keep = List.concat_map (fun (clause : V.filter_clause) ->
+                if keep clause then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
+                else []) state.V.filters in
+              let targets = match table_rows with
+                | Some (W.Array _) ->
+                    (* The row window carries only its own rows, so the
+                       filter values are not in [blocks]. *)
+                    List.map (fun uuid -> uuid, uuid) (references (fun _ -> true))
+                | _ ->
+                    references (fun clause ->
+                      List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns)
+                    |> List.filter_map (fun uuid ->
+                      Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
+                        Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
               Db.pull_node_labels ~on_error targets (fun node_filter_labels ->
                 if fresh () then begin
                   commit_watch ();
@@ -897,14 +961,22 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                                   && state.V.query_view = None && state.V.display_type = "table" ->
                    List.mem "block.temp/refs-count" query_idents
                | _ -> true in
+             let uuids =
+               match state.V.data with
+               | Wr.VFlat previous when row_offset > 0 ->
+                   (* Advancing the window invalidates any outstanding hydration
+                      of the old prefix. Carry its missing rows into this fetch. *)
+                   List.filter (fun id -> not (Hashtbl.mem state.V.blocks id)) previous.rows @ uuids
+               | _ -> uuids
+             in
              hydrate_metadata := metadata;
              let effective_visible_rows =
                match visible_rows, inst.V.kind, data with
                | Some limit, _, _ -> Some limit
-               | None, V.KQuery _, Wr.VFlat _
+               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), Wr.VFlat _
                  when state.V.display_type = "table" && state.V.query_view = None
-                      && List.length uuids > 48 ->
-                   Some 32
+                      && List.length uuids > 24 ->
+                   Some 24
                | _ -> None
              in
              hydrate_batch := effective_visible_rows;
@@ -926,11 +998,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                (* Reference views have fixed columns. Their first window does
                   not need the graph's property catalog. *)
                columns_loaded state.V.all_props ~asset_class:false []
-             else match inst.V.kind with
+             else if row_offset > 0 && state.V.columns <> [] then begin
+               columns_ready := Some (state.V.all_props, state.V.asset_class, state.V.columns);
+               commit ()
+             end else match inst.V.kind with
                | V.KTagPage _ ->
                    (* Class object views get column definitions from the class. *)
-                   fetch_column_properties inst ~fresh ~on_error state.V.all_props
-                     (columns_loaded state.V.all_props)
+                   fetch_column_properties ?asset_class:known_asset_class inst ~fresh ~on_error
+                     state.V.all_props (columns_loaded state.V.all_props)
                | _ ->
                    let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
                    fetch_props ?idents:property_idents state ~reload ~fresh ~on_error (fun all_props ->
@@ -961,16 +1036,20 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error));
       Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
   end else if view_uuid = "" && (Ui_services.env_publishing ()
-      || (inst.V.kind = V.KLinkedRefs && Option.is_some on_ready)) then
+      || (inst.V.kind = V.KLinkedRefs && Option.is_some on_ready)
+      || (match inst.V.kind with V.KTagPage _ | V.KPropertyPage _ -> true | _ -> false)) then
     let repo = Db.repo () in
     let owner_ref = match inst.V.owner with
       | W.String name -> W.Array [ W.kw "block/name"; W.String name ]
       | W.Uuid uuid -> W.Array [ W.kw "block/uuid"; W.Uuid uuid ]
       | _ -> invalid_arg "View owner must be a page name or UUID" in
     ignore ((let* owner = Runtime.invoke3 "thread-api/pull"
-        (W.String repo) (W.String "[:db/id]") owner_ref in
+        (W.String repo) (W.String "[:db/id :db/ident]") owner_ref in
       Outliner_ops.check_loader_result owner;
       if not (V.fetch_fresh inst gen) then Js.Promise.resolve () else
+      let known_asset_class =
+        W.as_keyword (Option.value (W.get owner "db/ident") ~default:W.Nil)
+        = Some "logseq.class/Asset" in
       let fields = match ctx with W.Map kvs -> kvs | _ -> assert false in
       let fields = List.map (fun (k, v) ->
         ((match k with
@@ -983,7 +1062,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       let* data = Runtime.invoke3 "thread-api/get-view-data"
           (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
-      apply (Some data);
+      apply ~known_asset_class (Some data);
       Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
   else
     match ctx with
@@ -1085,6 +1164,10 @@ let query_caret_ops progress =
                 line 2.07 (-0.44); curve 2.32 (-0.2) 2.32 0.2 2.07 0.44;
                 line (-1.93) 4.44; curve (-2.33) 4.84 (-3.) 4.56 (-3.) 4.; Close]]
 
+(* The last answer of each journal query. A page that becomes a pane starts
+   with it instead of a gap. *)
+let answers : (string * string * string, V.vstate * bool) Hashtbl.t = Hashtbl.create 8
+
 let configured_query ~(page : Model.page) query : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = match page.Model.page_uuid with Some uuid -> uuid | None -> Ui_services.env_random_uuid () in
@@ -1092,7 +1175,11 @@ let configured_query ~(page : Model.page) query : t =
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
-  let start_collapsed = W.get query "collapsed?" <> Some (W.Bool false) in
+  let answer_key = Runtime.repo (), uuid, Edn.to_string query in
+  let answer = if Editor_state.becoming_pane () then Hashtbl.find_opt answers answer_key else None in
+  let start_collapsed = match answer with
+    | Some (_, collapsed) -> collapsed
+    | None -> W.get query "collapsed?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler start_collapsed in
   let refresh_ref = ref (fun () -> ()) in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler (not start_collapsed) in
@@ -1170,13 +1257,10 @@ let configured_query ~(page : Model.page) query : t =
   let list_row_prefix =
     if show_breadcrumbs then
       Some (fun uuid ->
-        let shift_activate uuid =
-          Option.iter (fun state -> Sidebar_state.open_block_references state uuid)
-            (Sidebar_state.current ()) in
         let ancestors parents = V.Smap.find_opt uuid parents in
         reactive ~equal:(fun a b -> ancestors a = ancestors b)
           (fun parents ->
-            Views_table.result_breadcrumb_row ~shift_activate
+            Views_table.result_breadcrumb_row ~static:true
               (Option.value (ancestors parents) ~default:[]))
           (Signal.value breadcrumbs))
     else None in
@@ -1252,6 +1336,16 @@ let configured_query ~(page : Model.page) query : t =
     group_by=None});
   (* Configured journal queries supply the header count even while
      collapsed. Outliner query blocks have a separate folding lifecycle. *)
+  Option.iter (fun (state, _) -> V.update inst (fun _ -> V.table_clear_selection state)) answer;
+  let remember state collapsed =
+    if not state.V.loading then begin
+      if Hashtbl.length answers > 32 then Hashtbl.reset answers;
+      Hashtbl.replace answers answer_key (state, collapsed)
+    end in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (sig_of inst)
+    (fun state -> remember state (Runtime.signal_get collapsed))));
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (Signal.value collapsed)
+    (fun collapsed -> remember (V.get inst) collapsed)));
   let refresh ~resume () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
@@ -1307,7 +1401,7 @@ let configured_query ~(page : Model.page) query : t =
   in
   let on_press _ = toggle_collapsed () in
   let caret =
-    Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+    Ui_components.with_props [ Ui_components.Prop.opacity 0.5; Ui_components.Prop.cursor `pointer ]
       (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ~label:title_label
          ~style:(Slot_style.make ~cursor:`pointer ~hover_opacity:1.
                    ~hover_background:"transparent"
@@ -1539,13 +1633,13 @@ let move_view inst uuid to_index =
 let empty_linked_refs s =
   {s with V.loading=false; items_count=0; data=Wr.VGroupedList []; view_error=None}
 
-let ensure_default_view ?on_ready ?(defer_creation=false) inst =
+let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=false) inst =
   let gen = !(inst.V.data_gen) in
   let current () = V.fetch_fresh inst gen in
   let settle f =
     V.update inst f;
     match on_ready with
-    | Some ready -> ready (V.get inst, (fun ~current:_ -> ()))
+    | Some ready -> ready (V.get inst, (fun ~current:_ -> ()), None)
     | None -> kick_page_extras inst
   in
   let on_error () =
@@ -1561,9 +1655,9 @@ let ensure_default_view ?on_ready ?(defer_creation=false) inst =
         load_view_data inst
     | None -> refresh inst
   in
-  let select v =
+  let select ?created v =
     V.update inst (fun s -> V.table_clear_selection (V.apply_view_entity s v));
-    load ()
+    if not persist_only || created <> Some v.Wr.vu then load ()
   in
   match (V.get inst).V.views with
   | v :: _ -> select v
@@ -1585,11 +1679,11 @@ let ensure_default_view ?on_ready ?(defer_creation=false) inst =
                     ~after:(fun () ->
                       load_views inst ~on_error:(fun () -> settle Fun.id) ~on_done:(fun () ->
                           match (V.get inst).V.views with
-                          | v :: _ -> select v
+                          | v :: _ -> select ~created:uuid v
                           | [] ->
                               V.update inst
                                 (fun s -> { s with V.view_uuid = uuid });
-                              load ())) ()
+                              if not persist_only then load ())) ()
               | None ->
                   settle (fun s -> { s with V.loading = false }))
             in
@@ -1609,8 +1703,14 @@ let ensure_default_view ?on_ready ?(defer_creation=false) inst =
                       Db.Journal_refs.remember cache ouuid Empty_catalog_and_no_refs;
                       settle empty_linked_refs
                   | _ -> invalid_arg "Missing linked-reference count before default view creation")
+            else if defer_creation then
+              load_view_data ?on_ready inst ~configure:(fun s ->
+                { s with V.display_type = "table"; sorting = V.default_sorting })
             else create ()
         | None -> settle (fun s -> { s with V.loading = false }))
+
+let ensure_default_view ?on_ready ?defer_creation inst =
+  ensure_default_view_impl ?on_ready ?defer_creation inst
 
 (* ---------- actions ---------- *)
 
@@ -1618,25 +1718,36 @@ let ensure_default_view ?on_ready ?(defer_creation=false) inst =
    holds a block-container title editor (inline rename). The head mounts
    the returned box as MCustom inside the Rename MSub; the popup layer
    focuses the input when the sub-content opens. *)
-let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
- Lui_elements.scoped (fun context ->
-  let value = Signal.state context.Lui_ui.ui_scheduler v.Wr.vtitle in
+let rename_editor_box inst (v : Wr.view_ent) =
+  let value = Signal.state (Signal.signal_owner (sig_of inst)) v.Wr.vtitle in
+  let has_edits () = Signal.get_state value <> v.Wr.vtitle in
   let commit () =
+    let title = Signal.get_state value in
     P.close_all ();
-    Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
+    Db.save_block_title v.Wr.vu title (fun () ->
         load_views inst ~on_done:(fun () -> refresh inst))
   in
-  (column ~style_class:"block-title-wrap" ~padding:8 ~cross:`stretch
+  let input_id = "view-rename-" ^ v.Wr.vu in
+  let focus_input () =
+    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id)
+  in
+  Lui_elements.scoped (fun ctx ->
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Signal.set value v.Wr.vtitle);
+    column ~style_class:"block-title-wrap" ~width:144 ~padding:0 ~cross:`stretch
     [ Ui_components.with_props
-        [ Ui_components.Prop.font_size "16px"
+        [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.focus_shadow "none" ]
-        (Ui_components.input ~padding:6 ~height:32
-           ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
+        (Ui_components.input ~accessibility_identifier:input_id
+           ~width:144 ~height:24
+           ~padding_horizontal:6 ~padding_vertical:2 ~corner_radius:4
            ~background:"transparent" ~border_width:0
-           ~foreground:"var(--ls-secondary-text-color)"
+           ~placeholder:(I.t "view/new-view")
+           ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
+           ~on_appear:(fun _ -> focus_input ())
+           ~foreground:"hsl(var(--popover-foreground))"
            ~on_input:(function
              | s -> Signal.set value s)
-           ~on_submit:(fun _ -> commit ()) []) ]))
+           ~on_submit:(fun _ -> commit ()) []) ]), has_edits
 
 let export_rows_wire (data : Wr.view_data) : W.t =
   W.Array (List.map (fun uuid -> W.Uuid uuid) (dedupe_uuids (row_uuids_of data)))
@@ -1718,7 +1829,7 @@ let load_more_rows inst =
     | Wr.VFlat { rows; count; _ } when V.more_object_rows inst state.V.data ->
         let row_offset = List.length rows in
         let limit = min count (row_offset + min row_offset Wr.max_row_window) in
-        if Ui_services.env_publishing () && state.V.view_uuid = "" then
+        if state.V.view_uuid = "" then
           load_view_data ~fetch_limit:limit inst
         else load_view_data ~fetch_limit:limit ~row_offset inst
     | _ -> ()
@@ -1838,7 +1949,7 @@ let add_new_object ?title inst =
           match title with
           | None ->
               (* Open the editor even when refreshing the table fails. *)
-              Sidebar_state.open_uuid ~edit:true (Option.get (Sidebar_state.current ())) uuid;
+              Layout_state.open_beside ~edit:true uuid;
               (try refresh inst with _ -> ())
           | Some _ ->
               load_view_data inst ~after:(fun () ->
@@ -1850,7 +1961,7 @@ let add_new_object ?title inst =
                   Toast.success (if V.more_object_rows inst s.V.data
                     then I.t "view.table/row-added"
                     else I.t "view.table/row-outside-results");
-                  Sidebar_state.open_uuid (Option.get (Sidebar_state.current ())) uuid
+                  Layout_state.open_beside uuid
                 end))
   in
   match inst.V.kind with
@@ -2055,24 +2166,41 @@ type prepared =
   ; create_on_mount : bool
   ; state : V.vstate
   ; collapse : current:(unit -> bool) -> unit
+  ; restore_watches : V.inst -> unit
+  ; remaining : (bool * int * string list) option
   }
 
+let snapshot_watches (src : V.inst) (dst : V.inst) =
+  dst.V.catalog_watch := !(src.V.catalog_watch);
+  dst.V.resource_watch := !(src.V.resource_watch);
+  Hashtbl.iter (fun uuid () -> V.watch_entity dst uuid) src.V.watch_entities
+
 let prepare ~route ~current ~kind ~owner =
-  let defer_creation = kind = V.KLinkedRefs && on_journals route && not (Ui_services.env_publishing ()) in
+  let defer_creation =
+    not (Ui_services.env_publishing ())
+    && match kind with
+       | V.KLinkedRefs -> on_journals route
+       | V.KTagPage _ | V.KPropertyPage _ -> true
+       | _ -> false
+  in
   let revision = !view_data_revision in
   let inst = V.make_with_state ~staging_current:current ~sched:(Signal.scheduler ())
       ~kind ~owner ~feature:(feature_of_kind kind) (V.empty_vstate ()) in
   Js.Promise.make (fun ~resolve ~reject:_ ->
     let settled = ref false in
-    let ready (state, collapse) =
+    let ready (state, collapse, remaining) =
       if current () && not !settled then begin
         settled := true;
-        let create_on_mount = defer_creation && state.V.view_uuid = "" && state.V.items_count > 0 in
-        resolve { kind; owner; state; collapse; revision; create_on_mount } [@u]
+        let create_on_mount =
+          defer_creation && state.V.view_uuid = ""
+          && (state.V.items_count > 0 || kind <> V.KLinkedRefs)
+        in
+        let restore_watches dst = snapshot_watches inst dst in
+        resolve { kind; owner; state; collapse; restore_watches; revision; create_on_mount; remaining } [@u]
       end
     in
     load_views inst
-      ~on_error:(fun () -> ready (V.get inst, fun ~current:_ -> ()))
+      ~on_error:(fun () -> ready (V.get inst, (fun ~current:_ -> ()), None))
       ~on_done:(fun () -> ensure_default_view ~defer_creation ~on_ready:ready inst))
 
 (* One handoff from the router to the destination's mounted view. *)
@@ -2128,7 +2256,11 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           | Some prepared -> prepared.state
           | None -> V.empty_vstate ()
         in
-        (V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner state, true)
+        let inst =
+          V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner state
+        in
+        Option.iter (fun prepared -> prepared.restore_watches inst) initial;
+        (inst, true)
   in
   let inst =
     { shared_inst with
@@ -2158,13 +2290,21 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
                       (Signal.subscribe settled (fun ready ->
                         if ready && Runtime.repo () = repo then refresh inst)))
                 | _ -> if not (take_primed inst) then refresh inst)
-           | V.KLinkedRefs, Some {create_on_mount=true; _} ->
-               load_views inst ~on_done:(fun () -> ensure_default_view inst)
-           | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
-               Views_head.load_ref_filters inst;
-               kick_page_extras inst
-           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst ~on_created:ignore
-           | _, Some _ -> ()
+           | _, Some prepared ->
+               Option.iter (fun (metadata, batch, rows) ->
+                 hydrate_rows ~current:(fun () -> Ui_effect.alive ctx.Lui_ui.ui_scope)
+                   ~metadata ~batch inst rows) prepared.remaining;
+               if prepared.create_on_mount then begin
+                 match kind with
+                 | V.KUnlinkedRefs -> (V.ops ()).V.o_create_view inst ~on_created:ignore
+                 | V.KTagPage _ | V.KPropertyPage _ ->
+                     load_views inst ~on_done:(fun () ->
+                       ensure_default_view_impl ~persist_only:true inst)
+                 | _ -> load_views inst ~on_done:(fun () -> ensure_default_view inst)
+               end else if kind = V.KLinkedRefs && prepared.state.V.view_uuid <> "" then begin
+                 Views_head.load_ref_filters inst;
+                 kick_page_extras inst
+               end
            | _, None ->
                load_views inst ~on_done:(fun () ->
                    ensure_default_view inst)));
@@ -2179,7 +2319,8 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
              && Runtime.repo () = repo && Runtime.route () = route
              && state.V.view_uuid <> "" then begin
             remember_journal_refs repo
-              {kind; owner; revision; create_on_mount=false; state; collapse=(fun ~current:_ -> ())}
+              {kind; owner; revision; create_on_mount=false; state; collapse=(fun ~current:_ -> ());
+               restore_watches=(fun dst -> snapshot_watches inst dst); remaining=None}
           end;
           remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
@@ -2262,7 +2403,7 @@ let route_view ~virtualize ~kind ~owner : t =
          | W.Uuid u when Db.Journal_refs.find (Db.Journal_refs.table repo) u
                          = Some Empty_catalog_and_no_refs ->
              Some {kind; owner; revision= !view_data_revision; create_on_mount=false; state=empty_linked_refs (V.empty_vstate ());
-                   collapse=(fun ~current:_ -> ())}
+                   collapse=(fun ~current:_ -> ()); restore_watches=ignore; remaining=None}
          | _ -> List.assoc_opt (repo, owner) !journal_refs)
     | initial -> initial in
   match initial with
@@ -2299,6 +2440,7 @@ let refresh_live_insts affected =
       pending_refresh_unknown := false;
       Hashtbl.iter (fun _ inst ->
         if V.resource_watch_hit inst affected then
+          let data_hit = V.data_watch_hit inst affected in
           match inst.V.kind with
           | V.KQuery _ ->
               (* Query settings live on the query block, which refresh already reads. *)
@@ -2308,7 +2450,8 @@ let refresh_live_insts affected =
                 if Hashtbl.mem live inst.V.id then begin
                   let s = V.get inst in
                   match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
-                  | Some v when s.V.view_ent = Some v -> refresh inst
+                  | Some v when s.V.view_ent = Some v ->
+                      if data_hit then refresh inst
                   | Some v -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v)
                   | None -> ensure_default_view inst
                 end)) live)

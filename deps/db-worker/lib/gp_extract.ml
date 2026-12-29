@@ -23,10 +23,6 @@ let path_to_file_body (path : string) : string =
     | None -> file_name
   else file_name
 
-let safe_url_decode (s : string) : string =
-  if Common_util.str_includes s "%" then Common_util.safe_decode_uri_component s
-  else s
-
 (* extract/decode-namespace-underlines *)
 let decode_namespace_underlines (s : string) : string =
   Common_util.str_replace_all s "___" "/"
@@ -38,11 +34,12 @@ let make_valid_namespaces (title : string) : string =
   |> List.filter (fun s -> s <> "")
   |> String.concat "/"
 
+let safe_url_decode = Common_util.decode_url_escapes
+
 let tri_lb_title_parsing (file_name : string) : string =
   file_name
   |> decode_namespace_underlines
-  |> Regexp.replace_all Common_util.url_encoded_pattern
-       ~f:(fun ~match_ ~groups:_ ~offset:_ ~input:_ -> safe_url_decode match_)
+  |> safe_url_decode
   |> make_valid_namespaces
 
 let legacy_title_parsing (file_name_body : string) : string =
@@ -452,14 +449,6 @@ let extract_pages_and_blocks (format : string) (ast : value list)
     Worker_log.error "exception" [ "e", Printexc.to_string e ];
     None
 
-let strip_utf8_bom content =
-  if String.length content >= 3
-     && Char.code content.[0] = 0xef
-     && Char.code content.[1] = 0xbb
-     && Char.code content.[2] = 0xbf
-  then String.sub content 3 (String.length content - 3)
-  else content
-
 let extract_blank_page ~(file_path : string) (opts : Gp_block.extract_options)
     : Block_map.t list * Block_map.t list * value list =
   let format = Common_util.get_format file_path in
@@ -486,7 +475,7 @@ let extract ~(file_path : string) ~(content : string)
     ~(user_config : (attr * value) list) ?(verbose = false)
     ?(parse_outline_only = false) (opts : Gp_block.extract_options) :
     Block_map.t list * Block_map.t list * value list =
-  let content = strip_utf8_bom content in
+  let content = Gp_utf8.strip_bom content in
   if Unicode.trim content = "" then extract_blank_page ~file_path opts
   else
     let format = Common_util.get_format file_path in

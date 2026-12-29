@@ -262,13 +262,24 @@ let asset_denials : (string, asset_denial) Hashtbl.t = Hashtbl.create 4
 let denial_active credential now denial =
   denial.credential = credential && Time.diff_monotonic_ms denial.started now < 60_000.
 
-let asset_denial_status graph_id =
+let active_asset_denial graph_id =
   Sync_state.with_graph_access (fun () ->
+      let now = Time.monotonic_now () in
       match Hashtbl.find_opt asset_denials graph_id with
-      | Some denial when denial_active (Sync_util.auth_token ()) (Time.monotonic_now ()) denial ->
-          Some denial.status
+      | Some denial when denial_active (Sync_util.auth_token ()) now denial ->
+          Some (denial, now)
       | Some _ -> Hashtbl.remove asset_denials graph_id; None
       | None -> None)
+
+let asset_denial_status graph_id =
+  Option.map (fun (denial, _) -> denial.status) (active_asset_denial graph_id)
+
+let asset_denial_remaining_ms graph_id =
+  match active_asset_denial graph_id with
+  | Some (denial, now) ->
+      let remaining = 60_000. -. Time.diff_monotonic_ms denial.started now in
+      Some (max 1 (int_of_float (ceil remaining)))
+  | None -> None
 
 let note_asset_status graph_id credential status =
   if status = 401 || status = 403 then

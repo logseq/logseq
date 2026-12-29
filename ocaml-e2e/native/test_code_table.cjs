@@ -1,0 +1,115 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+async function tableFixture(fixture) {
+  const send = (op, args) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const journal = () => waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const { repo, journals } = await journal();
+  const kw = kw => ({ kw });
+  const invoke = async (name, ...args) =>
+    (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
+  const pull = async (entity, attr) =>
+    (await invoke('pull', '[:' + attr + ']', entity.uuid ? [kw('block/uuid'), entity] : entity)).map.find(([k]) => k.kw === attr)?.[1];
+  const insert = async blocks => {
+    const op = kw('insert-blocks');
+    const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+    await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  };
+  return { send, nodes, journal, kw, invoke, pull, insert };
+}
+
+test('native task table shows one line for a multiline logbook and edits the full title', () => withHost(async fixture => {
+  const { send, nodes, kw, insert, pull } = await tableFixture(fixture);
+  const source = 'Due\n<2022-04-15 Fri>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
+  const uuid = randomUUID();
+  await insert([{ map: [
+    ['block/uuid', { uuid }], ['block/title', source], ['block/tags', [kw('logseq.class/Task')]],
+  ] }]);
+  await send('navigate', { path: '#/page/Task' });
+  const row = () => waitFor('task title', 5000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith('table-title-') && n.identifier.endsWith(uuid)));
+  await row();
+  const tree = await nodes();
+  const first = tree.find(n => n.text === 'Due');
+  const deadline = tree.find(n => n.text === '<2022-04-15 Fri>');
+  assert.ok(first && deadline, 'The title and timestamp should both be visible');
+  assert.equal(deadline.rect.y, first.rect.y, 'The preview must keep both lines on one baseline');
+  assert.ok(deadline.rect.x >= first.rect.x + first.rect.width, 'The deadline must not overlap the title');
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('original multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source);
+  const suffix = ' reviewed';
+  await send('type', { text: suffix });
+  await send('key', { key: 'Return' });
+  await waitFor('saved multiline title', 5000, async () =>
+    !(await send('state')).editing && await pull({ uuid }, 'block/title') === source + suffix);
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('reopened multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source + suffix);
+}));
+
+test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+  const { send, nodes, journal, kw, invoke, pull, insert } = await tableFixture(fixture);
+  const tag = kw('logseq.class/Code-block');
+  const page = await pull(tag, 'block/uuid');
+  const source = '{{var}}{{var}}{{var}}\nreturn x';
+  const modes = ['Go', 'go', 'powershell', 'PowerShell', 'Élan'];
+  const ids = modes.map(() => ({ uuid: randomUUID() }));
+  const blocks = modes.map((lang, i) => ({ map: [
+    ['block/uuid', ids[i]], ['block/title', i === 1 ? source : 'sample ' + i],
+    ['block/tags', [tag]], ['logseq.property.node/display-type', kw('code')],
+    ['logseq.property.code/lang', lang],
+  ] }));
+  await insert(blocks);
+  await fixture.restart();
+  await journal();
+  const click = async (description, match) => {
+    const node = await waitFor(description, 5000, async () => (await nodes()).find(match));
+    await send('click', { target: { id: node.id } });
+    await send('wait');
+  };
+  const choose = label => click(label, n => /^ac-\d+$/.test(n.identifier) && n.label === label);
+  await click('language selector', n => n.identifier === 'code-language-' + ids[2].uuid);
+  await send('type', { text: 'powershell' });
+  await choose('PowerShell');
+  await waitFor('canonical language stored', 5000, async () =>
+    await pull(ids[2], 'logseq.property.code/lang') === 'PowerShell');
+  await send('navigate', { path: '#/page/' + page.uuid });
+  const visibleRows = async count => waitFor(count + ' code rows', 5000, async () => {
+    const tree = await nodes();
+    return tree.filter(n => n.identifier?.startsWith('table-title-')).length === count && tree;
+  });
+  const literal = n => n.text === source.replace('\n', ' ');
+  assert.ok((await visibleRows(5)).some(literal));
+  await click('filter', n => n.identifier?.startsWith('vfilter-'));
+  await choose('Code Mode');
+  await choose('Go');
+  const filtered = await visibleRows(2);
+  assert.ok(filtered.some(literal));
+  assert.ok(filtered.some(n => n.text === 'sample 0'));
+  assert.ok(!filtered.some(n => n.label === 'go'));
+  await send('key', { key: 'Escape' });
+  await click('saved language filter', n => n.identifier?.startsWith('vchip-value-'));
+  await choose('Go');
+  await visibleRows(5);
+  // Change only the spelling of a selected language after saving the filter.
+  await choose('Élan');
+  await visibleRows(1);
+  await send('key', { key: 'Escape' });
+  const change = kw('set-block-property');
+  await invoke('apply-outliner-ops', [[change, [ids[4], kw('logseq.property.code/lang'), 'élan']]],
+    { map: [[kw('outliner-op'), change]] });
+  await fixture.restart();
+  await visibleRows(1);
+  await click('reopen the saved filter', n => n.identifier?.startsWith('vchip-value-') && n.label === 'Élan');
+  await choose('élan');
+  await visibleRows(5);
+  assert.equal(await pull(ids[1], 'block/title'), source);
+  assert.equal(await pull(ids[1], 'logseq.property.code/lang'), 'go');
+}));

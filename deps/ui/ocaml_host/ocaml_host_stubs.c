@@ -51,6 +51,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <pthread.h>
+#include <malloc.h>
 #endif
 #if defined(__APPLE__) || defined(_WIN32)
 #include <webp/encode.h>
@@ -64,6 +65,14 @@
 #include <pthread.h>
 #include <Security/Security.h>
 #endif
+
+CAMLprim value logseq_native_malloc_trim(value unit) {
+#if defined(__GLIBC__)
+  return Val_bool(malloc_trim(0) != 0);
+#else
+  return Val_false;
+#endif
+}
 
 CAMLprim value logseq_native_pool_push(value unit) {
 #ifdef __APPLE__
@@ -856,6 +865,7 @@ typedef struct {
   int repainting;
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
+  double webview_x, webview_y;
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -1858,7 +1868,6 @@ enum {
   kMenuNewWindow,
   kMenuAlwaysOnTop,
   kMenuSettings,
-  kMenuToggleRightSidebar,
   kMenuToggleWideMode,
   kMenuKeyboardShortcuts,
   kMenuZoomIn,
@@ -1929,10 +1938,10 @@ static id menu_alloc(Class cls) {
   return ((id(*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
 }
 
-static id new_menu(const char *title) {
+static id new_menu(id title) {
   return ((id(*)(id, SEL, id))objc_msgSend)(
       menu_alloc(objc_getClass("NSMenu")),
-      sel_registerName("initWithTitle:"), menu_nsstr(title));
+      sel_registerName("initWithTitle:"), title);
 }
 
 static void menu_add_sep(id menu) {
@@ -1966,7 +1975,7 @@ static id menu_add_submenu(id main, const char *title) {
       menu_alloc(objc_getClass("NSMenuItem")),
       sel_registerName("initWithTitle:action:keyEquivalent:"),
       menu_nsstr(title), (SEL)NULL, menu_nsstr(""));
-  id sub = new_menu(title);
+  id sub = new_menu(menu_nsstr(title));
   ((void (*)(id, SEL, id))objc_msgSend)(
       item, sel_registerName("setSubmenu:"), sub);
   ((void (*)(id, SEL, id))objc_msgSend)(
@@ -2010,7 +2019,7 @@ CAMLprim value logseq_native_install_menus(value workspace) {
     const unsigned long modShift = 1UL << 17, modOpt = 1UL << 19,
                         modCmd = 1UL << 20;
 
-    id main = new_menu("");
+    id main = new_menu(menu_nsstr(""));
 
     id appm = menu_add_submenu(main, "Logseq");
     menu_add_item(appm, "About Logseq", "", 0, kMenuAbout);
@@ -2035,7 +2044,6 @@ CAMLprim value logseq_native_install_menus(value workspace) {
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
     menu_add_item(view, "Toggle Left Sidebar", "", 0, kMenuToggleSidebar);
-    menu_add_item(view, "Toggle Right Sidebar", "", 0, kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
     menu_add_sep(view);
     menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);
@@ -2184,6 +2192,11 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   for (id view = hit; view; view = send(view, sel_registerName("superview"))) {
     if (((BOOL (*)(id, SEL, Class))objc_msgSend)(
         view, sel_registerName("isKindOfClass:"), webview)) {
+      LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+      int height;
+      SDL_GetWindowSize(window, NULL, &height);
+      state->webview_x = point.x;
+      state->webview_y = height - point.y;
       /* AppKit owns this press. Queue only a notification, in order
          with any title keystrokes SDL has already received. */
       SDL_Event notice = {0};
@@ -2196,6 +2209,11 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   }
 }
 
+void *logseq_pane_window(int window_id) {
+  return logseq_cocoa_window(SDL_GetWindowFromID(window_id));
+}
+
+extern void logseq_install_pane_drop(void *window, int window_id, Class cls);
 static IMP logseq_window_send_event_parent;
 static void logseq_window_send_event(id self, SEL selector, id event) {
   long type = ((long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
@@ -2263,6 +2281,7 @@ static void logseq_disable_native_window_dragging(SDL_Window *window) {
   if (!cocoa) caml_failwith("Native titlebar requires a Cocoa window");
   ((void (*)(id, SEL, int))objc_msgSend)(
       cocoa, sel_registerName("setMovableByWindowBackground:"), 0);
+  logseq_install_pane_drop(cocoa, SDL_GetWindowID(window), objc_getClass("SDL3Window"));
   /* Window Server can begin native titlebar tracking before sendEvent:.
      Opt out before the gesture; only our explicit drag handoff may move it. */
   ((void (*)(id, SEL, int))objc_msgSend)(cocoa, sel_registerName("setMovable:"), 0);
@@ -3239,10 +3258,9 @@ CAMLprim value logseq_native_software_dispose(value id_v) {
 
 /* ============ in-app native NSMenu popup (experiment) ============
 
-   The app serializes its overlay menus to a JSON spec (see
-   popups_state's cm_native_spec) and hands it here through the
-   "native-menu-popup" host request; we build a real NSMenu whose items
-   carry custom views drawing the Logseq chrome (18px tabler icons,
+   Host_requests converts both Host_interaction.native_menu_spec and
+   "native-menu-popup" requests to a menu_value. We build an NSMenu
+   with standard items or custom views drawing the Logseq chrome (18px tabler icons,
    color dots, right-aligned kbd keycaps, group headers, composite
    swatch/heading rows) and run it modally through
    +[NSMenu popUpContextMenu:withEvent:forView:]. The picked
@@ -3264,7 +3282,7 @@ CAMLprim value logseq_native_software_dispose(value id_v) {
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
 
-/* ---- minimal JSON reader for the host-generated spec ---- */
+/* ---- copy the host-generated menu before releasing the OCaml runtime ---- */
 
 typedef struct {
   double x, y;
@@ -3272,17 +3290,13 @@ typedef struct {
 
 typedef struct jsv jsv;
 struct jsv {
-  int t; /* 'o','a','s','n','b','0' null */
+  int t; /* object, array, string, display text, number, bool, null */
+  CFStringRef text;
   char *s;
   double n;
   jsv **k;
   int nk;
 };
-
-static void js_ws(const char **p) {
-  while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
-    (*p)++;
-}
 
 static jsv *js_new(int t) {
   jsv *v = calloc(1, sizeof(jsv));
@@ -3295,149 +3309,67 @@ static void js_push(jsv *o, jsv *kid) {
   o->k[o->nk++] = kid;
 }
 
-static void js_utf8(char **b, int *n, int *cap, unsigned cp) {
-  if (*n + 4 >= *cap) {
-    *cap += 64;
-    *b = realloc(*b, *cap);
-  }
-  if (cp < 0x80) (*b)[(*n)++] = (char)cp;
-  else if (cp < 0x800) {
-    (*b)[(*n)++] = (char)(0xc0 | (cp >> 6));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  } else if (cp < 0x10000) {
-    (*b)[(*n)++] = (char)(0xe0 | (cp >> 12));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 6) & 63));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  } else {
-    (*b)[(*n)++] = (char)(0xf0 | (cp >> 18));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 12) & 63));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 6) & 63));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  }
-}
-
-static unsigned js_hex4(const char **p) {
-  unsigned v = 0;
-  for (int i = 0; i < 4; i++) {
-    char c = **p;
-    v <<= 4;
-    if (c >= '0' && c <= '9') v += c - '0';
-    else if (c >= 'a' && c <= 'f') v += c - 'a' + 10;
-    else if (c >= 'A' && c <= 'F') v += c - 'A' + 10;
-    if (*p) (*p)++;
-  }
+static jsv *js_string(value s) {
+  jsv *v = js_new('s');
+  v->s = strdup(String_val(s));
   return v;
 }
 
-static jsv *js_parse(const char **p);
-
-static char *js_string(const char **p) {
-  (*p)++; /* opening quote */
-  char *b = malloc(64);
-  int n = 0, cap = 64;
-  while (**p && **p != '"') {
-    char c = **p;
-    if (c == '\\') {
-      (*p)++;
-      c = **p;
-      switch (c) {
-      case 'n': js_utf8(&b, &n, &cap, '\n'); break;
-      case 't': js_utf8(&b, &n, &cap, '\t'); break;
-      case 'r': js_utf8(&b, &n, &cap, '\r'); break;
-      case 'b': js_utf8(&b, &n, &cap, '\b'); break;
-      case 'f': js_utf8(&b, &n, &cap, '\f'); break;
-      case 'u': {
-        (*p)++;
-        js_utf8(&b, &n, &cap, js_hex4(p));
-        continue;
-      }
-      default: js_utf8(&b, &n, &cap, (unsigned char)c); break;
-      }
-      (*p)++;
-    } else {
-      if (n + 1 >= cap) {
-        cap += 64;
-        b = realloc(b, cap);
-      }
-      b[n++] = c;
-      (*p)++;
+/* Mirrors Host_requests.menu_value. No OCaml allocations or callbacks
+   while walking the spec; the modal popup must not retain OCaml pointers. */
+static jsv *menu_value(value spec) {
+  if (Is_long(spec)) return js_new('0');
+  value arg = Field(spec, 0);
+  switch (Tag_val(spec)) {
+  case 0: { /* Menu_object */
+    jsv *obj = js_new('o');
+    for (; arg != Val_emptylist; arg = Field(arg, 1)) {
+      value pair = Field(arg, 0);
+      js_push(obj, js_string(Field(pair, 0)));
+      js_push(obj, menu_value(Field(pair, 1)));
     }
+    return obj;
   }
-  if (**p == '"') (*p)++;
-  if (n + 1 >= cap) {
-    cap += 1;
-    b = realloc(b, cap);
+  case 1: { /* Menu_array */
+    jsv *array = js_new('a');
+    for (; arg != Val_emptylist; arg = Field(arg, 1))
+      js_push(array, menu_value(Field(arg, 0)));
+    return array;
   }
-  b[n] = 0;
-  return b;
-}
-
-static jsv *js_parse(const char **p) {
-  js_ws(p);
-  char c = **p;
-  if (c == '{') {
-    jsv *o = js_new('o');
-    (*p)++;
-    js_ws(p);
-    while (**p && **p != '}') {
-      jsv *kv = js_new('s');
-      kv->s = js_string(p);
-      js_ws(p);
-      if (**p == ':') (*p)++;
-      js_push(o, kv);
-      js_push(o, js_parse(p));
-      js_ws(p);
-      if (**p == ',') {
-        (*p)++;
-        js_ws(p);
-      }
+  case 2: return js_string(arg); /* Menu_string */
+  case 3: { /* Menu_text */
+    jsv *v = js_new('t');
+    mlsize_t n = Wosize_val(arg);
+    if (!n) {
+      v->text = CFSTR("");
+      return v;
     }
-    if (**p == '}') (*p)++;
-    return o;
-  }
-  if (c == '[') {
-    jsv *a = js_new('a');
-    (*p)++;
-    js_ws(p);
-    while (**p && **p != ']') {
-      js_push(a, js_parse(p));
-      js_ws(p);
-      if (**p == ',') {
-        (*p)++;
-        js_ws(p);
-      }
-    }
-    if (**p == ']') (*p)++;
-    return a;
-  }
-  if (c == '"') {
-    jsv *s = js_new('s');
-    s->s = js_string(p);
-    return s;
-  }
-  if (!strncmp(*p, "true", 4)) {
-    *p += 4;
-    jsv *v = js_new('b');
-    v->n = 1;
+    UniChar *units = malloc(n * sizeof(*units));
+    if (!units) caml_raise_out_of_memory();
+    for (mlsize_t i = 0; i < n; i++) units[i] = Int_val(Field(arg, i));
+    v->text = CFStringCreateWithCharacters(NULL, units, n);
+    free(units);
     return v;
   }
-  if (!strncmp(*p, "false", 5)) {
-    *p += 5;
-    return js_new('b');
+  case 4: { /* Menu_number */
+    jsv *v = js_new('n');
+    v->n = Double_val(arg);
+    return v;
   }
-  if (!strncmp(*p, "null", 4)) {
-    *p += 4;
-    return js_new('0');
+  case 5: { /* Menu_bool */
+    jsv *v = js_new('b');
+    v->n = Bool_val(arg);
+    return v;
   }
-  jsv *v = js_new('n');
-  v->n = strtod(*p, (char **)p);
-  return v;
+  default: caml_invalid_argument("Invalid native menu value");
+  }
 }
 
 static void js_free(jsv *v) {
   if (!v) return;
   for (int i = 0; i < v->nk; i++) js_free(v->k[i]);
   free(v->k);
+  if (v->text) CFRelease(v->text);
   free(v->s);
   free(v);
 }
@@ -3453,6 +3385,11 @@ static jsv *js_get(jsv *o, const char *key) {
 static const char *js_str(jsv *o, const char *key) {
   jsv *v = js_get(o, key);
   return (v && v->t == 's') ? v->s : NULL;
+}
+
+static id js_label(jsv *o) {
+  jsv *label = js_get(o, "label");
+  return label && label->text ? (id)label->text : menu_nsstr("");
 }
 
 static double js_num(jsv *o, const char *key, double d) {
@@ -4054,15 +3991,14 @@ static id mp_row_view(jsv *it, double w, double h, int scroll_mode) {
     else kind = "i";
   }
   mp_set(v, &k_mp_kind, mp_str(kind));
-  const char *label = js_str(it, "label");
-  if (label != NULL) mp_set(v, &k_mp_label, mp_str(label));
+  mp_set(v, &k_mp_label, js_label(it));
   jsv *caps = js_get(it, "kbd");
   if (caps != NULL && caps->t == 'a' && caps->nk > 0) {
     id arr = mp_new("NSMutableArray");
     for (int i = 0; i < caps->nk; i++)
-      if (caps->k[i]->t == 's')
+      if (caps->k[i]->text)
         ((void (*)(id, SEL, id))objc_msgSend)(
-            arr, sel_registerName("addObject:"), mp_str(caps->k[i]->s));
+            arr, sel_registerName("addObject:"), (id)caps->k[i]->text);
     mp_set(v, &k_mp_caps, arr);
   }
   id img = mp_icon(it);
@@ -4146,22 +4082,22 @@ static double mp_item_w(jsv *it, id attrs, id kattrs) {
   if (t == NULL) return 200.0;
   if (!strcmp(t, "sep")) return 200.0;
   if (!strcmp(t, "header")) {
-    const char *l = js_str(it, "label");
-    return 12.0 + (l ? mp_text_w(mp_str(l), kattrs) : 0) + 12.0;
+    id l = js_label(it);
+    return 12.0 + mp_text_w(l, kattrs) + 12.0;
   }
   if (!strcmp(t, "row")) {
     jsv *cells = js_get(it, "cells");
     int n = cells != NULL && cells->t == 'a' ? cells->nk : 1;
     return 28.0 + n * 30.0 + (n - 1) * 8.0;
   }
-  const char *l = js_str(it, "label");
-  double w = 30.0 + (l ? mp_text_w(mp_str(l), attrs) : 0) + 18.0;
+  id l = js_label(it);
+  double w = 30.0 + mp_text_w(l, attrs) + 18.0;
   jsv *caps = js_get(it, "kbd");
   if (caps != NULL && caps->t == 'a' && caps->nk > 0) {
     w += 10.0;
     for (int i = 0; i < caps->nk; i++)
-      if (caps->k[i]->t == 's')
-        w += mp_text_w(mp_str(caps->k[i]->s), kattrs) + 11.0;
+      if (caps->k[i]->text)
+        w += mp_text_w((id)caps->k[i]->text, kattrs) + 11.0;
   }
   if (!strcmp(t, "sub")) w += 14.0;
   return w;
@@ -4184,7 +4120,7 @@ static void mp_add_item(id menu, jsv *it, double w, int scroll_mode) {
   id item = ((id(*)(id, SEL, id, SEL, id))objc_msgSend)(
       mp_alloc("NSMenuItem"),
       sel_registerName("initWithTitle:action:keyEquivalent:"),
-      mp_str(js_str(it, "label")), (SEL)NULL, mp_str(""));
+      js_label(it), (SEL)NULL, mp_str(""));
   long tag = (long)js_num(it, "tag", -1);
   ((void (*)(id, SEL, long))objc_msgSend)(
       item, sel_registerName("setTag:"), tag);
@@ -4194,7 +4130,7 @@ static void mp_add_item(id menu, jsv *it, double w, int scroll_mode) {
   ((void (*)(id, SEL, id))objc_msgSend)(
       item, sel_registerName("setView:"), v);
   if (t != NULL && !strcmp(t, "sub") && !scroll_mode) {
-    id sub = new_menu(js_str(it, "label"));
+    id sub = new_menu(js_label(it));
     jsv *items = js_get(it, "items");
     if (items != NULL && items->t == 'a')
       for (int i = 0; i < items->nk; i++)
@@ -4326,7 +4262,7 @@ static void mp_pin_menu_appearance(id menu) {
 /* build an NSMenu for a spec items array; scroll_mode forces the
    single-scroll-item layout */
 static id mp_build(jsv *items, double w, int scroll_mode, double maxh) {
-  id menu = new_menu("");
+  id menu = new_menu(menu_nsstr(""));
   ((void (*)(id, SEL, double))objc_msgSend)(
       menu, sel_registerName("setMinimumWidth:"), w);
   if (scroll_mode) {
@@ -4412,7 +4348,7 @@ static void mp_select_native_item(id self, SEL cmd, id item) {
                         | ((flags & (1ul << 20)) ? 4 : 0); /* Command */
 }
 
-static id mp_native_items(jsv *items, const char *title, id target) {
+static id mp_native_items(jsv *items, id title, id target) {
   id menu = new_menu(title);
   ((void (*)(id, SEL, int))objc_msgSend)(menu, sel_registerName("setAutoenablesItems:"), 0);
   if (items == NULL || items->t != 'a') return menu;
@@ -4424,12 +4360,11 @@ static id mp_native_items(jsv *items, const char *title, id target) {
       menu_add_sep(menu);
       continue;
     }
-    const char *label = js_str(entry, "label");
-    if (label == NULL) label = "";
+    id label = js_label(entry);
     int submenu = !strcmp(kind, "sub");
     id item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
         mp_alloc("NSMenuItem"), sel_registerName("initWithTitle:action:keyEquivalent:"),
-        mp_str(label), submenu ? NULL : sel_registerName("choose:"), mp_str(""));
+        label, submenu ? NULL : sel_registerName("choose:"), mp_str(""));
     ((void (*)(id, SEL, int))objc_msgSend)(item, sel_registerName("setEnabled:"),
         js_bool(entry, "enabled", 1));
     ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setState:"),
@@ -4502,7 +4437,7 @@ static int mp_show_native_items(jsv *items, double x, double y, jsv *anchor) {
     objc_registerClassPair(target_class);
   }
   id target = ((id (*)(Class, SEL))objc_msgSend)(target_class, sel_registerName("new"));
-  id menu = mp_native_items(items, "", target);
+  id menu = mp_native_items(items, mp_str(""), target);
   mp_pin_menu_appearance(menu);
   mp_sel = -1;
   mp_selected_modifiers = 0;
@@ -4597,7 +4532,7 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
   id edit = nil;
   if (Bool_val(editing)) {
     ensure_menu_target();
-    edit = new_menu("");
+    edit = new_menu(menu_nsstr(""));
     menu_add_edit_items(edit, false);
   }
   caml_enter_blocking_section();
@@ -4608,21 +4543,16 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
   CAMLreturn(Val_bool(copy));
 }
 
-/* OCaml entry: json spec string -> selected tag (or -1) */
+/* OCaml entry: menu spec -> selected tag (or -1) */
 CAMLprim value logseq_native_menu_popup(value spec_v) {
   CAMLparam1(spec_v);
-  const char *src = String_val(spec_v);
-  const char *p = src;
-  jsv *root = js_parse(&p);
-  int sel = -1;
-  if (root != NULL) {
-    caml_enter_blocking_section();
-    void *pool = objc_autoreleasePoolPush();
-    sel = mp_popup(root);
-    objc_autoreleasePoolPop(pool);
-    caml_leave_blocking_section();
-  }
-  if (root != NULL) js_free(root);
+  jsv *root = menu_value(spec_v);
+  caml_enter_blocking_section();
+  void *pool = objc_autoreleasePoolPush();
+  int sel = mp_popup(root);
+  objc_autoreleasePoolPop(pool);
+  js_free(root);
+  caml_leave_blocking_section();
   CAMLreturn(Val_int(sel));
 }
 
@@ -4964,6 +4894,94 @@ CAMLprim value logseq_native_test_menu_key_action(value tag, value key,
 
 #if defined(__linux__)
 static GSettings *gnome_settings;
+
+static void selection_menu_activate(GObject *item, GObject *menu) {
+  g_object_set_data(menu, "action", g_object_get_data(item, "action"));
+}
+
+typedef struct {
+  GObject *menu;
+  gboolean (*mapped)(GObject *);
+  void (*destroy)(GObject *);
+} SelectionMenuState;
+
+static SelectionMenuState selection_menu_state = {0};
+
+static void selection_menu_dispose(void) {
+  if (selection_menu_state.menu != NULL) {
+    selection_menu_state.destroy(selection_menu_state.menu);
+    g_object_unref(selection_menu_state.menu);
+    selection_menu_state.menu = NULL;
+    selection_menu_state.mapped = NULL;
+    selection_menu_state.destroy = NULL;
+  }
+}
+
+CAMLprim value logseq_gtk_selection_menu_open(value items) {
+  CAMLparam1(items);
+  /* Lui_shell_linux has initialized GTK3 and loaded GTK/GDK globally.
+     Check GDK as well as SDL: on XWayland they may use different backends. */
+  GObject *(*display_default)(void) = dlsym(RTLD_DEFAULT, "gdk_display_get_default");
+  GType (*x11_display_type)(void) = dlsym(RTLD_DEFAULT, "gdk_x11_display_get_type");
+  if (!display_default || !x11_display_type ||
+      !G_TYPE_CHECK_INSTANCE_TYPE(display_default(), x11_display_type()))
+    CAMLreturn(Val_false);
+
+  GObject *(*menu_new)(void) = dlsym(RTLD_DEFAULT, "gtk_menu_new");
+  GObject *(*item_new)(const char *) = dlsym(RTLD_DEFAULT, "gtk_menu_item_new_with_label");
+  void (*append)(GObject *, GObject *) = dlsym(RTLD_DEFAULT, "gtk_menu_shell_append");
+  void (*show_all)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_show_all");
+  void (*popup)(GObject *, void *, void *, void *, void *, guint, guint32) =
+    dlsym(RTLD_DEFAULT, "gtk_menu_popup");
+  gboolean (*mapped)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_get_mapped");
+  void (*destroy)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_destroy");
+  if (!menu_new || !item_new || !append || !show_all || !popup || !mapped || !destroy)
+    CAMLreturn(Val_false);
+
+  selection_menu_dispose();
+  GObject *menu = g_object_ref_sink(menu_new());
+  for (; Is_block(items); items = Field(items, 1)) {
+    value pair = Field(items, 0);
+    GObject *item = item_new(String_val(Field(pair, 1)));
+    g_object_set_data(item, "action", GINT_TO_POINTER(Int_val(Field(pair, 0))));
+    g_signal_connect_object(item, "activate", G_CALLBACK(selection_menu_activate), menu, 0);
+    append(menu, item);
+  }
+  show_all(menu);
+  /* SDL delivered the button release, so there is no current GDK event.
+     GTK3 can position the menu at the X11 pointer without one. */
+  popup(menu, NULL, NULL, NULL, NULL, 0, 0);
+  if (!mapped(menu)) {
+    destroy(menu);
+    g_object_unref(menu);
+    CAMLreturn(Val_false);
+  }
+  selection_menu_state.menu = menu;
+  selection_menu_state.mapped = mapped;
+  selection_menu_state.destroy = destroy;
+  CAMLreturn(Val_true);
+}
+
+/* -1 means no active menu, 0 means still open, -2 means dismissed, and a
+   positive value is the chosen SDL scancode. GTK work stays in the owner
+   thread because the host loop polls this entry once per frame. */
+CAMLprim value logseq_gtk_selection_menu_poll(value unit_v) {
+  CAMLparam1(unit_v);
+  if (selection_menu_state.menu == NULL) CAMLreturn(Val_int(-1));
+  for (int i = 0; i < 8 && g_main_context_iteration(NULL, FALSE); i++);
+  int action = GPOINTER_TO_INT(g_object_get_data(selection_menu_state.menu, "action"));
+  if (action == 0 && selection_menu_state.mapped(selection_menu_state.menu))
+    CAMLreturn(Val_int(0));
+  selection_menu_dispose();
+  CAMLreturn(Val_int(action == 0 ? -2 : action));
+}
+
+CAMLprim value logseq_gtk_selection_menu_cancel(value unit_v) {
+  CAMLparam1(unit_v);
+  gboolean active = selection_menu_state.menu != NULL;
+  selection_menu_dispose();
+  CAMLreturn(Val_bool(active));
+}
 
 /* GTK3 aborts during chooser construction if this schema is absent. */
 CAMLprim value logseq_has_chooser_schema(value unit_v) {
@@ -6112,6 +6130,128 @@ static uint8_t logseq_webp_flags(const uint8_t *data, size_t data_length) {
   return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 ? data[20] : 0;
 }
 
+static int logseq_is_png(const unsigned char *data, size_t data_length) {
+  static const unsigned char signature[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+  return data_length >= 8 && memcmp(data, signature, 8) == 0;
+}
+
+struct logseq_png_decode_state {
+  const unsigned char *data;
+  size_t length;
+  size_t offset;
+  char error[160];
+  unsigned char *pixels;
+  png_bytep *rows;
+};
+
+static void logseq_png_memory_error(png_structp png, png_const_charp message) {
+  struct logseq_png_decode_state *state = png_get_error_ptr(png);
+  if (state) snprintf(state->error, sizeof state->error, "%s", message ? message : "PNG decode error");
+  longjmp(png_jmpbuf(png), 1);
+}
+
+static void logseq_png_memory_warning(png_structp png, png_const_charp message) {
+  (void)png;
+  (void)message;
+}
+
+static void logseq_png_memory_read(png_structp png, png_bytep output, png_size_t length) {
+  struct logseq_png_decode_state *state = png_get_io_ptr(png);
+  if (!state || state->offset > state->length || length > state->length - state->offset)
+    png_error(png, "Unexpected end of PNG data");
+  memcpy(output, state->data + state->offset, length);
+  state->offset += length;
+}
+
+static int logseq_decode_png_linux(const unsigned char *data, size_t data_length,
+    unsigned char **pixels_out, size_t *width_out, size_t *height_out,
+    size_t *size_out, char *error_out, size_t error_size) {
+  struct logseq_png_decode_state *state = calloc(1, sizeof(*state));
+  if (!state) {
+    snprintf(error_out, error_size, "Cannot allocate PNG decoder state");
+    return -1;
+  }
+  state->data = data;
+  state->length = data_length;
+  png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, state,
+    logseq_png_memory_error, logseq_png_memory_warning);
+  if (!png) {
+    free(state);
+    snprintf(error_out, error_size, "Cannot allocate PNG decoder");
+    return -1;
+  }
+  png_infop info = png_create_info_struct(png);
+  if (!info) {
+    png_destroy_read_struct(&png, NULL, NULL);
+    free(state);
+    snprintf(error_out, error_size, "Cannot allocate PNG metadata");
+    return -1;
+  }
+  if (setjmp(png_jmpbuf(png))) {
+    snprintf(error_out, error_size, "%s", state->error[0] ? state->error : "Cannot decode PNG data");
+    png_destroy_read_struct(&png, &info, NULL);
+    free(state->rows);
+    free(state->pixels);
+    free(state);
+    return -1;
+  }
+
+  png_set_read_fn(png, state, logseq_png_memory_read);
+  /* Reject corrupt ancillary chunks too. Discarding tRNS would turn
+     transparent pixels opaque. */
+  png_set_crc_action(png, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
+  png_read_info(png, info);
+  png_uint_32 source_width = png_get_image_width(png, info);
+  png_uint_32 source_height = png_get_image_height(png, info);
+  size_t width = source_width;
+  size_t height = source_height;
+  if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4) ||
+      width > Max_long || height > Max_long || width > INT32_MAX / 4 ||
+      height > SIZE_MAX / sizeof(png_bytep))
+    png_error(png, "PNG bitmap dimensions overflow");
+  size_t size = width * height * 4;
+  if (size > Max_long) png_error(png, "PNG bitmap size overflow");
+
+  int bit_depth = png_get_bit_depth(png, info);
+  int color_type = png_get_color_type(png, info);
+  png_set_expand(png);
+  if (bit_depth == 16) png_set_scale_16(png);
+  png_set_gray_to_rgb(png);
+  bool has_alpha = (color_type & PNG_COLOR_MASK_ALPHA) != 0 ||
+    png_get_valid(png, info, PNG_INFO_tRNS);
+  if (!has_alpha) png_set_add_alpha(png, 0xff, PNG_FILLER_AFTER);
+  png_set_interlace_handling(png);
+  png_read_update_info(png, info);
+  if (png_get_bit_depth(png, info) != 8 || png_get_channels(png, info) != 4 ||
+      png_get_rowbytes(png, info) != width * 4)
+    png_error(png, "Unsupported PNG channel layout");
+
+  state->pixels = malloc(size);
+  state->rows = malloc(height * sizeof(*state->rows));
+  if (!state->pixels || !state->rows) png_error(png, "Cannot allocate PNG bitmap");
+  for (size_t y = 0; y < height; y++) state->rows[y] = state->pixels + y * width * 4;
+  png_read_image(png, state->rows);
+  png_read_end(png, info);
+  if (state->offset != state->length) png_error(png, "Data after the PNG IEND chunk");
+
+  /* The scene bitmap format is premultiplied RGBA. PNG stores straight
+     alpha, so apply the same rounding conversion used for WebP and the
+     portable decoder. */
+  for (size_t offset = 0; offset < size; offset += 4) {
+    unsigned int alpha = state->pixels[offset + 3];
+    for (size_t channel = 0; channel < 3; channel++)
+      state->pixels[offset + channel] = (uint8_t)((state->pixels[offset + channel] * alpha + 127) / 255);
+  }
+  *pixels_out = state->pixels;
+  *width_out = width;
+  *height_out = height;
+  *size_out = size;
+  png_destroy_read_struct(&png, &info, NULL);
+  free(state->rows);
+  free(state);
+  return 0;
+}
+
 static int logseq_decode_webp_linux(const unsigned char *data, size_t data_length, bool premultiply,
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
@@ -6340,8 +6480,12 @@ static int logseq_decode_platform_linux(const unsigned char *data, size_t data_l
   if (logseq_is_webp(data, data_length))
     return logseq_decode_webp_linux(data, data_length, true, pixels_out, width_out, height_out,
       size_out, error_out, error_size);
-  /* Host_image routes only positively sniffed JPEG, WebP, or HEIF input here.
-     Keep the HEIF container brand parser in OCaml rather than duplicating it in C. */
+  if (logseq_is_png(data, data_length))
+    return logseq_decode_png_linux(data, data_length, pixels_out, width_out, height_out,
+      size_out, error_out, error_size);
+  /* Host_image routes only positively sniffed JPEG, PNG, WebP, or HEIF input
+     here. Keep the HEIF container brand parser in OCaml rather than
+     duplicating it in C. */
   if (data_length < 3 || data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff)
     return logseq_decode_heif_linux(data, data_length, pixels_out, width_out, height_out,
       size_out, error_out, error_size);
@@ -9110,5 +9254,82 @@ CAMLprim value logseq_native_decode_platform(value encoded_v, value limit_v) {
   CAMLreturn(result_v);
 #else
   caml_failwith("Platform image decoding is unsupported on this platform");
+#endif
+}
+
+/* Pictures of moving panes: premultiplied RGBA, tightly packed. */
+CAMLprim value logseq_native_halve_image(value source_v, value w_v, value h_v) {
+  CAMLparam1(source_v);
+  CAMLlocal1(result);
+  const long w = Long_val(w_v), h = Long_val(h_v), hw = w / 2, hh = h / 2;
+  if (hw <= 0 || hh <= 0 || caml_string_length(source_v) < (size_t)(w * h * 4))
+    caml_invalid_argument("Cannot halve this image");
+  result = caml_alloc_string(hw * hh * 4);
+  const unsigned char *source = Bytes_val(source_v);
+  unsigned char *out = Bytes_val(result);
+  for (long y = 0; y < hh; y++) {
+    const unsigned char *a = source + 2 * y * w * 4, *b = a + w * 4;
+    for (long x = 0; x < hw * 4; x++) {
+      long i = (x / 4) * 8 + x % 4;
+      *out++ = (unsigned char)((a[i] + a[i + 4] + b[i] + b[i + 4] + 2) >> 2);
+    }
+  }
+  CAMLreturn(result);
+}
+
+/* Bilinear affine copy. Pixels outside the source are transparent, which
+   also smooths the edges. */
+CAMLprim value logseq_native_warp_image(value target_v, value source_v, value matrix_v) {
+  CAMLparam3(target_v, source_v, matrix_v);
+  const long tw = Long_val(Field(target_v, 1)), th = Long_val(Field(target_v, 2));
+  const long sw = Long_val(Field(source_v, 1)), sh = Long_val(Field(source_v, 2));
+  if (caml_string_length(Field(target_v, 0)) < (size_t)(tw * th * 4)
+      || caml_string_length(Field(source_v, 0)) < (size_t)(sw * sh * 4)
+      || Wosize_val(matrix_v) < 6 * Double_wosize)
+    caml_invalid_argument("Cannot copy this image");
+  unsigned char *target = Bytes_val(Field(target_v, 0));
+  const uint32_t *source = (const uint32_t *)Bytes_val(Field(source_v, 0));
+  const double a = Double_field(matrix_v, 0), b = Double_field(matrix_v, 1), c = Double_field(matrix_v, 2);
+  const double d = Double_field(matrix_v, 3), e = Double_field(matrix_v, 4), f = Double_field(matrix_v, 5);
+  for (long y = 0; y < th; y++) {
+    uint32_t *row = (uint32_t *)(target + y * tw * 4);
+    double u = (a * 0.5 + b * (y + 0.5) + c - 0.5) * 256., v = (d * 0.5 + e * (y + 0.5) + f - 0.5) * 256.;
+    const double du = a * 256., dv = d * 256.;
+    for (long x = 0; x < tw; x++, u += du, v += dv) {
+      if (u < -256. || v < -256. || u >= sw * 256. || v >= sh * 256.) { row[x] = 0; continue; }
+      const long iu = (long)(u + 256.) - 256, iv = (long)(v + 256.) - 256;
+      const long sx = iu >> 8, sy = iv >> 8;
+      const uint32_t fx = iu & 255, fy = iv & 255;
+      const bool left = sx >= 0, right = sx + 1 < sw, top = sy >= 0, bottom = sy + 1 < sh;
+      const uint32_t p00 = left && top ? source[sy * sw + sx] : 0;
+      const uint32_t p10 = right && top ? source[sy * sw + sx + 1] : 0;
+      const uint32_t p01 = left && bottom ? source[(sy + 1) * sw + sx] : 0;
+      const uint32_t p11 = right && bottom ? source[(sy + 1) * sw + sx + 1] : 0;
+      /* Two channels at a time. */
+#define MIX(p, q, t) (((p) * (256 - (t)) + (q) * (t)) >> 8)
+      const uint32_t even = 0x00ff00ff;
+      const uint32_t t0 = MIX(p00 & even, p10 & even, fx) & even;
+      const uint32_t t1 = MIX((p00 >> 8) & even, (p10 >> 8) & even, fx) & even;
+      const uint32_t b0 = MIX(p01 & even, p11 & even, fx) & even;
+      const uint32_t b1 = MIX((p01 >> 8) & even, (p11 >> 8) & even, fx) & even;
+      row[x] = (MIX(t0, b0, fy) & even) | ((MIX(t1, b1, fy) & even) << 8);
+#undef MIX
+    }
+  }
+  CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_webview_press_point(value id_v) {
+  CAMLparam1(id_v);
+  CAMLlocal1(point);
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+  point = caml_alloc_tuple(2);
+  Store_field(point, 0, caml_copy_double(state->webview_x));
+  Store_field(point, 1, caml_copy_double(state->webview_y));
+  CAMLreturn(point);
+#else
+  caml_failwith("WebKit press requires a Cocoa window");
 #endif
 }

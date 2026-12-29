@@ -103,6 +103,73 @@ The Web stylesheet vendored at `../../resources/css/lui.css` and icons under
 `platform/web/src/lui.css` source rather than its compiled `dist` stylesheet;
 the root `pnpm css:build` compiles it with app styles.
 
+## Chats
+
+Open Chats from the split picker. Native runs each provider session in
+the desktop process, even when the HTTP API is off. Chats requires no Node.js
+runtime. Claude Code still requires the Claude CLI.
+
+For a browser tab, choose **Copy start command** and run it from the
+repository root with the native OCaml dependencies installed. For example,
+a local development tab at `http://localhost:3001` uses this command.
+
+```sh
+cd deps/ui && opam exec -- dune exec core_plugins/chats/server/chats_server.exe -- http://localhost:3001
+```
+
+The standalone executable only serves `/chats` on `127.0.0.1:11439`. To use
+the desktop HTTP server instead, launch the desktop process from a terminal
+with `LOGSEQ_CHATS_ORIGIN=http://localhost:3001` and start the HTTP server
+on `127.0.0.1`. This adds `/chats` on the configured port. No second listener
+is needed. Both modes print a temporary pairing code in the terminal.
+Paste the entire code into Chats. Restarting the service invalidates the
+code. The browser keeps it in memory.
+
+Use the exact HTTPS or loopback HTTP origin of a trusted Logseq tab.
+Web Chats cannot call graph tools. The optional macOS WebView package
+uses a custom origin and does not expose Chats.
+
+- **Claude Code** uses the installed CLI and its login flow. Set
+  `LOGSEQ_CLAUDE_BIN` to an absolute path for a nonstandard installation.
+  Disconnecting closes the Chats connection and leaves the CLI signed in.
+- **Anthropic API** uses `ANTHROPIC_API_KEY` in the environment of the native
+  app or local service. API usage is billed separately.
+- **Ollama** uses a local HTTP endpoint, initially `http://localhost:11434`.
+  Change the address under **Models and connections** before connecting.
+  Only local models are listed. Images require a vision model.
+
+Paste, drop or pick images, PDF files and UTF-8 text files. Attachments go to
+the selected provider for one turn. Only the prompt and completed reply are
+saved to the graph. Streaming previews and cancelled replies stay out of the
+graph. Graph tools require a separate grant in native ChatGPT sessions.
+
+Type `[[` to find a page or block, then select a result to attach its text.
+Use **+** to include the current page, selected blocks or selected text.
+References appear as removable chips above the draft. Click a linked chip to
+revisit its source. Pasting at least 32 KiB of UTF-8 text creates a text
+attachment within the usual file and message limits.
+
+Press Up in an empty draft to recall earlier questions and Down to move
+forward. Shift+Enter inserts a line break. While a reply is in progress,
+press Enter or click **Steer** to stop generation and immediately resend the
+original question, attachments and references with your new instructions.
+Only the combined question and final answer are saved. Stop keeps interrupted
+questions as drafts.
+Use the pencil to restore a draft or the cross to remove it.
+
+Long chats keep every saved question and answer in the graph. As the model's
+context fills, Chats asks the selected model to summarize older exchanges in
+the background. This can incur additional usage. A new message takes priority.
+If the history no longer fits, sending waits for a summary. Summaries stay in
+memory for the open conversation and model. They never receive graph tools,
+attachment data or reference payloads, only saved conversation text.
+
+Chats estimates UTF-8 text costs from reported input usage and reserves space
+for replies. Large ChatGPT and Anthropic API turns also use provider token
+counts. Ollama uses the running context length or the configured `num_ctx`,
+capped by the model's capacity. A cold model without a setting starts with
+a 4,096-token budget.
+
 ## macOS WebView desktop release
 
 The optional LUI desktop host loads the production Web frontend at

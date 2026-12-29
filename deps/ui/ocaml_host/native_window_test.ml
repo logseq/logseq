@@ -47,7 +47,7 @@ let menu_runtime_regression () =
       check "Unrelated modifier combinations must not suppress a menu action" (!calls=[tag]))
       [6,"z",command;7,"z",command lor shift;8,"x",command;
        9,"c",command;10,"v",command;11,"a",command;
-       28,"w",command;29,"w",command lor shift];
+       27,"w",command;28,"w",command lor shift];
     List.iter (fun (tag,key) ->
       calls := [];
       menu_key_action tag key command key command;
@@ -969,3 +969,18 @@ let () =
     List.iter prerr_endline (List.rev !failures);
     check "Native queued input modifier semantics" (!failures = []));
   print_endline "native queued input modifiers: OK"
+
+let () =
+  let open Lui_sdl3.Scancode in
+  let actions editing = Native_window.selection_items ~editing ~label:Fun.id in
+  let copy = c, "ui/copy" and all = a, "editor/select-all" in
+  check "Reading selection cannot mutate text" (actions false = [copy; all]);
+  check "Editor selection routes native editing shortcuts"
+    (actions true = [x, "editor/cut"; copy; v, "editor/paste"; all]);
+  let events = ref [] in
+  let note action = events := action :: !events in
+  List.iter (Native_window.selection_action ~copy:(fun () -> note `Copy)
+    ~select_all:(fun () -> note `Select_text) ~clipboard:(fun action -> note (`Clipboard action)))
+    [x; v; c; a; a; 0];
+  check "Repeated Select All stays in the text selection and dismissal does nothing"
+    (List.rev !events = [`Clipboard `Cut; `Clipboard `Paste; `Copy; `Select_text; `Select_text])

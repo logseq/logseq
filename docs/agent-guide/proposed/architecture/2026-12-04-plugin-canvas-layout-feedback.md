@@ -2,7 +2,7 @@
 
 Status: design draft (orchestrator notes, pre-implementation)
 
-## The problem
+## Problem
 
 Mind-map-style plugins (mark-map, 126k downloads) lay out a tree whose node
 sizes depend on rendered content. The portable runtime has no DOM, so the
@@ -13,7 +13,7 @@ the QuickJS sandbox (verified: d3-flextree, d3-linkHorizontal connectors,
 markmap-lib markdown transform all evaluate without a DOM), but they need
 width/height per node as input.
 
-## The feedback-loop design
+## Proposal
 
 Sizes are an output of host rendering, so layout is a convergent two-phase
 protocol rather than a query API:
@@ -34,7 +34,11 @@ write → tree push → host render — extended with one host-to-plugin size
 report. No synchronous cross-boundary measurement call is ever needed, which
 keeps the QuickJS activation budget model intact.
 
-Why not a synchronous measure API: measuring requires layout, layout happens
+## Alternatives considered
+
+### Synchronous measurement
+
+Measuring requires layout. Layout happens
 in the host render pass, and the plugin runtime cannot block on the host
 mid-render without re-entrancy the bridge explicitly forbids.
 
@@ -54,6 +58,15 @@ when added, it should be host-applied (a transform on the canvas element),
 because a host-side transform keeps text sharp at any scale — the NSH
 replay-at-resolution argument. Plugin-controlled viewport state belongs in
 the canvas node props when that lands.
+
+## Acceptance criteria
+
+- A size change produces one batch of measurements keyed by child.
+- Applying the updated positions preserves mounted children. An unchanged layout emits no further measurements.
+
+## Risks
+
+- If a position change also changes wrapping, successive measurements can trigger repeated layout passes.
 
 ## References
 

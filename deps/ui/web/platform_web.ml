@@ -33,10 +33,16 @@ let body_rm_data : string -> unit =
 let reduced_motion : unit -> bool =
   [%mel.raw "function () { return window.matchMedia('(prefers-reduced-motion: reduce)').matches }"]
 
-let prefers_dark : unit -> bool =
-  [%mel.raw
-    "function () { return window.matchMedia('(prefers-color-scheme: \
-     dark)').matches }"]
+type media_query
+external match_media : string -> media_query = "matchMedia" [@@mel.scope "window"]
+external matches : media_query -> bool = "matches" [@@mel.get]
+external listen_media : media_query -> string -> (Js.Json.t -> unit) -> unit =
+  "addEventListener" [@@mel.send]
+
+let dark_scheme = lazy (match_media "(prefers-color-scheme: dark)")
+let prefers_dark () = matches (Lazy.force dark_scheme)
+let on_appearance_change apply =
+  listen_media (Lazy.force dark_scheme) "change" (fun _ -> apply (prefers_dark ()))
 
 external add_document_listener : string -> (Js.Json.t -> unit) -> unit =
   "addEventListener" [@@mel.scope "document"]
@@ -269,8 +275,8 @@ let install ~request_flush ~dom ~timers ~files =
         { supports_html = Platform.has_clipboard_item ()
         ; copy = Platform.copy_to_clipboard
         ; write_text = (fun s -> task_of (Platform.clipboard_write_text s))
-        ; write_blocks = (fun ~cut:_ data ->
-            task_of (Platform.clipboard_write_blocks (promise_of data)))
+        ; write_blocks = (fun ~cut data ->
+            task_of (Platform.clipboard_write_blocks ~cut (promise_of data)))
         ; read_blocks = (if Platform.supports_logseq_clipboard () then
             Some (fun () -> task_of (Platform.clipboard_read_blocks ()))
           else None)
@@ -304,10 +310,9 @@ let install ~request_flush ~dom ~timers ~files =
     ; timers
     ; files
     };
-  Version.set_revision
-    (match Js.Undefined.toOption global##logseq_revision with
-     | Some r -> r
-     | None -> "");
+  (match Js.Undefined.toOption global##logseq_revision with
+   | Some r when String.trim r <> "" -> Version.set_revision r
+   | _ -> ());
   Icon_tabler_data.install
     { get =
         (fun name ->

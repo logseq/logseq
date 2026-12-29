@@ -4,6 +4,7 @@ type key =
   | Key_name of string
 
 type cardinality = One | Many
+type ui_position = Properties | Block_left | Block_right | Block_below
 
 type kind =
   | Default
@@ -22,6 +23,7 @@ type kind =
 type schema = {
   kind : kind option;
   cardinality : cardinality option;
+  ui_position : ui_position option;
   hidden : bool option;
   public : bool option;
 }
@@ -51,7 +53,9 @@ let parse_key value =
   with
   | Some id, _, _ -> Some (Key_id id)
   | _, Some key, _ -> Some (Key_ident key)
-  | _, _, Some name -> Some (Key_name name)
+  | _, _, Some name ->
+      let name = String.trim name in
+      if name = "" then None else Some (Key_name name)
   | _ -> None
 
 let kind_of_string = function
@@ -87,3 +91,17 @@ let cardinality_of_string = function
   | "one" -> Some One
   | "many" -> Some Many
   | _ -> None
+
+let string_of_ui_position = function
+  | Properties -> "properties"
+  | Block_left -> "block-left"
+  | Block_right -> "block-right"
+  | Block_below -> "block-below"
+
+let ui_positions =
+  Vec.of_array [| Properties; Block_left; Block_right; Block_below |]
+
+let ui_position_choices = Vec.map string_of_ui_position ui_positions
+
+let ui_position_of_string value =
+  Vec.find_opt (fun pos -> string_of_ui_position pos = value) ui_positions

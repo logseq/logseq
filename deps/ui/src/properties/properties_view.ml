@@ -65,7 +65,7 @@ let overlays : t =
             column ~gap:0
               (List.map (fun (v : S.view_overlay) -> v.vo_view) vos))
          vos
-     ; Dialog.view
+     ; (if Ui_services.env_publishing () then Logseq_el.nothing else Dialog.view)
      ]))
 
 (* ---------- install ---------- *)

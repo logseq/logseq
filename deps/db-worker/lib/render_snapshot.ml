@@ -33,6 +33,11 @@ type display_property_policy =
   ; hide_empty : bool
   }
 
+type direct_property_scan =
+  { db_property_datoms : datom list
+  ; plain_property_datoms : datom list
+  }
+
 type batch_cache =
   { ref_cache : Block_breadcrumb.cache
   ; attr_schema : (attr, value_type option * cardinality option) Hashtbl.t
@@ -44,11 +49,19 @@ type batch_cache =
       (entity_id list, Outliner_property.block_classes_properties)
       Hashtbl.t
   ; display_property_maps : (entity_id, Wire.t) Hashtbl.t
-  ; plain_property_refs : (attr * value, Wire.t) Hashtbl.t
+  ; ref_summaries : (entity_id, Wire.t) Hashtbl.t
+  ; title_refs_pages : (string, string option) Hashtbl.t
+  ; ref_attr_cache : (attr, bool) Hashtbl.t
+  ; node_attr_cache : (attr, bool) Hashtbl.t
   ; display_property_policies : (attr, display_property_policy option) Hashtbl.t
   ; tag_class_page : (entity_id list, bool) Hashtbl.t
   ; entity_ident : (entity_id, string option) Hashtbl.t
+  ; entity_by_id : (entity_id, entity option) Hashtbl.t
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
+  ; ref_eavt : (entity_id, entity_id option * entity_id option * entity_id list) Hashtbl.t
+  ; many_attrs : (attr, bool) Hashtbl.t
+  ; recycled_status : (entity_id, bool) Hashtbl.t
+  ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
   }
 
@@ -60,12 +73,68 @@ let new_batch_cache () : batch_cache =
   ; positioned_meta = Hashtbl.create 31
   ; classes_props = Hashtbl.create 31
   ; display_property_maps = Hashtbl.create 31
-  ; plain_property_refs = Hashtbl.create 63
+  ; ref_summaries = Hashtbl.create 63
+  ; title_refs_pages = Hashtbl.create 63
+  ; ref_attr_cache = Hashtbl.create 31
+  ; node_attr_cache = Hashtbl.create 31
   ; display_property_policies = Hashtbl.create 31
   ; tag_class_page = Hashtbl.create 31
   ; entity_ident = Hashtbl.create 63
+  ; entity_by_id = Hashtbl.create 127
   ; sort_keys = Hashtbl.create 63
+  ; ref_eavt = Hashtbl.create 256
+  ; many_attrs = Hashtbl.create 63
+  ; recycled_status = Hashtbl.create 127
+  ; direct_property_scans = Hashtbl.create 127
   ; hidden_eid_pred = None }
+
+let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
+  match Hashtbl.find_opt cache.entity_by_id id with
+  | Some e -> e
+  | None ->
+      let e = Ldb.ent_of_id db id in
+      Hashtbl.replace cache.entity_by_id id e;
+      e
+
+let ref_ents ~(cache : batch_cache) (e : entity) (a : attr) : entity list =
+  List.filter_map (ent_of_id ~cache e.db) (Ldb.ref_ids e a)
+
+let many_attr ~(cache : batch_cache) (db : db) (a : attr) : bool =
+  match Hashtbl.find_opt cache.many_attrs a with
+  | Some result -> result
+  | None ->
+      let result = Ldb.many_attr db a in
+      Hashtbl.replace cache.many_attrs a result;
+      result
+
+(* Recycled status is pure for one immutable render batch. Memoizing the
+   recursive parent-chain predicate prevents every repeated property ref
+   from reseeking the same ancestors. *)
+let rec recycled_loop ~(cache : batch_cache) (seen : Db_reference.IdSet.t)
+    (e : entity) : bool =
+  if Db_reference.IdSet.mem e.id seen then false
+  else
+    match Hashtbl.find_opt cache.recycled_status e.id with
+    | Some result -> result
+    | None ->
+        let parent =
+          match Ldb.ref_ids e "block/parent" with
+          | id :: _ -> ent_of_id ~cache e.db id
+          | [] -> None
+        in
+        let result =
+          Ldb.truthy (Ldb.value e "logseq.property/deleted-at")
+          ||
+          (match parent with
+           | Some parent ->
+               recycled_loop ~cache (Db_reference.IdSet.add e.id seen) parent
+           | None -> false)
+        in
+        Hashtbl.replace cache.recycled_status e.id result;
+        result
+
+let recycled ~(cache : batch_cache) (e : entity) : bool =
+  recycled_loop ~cache Db_reference.IdSet.empty e
 
 let entity_ident_of ~(cache : batch_cache) (e : entity) : string option =
   match Hashtbl.find_opt cache.entity_ident e.id with
@@ -131,16 +200,54 @@ let ident_entity ~cache (db : db) (a : attr) : entity option =
       Hashtbl.replace cache.ident_entity a e;
       e
 
-let property_value_to_plain ~cache db attr = function
-  | (Ref _ | Int64 _ | Float _) as value when Ldb.ref_attr db attr ->
-      let key = attr, value in
-      (match Hashtbl.find_opt cache.plain_property_refs key with
-       | Some plain -> plain
-       | None ->
-           let plain = Plain_value.attribute_value_to_plain db attr value in
-           Hashtbl.add cache.plain_property_refs key plain;
-           plain)
-  | value -> Plain_value.attribute_value_to_plain db attr value
+let eid_ident_of ~(cache : batch_cache) (db : db) (id : entity_id) : string option =
+  match Hashtbl.find_opt cache.entity_ident id with
+  | Some i -> i
+  | None ->
+      let i =
+        match eavt_scalar db id "db/ident" with
+        | Some (Keyword k) -> Some k
+        | _ -> None
+      in
+      Hashtbl.replace cache.entity_ident id i;
+      i
+
+let is_ref_attr ~cache db attr =
+  match Hashtbl.find_opt cache.ref_attr_cache attr with
+  | Some b -> b
+  | None ->
+      let b = Ldb.ref_attr db attr in
+      Hashtbl.replace cache.ref_attr_cache attr b;
+      b
+
+let is_node_attr ~cache db attr =
+  match Hashtbl.find_opt cache.node_attr_cache attr with
+  | Some b -> b
+  | None ->
+      let b =
+        match ident_entity ~cache db attr with
+        | Some p -> Ldb.value p "logseq.property/type" = Some (Keyword "node")
+        | None -> false
+      in
+      Hashtbl.replace cache.node_attr_cache attr b;
+      b
+
+let ref_summary_of ~cache db ref_id =
+  match Hashtbl.find_opt cache.ref_summaries ref_id with
+  | Some plain -> plain
+  | None ->
+      let plain =
+        Plain_value.ref_value_summary
+          ~resolved:cache.title_refs_pages
+          ~ident_of:(eid_ident_of ~cache db)
+          db ref_id
+      in
+      Hashtbl.replace cache.ref_summaries ref_id plain;
+      plain
+
+let property_value_to_plain ~cache db attr value =
+  Plain_value.property_value ~cache ~is_ref:is_ref_attr ~is_node:is_node_attr
+    ~summary:ref_summary_of db attr value
 
 (* cljs block-revision — missing tx-id reads as 0; non-integer values
    pass through so valid-revision? rejects them downstream *)
@@ -267,7 +374,7 @@ let render_attr_schema ~(cache : batch_cache) (db : db) (a : attr)
 
 (* renderer titles — only resolve through the entity when the stored
    title contains the "[[" id-ref marker *)
-let renderer_display_title (db : db) (title_v : value option)
+let renderer_display_title ?cache (db : db) (title_v : value option)
     (eid : entity_id) : string option =
   match title_v with
   | Some (String s) ->
@@ -285,7 +392,9 @@ let renderer_display_title (db : db) (title_v : value option)
              else
                Some
                  (Db_content.renderer_title_refs s
-                    (Ldb.ref_ents e "block/refs"))
+                    (match cache with
+                     | Some cache -> ref_ents ~cache e "block/refs"
+                     | None -> Ldb.ref_ents e "block/refs"))
          | None -> None)
       else Some s
   | _ -> None
@@ -327,10 +436,49 @@ let render_schema_or_tag_related_property (property_id : string) : bool =
    block/tags plus the classes' parent chains, so a whole window of
    same-class pages shares one result. The logseq.class/Tag self-check
    stays per-block. *)
+let has_ref_datom (db : db) (id : entity_id) (a : attr) (target : entity_id) :
+    bool =
+  Option.is_some (find_datom db Eavt ~e:id ~a ~v:(Ref target) ())
+
+let ref_ids_rev (db : db) (id : entity_id) (a : attr) acc =
+  Seq.fold_left
+    (fun acc (d : datom) ->
+      match d.v with Ref target -> target :: acc | _ -> acc)
+    acc (datoms db Eavt ~e:id ~a ())
+
+(* Class membership only needs the direct tag ids, the identifying tag-class
+   datom, and bounded class-extends walks. Materializing every block and tag
+   entity here forced a storage-backed entity probe plus slice decode for each
+   rendered block. *)
+let class_tag_membership (db : db) ~(class_id : entity_id)
+    ~(tag_ids : entity_id list) : bool =
+  if List.mem class_id tag_ids then true
+  else
+    let class_tags =
+      List.filter
+        (fun id -> has_ref_datom db id "block/tags" class_id)
+        tag_ids
+    in
+    let seen = Hashtbl.create 17 in
+    let rec loop stack =
+      match stack with
+      | [] -> false
+      | id :: rest ->
+          if Hashtbl.mem seen id then loop rest
+          else begin
+            Hashtbl.replace seen id ();
+            if id = class_id then true
+            else
+              loop
+                (ref_ids_rev db id "logseq.property.class/extends" rest)
+          end
+    in
+    loop class_tags
+
 let render_tag_class_page ~(cache : batch_cache) (db : db)
-    ~(tag_ids : entity_id list) (block : entity) : bool =
+    ~(tag_ids : entity_id list) ~(block_id : entity_id) : bool =
   match ident_entity ~cache db "logseq.class/Tag" with
-  | Some tag when tag.id = block.id -> true
+  | Some tag when tag.id = block_id -> true
   | Some tag ->
       if tag_ids = [] then false
       else
@@ -338,10 +486,7 @@ let render_tag_class_page ~(cache : batch_cache) (db : db)
         (match Hashtbl.find_opt cache.tag_class_page key with
          | Some b -> b
          | None ->
-             let r =
-               Entity_view.class_instance (Entity_view.of_entity tag)
-                 (Entity_view.of_entity block)
-             in
+             let r = class_tag_membership db ~class_id:tag.id ~tag_ids in
              Hashtbl.replace cache.tag_class_page key r;
              r)
   | None -> false
@@ -356,11 +501,73 @@ let direct_block_property_ids (db : db) (block_id : entity_id) : string list =
   |> List.of_seq
   |> List.sort_uniq String.compare
 
-let property_has_closed_values (property : entity) : bool =
-  Ldb.ref_ents property "block/_closed-value-property"
+(* Property rendering has two historically different property predicates:
+   positioned properties use db-property/property?, while display rows use
+   worker-plain's db-property-pred. Keep both filtered views but produce them
+   in one bounded entity scan; render batches repeatedly read the same block
+   through all three property paths. *)
+let scan_direct_block_properties (db : db) (block_id : entity_id)
+    : direct_property_scan =
+  let db_rev, plain_rev =
+    fold_datoms
+      (fun (db_rev, plain_rev) (d : datom) ->
+        let db_rev =
+          if Db_property.property d.a then d :: db_rev else db_rev
+        in
+        let plain_rev =
+          if Plain_value.db_property_pred d.a then d :: plain_rev else plain_rev
+        in
+        db_rev, plain_rev)
+      ([], []) db Eavt ~e:block_id ()
+  in
+  { db_property_datoms = List.rev db_rev
+  ; plain_property_datoms = List.rev plain_rev
+  }
+
+let cached_direct_block_properties ~(cache : batch_cache) (db : db)
+    (block_id : entity_id) : direct_property_scan =
+  match Hashtbl.find_opt cache.direct_property_scans block_id with
+  | Some scan -> scan
+  | None ->
+      let scan = scan_direct_block_properties db block_id in
+      Hashtbl.replace cache.direct_property_scans block_id scan;
+      scan
+
+let direct_plain_property_datoms ?cache (db : db) (block_id : entity_id)
+    : datom list =
+  match cache with
+  | Some cache ->
+      (cached_direct_block_properties ~cache db block_id).plain_property_datoms
+  | None ->
+      (scan_direct_block_properties db block_id).plain_property_datoms
+
+(* Positioned-property rendering needs both the direct property id set and
+   the first direct value for each of those properties.  Collect both from
+   the shared bounded entity scan instead of re-seeking the entity once per
+   property. *)
+let direct_block_property_lookup ?cache (db : db) (block_id : entity_id)
+    : string list * (attr -> value option) =
+  let scan =
+    match cache with
+    | Some cache -> cached_direct_block_properties ~cache db block_id
+    | None -> scan_direct_block_properties db block_id
+  in
+  let values = Hashtbl.create 8 in
+  List.iter
+    (fun (d : datom) ->
+      if not (Hashtbl.mem values d.a) then Hashtbl.add values d.a d.v)
+    scan.db_property_datoms;
+  let ids =
+    Hashtbl.fold (fun a _ acc -> a :: acc) values []
+    |> List.sort_uniq String.compare
+  in
+  ids, (fun a -> Hashtbl.find_opt values a)
+
+let property_has_closed_values ~(cache : batch_cache) (property : entity) : bool =
+  ref_ents ~cache property "block/_closed-value-property"
   |> List.exists (fun e -> not (Ldb.recycled e))
 
-let render_bottom_position_property (property : entity) : bool =
+let render_bottom_position_property ~(cache : batch_cache) (property : entity) : bool =
   let property_type =
     match Ldb.value property "logseq.property/type" with
     | Some (Keyword k) | Some (String k) -> k
@@ -377,17 +584,17 @@ let render_bottom_position_property (property : entity) : bool =
   in
   property_type <> "url" && property_type <> "asset"
   && (node_many || property_type <> "default"
-      || property_has_closed_values property)
+      || property_has_closed_values ~cache property)
   && not (render_schema_or_tag_related_property ident)
 
-let render_property_position (property : entity) : string =
+let render_property_position ~(cache : batch_cache) (property : entity) : string =
   match
     Ldb.value property "logseq.property/ui-position"
   with
   | Some (Keyword k | String k)
     when List.mem k ("properties" :: render_property_positions) -> k
   | _ ->
-      if render_bottom_position_property property then "block-below"
+      if render_bottom_position_property ~cache property then "block-below"
       else "properties"
 
 let positioned_property_meta ~(cache : batch_cache) (db : db)
@@ -402,7 +609,7 @@ let positioned_property_meta ~(cache : batch_cache) (db : db)
         | Some property ->
             Some
               ( property
-              , render_property_position property
+              , render_property_position ~cache property
               , Ldb.value property "logseq.property/public?" <> Some (Bool false)
               , Ldb.value property "logseq.property/hide?" = Some (Bool true)
               , Ldb.value property "logseq.property/hide-empty-value"
@@ -417,9 +624,8 @@ let positioned_property_meta ~(cache : batch_cache) (db : db)
 (* the property's ui-position comes straight from its meta, so a
    property positions at exactly one slot — one direct-value lookup
    instead of a seek per candidate position *)
-let render_positioned_property ~(cache : batch_cache) db
-    ~(tag_ids : entity_id list) ~(direct_value : attr -> value option)
-    (block_id : entity_id) (property_id : string)
+let render_positioned_property ~(cache : batch_cache) db ~(class_page : bool)
+    ~(direct_value : attr -> value option) (property_id : string)
     (allow_empty_block_below : bool) : string option =
   match positioned_property_meta ~cache db property_id with
   | None -> None
@@ -437,9 +643,7 @@ let render_positioned_property ~(cache : batch_cache) db
                (property_position = "block-below"
                 && property_value = None
                 && (not allow_empty_block_below)
-                && (match Ldb.ent_of_id db block_id with
-                    | Some b -> not (render_tag_class_page ~cache ~tag_ids db b)
-                    | None -> true))
+                && not class_page)
         then Some property_position
         else None
 
@@ -447,12 +651,7 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
     (db : db) ~(tag_ids : entity_id list) ~(own_property_ids : string list)
     ~(direct_value : attr -> value option)
     (block_id : entity_id) : (string * string list) list =
-  let block = Ldb.ent_of_id db block_id in
-  let class_page =
-    match block with
-    | Some b -> render_tag_class_page ~cache ~tag_ids db b
-    | None -> false
-  in
+  let class_page = render_tag_class_page ~cache ~tag_ids ~block_id db in
   let classes_properties =
     if class_page then []
     else
@@ -471,8 +670,7 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
   let grouped =
     List.filter_map
       (fun property_id ->
-        render_positioned_property ~cache ~tag_ids ~direct_value db
-          block_id property_id
+        render_positioned_property ~cache ~class_page ~direct_value db property_id
           (List.mem property_id classes_property_ids_set)
         |> Option.map (fun pos -> (pos, property_id)))
       property_ids
@@ -509,12 +707,13 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     ~(forward_aliases : entity_id list)
     (id : entity_id) (limit : int) : int option =
   let backward_aliases = List.of_seq (lookup_reverse "block/alias" id) in
-  let with_alias =
-    List.sort_uniq compare (id :: forward_aliases @ backward_aliases)
-  in
+  let alias_ids = List.sort_uniq compare (forward_aliases @ backward_aliases) in
+  let with_alias = id :: List.filter (( <> ) id) alias_ids in
   let hidden_ref =
     Db_view.hidden_ref_id_pred_with db id
-      ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident ()
+      ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident
+      ~alias_ids
+      ~ref_eavt:cache.ref_eavt ()
   in
   let exception Over_limit in
   try
@@ -675,7 +874,7 @@ let canonical_block ~(cache : batch_cache) (db : db)
   if replace_id_refs then
     List.iter emit_attr (List.rev !pending_refs);
   let raw_title = renderer_raw_title db stored_title entity_id in
-  let display_title = renderer_display_title db stored_title entity_id in
+  let display_title = renderer_display_title ~cache db stored_title entity_id in
   let order_list_type =
     match !order_list_v with
     | Some v -> order_list_type_of_value db v

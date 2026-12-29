@@ -227,6 +227,56 @@ let run path =
   let session = Plugin_broker.open_session broker id [Editor_command] in
   ignore (Plugin_broker.activate_commands broker session |> success);
   let invocation = Plugin_broker.begin_invocation ~reads broker session services in
+  let () =
+    let open Json in
+    let state = ref (Array [||]) in
+    let reads = { reads with Plugin_broker.query = (fun _ -> Ui_task.resolve (Ok !state)) } in
+    let session = Plugin_broker.open_session broker id [Graph_read; Db_query] in
+    let request = Plugin_broker.begin_invocation ~reads broker session services in
+    let dispatch op = task (Plugin_broker.dispatch broker session request op) in
+    let spec = success (query ~text:"fixture" ~inputs:[||]) in
+    let refresh revision = dispatch (Query_window (1, revision, 128, spec)) in
+    let receive revision = match success (refresh revision) with
+      | Query_result value -> value
+      | _ -> failwith "expected a window" in
+    let row i title = Array [| Number (float i); String title |] in
+    let fixture = Array.init 128 (fun i -> row i (String.make 80 'a')) in
+    state := Array fixture;
+    let initial = receive 0 in
+    check "initial ordered window" (get "reset" initial = Some (Bool true) &&
+      get "rows" initial = Some !state);
+    check "unchanged window sends no payload" (receive 1 = Null);
+    let changed = row 71 "updated" in
+    let edited = Array.copy fixture in
+    edited.(71) <- changed;
+    state := Array edited;
+    let delta = receive 1 in
+    check "one edit transfers one row and no order"
+      (get "order" delta = Some Null && get "rows" delta = Some (Array [|changed|]));
+    Printf.printf "Query projection bytes, initial %d, one edit %d\n%!"
+      (String.length (stringify initial)) (String.length (stringify delta));
+    state := Array [|edited.(71); edited.(2); row 140 "new"|];
+    let moved = receive 2 in
+    check "ordered membership includes removals and additions"
+      (get "order" moved = Some (Array [|Number 71.; Number 2.; Number 140.|]) &&
+       get "rows" moved = Some (Array [|row 140 "new"|]) &&
+       Option.map Array.length (Option.bind (get "removed" moved) as_array) = Some 126);
+    check "missing revision resets" (get "reset" (receive 1) = Some (Bool true));
+    state := Array [|edited.(2); edited.(2)|];
+    check "duplicate identities rejected" (refresh 4 = Error Invalid_request);
+    state := Array (Array.init 128 (fun i -> row i (String.make 520 'a')));
+    check "oversized projection rejected locally" (refresh 4 = Error Invalid_request);
+    state := Array [|edited.(71); edited.(2); row 140 "new"|];
+    check "invalid results preserve last accepted revision" (receive 4 = Null);
+    ignore (success (dispatch (Release_window 1)));
+    state := Array [||];
+    check "released projection carries no prior rows" (get "reset" (receive 4) = Some (Bool true));
+    let start id = dispatch (Query_window (id, 0, 1, spec)) in
+    for id = 2 to 16 do ignore (success (start id)) done;
+    check "projection count bounded per session" (start 17 = Error Invalid_request);
+    ignore (success (dispatch (Release_window 2)));
+    ignore (success (start 17));
+    Plugin_broker.close_session broker session in
   check "link-hover subscriptions require graph-read"
     (task (Plugin_broker.dispatch broker session invocation
       (Subscribe_event (Event_link_hover, callback_id ~owner:1))) = Error Permission_denied);

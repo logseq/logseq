@@ -13,6 +13,7 @@ val asset_path :
   uuid:string -> ext:string -> external_url:string option -> string
 val open_pdf_file : uuid:string -> ext:string -> b:Model.block -> unit
 val open_inline_pdf : src:string -> unit
+val open_inline_pdf_in_new_window : src:string -> unit
 val request_popout :
   uuid:string -> ?dbid:int -> ?page:int -> ?highlight:string ->
   ?external_url:string -> ?path:string -> unit -> unit

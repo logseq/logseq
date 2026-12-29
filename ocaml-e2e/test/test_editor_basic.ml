@@ -56,9 +56,61 @@ let open_block_context_menu env =
   let* () = Util.exit_edit env in
   let* () =
     Pw.click_right env
-      ".ls-page-blocks .ls-block:not(.block-add-button) .bullet-container"
+      "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
   in
   Pw.wait_for env ".ls-context-menu-content"
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "block-context-menu-reaction-picker-fits-narrow-window" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 640; height = 620}] in
+      let* () = open_block_context_menu env in
+      let check_picker label =
+        let item = "[role='menuitem']:has-text('" ^ label ^ "')" in
+        let* () = Pw.click env item in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+        let* fits = Pw.eval_on_element env item {|
+          item => {
+            const trigger = item.getBoundingClientRect();
+            const picker = document.querySelector('.ls-icon-picker');
+            const panel = picker.getBoundingClientRect();
+            const cells = [...picker.querySelectorAll('.ls-emoji-preview')].slice(0, 9);
+            return (panel.bottom <= trigger.top || panel.top >= trigger.bottom) &&
+              panel.left >= 0 && panel.right <= innerWidth &&
+              panel.top >= 0 && panel.bottom <= innerHeight && cells.length === 9 &&
+              cells.every(cell => cell.getBoundingClientRect().top === cells[0].getBoundingClientRect().top) &&
+              [picker.querySelector('input'), ...cells].every(control => {
+                const rect = control.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                return rect.left >= panel.left && rect.right <= panel.right && control.contains(hit);
+              });
+          }|} in
+        Fest.deep_equal fits true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_picker "Add reaction" in
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = check_picker "Set icon" in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 900; height = 620}] in
+      let* () = Pw.wait_for env ".ls-icon-picker[data-side='right'] input:focus" in
+      let* beside = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          return panel.left >= menu.right || panel.right <= menu.left;
+        }|} in
+      Fest.deep_equal beside true Fest.expect;
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = K.esc env in
+      Pw.wait_for_hidden env ".ls-context-menu-content"))
 
 let open_page_context_menu env =
   let* () = Util.exit_edit env in
@@ -2072,23 +2124,24 @@ let () =
           true Fest.expect;
         Js.Promise.resolve ());
 
-    t "shift-open-page-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Ordinary sidebar page" in
-        let* () = B.new_blocks env [ "ordinary page block" ] in
-        let* () = Page.new_page env "Sidebar search source" in
-        let* () = E2e_driver_web.search_open_in_right_sidebar env "Ordinary sidebar page" in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Ordinary sidebar page')");
-
-    t "shift-click-page-title-opens-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Shift click sidebar page" in
+    t "shift-click-page-reference-opens-beside" (fun env ->
+        let* page = Api.ls_api_call env "editor.createPage"
+          [| Api.str "Ordinary page"; Api.obj []; Api.obj [ "redirect", Api.bool false ] |] in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.get_raw page "uuid"; Api.str "ordinary page block" |] in
+        let* () = B.new_blocks env [ "[[Ordinary page]]" ] in
         let* () = Util.exit_edit env in
-        let* () =
-          Pw.click_l ~modifiers:[| "Shift" |]
-            (Pw.q env "div[data-testid='page title'] .block-title-wrap")
-        in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Shift click sidebar page')");
+        let* () = Pw.click_l ~modifiers:[| "Shift" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* _ = Assert.is_visible env
+          (Panes.selected ^ " :text('ordinary page block')") in
+        let* () = Assert.have_count env ".ls-pane" 2 in
+        let* () = Panes.close_all env in
+        let* () = Pw.click_l ~modifiers:[| "Alt" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* () = Pw.wait_for env
+          "div[data-testid='page title'] .block-title-wrap:text-is('Ordinary page')" in
+        Assert.have_count env ".ls-pane" 0);
 
     t "cmdk-block-results-render-breadcrumbs-test" (fun env ->
         let* page_name = Page.get_page_name env in
@@ -2899,37 +2952,15 @@ let () =
             (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"collapse child")
         in
-        let* _ =
-          Api.ls_api_call env "editor.openInRightSidebar"
-            [| Api.str uuid |]
-        in
-        let* _ =
-          Assert.is_visible env
-            (Printf.sprintf ".cp__right-sidebar #ls-block-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_hidden_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
+        let* { Panes.side; main = _ } = Panes.open_beside env uuid in
+        let control = Printf.sprintf "%s#control-%s" side uuid in
+        let child = Loc.filter env (side ^ ".block-title-wrap") ~has_text:"collapse child" in
+        let* _ = Assert.is_visible_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_hidden_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_visible_l child in
+        let* () = Panes.close_all env in
         let* () = Pw.refresh env in
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
         Assert.is_visible env
@@ -3005,10 +3036,7 @@ let () =
           [ "select b"; "select c"; "select d" ]
           Fest.expect;
         let* () = K.press env "ControlOrMeta+a" in
-        let* _ =
-          Assert.have_count env ".page-blocks-inner .ls-block.selected" 4
-        in
-        Assert.have_count env ".cp__right-sidebar .ls-block.selected" 0);
+        Assert.have_count env ".page-blocks-inner .ls-block.selected" 4);
 
     t "structured-and-plain-text-copy-test" (fun env ->
         let target_page = "copy target" in

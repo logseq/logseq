@@ -123,6 +123,35 @@ let () =
 
 
 let () =
+  let escaped = "café 中文 # %20" in
+  List.iter
+    (fun (windows, path, expected) ->
+      let actual = Platform_native.external_file_url ~windows path in
+      check (Printf.sprintf "external clipboard file URL %S" path) (actual = expected))
+    [ true, "\\\\server\\share name\\" ^ escaped ^ "\\assets",
+      "file://server/share%20name/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; true, {|\\?\UNC\server\share\assets|}, "file://server/share/assets"
+    ; true, {|\\?\C:\Graphs\assets|}, "file:///C:/Graphs/assets"
+    ; true, "C:\\Graphs\\" ^ escaped ^ "\\assets",
+      "file:///C:/Graphs/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "/tmp/" ^ escaped ^ "/assets",
+      "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "//server/share/assets", "file:////server/share/assets" ];
+  let asset_dir = "//server/share (1)/" ^ escaped ^ "/assets" in
+  let file = "10000000-0000-4000-8000-000000000015.png" in
+  let root = Platform_native.external_file_url ~windows:true asset_dir in
+  let resolve url = Host_images.shared_asset_path ~asset_dir (Uri.of_string url) in
+  let markdown = "file://server/share%20%281%29/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets/" in
+  check "Copied share images resolve under the active graph"
+    (resolve (markdown ^ file) = Some (Filename.concat asset_dir file));
+  List.iter (fun url -> check "Only the active graph's own assets resolve" (resolve url = None))
+    [ root ^ "/..%5C" ^ file; root ^ "/%2F" ^ file; root ^ "/other/" ^ file;
+      Uri.to_string (Uri.with_host (Uri.of_string (markdown ^ file)) (Some "other"));
+      root ^ "/unrelated.png" ];
+  print_endline "native external clipboard file URLs: OK"
+
+
+let () =
   let path = Filename.temp_file "native image café 中文 # %20 " ".png" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));
@@ -160,9 +189,74 @@ let () =
   print_endline "native file URL decoding, Unicode paths and ownership: OK"
 
 
+let () =
+  let path = Filename.temp_file "scroll-return" ".png" in
+  let executor, pump = Lui_resource.executor_queued () and visible = ref true in
+  let images = Host_images.create ~executor ~pixel_scale:(fun () -> 1.)
+      ~visible:(fun _ -> !visible) ~on_change:ignore () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images; Sys.remove path) (fun () ->
+    Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));
+    let store = Lui_store.create () in
+    let apply ops = let patch = batch ops in
+      Lui_store.apply_batch store patch; Host_images.sync_batch images store patch in
+    let mount id = apply (add id (Platform_native.resource_url path) @
+      [ SetProp (id, LoadingValue, StringValue "lazy"); SetProp (id, WidthValue, IntValue 4);
+        SetProp (id, HeightValue, IntValue 3) ]) in
+    mount 1; ignore (pump ()); Host.drain ();
+    let image = Option.get (Host_images.image_of images 1) in
+    apply [DropNode 1];
+    visible := false;
+    mount 2;
+    check "scroll return paints the last bitmap before lazy loading resumes"
+      (Host_images.image_of images 2 = Some image);
+    visible := true;
+    Host_images.sync_visible images store;
+    check "the returning bitmap stays visible during decode"
+      (Host_images.image_of images 2 = Some image && Host_images.natural_size images 2 = None);
+    ignore (pump ()); Host.drain ();
+    check "the new owner publishes the original size" (Host_images.natural_size images 2 = Some (4, 3));
+    apply [DropNode 2];
+    check "previews do not keep image owners or resources alive"
+      (Host_images.owner_count images = 0 && Host_images.resource_count images = 0);
+    visible := false;
+    Out_channel.with_open_bin path (fun output -> output_string output "changed");
+    mount 3;
+    check "a replaced local file cannot show old pixels" (Host_images.image_of images 3 = None));
+  Printf.printf "native image scroll return: OK\n%!"
+
 let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
+
+let interlaced_png () =
+  bytes_of_hex (String.concat ""
+    [ "89504e470d0a1a0a0000000d4948445200000003000000020806000001ea73568c000000174944415408d763483192ac"
+    ; "6780138c294692f50c50000054a904baeaa3e04c0000000049454e44ae426082" ])
+
+let () =
+  if Host_platform.is_macos || Host_platform.platform_code = 4 then
+    match Host_image.decode (interlaced_png ()) with
+    | Error error -> failwith ("interlaced PNG decode: " ^ error)
+    | Ok image ->
+        check "interlaced PNG decodes premultiplied pixels"
+          (image.Lui_scene.iw = 3 && image.ih = 2
+           && Bytes.to_string image.ipix = String.concat "" (List.init 6 (fun _ -> "\x32\x19\x0c\x7f")))
+
+let () =
+  if Host_platform.platform_code = 4 then begin
+    (* The single RGB pixel matches the transparent color in tRNS. *)
+    let png = bytes_of_hex (String.concat ""
+      [ "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+      ; "0000000674524e53000100020003c94babf5"
+      ; "0000000c49444154789c636064620600000e0007d76fe4780000000049454e44ae426082" ]) in
+    let decoded = Result.get_ok (Host_image.decode png) in
+    check "PNG transparency survives decoding" (decoded.ipix = Bytes.make 4 '\000');
+    check "PNG rejects data after IEND"
+      (Result.is_error (Host_image.decode (Bytes.cat png (Bytes.of_string "x"))));
+    (* Flip the last bit of the tRNS checksum. *)
+    Bytes.set_uint8 png 50 (Bytes.get_uint8 png 50 lxor 1);
+    check "PNG rejects corrupt transparency" (Result.is_error (Host_image.decode png))
+  end
 
 let () =
   if Host_platform.is_macos || Host_platform.platform_code = 4 then begin

@@ -31,16 +31,26 @@ let item ?key ?(tip = "") ?(icon = "") ?(detail = "") ?(strong = false) ?(checke
   ; it_new = false; it_strong = strong; it_checked = checked; it_has_header = has_header; on_choose
   }
 
-let matches needle item =
+let matches needle =
   let n = String.lowercase_ascii (String.trim needle) in
-  if n = "" then true
-  else
-    let hay = String.lowercase_ascii item.it_title in
-    let nl = String.length n and hl = String.length hay in
-    let rec go i =
-      i + nl <= hl && (String.sub hay i nl = n || go (i + 1))
-    in
-    nl <= hl && go 0
+  let nl = String.length n in
+  let lowercase_ascii c =
+    if c >= 'A' && c <= 'Z' then Char.chr (Char.code c + 32) else c
+  in
+  let rec region_matches hay start index =
+    index >= nl
+    || (lowercase_ascii hay.[start + index] = n.[index]
+        && region_matches hay start (index + 1))
+  in
+  let rec scan hay hl i =
+    i + nl <= hl && (region_matches hay i 0 || scan hay hl (i + 1))
+  in
+  fun item ->
+    if n = "" then true
+    else
+      let hay = item.it_title in
+      let hl = String.length hay in
+      nl <= hl && scan hay hl 0
 
 let result_limit = 100
 
@@ -518,12 +528,19 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            | None -> if it.it_checked then
                                [icon ~name:(`app "check") ~point_size:14 []] else []
                        in
+                       let check_slot =
+                         if multiple_choices then []
+                         else match selected_keys with
+                           | Some _ ->
+                               [ row ~width:16 ~height:16 ~margin_left:8 ~main:`center ~cross:`center selected_marker ]
+                           | None -> selected_marker
+                       in
                        (* Measure the title alongside the checkmark, not as
                           the list item's own text behind its children. *)
                        let custom_row = compact || node_picker in
                        let item_children =
                          if custom_row && not multiple_choices then
-                           [ row ~gap:0 ~cross:`center ~grow:1.0
+                           [ row ~gap:0 ~cross:`center ~grow:1.0 ~min_width:0
                                ((if it.it_icon = "" then [] else
                                    let slot = if property_name then 15 else 18 in
                                    let size = if it.it_icon = "x" && not property_name then 14 else slot in
@@ -531,14 +548,16 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                        [ Icons.icon ~size:(float size) it.it_icon ] ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
                                       ~white_space:(if node_picker then `pre_wrap
-                                        else if property_name then `nowrap else `normal) [] ]
+                                        else if property_name || compact then `nowrap else `normal)
+                                      ?overflow:(if node_picker then None else Some `hidden)
+                                      ?text_overflow:(if node_picker then None else Some `ellipsis) [] ]
                                 @ (if it.it_detail = "" then [] else
                                     [ Ui_components.with_props [Ui_components.Prop.margin_left 8]
                                         (text ~value:it.it_detail ~font_size:"12px"
                                           ~foreground:"var(--ls-secondary-text-color, hsl(var(--popover-foreground) / 0.6))"
                                           []) ])
-                                @ selected_marker) ]
-                         else selected_marker
+                                @ check_slot) ]
+                         else check_slot
                        in
                        let item_view =
                          match list_id with
@@ -667,6 +686,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                else []) (Signal.value st))
          ~text:(reactive (fun state -> state.q) (Signal.value st))
          ?height:(if compact || node_picker then Some 32 else None)
+         ?min_width:(if compact then Some 0 else None)
          ?padding:(if compact || node_picker then Some 6 else None)
          ?style_class:(if compact then Some "ls-property-select-input" else None)
          ~on_input:(fun ev ->

@@ -11,7 +11,7 @@ import {measurePropertyPicker, assertPropertyPicker} from './property_picker_che
 import {measureTransferDialog, assertDialogCloseGeometry, assertExportTypography} from './transfer_dialog_checks.mjs';
 import {measureImportView, assertImportView} from './import_view_checks.mjs';
 import {measureDockGeometry, assertDockGeometry} from './split_geometry_checks.mjs';
-import {measureHelpMenu, assertHelpMenu, measureShortcutHelp, assertShortcutHelp, measureCollapsedShortcutHelp, assertCollapsedShortcutHelp, measureShortcutTableLayout, assertShortcutTableLayout, shortcutHelpDesktopReference} from './shortcut_help_checks.mjs';
+import {measureShortcutHelp, assertShortcutHelp, measureShortcutTableLayout, assertShortcutTableLayout, shortcutHelpDesktopReference} from './shortcut_help_checks.mjs';
 import {measureHandbook, assertHandbook, assertHandbookImages, assertHandbookSearch, assertHandbookCleared, handbookDesktopReference, measureHandbookArticle, assertHandbookArticle, handbookIntroductionArticleReference, handbookJournalsArticleReference, measureHandbookSearchPaint, assertHandbookSearchPaint, handbookSearchPaintReference} from './handbook_checks.mjs';
 import {measureBugReport, assertBugReport, bugReportDesktopReference, measureClipboardInspector, assertClipboardInspector} from './bug_report_checks.mjs';
 import {measureHandbookCategoryContent, assertHandbookCategoryContent, handbookCategoryContentReference} from './handbook_checks.mjs';
@@ -194,7 +194,7 @@ test('Page titles retain block padding and their trailing content edge', () => {
   browser('wait', '--fn', "document.querySelector('.block-add-button') !== null");
 });
 
-test('Table title actions retain hover and isolate navigation from sidebar opening', () => {
+test('Table title actions retain hover and isolate navigation from splitting', () => {
   open();
   const taskUrl = `${origin.replace(/#.*$/, '')}#/page/Task`;
   browser('open', taskUrl);
@@ -203,10 +203,10 @@ test('Table title actions retain hover and isolate navigation from sidebar openi
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  const closeSidebar = () => {
-    if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
-  };
-  closeSidebar();
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const uuid = row.replace(/^ls-block-/, '');
   const selector = `[id="${row}"] .table-block-title`;
@@ -229,15 +229,16 @@ test('Table title actions retain hover and isolate navigation from sidebar openi
   assert.equal(evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector + ' .ls-title-ghosts')})).opacity`), '1');
   browser('click', selector + ' button[aria-label="Open"]');
   browser('wait', '--fn', `location.hash.startsWith(${JSON.stringify('#/page/' + uuid)})`);
-  assert.equal(evaluate(`document.querySelector('button[aria-label="Close"]') !== null`), false,
-    'Open must not bubble into the title sidebar action');
+  assert.equal(evaluate("document.querySelectorAll('.ls-pane').length"), 0,
+    'Open must not bubble into the split action');
   browser('open', taskUrl);
   browser('wait', '--fn', `document.querySelector(${JSON.stringify(selector)}) !== null`);
-  const hash = evaluate('location.hash');
-  browser('click', selector + ' button[aria-label="Open in sidebar"]');
-  browser('wait', '--fn', `document.querySelector('button[aria-label="Close"]') !== null`);
-  assert.equal(evaluate('location.hash'), hash, 'Sidebar opening must preserve the main route');
-  closeSidebar();
+  browser('click', selector + ' button[aria-label="Open as split"]');
+  browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 2");
+  assert.equal(evaluate(`document.querySelector(".ls-pane[data-active='false'] .page-tabs .ls-view-head") !== null`), true,
+    'The table must stay visible beside its row');
+  browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+  browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
   browser('hover', '#head');
   browser('wait', '--fn', `getComputedStyle(document.querySelector(${JSON.stringify(selector + ' .ls-title-ghosts')})).opacity === '0'`);
 });
@@ -250,7 +251,10 @@ test('Table titles retain rich editing, cell anchoring and focus after submissio
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const selector = `[id="${row}"] .table-block-title`;
   const hash = evaluate('location.hash');
@@ -279,7 +283,7 @@ test('Table titles retain rich editing, cell anchoring and focus after submissio
     browser('wait', '--fn', "document.querySelector('.ls-table-block') === null");
     assert.equal(evaluate('document.activeElement.id'), evaluate(`document.querySelector(${JSON.stringify(selector)}).id`));
     assert.equal(evaluate('location.hash'), hash);
-    assert.equal(evaluate(`document.querySelector('button[aria-label="Close"]') !== null`), false);
+    assert.equal(evaluate("document.querySelectorAll('.ls-pane').length"), 0);
   }
 });
 
@@ -291,7 +295,10 @@ test('Rapid table title replacement persists through immediate Enter and reload'
     button('New node');
     browser('wait', '--fn', "document.querySelector('.table-block-title') !== null");
   }
-  if (evaluate(`document.querySelector('button[aria-label="Close"]') !== null`)) button('Toggle right sidebar');
+  if (evaluate("document.querySelectorAll('.ls-pane').length") === 2) {
+    browser('click', ".ls-pane[data-active='true'] button[aria-label='Close pane']");
+    browser('wait', '--fn', "document.querySelectorAll('.ls-pane').length === 0");
+  }
   const row = evaluate("document.querySelector('.table-block-title').closest('.ls-block').id");
   const uuid = row.replace(/^ls-block-/, '');
   const selector = `[id="${row}"] .table-block-title`;
@@ -444,52 +451,183 @@ test('Pages value filters open and apply both empty-value actions', () => {
   }
 });
 
-test('dock resize handles overlay adjacent panes without reserving content width', () => {
+test('dock resize handle overlays its pane without reserving content width', () => {
   open();
   const measure = () => evaluate(`(${measureDockGeometry.toString()})(document)`);
-  for (const name of ['Toggle left sidebar', 'Toggle right sidebar']) {
-    const left = name.includes('left');
-    if (measure().find(split => split.left === left).closed) button(name);
-  }
+  if (measure()[0].closed) button('Toggle left sidebar');
   browser('wait', '350');
-  assertDockGeometry(measure());
-  for (const name of ['Toggle right sidebar', 'Toggle left sidebar']) {
-    button(name);
-    browser('wait', '350');
+  for (let toggle = 0; toggle < 2; toggle++) {
     assertDockGeometry(measure());
-    button(name);
+    button('Toggle left sidebar');
     browser('wait', '350');
   }
-  button('Toggle right sidebar');
+  assertDockGeometry(measure());
 });
 
-test('Help opens complete shortcut content and reopens collapsed panels', () => {
+const openHelp = () => {
+  button('More');
+  browser('find', 'role', 'menuitem', 'click', '--name', 'Help', '--exact');
+  browser('wait', '--fn', "!!document.querySelector('#hm-handbook,#handbook-panel')");
+  assert.equal(evaluate("document.querySelector('#help-menu-trigger') === null"), true);
+};
+
+test('Help copies the displayed version and revision without navigating', () => {
+  browser('set', 'viewport', '1024', '720');
+  open();
+  openHelp();
+  const version = '#hm-copy-version';
+  browser('wait', '--fn', "!!document.querySelector('#hm-copy-version')");
+  const lines = evaluate("Array.from(document.querySelectorAll('#hm-copy-version, #hm-revision'), el => el.innerText.trim())");
+  assert.ok(lines.length === 1 || lines.length === 2);
+  assert.match(lines[0], /^Logseq .+/);
+  if (lines.length > 1) assert.match(lines[1], /^Revision: .+/);
+  evaluate(`(() => {
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      writeText: async value => { window.copiedBuild = value; }
+    }});
+    return true;
+  })()`);
+  browser('click', version);
+  browser('wait', '--fn', "typeof window.copiedBuild === 'string'");
+  assert.equal(evaluate('window.copiedBuild'), lines.join('\n'));
+  const icon = name => browser('wait', '--fn',
+    `document.querySelector('#hm-copy-version [data-name]')?.dataset.name === 'app:${name}'`);
+  icon('check');
+  evaluate(`(() => {
+    navigator.clipboard.writeText = () => new Promise((_, reject) => { window.denyCopy = reject; });
+    return true;
+  })()`);
+  browser('click', version);
+  icon('copy');
+  evaluate("(() => { window.denyCopy(new Error('denied')); return true; })()");
+  browser('wait', '--fn', "document.body.innerText.includes('Could not copy version information.')");
+  assert.equal(evaluate("!!document.querySelector('#hm-notes')"), true);
+  evaluate("delete navigator.clipboard");
+  const label = evaluate("document.querySelector('#hm-copy-version').getAttribute('aria-label')");
+  for (const line of lines) assert.ok(label.includes(line));
+});
+
+test('Help reports an unavailable clipboard', () => {
+  open();
+  openHelp();
+  evaluate("(() => { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: undefined}); return true; })()");
+  browser('click', '#hm-copy-version');
+  browser('wait', '--fn', "document.body.innerText.includes('Could not copy version information.')");
+  evaluate("delete navigator.clipboard");
+});
+
+test('Help opens complete shortcut content in a dialog', () => {
   browser('set', 'viewport', '1280', '720');
   open();
-  // Use the 512-point dock the table reference was measured in.
-  evaluate("localStorage.setItem('ls-right-sidebar-width', '0.4');true");
-  browser('reload');
-  browser('wait', '--fn', "!!document.querySelector('#head')");
-  evaluate("localStorage.removeItem('ls-right-sidebar-width');true");
-  button('Toggle help menu');
-  assertHelpMenu(evaluate(`(${measureHelpMenu.toString()})(document)`));
-  browser('find', 'role', 'button', 'click', '--name', 'Keyboard shortcuts', '--exact');
+  openHelp();
+  browser('wait', '--fn', "!!document.querySelector('.ls-pane #hm-handbook')");
+  const labels = evaluate(`[...document.querySelectorAll('#help-resources button')].map(b => b.getAttribute('aria-label'))`);
+  assert.deepEqual(labels, ['Handbook', 'Keyboard shortcuts', 'Documentation', 'Bug report',
+    'Feature request', 'Submit feedback', 'Ask the community', 'Support forum', 'Release notes']);
+  assert.equal(evaluate("document.querySelector('#hm-notes').getBoundingClientRect().bottom < innerHeight"), true);
+  assert.equal(evaluate("!!document.querySelector('#handbook-panel')"), false);
+  button('Keyboard shortcuts');
   browser('wait', '--fn', "document.querySelector('.cp__shortcut-page') !== null");
   assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
   browser('wait', '--fn', `document.fonts.status === "loaded" && !!document.querySelector('.cp__shortcut-page .katex') && !!document.querySelector('.cp__shortcut-page pre code[data-highlighted="yes"]')`);
-  browser('find', 'text', 'Markdown syntax', 'click', '--exact');
   assertShortcutTableLayout(evaluate(`(${measureShortcutTableLayout.toString()})(document)`), shortcutHelpDesktopReference);
-  clickInView('#sidebar-panel-drag-shortcut-settings');
-  browser('wait', '--fn', "!!document.querySelector('.item-type-shortcut-settings .rotating-arrow.collapsed')");
-  assertCollapsedShortcutHelp(evaluate(`(${measureCollapsedShortcutHelp.toString()})(document)`));
-  button('Toggle right sidebar');
-  button('Toggle help menu');
-  browser('find', 'role', 'button', 'click', '--name', 'Keyboard shortcuts', '--exact');
-  browser('wait', '--fn', "document.querySelectorAll('.item-type-shortcut-settings').length === 1 && !document.querySelector('.cp__right-split.is-collapsed')");
-  assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.querySelector('.cp__shortcut-page') === null");
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('#handbook-panel,#hm-handbook')`);
 });
 
-test('Handbook preserves dashboard geometry, search focus and published article content', () => {
+const serveHandbookCatalog = catalog => {
+  evaluate(`(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => (url.url ?? String(url)) === "https://docs.logseq.com/db/handbooks.edn"
+      ? Promise.resolve(new Response(${JSON.stringify(catalog)}))
+      : fetch(url, options);
+    return true;
+  })()`);
+};
+
+const installHandbookCatalog = () => {
+  const steps = '<p>Follow the sync instructions.</p>'.repeat(25);
+  const catalog = `{:title "logseq Handbook" :popular-topics ["start/intro" "sync/setup"]
+    :children [{:key "start" :title "Getting started" :children [
+      {:key "start/intro" :title "The only features you need to get started with Logseq"
+       :description "A brief look at Logseq’s core features: blocks, pages, and references."
+       :cover "media/references.webp"
+       :content "<p>Links</p><video src='media/link.mp4'></video><p>Tasks</p><video src='media/task.mp4'></video><p>Next</p>"}
+      {:key "start/blocks" :title "Fundamental 1: Blocks" :content "<p>Fundamental 1: Write a block.</p>"}
+      {:key "start/journal" :title "Journals" :content "<p><code>#hashtag</code> <code>[[double brackets]]</code></p>"}]}
+    {:key "sync" :title "Sync" :children [
+      {:key "sync/setup" :title "How to enable Logseq Sync" :cover "media/backup.webp"
+       :description "Learn how to enable the Sync feature and register your Logseq account."
+       :content "<h2 id='setup'>Setup</h2>${steps}<h2 id='devices'>Devices</h2>${steps}"}]}]}`;
+  serveHandbookCatalog(catalog);
+};
+
+const openStandaloneHandbook = t => {
+  // Exercise the standalone Handbook when the core layout plugin is off.
+  const toggleLayout = () => {
+    openSettings();
+    button('Core plugins');
+    browser('find','role','switch','click','--name','Workspace layout','--exact');
+    button('Close');
+  };
+  toggleLayout();
+  t.after(() => {
+    browser('set', 'viewport', '1280', '720');
+    if (evaluate("!!document.querySelector('#handbook-panel')")) browser('click', '#handbook-close');
+    toggleLayout();
+  });
+  openHelp();
+};
+
+test('Handbook searches text and shortcuts, jumps between sections and confirms practice imports', t => {
+  open();
+  const media = [
+    "<p><code>logseq query -g sample-personal --query '[:find ?title :where [?p :block/name ?title]]'</code></p>",
+    "<p><a href='https://docs.logseq.com/db/media/link.mp4'>Link a journal entry and find the original note on its project page · 0:14 · MP4</a></p>",
+    "<p><img src='media/references.webp' alt='A journal reference'></p>",
+  ].join('');
+  const paragraphs = '<p>Compare a recorded passage.</p>'.repeat(24);
+  const catalog = `{:title "Handbook" :popular-topics ["examples/student"]
+    :children [{:key "examples" :title "Examples" :children [
+      {:key "examples/student" :title "Review a lecture" :aliases ["mod+shift+p"]
+       :content "<h2 id='one'>First</h2>${media}${paragraphs}<h3 id='two'>Second</h3>${paragraphs}"}]}]}`;
+  serveHandbookCatalog(catalog);
+  openStandaloneHandbook(t);
+  browser('fill', '#handbook-search', 'recorded passage');
+  browser('wait', '--fn', "document.querySelector('#handbook-panel').textContent.includes('Review a lecture')");
+  browser('fill', '#handbook-search', 'Ctrl+Shift+P');
+  browser('press', 'Enter');
+  browser('set', 'viewport', '380', '800');
+  browser('wait', '--fn', "document.querySelector('#handbook-scroll img')?.naturalWidth > 0");
+  assert.equal(evaluate(`(() => {
+    const root = document.querySelector('#handbook-scroll');
+    const video = root.querySelector('a[href$=".mp4"]');
+    const code = root.querySelector('code');
+    return root.clientWidth < 330 && root.scrollWidth === root.clientWidth &&
+      [code, video, root.querySelector('img')].every(el => el?.getBoundingClientRect().width > 0) &&
+      code.getBoundingClientRect().height > 30 && video.getBoundingClientRect().height > 30 &&
+      getComputedStyle(video).pointerEvents !== 'none';
+  })()`), true, 'Commands, video links and screenshots fit a narrow Handbook');
+  browser('set', 'viewport', '1280', '720');
+  browser('click', '#handbook-contents');
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.activeElement.id === 'handbook-contents' && !document.querySelector('#handbook-jump-two')");
+  for (const id of ['two', 'one']) {
+    browser('click', '#handbook-contents');
+    browser('focus', '#handbook-jump-' + id);
+    browser('press', 'Enter');
+    browser('wait', '--fn', `Math.abs(document.querySelector('#handbook-section-${id}').getBoundingClientRect().top -
+      document.querySelector('#handbook-scroll').getBoundingClientRect().top) < 2`);
+    assert.equal(evaluate('document.activeElement.id'), 'handbook-section-' + id);
+  }
+  clickInView('#handbook-practice');
+  browser('wait', '--fn', "[...document.querySelectorAll('input')].some(input => input.value === 'Practice - Student')");
+  browser('press', 'Escape');
+});
+
+test('Handbook preserves dashboard geometry, search focus and embedded media', t => {
   browser('set', 'viewport', '1280', '720');
   open();
   button('More');
@@ -497,11 +635,12 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
-  button('Toggle help menu');
-  button('Handbook');
+  installHandbookCatalog();
+  openStandaloneHandbook(t);
   browser('wait', '--fn', "document.querySelector('#handbook-search') !== null && [...document.querySelectorAll('.cp__handbooks-popup img')].length === 2 && [...document.querySelectorAll('.cp__handbooks-popup img')].every(image=>image.complete && image.naturalWidth>0)");
   browser('find', 'role', 'heading', 'click', '--name', 'Help', '--exact');
   const measure = () => evaluate(`(${measureHandbook.toString()})(document)`);
+  waitForSettingsSurface('#handbook-panel');
   const actual = measure();
   assertHandbook(actual, handbookDesktopReference);
   assertHandbookSearch(actual, handbookDesktopReference);
@@ -512,7 +651,7 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('fill', '#handbook-search', 'sync');
   browser('press', 'Tab');
-  assertHandbookSearchPaint(paint(), {...handbookSearchPaintReference.light.focused,shadows:[]});
+  assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('press', 'Enter');
   assertHandbookCleared(measure());
   for (const theme of ['dark','light']) {
@@ -531,32 +670,27 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   browser('wait','--fn',"document.querySelectorAll('.cp__handbooks-popup video').length === 2 && [...document.querySelectorAll('.cp__handbooks-popup video')].every(video=>video.readyState>=1)");
   assertHandbookArticle(evaluate(`(${measureHandbookArticle.toString()})(document)`),handbookIntroductionArticleReference);
   assertHandbookArticleHeader(evaluate(`(${measureHandbookArticleHeader.toString()})(document)`),handbookArticleHeaderReference);
-  button('Next chapter');
+  clickInView('#handbook-panel button[aria-label="Next chapter"]');
   browser('wait','--fn',"document.querySelector('.cp__handbooks-popup').textContent.includes('Fundamental 1:') && [...document.querySelectorAll('.cp__handbooks-popup video')].every(video=>video.readyState>=1)");
-  button('Next chapter');
+  clickInView('#handbook-panel button[aria-label="Next chapter"]');
   browser('wait','--fn',"document.querySelectorAll('.cp__handbooks-popup code').length === 2");
   assertHandbookArticle(evaluate(`(${measureHandbookArticle.toString()})(document)`),handbookJournalsArticleReference);
   browser('press','Escape');
   browser('wait', '--fn', "document.querySelector('#handbook-panel') === null");
-  assert.equal(evaluate("document.activeElement === document.querySelector('#help-menu-trigger')"),true,'article dismissal returns to the surviving Help trigger');
-  browser('press','Enter');
-  browser('wait','--fn',"document.querySelector('.cp__sidebar-help-menu-popup') !== null");
-  browser('press','Escape');
-  browser('wait','--fn',"document.querySelector('.cp__sidebar-help-menu-popup') === null");
 });
 
 test('Help opens the diagnostic page and its resettable clipboard tool', () => {
   browser('set', 'viewport', '1280', '720');
   open();
   const splits=evaluate(`(${measureDockGeometry.toString()})(document)`);
-  if (splits.find(split=>split.left).closed) button('Toggle left sidebar');
-  if (!splits.find(split=>!split.left).closed) button('Toggle right sidebar');
+  if (splits[0].closed) button('Toggle left sidebar');
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
   clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
-  button('Toggle help menu');
+  openHelp();
+  browser('wait', '--fn', "!!document.querySelector('#hm-bug')");
   button('Bug report');
   browser('wait', '--fn', "document.querySelector('.cp__bug-report-reporter') !== null");
   assertBugReport(evaluate(`(${measureBugReport.toString()})(document)`),bugReportDesktopReference);
@@ -569,6 +703,11 @@ test('Help opens the diagnostic page and its resettable clipboard tool', () => {
   browser('wait', '--fn', "document.querySelector('#clipboard-inspector-input') !== null");
   assertClipboardInspector(evaluate(`(${measureClipboardInspector.toString()})(document)`));
   button('Go back');
+  middleClick('.ls-tab-strip [aria-current=page]');
+  waitSplit(`${settled} && !!document.querySelector('#hm-handbook')`);
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('#handbook-panel,#hm-handbook')`);
+  if (splits[0].closed) button('Toggle left sidebar');
 });
 
 test('Import keeps shared typography, theme and option geometry', () => {
@@ -731,6 +870,387 @@ test('middle-click opens one workspace and closes it from the tab strip', () => 
   checkOpenAndClose(result, 'See Wheel fixture');
 });
 
+// Cards and shrinking pages are copies outside the canvas.
+const splitPanes = '#pane-canvas .ls-pane';
+const splitDivider = '.ls-pane-divider';
+const activePane = '#pane-canvas .ls-pane[data-active="true"]';
+const otherPane = '#pane-canvas .ls-pane[data-active="false"]';
+const paneAction = (pane, action) => browser('click', pane + ' [id^="pane-"][id$="-' + action + '"]');
+const paneTitle = pane => "document.querySelector('" + pane + " [id^=\"pane-\"][id$=\"-title\"]')?.textContent.trim()";
+const waitSplit = condition => browser('wait', '--fn', condition);
+// Panes mount in creation order. Read them as they appear on screen.
+const panesInOrder = `[...document.querySelectorAll('#pane-canvas .ls-pane')].sort((a, b) =>
+  a.getBoundingClientRect().x - b.getBoundingClientRect().x)`;
+const paneTitles = `${panesInOrder}.map(p => p.querySelector('[id$="-title"]').textContent.trim())`;
+const showsPanes = names => `${settled} && JSON.stringify(${paneTitles}) === '${JSON.stringify(names)}'`;
+const settled = "!document.querySelector('.ls-pane-motion > *, .ls-pane-plates > *, .ls-pane-actors > *')";
+const visitPage = name => {
+  evaluate(`location.hash = '#/page/${name}'`);
+  waitSplit(`document.querySelector('.ls-page-title')?.textContent.includes('${name}')`);
+};
+const center = selector => evaluate(`(() => {
+  const {x, y, width, height} = document.querySelector('${selector}').getBoundingClientRect();
+  return [Math.round(x + width / 2), Math.round(y + height / 2)];
+})()`);
+const workspaceAction = (name, tab = '.ls-tab-strip [data-workspace-id]', edge = false) => {
+  const {x, y, width, height} = evaluate(`document.querySelector('${tab}').getBoundingClientRect().toJSON()`);
+  browser('mouse', 'move', String(Math.round(x + (edge ? 5 : width / 2))), String(Math.round(y + height / 2)));
+  browser('mouse', 'down', 'right');
+  browser('mouse', 'up', 'right');
+  browser('find', 'text', name, 'click', '--exact');
+};
+const pickSplit = name => {
+  browser('click', '#split-add');
+  const field = 'input[id^=split-search-]';
+  browser('fill', field, name);
+  waitSplit(`document.querySelector('[id^=split-result-]')?.innerText.trim().startsWith('${name}')`);
+  browser('press', 'Enter');
+  waitSplit(`${settled} && ${paneTitle(activePane)} === '${name}'`);
+};
+const dragTo = (from, ...points) => {
+  const move = ([x, y]) => browser('mouse', 'move', String(x), String(y));
+  move(from);
+  browser('mouse', 'down');
+  points.forEach(move);
+};
+
+test('split panes open beside the focused pane, scroll when narrow and return after reload', () => {
+  open();
+  browser('set', 'viewport', '1280', '720');
+  if (evaluate("document.querySelector('#left-sidebar')?.classList.contains('is-open') === true"))
+    button('Toggle left sidebar');
+  visitPage('Property');
+  browser('click', '#split-add');
+  waitSplit("document.querySelector('input[id^=split-search-]') !== null");
+  browser('press', 'Escape');
+  waitSplit("!document.querySelector('input[id^=split-search-]') && document.activeElement.id === 'split-add'");
+  pickSplit('Task');
+  pickSplit('Contents');
+  waitSplit(showsPanes(['Property', 'Task', 'Contents']));
+  assert.ok(evaluate(`${panesInOrder}.every(p => Math.abs(p.clientWidth - ${panesInOrder}[0].clientWidth) <= 2)`));
+  browser('set', 'viewport', '700', '720');
+  const visible = `(() => {
+    const pane = document.querySelector('${activePane}')?.getBoundingClientRect();
+    const port = document.querySelector('#workspace-panes')?.getBoundingClientRect();
+    return pane && port && pane.left >= port.left - 1 && pane.right <= port.right + 1;
+  })()`;
+  waitSplit(visible);
+  waitSplit(`${panesInOrder}.every(p => p.clientWidth >= 317)`);
+  browser('reload');
+  waitSplit(`${showsPanes(['Property', 'Task', 'Contents'])} && ${visible}`);
+  paneAction(activePane, 'close');
+  waitSplit(`${showsPanes(['Property', 'Task'])} && ${paneTitle(activePane)} === 'Task'`);
+  browser('set', 'viewport', '1280', '720');
+  workspaceAction('Separate tabs');
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  waitSplit(`document.querySelectorAll('${tab}').length === 2 && !document.querySelector('.ls-pane')`);
+  middleClick(tab);
+  waitSplit(`document.querySelectorAll('${tab}').length === 1`);
+  evaluate("location.hash = '#/journals'");
+  waitSplit("document.querySelector('.block-add-button') !== null && !document.querySelector('[data-workspace-id]')");
+});
+
+test('panes reorder by their handle, leave as a tab and come back as a pane', () => {
+  open();
+  browser('set', 'viewport', '1280', '720');
+  visitPage('Property');
+  pickSplit('Task');
+  const grip = `${otherPane} .ls-pane-grip`;
+  const start = center(grip);
+  dragTo(start, [start[0] + 30, start[1] + 40], [900, 300], [1000, 320]);
+  waitSplit("document.querySelector('.ls-pane-card') !== null");
+  assert.deepEqual(evaluate(paneTitles).length, 2, 'The dragged pane keeps its document mounted');
+  browser('mouse', 'up');
+  waitSplit(`${showsPanes(['Task', 'Property'])} && ${paneTitle(activePane)} === 'Property'`);
+
+  // Escape puts the pane back.
+  const again = center(`${activePane} .ls-pane-grip`);
+  dragTo(again, [again[0] - 30, again[1] + 40], [200, 300]);
+  waitSplit("document.querySelector('.ls-pane-card') !== null");
+  browser('press', 'Escape');
+  browser('mouse', 'up');
+  waitSplit(showsPanes(['Task', 'Property']));
+
+  const out = center(`${activePane} .ls-pane-grip`);
+  dragTo(out, [out[0] - 30, out[1] + 40], [500, 120], [420, 24], [421, 24]);
+  waitSplit("getComputedStyle(document.querySelector('.ls-pane-card-tab')).opacity > 0.9");
+  browser('mouse', 'up');
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  waitSplit(`${settled} && !document.querySelector('.ls-pane') && document.querySelectorAll('${tab}').length === 2`);
+  assert.equal(evaluate(`document.querySelector('${tab}[aria-current=page]').innerText.trim()`), 'Property');
+
+  const from = center(`${tab}[aria-current=page]`);
+  dragTo(from, [from[0] + 2, from[1] + 12], [from[0] + 10, 90]);
+  waitSplit("document.querySelector('.ls-pane-card') !== null && document.querySelector('.ls-single-canvas, #pane-canvas') !== null");
+  browser('mouse', 'move', '200', '300');
+  browser('mouse', 'move', '210', '310');
+  browser('mouse', 'up');
+  waitSplit(`${showsPanes(['Property', 'Task'])} && document.querySelectorAll('${tab}').length === 1`);
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane')`);
+  evaluate("location.hash = '#/journals'");
+});
+
+test('Help uses pane history and restores its article from the menu', () => {
+  open();
+  browser('set', 'viewport', '1280', '720');
+  visitPage('Property');
+  installHandbookCatalog();
+  openHelp();
+  waitSplit(`${settled} && !!document.querySelector('#hm-handbook')`);
+  button('Handbook');
+  waitSplit(`${settled} && !!document.querySelector('#handbook-search')`);
+  paneAction(activePane, 'back');
+  waitSplit("!!document.querySelector('#hm-handbook')");
+  paneAction(activePane, 'forward');
+  waitSplit("!!document.querySelector('#handbook-search')");
+  assert.equal(evaluate("!!document.querySelector('#handbook-header')"), false);
+  const iconOffsets = () => evaluate(`(() => {
+    const input = document.querySelector('#handbook-search');
+    const center = ({top, height}) => top + height / 2;
+    const middle = center(input.getBoundingClientRect());
+    return [...input.parentElement.querySelectorAll('svg')].map(icon =>
+      center(icon.getBoundingClientRect()) - middle);
+  })()`);
+  assert.deepEqual(iconOffsets(), [0], 'search icon is centered in the empty field');
+  browser('fill', '#handbook-search', 'sync');
+  assert.deepEqual(iconOffsets(), [0, 0], 'search and clear icons stay centered while typing');
+  browser('press', 'Enter');
+  const article = "!!document.querySelector('#handbook-copy-link')";
+  waitSplit(article);
+  browser('click', '#handbook-contents');
+  browser('click', '#handbook-jump-devices');
+  waitSplit(`Math.abs(document.querySelector('#handbook-section-devices').getBoundingClientRect().top -
+    document.querySelector('#handbook-panel .ls-pane-scroll').getBoundingClientRect().top) < 2`);
+  assert.equal(evaluate('document.activeElement.id'), 'handbook-section-devices');
+  paneAction(activePane, 'minimize');
+  waitSplit(`${settled} && !!document.querySelector('.ls-pane-thumb[aria-label="Help"]')`);
+  openHelp();
+  waitSplit(`${settled} && ${article} && !document.querySelector('#pane-folds')`);
+  paneAction(activePane, 'back');
+  waitSplit("document.querySelector('#handbook-search')?.value === 'sync'");
+  paneAction(activePane, 'forward');
+  waitSplit(article);
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('#handbook-panel,#hm-handbook')`);
+});
+
+test('Handbook section jumps keep focus and scroll in their own pane', () => {
+  open();
+  browser('set', 'viewport', '1440', '800');
+  visitPage('Property');
+  installHandbookCatalog();
+  const openArticle = () => {
+    openHelp();
+    button('Handbook');
+    waitSplit(`${settled} && !!document.querySelector('#handbook-search')`);
+    browser('fill', '#handbook-search', 'sync');
+    browser('press', 'Enter');
+    waitSplit(`${settled} && !!document.querySelector('#handbook-contents')`);
+  };
+  openArticle();
+  workspaceAction('Separate tabs');
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  waitSplit(`${settled} && document.querySelectorAll('${tab}').length === 2 && !document.querySelector('.ls-pane')`);
+  browser('click', tab + '[data-tooltip="Property"]');
+  waitSplit("!!document.querySelector('.ls-page-title')");
+  openArticle();
+  workspaceAction('Open as split', tab + '[data-tooltip="Help"]');
+  waitSplit(`${settled} && document.querySelectorAll('#handbook-contents').length === 2`);
+  const pane = evaluate("[...document.querySelectorAll('#handbook-contents')][1].closest('.ls-pane').id");
+  const scope = '#' + pane;
+  browser('click', scope + ' #handbook-contents');
+  browser('press', 'Escape');
+  waitSplit(`document.activeElement === document.querySelector('${scope} #handbook-contents') &&
+    !document.querySelector('#handbook-jump-devices')`);
+  browser('click', scope + ' #handbook-contents');
+  browser('click', scope + ' #handbook-jump-devices');
+  waitSplit(`document.activeElement === document.querySelector('${scope} #handbook-section-devices')`);
+  assert.equal(evaluate("document.querySelector('#handbook-panel .ls-pane-scroll').scrollTop"), 0);
+  paneAction(scope, 'close');
+  waitSplit(`${settled} && document.querySelectorAll('#handbook-contents').length === 1`);
+  paneAction('.ls-pane:has(#handbook-panel)', 'close');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane')`);
+});
+
+test('minimized panes overlay the bottom right and retain their visit', () => {
+  open();
+  browser('set', 'viewport', '1280', '720');
+  if (evaluate("document.querySelector('#left-sidebar')?.classList.contains('is-open') === true"))
+    button('Toggle left sidebar');
+  visitPage('Property');
+  pickSplit('Task');
+  pickSplit('Contents');
+  const thumbs = "[...document.querySelectorAll('.ls-pane-thumb')].map(n => n.getAttribute('aria-label'))";
+  const width = `document.querySelector('${activePane}').clientWidth`;
+  paneAction(activePane, 'minimize');
+  waitSplit(`${showsPanes(['Property', 'Task'])} && ${thumbs}.join() === 'Contents'`);
+  paneAction(activePane, 'minimize');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane') && ${thumbs}.join() === 'Contents,Task'`);
+  const overlay = evaluate(`(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const folds = box('#pane-folds'), panes = box('#workspace-panes');
+    return [panes.right - folds.right, panes.bottom - folds.bottom, folds.height];
+  })()`);
+  assert.deepEqual(overlay, [16, 14, 31]);
+  browser('hover', '.ls-pane-thumb');
+  waitSplit("document.querySelector('#pane-fold-preview')?.textContent.includes('Contents')");
+  browser('reload');
+  waitSplit(`document.querySelector('.ls-page-title')?.textContent.includes('Property') && ${thumbs}.join() === 'Contents,Task'`);
+  browser('click', '.ls-pane-thumb');
+  waitSplit(`${showsPanes(['Property', 'Contents'])} && ${paneTitle(activePane)} === 'Contents'`);
+  browser('click', '.ls-pane-thumb');
+  waitSplit(`${showsPanes(['Property', 'Task', 'Contents'])} && ${thumbs}.length === 0`);
+  assert.ok(evaluate(width) > 390);
+  for (const count of [2, 0]) {
+    paneAction(activePane, 'close');
+    waitSplit(`${settled} && document.querySelectorAll('${splitPanes}').length === ${count}`);
+  }
+  evaluate("location.hash = '#/journals'");
+});
+
+test('split panes keep first clicks, duplicate property menus and Pages in their own pane', () => {
+  open();
+  visitPage('Property');
+  pickSplit('Task');
+  const filter = '[aria-label="Filter"]';
+  const position = pane => `document.querySelector('${pane} ${filter}')?.getBoundingClientRect().x`;
+  waitSplit(`${position(otherPane)} > 0 && document.querySelector('${otherPane}').innerText.includes('Apply template to tags')`);
+  const x = evaluate(position(otherPane));
+  browser('click', otherPane + ' ' + filter);
+  waitSplit(`${paneTitle(activePane)} === 'Property' && document.querySelector('[id^=vpsel-]') !== null`);
+  assert.ok(Math.abs(evaluate(position(activePane)) - x) < 1);
+  browser('press', 'Escape');
+  evaluate("location.hash = '#/all-pages'");
+  const rows = pane => `document.querySelector('${pane} .ls-all-pages')?.innerText.includes('#Journal')`;
+  waitSplit(rows(activePane));
+  paneAction(otherPane, 'title');
+  waitSplit(`${paneTitle(activePane)} === 'Task' && ${rows(otherPane)}`);
+  paneAction(otherPane, 'close');
+  waitSplit(`${settled} && document.activeElement?.id === 'main-content-container' && document.querySelector('.ls-page-title .block-control-wrap')`);
+  browser('click', '.ls-page-title .block-control-wrap');
+  pickSplit('Task');
+  const key = '.property-k[id$="/extends"]';
+  waitSplit(`document.querySelectorAll('${splitPanes} ${key}').length === 2`);
+  browser('click', activePane + ' .ls-page-title .block-title-wrap');
+  waitSplit(`document.activeElement.matches('${activePane} .ls-page-title .ed-input')`);
+  browser('press', 'ArrowDown');
+  waitSplit(`document.activeElement.matches('${activePane} .property-value-container')`);
+  for (const pane of [activePane, otherPane]) {
+    browser('click', pane + ' ' + key);
+    waitSplit(`[...document.querySelectorAll('.lui-popover')].some(menu => {
+      const owner = document.querySelector('${activePane} ${key}').getBoundingClientRect();
+      return menu.innerText.includes('Configure property') && Math.abs(menu.getBoundingClientRect().left - owner.left) < 20;
+    })`);
+    browser('press', 'Escape');
+  }
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane')`);
+  evaluate("location.hash = '#/journals'");
+});
+
+test('pane dividers resize by pointer and keyboard, balance and put a pane away', () => {
+  open();
+  browser('set', 'viewport', '1280', '720');
+  visitPage('Property');
+  pickSplit('Task');
+  const width = `${panesInOrder}[0]?.getBoundingClientRect().width`;
+  const even = evaluate(width);
+  evaluate(`document.querySelector('${splitDivider}').focus(); true`);
+  browser('press', 'End');
+  waitSplit(`${width} > 900`);
+  browser('press', 'Home');
+  waitSplit(`Math.abs(${width} - 320) < 2`);
+  browser('press', 'Enter');
+  waitSplit(`${settled} && Math.abs(${width} - ${even}) < 2`);
+  let at = center(splitDivider);
+  dragTo(at, [at[0] + 60, at[1]], [at[0] + 120, at[1]]);
+  browser('mouse', 'up');
+  waitSplit(`Math.abs(${width} - ${even} - 120) < 3`);
+  const preferred = evaluate(width);
+  const scroller = "document.querySelector('.ls-pane[data-active=\"false\"] [id^=pscroll-]')";
+  waitSplit(`${scroller}?.scrollHeight > ${scroller}?.clientHeight + 100`);
+  evaluate(`${scroller}.scrollTop = 100`);
+  browser('reload');
+  waitSplit(`${showsPanes(['Property', 'Task'])} && Math.abs(${width} - ${preferred}) < 2`);
+  browser('dblclick', splitDivider);
+  waitSplit(`${settled} && Math.abs(${width} - ${even}) < 2`);
+  at = center(splitDivider);
+  dragTo(at, [900, at[1]], [1100, at[1]], [1240, at[1]]);
+  browser('mouse', 'up');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane') && document.querySelector('.ls-pane-thumb')?.getAttribute('aria-label') === 'Task'`);
+  browser('click', '.ls-pane-thumb');
+  waitSplit(showsPanes(['Property', 'Task']));
+  paneAction(activePane, 'close');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane')`);
+  evaluate("location.hash = '#/journals'");
+});
+
+test('split panes keep separate visits, sizes and tabs across navigation and reload', () => {
+  open();
+  const wait = waitSplit, panes = splitPanes, divider = splitDivider;
+  const active = activePane, other = otherPane, title = paneTitle, click = paneAction;
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  wait("document.querySelector('.block-add-button') !== null");
+  visitPage('Task');
+  workspaceAction('Open in split');
+  const field = 'input[id^=split-search-]';
+  wait(`document.querySelector('${field}') !== null`);
+  browser('fill', field, 'Prop');
+  browser('press', 'Escape');
+  wait("!document.querySelector('.ls-pane') && document.activeElement?.id === 'split-add'");
+  pickSplit('Property');
+  wait(`${title(other)} === 'Task' && ${title(active)} === 'Property'`);
+  assert.equal(evaluate(`document.querySelectorAll('${tab}').length`), 1);
+  assert.equal(evaluate("document.querySelectorAll('#main-content-container').length"), 1);
+  assert.equal(evaluate(`document.querySelector('${active} [id$="-back"]').disabled`), true, 'A new pane starts its own history');
+  evaluate("location.hash = '#/page/Contents'");
+  wait(`${title(active)} === 'Contents'`);
+  click(active, 'back');
+  wait(`${title(active)} === 'Property'`);
+  click(active, 'forward');
+  wait(`${title(active)} === 'Contents'`);
+  click(active, 'back');
+  wait(`${title(active)} === 'Property'`);
+  const width = `${panesInOrder}[0]?.getBoundingClientRect().width`;
+  const before = evaluate(width);
+  evaluate(`document.querySelector('${divider}').focus(); true`);
+  browser('press', 'ArrowRight');
+  wait(`${width} > ${before} + 5`);
+  const resized = evaluate(width);
+  const main = "document.querySelector('#main-content-container')";
+  const preview = "document.querySelector('.ls-pane [id^=pscroll-]')";
+  wait(`${main}.scrollHeight > ${main}.clientHeight + 100`);
+  evaluate(`${main}.scrollTop = 100`);
+  browser('reload');
+  wait(`${title(active)} === 'Property' && ${main}?.scrollTop === 100`);
+  click(other, 'title');
+  wait(`${title(active)} === 'Task' && ${title(other)} === 'Property'`);
+  wait(`${preview}?.scrollTop === 100`);
+  browser('click', `${active} .ls-pane-grip`);
+  browser('find', 'text', 'Move right', 'click', '--exact');
+  wait(showsPanes(['Property', 'Task']));
+  wait(`${preview}?.scrollTop === 100`);
+  browser('click', `${active} .ls-pane-grip`);
+  browser('find', 'text', 'Move left', 'click', '--exact');
+  wait(showsPanes(['Task', 'Property']));
+  click(active, 'minimize');
+  wait(`${settled} && !document.querySelector('.ls-pane') && document.querySelector('.ls-page-title')?.textContent.includes('Property')`);
+  wait(`${main}.scrollTop === 100`);
+  browser('reload');
+  wait(`document.querySelector('.ls-page-title')?.textContent.includes('Property') && ${main}?.scrollTop === 100`);
+  browser('click', '.ls-pane-thumb');
+  wait(`${showsPanes(['Task', 'Property'])} && Math.abs(${width} - ${resized}) < 2`);
+  workspaceAction('Separate tabs');
+  wait(`document.querySelectorAll('${tab}').length === 2 && !document.querySelector('.ls-pane')`);
+  workspaceAction('Open as split', tab + '[data-tooltip="Property"]');
+  wait(`${showsPanes(['Task', 'Property'])} && ${title(active)} === 'Property'`);
+  click(active, 'close');
+  wait(`${settled} && !document.querySelector('.ls-pane') && document.querySelector('.ls-page-title')?.textContent.includes('Task')`);
+  evaluate("location.hash = '#/journals'");
+  wait("document.querySelector('.block-add-button') !== null && !document.querySelector('[data-workspace-id]')");
+});
+
 test('tabs and the new tab button follow the title on the first frame of sidebar navigation', () => {
   openWithSidebar();
   const tab = '.ls-tab-strip [data-workspace-id]';
@@ -851,6 +1371,8 @@ test('dragging the home tab continues when activation hides the Home button', ()
     middleClick(`${tab}[data-tooltip="Property"]`);
   } finally {
     setHome(previous);
+    evaluate("location.hash = '#/journals'");
+    browser('wait', '--fn', "document.querySelector('.journals-nav .item.active') !== null");
   }
 });
 
@@ -933,10 +1455,14 @@ const assertExited = () => {
   assert.equal(evaluate("document.querySelectorAll('#ui__ac,#date-time-picker,.ls-editor-link-form').length"), 0);
 };
 
-test('Escape saves the block and exits editing with a slash menu open', () => {
+test('Escape dismisses the slash menu before the next Escape saves and exits', () => {
   open();
   const text = 'Escape persistence /dead';
   const uuid = appendBlock(text);
+  browser('wait', '--fn', "document.querySelector('#ui__ac')?.innerText.includes('Deadline')");
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.querySelector('#ui__ac') === null");
+  assert.equal(evaluate("document.activeElement.getAttribute('data-block-id')"), uuid);
   browser('press', 'Escape');
   assertExited();
   browser('reload');
@@ -966,11 +1492,12 @@ for (const command of ['deadline', 'scheduled']) {
     browser('wait', '300');
     browser('press', 'Escape');
     assertExited();
-    assert.ok(evaluate("document.querySelector('#main-content-container')?.textContent || document.body.textContent").includes(command === 'deadline' ? 'Deadline' : 'Scheduled'));
+    const label = command === 'deadline' ? 'Deadline' : 'Scheduled';
+    const hasDate = `document.querySelector('#ls-block-${uuid}')?.innerText.includes('${label}')`;
+    browser('wait', '--fn', hasDate);
     assert.equal(browser('errors'), '', 'calendar and repeat controls must mount without renderer errors');
     browser('reload');
-    browser('wait', '--fn', `document.querySelector('#ls-block-${uuid}') !== null`);
-    assert.ok(evaluate(`document.querySelector('#ls-block-${uuid}').textContent`).includes(command === 'deadline' ? 'Deadline' : 'Scheduled'));
+    browser('wait', '--fn', hasDate);
   });
 }
 
@@ -1180,13 +1707,6 @@ test('More menu recovers its content height while the retained viewport resizes'
     browser('press', 'Escape');
     browser('set', 'viewport', '1280', '720');
   }
-});
-
-test('right-sidebar panel headings use neutral disclosure chrome', () => {
-  open();
-  button('Toggle right sidebar');
-  button('Contents');
-  assert.equal(evaluate("(()=>{const heading=document.querySelector('[id^=sidebar-panel-header-]');return getComputedStyle(heading).backgroundColor})()"), 'rgba(0, 0, 0, 0)');
 });
 
 const assertPositionedIconHover = (uuid, name) => {

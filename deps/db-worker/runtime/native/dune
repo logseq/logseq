@@ -1,10 +1,16 @@
+(copy_files ../unicode_common.ml)
+
 (library
  (name logseq_db_worker_platform_native)
  (implements logseq_db_worker_platform_spec)
  (modes native byte)
  (foreign_stubs
   (language c)
-  (names node_process_stubs file_stat_stubs secret_store_stubs))
+  (names node_process_stubs file_stat_stubs secret_store_stubs sci_stubs))
+ (foreign_stubs
+  (language c)
+  (names quickjs cutils dtoa libregexp libunicode)
+  (flags (:standard -Os -D_GNU_SOURCE "-DCONFIG_VERSION=\"2026-06-04\"")))
  (c_library_flags (:standard (:include secret_link_flags.sexp)))
  (libraries
   mldoc
@@ -19,10 +25,8 @@
   unix
   threads.posix
   logseq-native-http
-  uunf
-  uucp
-  re
-  re.pcre
+  moji
+  codemirror-ml.regexp.native
   yojson
   ptime
   digestif
@@ -49,9 +53,19 @@
 (rule
  (target secret_link_flags.sexp)
  (enabled_if (= %{system} linux))
- (action (write-file %{target} "(-ldl)")))
+ (action (write-file %{target} "(-ldl -lm)")))
 
 (rule
  (target secret_link_flags.sexp)
  (enabled_if (<> %{system} linux))
  (action (write-file %{target} "()")))
+
+(rule
+ (target sci_bundle.ml)
+ (action (write-file %{target} "let source = {sci|%{read:../../sci/query_sci.js}|sci}")))
+
+(rule
+ (targets quickjs.c quickjs.h quickjs-atom.h quickjs-opcode.h
+          cutils.c cutils.h dtoa.c dtoa.h list.h libregexp.c libregexp.h
+          libregexp-opcode.h libunicode.c libunicode.h libunicode-table.h)
+ (action (run python3 %{dep:fetch_quickjs.py} %{dep:quickjs.json} .)))

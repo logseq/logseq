@@ -81,10 +81,13 @@ let send_event instance kind args =
   let name =
     match kind with
     | Plugin_protocol.Event_graph_changed -> "graph"
+    | Event_query_changed -> "query"
+    | Event_workspace_changed -> "workspace"
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
     | Event_key -> "key"
     | Event_network -> "network"
+    | Event_channel -> "channel"
     | Event_link_hover -> "link-hover"
     | Event_db_changed -> "db"
     | Event_macro_render -> "macro-render"
@@ -440,10 +443,8 @@ let install_host_info () =
 (* ---------- plugin navigation ---------- *)
 
 (* main-pane navigation matches the native hook: uuids route through the
-   page router, journals by materialized title. Sidebar intents open in
-   the main pane in v1 — the web sidebar item api is host-routed rather
-   than plugin-routed; recorded as a gap in the ADR. *)
-let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
+   page router, journals by materialized title. *)
+let navigation_hook (target : Plugin_protocol.navigation_target) =
   match target with
   | Navigate_journal date ->
       (* same shape as the native hook: journal routes materialize the
@@ -453,12 +454,12 @@ let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
          let m = int_of_string (String.sub date 5 2) in
          let d = int_of_string (String.sub date 8 2) in
          if Runtime.repo () <> "" then
-           Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
+           Page_navigation.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
        with _ -> ())
   | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page uuid
   | Navigate_page (Page_name title) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page title
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _) | Navigate_block (Entity_id _) -> ()
 
 (* ---------- initialization ---------- *)

@@ -4,7 +4,7 @@ on:
   push:
     branches: ['refactor/lui', 'refactor/lui-parity']
   pull_request:
-    branches: ['refactor/lui', 'refactor/lui-parity']
+    branches: ['refactor/lui', 'refactor/lui-parity', 'refactor/remove-right-sidebar']
   workflow_dispatch:
 
 concurrency:
@@ -40,6 +40,38 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: echo "CI can proceed"
+
+  unicode:
+    name: Unicode lint and cross-runtime tests
+    needs: ci-approval
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          dune-cache: true
+          opam-pin: false
+      - name: Check new Unicode operations and lint fixtures
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=$BASE
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          opam exec -- python3 scripts/unicode/test_lint.py
+          opam exec -- python3 scripts/unicode/lint.py --tracked-only --base "$base"
+      - name: Install the project's Unicode dependencies
+        run: bash scripts/unicode/install.sh
+      - name: Check Native and Melange text contracts
+        run: opam exec -- python3 scripts/unicode/test.py
 
   rtc:
     name: RTC and outliner verification
@@ -203,7 +235,7 @@ jobs:
       - &find-switch
         name: Find archived OCaml switch
         id: archive
-        if: (github.event_name == 'push' && (runner.os == 'macOS' || env.SUITE == 'native')) || !steps.opam-cache.outputs.cache-matched-key
+        if: (github.event_name == 'push' && env.SUITE == 'native') || !steps.opam-cache.outputs.cache-matched-key
         env:
           GH_TOKEN: ${{ github.token }}
           SWITCH_KEY: ${{ steps.opam-cache.outputs.cache-primary-key }}
@@ -227,10 +259,13 @@ jobs:
         run: bash .github/scripts/desktop-switch-archive.sh restore
 
       - &setup-ocaml
-        name: Install opam and select local switch
-        env:
-          CACHE_HIT: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
-        run: bash .github/scripts/desktop-opam.sh
+        name: Set up OCaml compiler and build tools
+        id: compiler
+        uses: ./.github/actions/setup-desktop-compiler
+        with:
+          source: ci
+          exact: ${{ steps.opam-cache.outputs.cache-hit == 'true' || steps.unpack.outcome == 'success' }}
+          restored: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
 
       - &root-deps
         name: Root pnpm deps
@@ -245,7 +280,6 @@ jobs:
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
-          opam pin add --no-action --yes dune 3.24.2
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
           opam exec -- ocamlfind query lui.host
@@ -254,7 +288,7 @@ jobs:
       - &save-opam
         name: Save opam switch cache
         uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true' && (runner.os == 'macOS' || env.SUITE == 'native')
+        if: github.event_name != 'pull_request' && steps.opam-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             ~/.opam
@@ -263,21 +297,23 @@ jobs:
 
       - &archive-switch
         name: Archive OCaml switch
-        if: github.event_name == 'push' && (runner.os == 'macOS' || env.SUITE == 'native') && !steps.archive.outputs.artifact
+        if: github.event_name == 'push' && env.SUITE == 'native' && !steps.archive.outputs.artifact
         uses: ./.github/actions/save-desktop-switch
         with:
           key: ${{ steps.opam-cache.outputs.cache-primary-key }}
 
+      # The root postinstall already installs deps/db-worker and deps/ui.
       - &js-deps
-        name: JS deps (db-worker, ui, SDK)
-        # package-lock.json is out of sync with package.json; pnpm lock works
-        run: |
-          pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
-          pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
-          pnpm --dir libs install --ignore-workspace --frozen-lockfile
+        name: QuickJS SDK dependencies
+        # Native pane tests bundle their fixtures with the public SDK.
+        if: env.SUITE == 'sdk' || env.SUITE == 'native'
+        run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
+
+      - uses: ./.github/actions/setup-query-sci
 
       - &restore-build
         name: Restore incremental build cache
+        if: env.SUITE != 'sdk'
         id: build-cache
         uses: actions/cache/restore@v4
         with:
@@ -295,6 +331,15 @@ jobs:
         working-directory: deps/db-worker
         run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
 
+      - name: Check native storage, editing, search and Unicode regressions
+        if: matrix.suite == 'native'
+        working-directory: deps/db-worker
+        run: |
+          opam exec -- dune build test/test_worker_native.exe test/native/test_search_native.exe
+          _build/default/test/test_worker_native.exe
+          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource)$'
+          _build/default/test/native/test_search_native.exe
+
       - name: Configure Linux OCaml shared-object linking
         run: |
           system_archive=$(cc -print-file-name=librt.a)
@@ -306,10 +351,31 @@ jobs:
         working-directory: deps/ui
         run: opam exec -- dune build
 
+      - &restore-sdk
+        name: Restore QuickJS build cache
+        if: env.SUITE == 'sdk'
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: &sdk-paths |
+            deps/db-worker/_build/quickjs-sdk
+            deps/ui/_build/quickjs-sdk
+          key: quickjs-${{ steps.compiler.outputs.key }}
+
       - &quickjs
         name: QuickJS SDK contract
-        if: runner.os == 'macOS' || env.SUITE == 'sdk'
-        run: sh deps/ui/scripts/check-quickjs-sdk.sh
+        if: env.SUITE == 'sdk'
+        run: |
+          pnpm --dir libs run test:quickjs
+          sh deps/ui/scripts/check-quickjs-sdk.sh
+
+      - &save-sdk
+        name: Save QuickJS build cache
+        if: github.event_name == 'push' && env.SUITE == 'sdk' && steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *sdk-paths
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
       - name: Prune non-incremental native artifacts
         if: matrix.suite == 'native'
@@ -318,24 +384,23 @@ jobs:
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true' && (runner.os == 'macOS' || env.SUITE == 'native')
+        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             deps/db-worker/_build
             deps/ui/_build
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
-      - name: CSS build
+      - name: Build web bundles and install Playwright
         if: matrix.suite == 'web'
-        run: pnpm gulp:build
-
-      - name: db-worker bundle
-        if: matrix.suite == 'web'
-        run: pnpm db-worker:build
-
-      - name: Web bundle (vite)
-        if: matrix.suite == 'web'
-        run: pnpm ui:build
+        run: |
+          pnpm exec playwright install --with-deps chromium &
+          browser_pid=$!
+          pnpm gulp:build
+          pnpm db-worker:build
+          node --test scripts/test/logseq/db-worker-node-startup.test.mjs
+          pnpm ui:build
+          wait "$browser_pid"
 
       - name: Cache-safe asset contract
         if: matrix.suite == 'web'
@@ -345,10 +410,6 @@ jobs:
         if: matrix.suite != 'sdk'
         working-directory: ocaml-e2e
         run: opam exec -- dune build ${{ matrix.suite == 'web' && '@test/test_node' || '@native/test_native' }}
-
-      - name: Install Playwright browser
-        if: matrix.suite == 'web'
-        run: pnpm exec playwright install --with-deps chromium
 
       - name: CodeMirror ML browser contract
         if: matrix.suite == 'web'
@@ -366,20 +427,11 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
-      - name: Set up Java for db-sync
-        if: matrix.suite != 'sdk'
-        uses: actions/setup-java@v4
-        with:
-          distribution: zulu
-          java-version: '21'
-          cache: maven
-          cache-dependency-path: 'deps/**/deps.edn'
-
-      - name: Set up Clojure for db-sync
-        if: matrix.suite != 'sdk'
-        uses: DeLaGuardo/setup-clojure@13.5
-        with:
-          cli: '1.12.4.1618'
+      - name: Check page and tag identities and display titles in Chromium
+        if: matrix.suite == 'web'
+        env:
+          LOGSEQ_UI_TEST_URL: http://localhost:3002
+        run: node --test --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' deps/ui/test/graph_config_browser_test.mjs
 
       - name: Resolve db-sync dependencies
         if: matrix.suite != 'sdk'
@@ -393,28 +445,28 @@ jobs:
             clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
           fi
 
-      - name: Build db-sync and run native UI tests
-        if: matrix.suite != 'sdk'
-        shell: bash
-        run: |
-          (
-            cd deps/db-sync
-            pnpm install --ignore-workspace --frozen-lockfile
-            pnpm build:node-adapter
-          ) &
-          server_pid=$!
-          if [[ "$SUITE" == native ]]; then
-            (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
-            xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-            fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-            (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
-          fi
-          wait "$server_pid"
-
       - name: Run ${{ matrix.suite }} regressions
         if: matrix.suite != 'sdk'
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
+
+      # The worker suite uses navigator.locks. Keep the build and existing
+      # regression lanes on the repository's default Node version.
+      - name: Set up Node with Web Locks for the worker tests
+        if: matrix.suite == 'web'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check Unicode in worker responses and UI updates
+        if: matrix.suite == 'web'
+        run: |
+          (cd deps/db-worker && opam exec -- dune build @test/test_node &&
+            node --test _build/default/test/test_node/test/test_worker_melange.js)
+          (cd deps/ui && opam exec -- dune runtest test/contracts &&
+            opam exec -- dune build @test/melange &&
+            opam exec -- node ../../core_plugins/test-web.mjs &&
+            node _build/default/test/ui_test/test/test_main.js)
 
       - name: Upload Linux regression logs on failure
         if: failure() && matrix.suite != 'sdk'
@@ -423,8 +475,11 @@ jobs:
           name: linux-regression-logs-${{ matrix.suite }}
           path: |
             ${{ runner.temp }}/browser.log
+            ${{ runner.temp }}/shared_editor.log
             ${{ runner.temp }}/web_rtc.log
             ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_ui.log
+            ${{ runner.temp }}/native_rtc.log
             ${{ runner.temp }}/worker.log
             ${{ runner.temp }}/web-shared-rtc
             ${{ runner.temp }}/web-rtc
@@ -436,8 +491,11 @@ jobs:
           output="$RUNNER_TEMP/logseq-native-package"
           python3 deps/ui/ocaml_host/build.py --output "$output"
           bundle="$output/logseq-native"
-          dependencies=$(ldd "$bundle/bin/LogseqNative")
-          for library in liblcms2.so.2 libwebp.so.7 libwebpdemux.so.2; do
+          dependencies=$(LC_ALL=C ldd -r "$bundle/bin/LogseqNative" 2>&1)
+          if grep -E 'undefined symbol|not found' <<< "$dependencies"; then
+            exit 1
+          fi
+          for library in libjpeg.so.8 liblcms2.so.2 libwebp.so.7 libwebpdemux.so.2; do
             resolved=$(awk -v library="$library" '$1 == library && $2 == "=>" { print $3 }' <<< "$dependencies")
             test "$resolved" -ef "$bundle/lib/$library"
           done
@@ -446,11 +504,22 @@ jobs:
             test "$resolved" -ef "$bundle/lib/$library"
           done
           test -s "$bundle/Resources/licenses/lcms2/LICENSE"
+          test -s "$bundle/Resources/licenses/libjpeg-turbo/LICENSE"
           test -s "$bundle/Resources/licenses/libwebp/LICENSE"
 
   macos:
-    name: Experimental native host (macOS)
+    name: ${{ matrix.check }}
     needs: ci-approval
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: native
+            check: Experimental native host (macOS)
+          - suite: sdk
+            check: QuickJS and native host tests (macOS)
+    env:
+      SUITE: ${{ matrix.suite }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -531,30 +600,43 @@ jobs:
 
       - *js-deps
 
+      - uses: ./.github/actions/setup-query-sci
+
       - *restore-build
+
+      - *restore-sdk
 
       - *quickjs
 
       - name: Test experimental native host
-        # Compile shared libraries in parallel before running host tests serially.
+        if: matrix.suite == 'sdk'
+        # Reuse QuickJS's development build. Link the test executables in
+        # parallel before running the window tests one at a time.
         run: |
-          opam exec -- dune build --root deps/ui ocaml_host/logseq_native_host_services.cmxa
-          opam exec -- dune runtest --root deps/ui ocaml_host -j 1
+          build_dir="$PWD/deps/ui/_build/quickjs-sdk"
+          opam exec -- dune build --root deps/ui --build-dir="$build_dir" ocaml_host
+          opam exec -- dune runtest --root deps/ui --build-dir="$build_dir" ocaml_host core_plugins/terminal/test core_plugins/chats/test -j 1 --force
+
+      - *save-sdk
 
       - name: Build experimental native release
+        if: matrix.suite == 'native'
         run: python3 deps/ui/ocaml_host/build.py
 
       - name: Build shared native E2E runner
+        if: matrix.suite == 'native'
         working-directory: ocaml-e2e
         run: opam exec -- dune build @native/test_native
 
       - name: Select packaged binaries for macOS native tests
+        if: matrix.suite == 'native'
         run: |
           app="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents"
           echo "LOGSEQ_NATIVE_HOST_BIN=$app/MacOS/LogseqNative" >> "$GITHUB_ENV"
           echo "LOGSEQ_DB_WORKER_BIN=$app/Resources/logseq-db-worker" >> "$GITHUB_ENV"
 
       - name: Run shared macOS native editor lane
+        if: matrix.suite == 'native'
         run: |
           # SDL3_LIBRARY is a build-time locator for the homebrew SDL3.
           # The release bundle embeds its own SDL3 under Frameworks, but
@@ -565,21 +647,25 @@ jobs:
           # spurious casting failures ("Accessibility requires a Cocoa
           # content view"). The lane must exercise the bundled runtime.
           unset SDL3_LIBRARY
+          LUI_GPU=metal node --test --test-concurrency=1 ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_browser_graph.cjs ocaml-e2e/native/test_code_table.cjs
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys|search-enter-after-restoring-split))$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|switching between single and split tabs keeps the header still|tool focus keeps navigation in the last active document|tool-only .*|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split|split-editor-focus-and-inserts|split-divider-resizes-and-puts-a-pane-away|split-wraps-page-properties|split-panes-move-by-their-handle|split-caret-is-painted|split-minimize-keeps-the-other-pane|split-keeps-folded-blocks|split-selects-in-any-pane|split-same-page-twice|split-create-page|page-first-input|escape-clears-the-block-selection|split-nested-widths|split-repeat-right|journal-first-input|split-browser-navigation-and-restore|browser-navigation-recovery|workspace-number|split-search-keeps-results|split-terminal-(cursor|ime|selection)|split-terminal-starts-in-home|split-terminal-keeps-session-while-minimized))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 
       - name: Test templates in the packaged macOS app
+        if: matrix.suite == 'native'
         run: LUI_GPU=metal node --test ocaml-e2e/native/test_templates.cjs
 
       - name: Test native HTTP API and relaunch on a disposable graph
+        if: matrix.suite == 'native'
         env:
           LOGSEQ_NATIVE_E2E_OPEN_URL: "1"
         timeout-minutes: 5
         run: LUI_GPU=metal node --test ocaml-e2e/native/test_http_api.cjs
 
       - name: Test native database snapshots and Markdown Mirror
+        if: matrix.suite == 'native'
         id: mirror
         timeout-minutes: 5
         env:
@@ -598,9 +684,11 @@ jobs:
           done
 
       - name: Archive native application
+        if: matrix.suite == 'native'
         run: ditto -c -k --sequesterRsrc --keepParent deps/ui/_build/native-experimental/LogseqNative.app deps/ui/_build/native-experimental/LogseqNative-macos-arm64.zip
 
       - name: Upload macOS package
+        if: matrix.suite == 'native'
         uses: actions/upload-artifact@v4
         with:
           name: logseq-native-experimental-macos-arm64
@@ -608,7 +696,7 @@ jobs:
           if-no-files-found: error
 
       - name: Prune non-incremental native artifacts
-        if: ${{ always() }}
+        if: always() && matrix.suite == 'native'
         run: rm -rf deps/ui/_build/native-experimental
 
       - *save-build

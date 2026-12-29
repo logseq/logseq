@@ -1,7 +1,7 @@
 (* Shared cmdk services implementation — the full services record the
    portable cmdk_state/cmdk_view need, written once against Ui_services
    and the app modules both runtimes share. The genuinely
-   platform-divergent pieces (regex/normalize/random primitives, promise
+   platform-divergent pieces (regex/normalize primitives, promise
    rejection semantics, the keydown extraction, the theme backends, and
    a handful of command wirings) arrive through the [env] record each
    runtime supplies: src/cmdk/cmdk_host.ml for the browser,
@@ -10,8 +10,7 @@
 module Svs = Cmdk_services
 
 type env =
-  { random : unit -> float
-  ; normalize : string -> string
+  { normalize : string -> string
   ; first_url : string -> string option
   ; publishing : unit -> bool
   ; is_mac : unit -> bool
@@ -25,7 +24,6 @@ type env =
   ; install_keydown : Signal.scope -> (Svs.key_ev -> Svs.key_answer) -> unit
   ; editor_command : string -> unit
   ; cycle_todo : string list -> unit
-  ; sidebar_scroller_selector : string
   }
 
 let cmd_of (c : Commands_data.cmd) : Svs.cmd =
@@ -65,11 +63,6 @@ let icon_choice = function
   | Icon_picker.Emoji id -> Svs.Icon_emoji id
   | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
 
-let with_sidebar f =
-  match !Sidebar_state.st_ref with
-  | Some sst -> f sst
-  | None -> ()
-
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = env.publishing
   ; breadcrumb_titles = Title_refs.breadcrumb_titles
@@ -77,7 +70,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; matches_shortcut = (fun cid ev -> Keymap_data.matches_key cid
         ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt)
   ; dev_build = env.dev_build
-  ; random = env.random
   ; now_ms = Js.Date.now
   ; console_error = env.console_error
   ; i18n = I18n.t
@@ -107,10 +99,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
              ; seconds = 0
              ; ms = 0
              }))
-  ; search_revision = (fun () ->
-      let model = Runtime.model () in
-      let build = model.Model.index_build in
-      model.context_revision, build.ib_build_id, build.ib_running)
   ; repo = (fun () -> (Runtime.model ()).Model.repo)
   ; route_is_page =
       (fun () -> (Runtime.model ()).Model.route_page <> None)
@@ -135,7 +123,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; on_page_loaded = Runtime.on_page_loaded
   ; journals_target = (fun () -> env.task_of (Router.go_to_journals_target ()))
   ; resolve_route = Router.resolve
-  ; jump_to_anchor = Router.jump_to_anchor
   ; set_input_value =
       (fun v ->
         match Ui_services.dom_query (root ^ " .cp__cmdk-search-input") with
@@ -195,7 +182,8 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
             | Some el ->
                 h.click
                   { search_button =
-                      el.Ui_services.closest "#search-button" <> None
+                      el.Ui_services.closest "#search-button" <> None ||
+                      el.Ui_services.closest "#split-add" <> None
                   ; mod_key = (if env.is_mac () then ev.Ui_services.meta else ev.Ui_services.ctrl)
                   ; shift = ev.Ui_services.shift
                   ; inside_modal =
@@ -243,6 +231,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; editing_uuid = Editor_state.editing_uuid
   ; editing_target =
       (fun () -> Option.map editing_target_of (Editor_state.editing ()))
+  ; capture_focus_return = Dialogs_state.capture_focus_return
   ; restore_editing =
       (fun target ->
         match target.Svs.target_reopen with
@@ -331,52 +320,17 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; settings_toggle_theme = (fun () -> Settings_view.toggle_theme ())
   ; config_bool = (fun name default -> Settings_state.config_bool name ~default)
   ; config_toggle = (fun name default -> Settings_state.config_toggle name ~default)
-  ; sidebar_add_search =
-      (fun q ->
-        with_sidebar (fun sst ->
-          Sidebar_state.add_search_item sst q;
-          Option.iter (fun scroller -> scroller.Ui_services.set_scroll_top 0.)
-            (Ui_services.dom_query env.sidebar_scroller_selector)))
-  ; sidebar_open_uuid =
-      (fun uuid -> with_sidebar (fun sst -> Sidebar_state.open_uuid sst uuid))
   ; layout_open_tab_uuid =
       (fun uuid ->
         match !Layout_state.st_ref with
         | Some lst ->
             Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
-  ; sidebar_open_today = (fun () -> with_sidebar Sidebar_state.open_today_journal)
-  ; sidebar_open_uuids =
-      (fun us ->
-        with_sidebar (fun sst ->
-          Sidebar_state.ensure_right_open ();
-            List.iter (fun u -> Sidebar_state.open_uuid sst u) us))
-  ; sidebar_clear =
-      (* cljs :sidebar/clear — clear-sidebar-blocks! then hide-right-sidebar! *)
-      (fun () -> with_sidebar Sidebar_state.clear_items)
-  ; sidebar_close_top =
-      (fun () ->
-        with_sidebar (fun sst ->
-            match Runtime.signal_get sst.Sidebar_state.items with
-            | top :: _ -> Sidebar_state.remove_item sst top.Sidebar_state.key
-            | [] -> ()))
-  ; sidebar_ensure_contents =
-      (* cljs toggle-contents!: remove when present, otherwise add *)
-      (fun () ->
-        with_sidebar (fun sst ->
-            match
-              List.find_opt
-                (fun (it : Sidebar_state.item) -> it.key = "contents")
-                (Runtime.signal_get sst.Sidebar_state.items)
-            with
-            | Some _ -> Sidebar_state.remove_item sst "contents"
-            | None ->
-                Sidebar_state.ensure_right_open ();
-                Sidebar_state.open_sticky_item sst "contents"))
-  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
+  ; layout_open_beside = (fun uuid -> Layout_state.open_beside uuid)
+  ; sidebar_toggle_cards = (fun () -> Ui_services.dom_dispatch "ls:toggle-cards")
   ; sidebar_toggle_favorite =
-      (fun () -> with_sidebar Sidebar_state.toggle_favorite)
-  ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage
+      Plugin_slots.toggle_favorite
+  ; sidebar_recent_ids = Page_navigation.recent_ids_of_storage
   ; exit_edit = (fun () -> Editor_actions.exit_edit ~select:false)
   ; append_block = Editor_actions.append_block
   ; clear_selection = Editor_actions.clear_selection
@@ -406,10 +360,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
         if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)
   ; add_comment = Comments.add_comment
   ; toggle_left_sidebar = (fun () -> Runtime.send Action.Toggle_left_sidebar)
-  ; toggle_right_sidebar = (fun () ->
-      Runtime.send Action.Toggle_right_sidebar;
-      Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref)
-  ; toggle_help = (fun () -> Runtime.send Action.Help_toggle)
+  ; toggle_help = Handbook.open_help
   ; rtc_start = Rtc_ops.start
   ; rtc_stop = Rtc_ops.stop
   ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))

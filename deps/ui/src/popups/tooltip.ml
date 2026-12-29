@@ -171,8 +171,14 @@ let show_for (trig : Ui_services.el) =
                 match Ui_services.dom_query "#lui-tooltip" with
                 | None -> hide ()
                 | Some bubble ->
-                    if bubble.Ui_services.rect_pending () && tries > 0 then
-                      schedule 16 (fun () -> place (tries - 1))
+                    (* The first anchor read consumed a native measurement. Wait
+                       for the next one here; a direct read would leave that stale
+                       result available to a later hover after layout changes. *)
+                    let trigger_pending = trig.Ui_services.rect_pending () in
+                    let bubble_pending = bubble.Ui_services.rect_pending () in
+                    if trigger_pending || bubble_pending then
+                      if tries > 0 then schedule 16 (fun () -> place (tries - 1))
+                      else hide ()
                     else
                       let tx, ty, tw, th = trig.Ui_services.rect () in
                       let trig_cx = tx +. (tw /. 2.) in
@@ -294,7 +300,14 @@ let on_mousemove (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | None -> hide ()
   | Some el -> (
-      match el.Ui_services.closest "[data-tooltip], [aria-label]" with
+      (* Positioned values omit the property key. Their inner buttons label
+         the value itself, so use the surrounding chip for the name. *)
+      let trigger =
+        match el.Ui_services.closest "[data-positioned-property]" with
+        | Some _ as chip -> chip
+        | None -> el.Ui_services.closest "[data-tooltip], [aria-label]"
+      in
+      match trigger with
       | Some trig when label_for trig <> None -> (
           match !armed_on with
           | Some cur when Properties_state.same_el cur trig -> ()

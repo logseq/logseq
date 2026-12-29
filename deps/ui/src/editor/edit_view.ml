@@ -69,9 +69,13 @@ let frag_tag = function
   | Frag_pill -> "a"
   | Frag_raw -> "r"
 
+let inline_math f =
+  f.kind = Frag_pill && List.mem "ed-latex" (String.split_on_char ' ' f.cls)
+  && String.starts_with ~prefix:"$" f.text && not (String.starts_with ~prefix:"$$" f.text)
+
 let frag_key f =
   let identity =
-    if Edit_model.is_uuid_tag f.cls
+    if inline_math f || Edit_model.is_uuid_tag f.cls
        || List.mem "ed-block-ref" (String.split_on_char ' ' f.cls)
     then f.display
     else ""
@@ -430,7 +434,7 @@ let frag_binds cls =
 (* kinds take only a static ~style_class at this LUI rev — reactive
    class toggles go through Ui_parts.class_signal (binds StyleClass on
    the mounted node) *)
-let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
+let frag_view ~asset_reference ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
   let initial = Signal.sample frag_s in
   let pad_code element =
     match initial.code_padding with
@@ -478,13 +482,20 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
                 ])
            (text ~value:(reactive (fun f -> f.text) frag_s)
               ~style_class:"ed-r ed-raw" []))
+  | Frag_pill when inline_math initial ->
+      Ui_parts.pressable ~on_press:(fun _ ->
+        on_input (Edit_input.Pointer
+          { offset = start_off_of initial.idx + 1; extend = false; upstream = false }))
+        (Ui_components.with_props (frag_binds initial.cls)
+           (row ~style_class:("ed-r ed-pill" ^ cls_suffix initial)
+              [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()]))
   | Frag_pill when List.mem "ed-block-ref" (String.split_on_char ' ' (Signal.sample frag_s).cls) ->
       let f = Signal.sample frag_s in
       Ui_components.with_props
         [ ( Ui_components.Prop.foreground accent_fg )
         ; Ui_components.Prop.cursor `pointer ]
         (row ~style_class:("ed-r ed-pill" ^ cls_suffix f)
-           [ Render_inline.page_ref ~refs:[] ~self:"" f.display ])
+           [ Render_inline.page_ref ~asset_reference ~refs:[] ~self:"" f.display ])
   | Frag_pill when Edit_model.is_uuid_tag (Signal.sample frag_s).cls ->
       Lui_elements.scoped (fun context ->
         let f = Signal.sample frag_s in
@@ -543,7 +554,7 @@ let keyed_nodes context parent ~source ~key ~cmp ~mount =
   ignore (Lui_dynamic.keyed context parent source key cmp
     (fun context item -> Lui_elements.mount context (mount item)))
 
-let line_view ~on_input (line_s : line Signal.signal) : t =
+let line_view ~asset_reference ~on_input (line_s : line Signal.signal) : t =
  Lui_elements.custom (fun context parent ->
   (* Offset shifts update the sink's source spans, but unchanged text
      must not reconcile every following line's fragment subtree. *)
@@ -562,7 +573,7 @@ let line_view ~on_input (line_s : line Signal.signal) : t =
      ; Ui_components.Prop.user_select `text ]
      (text ~white_space:`pre_wrap ~style_class:"ed-line" [])) in
   keyed_nodes context line ~source:frags_s ~key:frag_key ~cmp:Stdlib.compare
-    ~mount:(frag_view ~on_input ~start_off_of);
+    ~mount:(frag_view ~asset_reference ~on_input ~start_off_of);
   ignore (Lui_elements.mount context ~parent:line (text ~value:pad_text ~style_class:"ed-r ed-pad" []));
   line)
 
@@ -896,12 +907,16 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography
   let surface = column ~style_class:("block-editor" ^ cls) ~grow:1. [] in
   let editor = Lui_elements.mount context ?parent
     (Ui_components.with_props (Ui_components.Prop.cursor `text :: typography) surface) in
+  let asset_reference =
+    if Option.is_some scope && Ui_services.env_native_block_controls ()
+    then Render_inline.Editor_reference else Render_inline.Preview in
+  let mount_line = line_view ~asset_reference ~on_input in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
-  ignore (Lui_elements.mount context ~parent:editor (line_view ~on_input first_line));
+  ignore (Lui_elements.mount context ~parent:editor (mount_line first_line));
   keyed_nodes context editor ~source:following_lines ~key:(fun l -> l.lidx) ~cmp:Int.compare
-    ~mount:(line_view ~on_input);
+    ~mount:mount_line;
   let selection =
     if host_paints_caret then
       if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)

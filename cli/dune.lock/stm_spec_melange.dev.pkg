@@ -10,6 +10,6 @@
 (source
  (fetch
   (url
-   git+https://github.com/logseq/stm_spec.git#616e92496246592318b08d20d517e55a02fb3f42)))
+   git+https://github.com/logseq/stm_spec.git#bc6c139c2126f4a8413c6ec5a5506d18463836a5)))
 
 (dev)

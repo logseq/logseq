@@ -56,3 +56,6 @@ external software_dispose : int -> unit = "logseq_native_software_dispose"
 val mods_of_keymod : int -> Input.mods
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"
 val current_modifiers : input_state -> Input.mods
+
+val selection_items : editing:bool -> label:(string -> string) -> (int * string) list
+val selection_action : int -> copy:(unit -> unit) -> select_all:(unit -> unit) -> clipboard:([ `Cut | `Paste ] -> unit) -> unit

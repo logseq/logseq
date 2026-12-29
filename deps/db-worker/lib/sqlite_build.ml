@@ -501,15 +501,9 @@ let page_ref_re = Regexp.compile "\\[\\[(.*?)\\]\\]"
 let extract_basic_content_refs (s : string) : string list =
   if String.length s >= 2 && String.sub s 0 2 = "{{" then []
   else
-    let rec loop pos acc =
-      match Regexp.exec ~pos page_ref_re s with
-      | None -> List.rev acc
-      | Some m ->
-          (match m.Regexp.groups with
-           | [| _; Some g |] -> loop m.Regexp.last (g :: acc)
-           | _ -> loop m.Regexp.last acc)
-    in
-    loop 0 []
+    Regexp.matches page_ref_re s
+    |> Seq.filter_map (fun m -> m.Regexp.groups.(1))
+    |> List.of_seq
 
 (* expand-build-children — flatten children, set parent refs + uuids.
    cljs meta ::existing-block? -> node.existing_block *)

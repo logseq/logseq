@@ -172,6 +172,9 @@ let memory_invoke name args =
 external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
   = "finally" [@@mel.send]
 
+external u8_buffer : Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t
+  = "buffer" [@@mel.get]
+
 (* A race against a shared worker-lifetime promise would retain one
    reaction per completed call until the worker crashes. *)
 module Pending_calls = struct
@@ -233,13 +236,55 @@ let create () =
           kill := fun e -> reject e [@u])
     in
     let sink = { emit = (fun _ _ -> ()) } in
+    let wire_of_binary_result result =
+      match Js.Nullable.toOption result with
+      | Some result_payload ->
+          Wire.Binary
+            (Bytes.unsafe_to_string (Web_dom.u8_to_bytes result_payload))
+      | None -> Wire.Nil
+    in
     let invoke_fn name args =
-      let transit_args = Transit.to_string (Wire.Array args) in
-      let* result =
-        Pending_calls.invoke calls (fun () ->
-          Comlink.remote_invoke proxy name transit_args)
-      in
-      Js.Promise.resolve (Transit.of_string result)
+      match name, args with
+      | "thread-api/export-zip-snapshot", [ Wire.String repo ] ->
+          let* data, metadata =
+            Pending_calls.invoke calls (fun () -> Comlink.export_zip_snapshot proxy repo)
+          in
+          (match Transit.of_string metadata with
+           | Wire.Map fields ->
+               let database = wire_of_binary_result (Js.Nullable.return data) in
+               Js.Promise.resolve (Wire.Map ((Wire.kw "database", database) :: fields))
+           | _ -> failwith "Invalid ZIP snapshot metadata")
+      | endpoint, [ Wire.String repo ]
+        when endpoint = "thread-api/export-db-binary"
+             || endpoint = "thread-api/export-client-ops-db-binary" ->
+          (* Binary payloads can cross Comlink as a transferred Uint8Array.
+             The generic transit path would base64-encode and materialize the
+             whole SQLite export several times in both worker and UI. *)
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke_binary proxy name
+                (Js.Undefined.return repo) Js.Undefined.empty)
+          in
+          Js.Promise.resolve (wire_of_binary_result result)
+      | "thread-api/import-db-binary",
+        [ Wire.String repo; Wire.Binary payload; Wire.Map _ ] ->
+          let payload_u8 = Web_dom.binary_to_u8 payload in
+          let payload_u8 =
+            Comlink.transfer payload_u8 [| u8_buffer payload_u8 |]
+          in
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke_binary proxy name
+                (Js.Undefined.return repo) (Js.Undefined.return payload_u8))
+          in
+          Js.Promise.resolve (wire_of_binary_result result)
+      | _ ->
+          let transit_args = Transit.to_string (Wire.Array args) in
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke proxy name transit_args)
+          in
+          Js.Promise.resolve (Transit.of_string result)
     in
     let t =
       { invoke_fn; on_message = (fun _ _ -> ()); dead }

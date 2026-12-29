@@ -23,8 +23,10 @@ dune_in "$worker" build --build-dir="$worker/_build/quickjs-sdk" bin/main.exe
 pnpm --dir "$root/libs" run typecheck:quickjs
 dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   native/logseq_ui_native.cmxa js_app test/quickjs/sdk_read_probe.exe \
-  test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe
-dune_in "$ui" runtest --build-dir="$ui/_build/quickjs-sdk" test/quickjs
+  test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe \
+  core_plugins/browser/test/browser_probe.exe core_plugins/chats/test/chats_probe.exe test/quickjs/local_services_probe.exe
+node "$ui/test/quickjs/local_services_probe.mjs" "$ui/_build/quickjs-sdk/default/test/quickjs/local_services_probe.exe"
+dune_in "$ui" runtest --force --build-dir="$ui/_build/quickjs-sdk" test/quickjs core_plugins/layout/test core_plugins/flashcards/test
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/read_plugin.ts" --env "output=$run/plugin.mjs"
 env -i HOME="$run/state" PATH="$prefix/bin:$PATH" \
@@ -44,13 +46,17 @@ env -i HOME="$run" PATH="$prefix/bin:$PATH" \
 
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/ui_plugin.ts" --env "output=$run/ui.mjs"
-mkdir -p "$run/ui-state"
-touch "$run/ui-state/.quickjs-sdk-probe"
-env -i HOME="$run" PATH="$prefix/bin:$PATH" \
-  LOGSEQ_ROOT_DIR="$run/ui-state" LOGSEQ_GRAPHS_DIR="$run/ui-graphs" \
-  LOGSEQ_UI_STATE_DIR="$run/ui-ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
-  LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \
-  "$ui/_build/quickjs-sdk/default/test/quickjs/ui_probe.exe" "$run/ui.mjs"
+for probe in ui browser chats; do
+  probe_dir="core_plugins/$probe/test"
+  if [ "$probe" = ui ]; then probe_dir=test/quickjs; fi
+  mkdir -p "$run/$probe-state"
+  touch "$run/$probe-state/.quickjs-sdk-probe"
+  env -i HOME="$run" PATH="$prefix/bin:$PATH" \
+    LOGSEQ_ROOT_DIR="$run/$probe-state" LOGSEQ_GRAPHS_DIR="$run/$probe-graphs" \
+    LOGSEQ_UI_STATE_DIR="$run/$probe-ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
+    LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \
+    "$ui/_build/quickjs-sdk/default/$probe_dir/${probe}_probe.exe" "$run/ui.mjs"
+done
 
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/lifecycle_plugin.ts" --env "output=$run/lifecycle.mjs"

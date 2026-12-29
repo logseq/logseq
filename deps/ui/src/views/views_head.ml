@@ -173,10 +173,11 @@ let view_tab_menu inst (v : Wr.view_ent) anchor =
       | Some i when i + step >= 0 && i + step < List.length current ->
           (V.ops ()).V.o_move_view inst v.Wr.vu (i + step)
       | _ -> ()) in
+  let editor, has_edits = (V.ops ()).V.o_rename_box inst v in
   P.show_menu ~anchor
     ((* cljs Rename is a dropdown-menu-sub with an inline block-container
         editor, not a flat item *)
-     P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ])
+     P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", editor, has_edits) ])
      :: (if index > 0 then [ move (I18n.t "view/move-left") (-1) ] else [])
      @ (if index < last then [ move (I18n.t "view/move-right") 1 ] else [])
      @ (* cljs only offers Delete when >1 view exists *)
@@ -199,7 +200,7 @@ let view_tab_menu inst (v : Wr.view_ent) anchor =
 let rename_new_view inst (v : Wr.view_ent) =
   Ui_services.timers_later ~ms:0 (fun () ->
     Option.iter (fun anchor ->
-      P.show_custom ~anchor ~cls:"" ((V.ops ()).V.o_rename_box inst v))
+      P.show_custom ~anchor ~cls:"" (fst ((V.ops ()).V.o_rename_box inst v)))
       (Ui_services.dom_by_id (view_tab_anchor_id inst v)))
 
 let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
@@ -288,7 +289,7 @@ let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
               []) ])))
   in
   Ui_components.with_props [ Ui_components.Prop.position `relative ] button
-  |> Tab_reorder.motion ~animate_idle_layout:true index_sig gestures.preview)
+  |> Tab_reorder.motion ~animate_idle_layout:false index_sig gestures.preview)
 
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:
@@ -309,6 +310,12 @@ let tabs_el inst ~op ~show_actions : t =
     ; show_actions @@ Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
         (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(I.t "view/add-new-view")
            ~style_class:"ls-add-view"
+           (* Prepared tables can render before their default view is persisted.
+              Its pending reload invalidates an overlapping create request. *)
+           ~disabled:(reactive (fun (s : V.vstate) ->
+             match inst.V.kind with
+             | V.KTagPage _ | V.KPropertyPage _ -> s.views = []
+             | _ -> false) (sig_of inst))
            ~transition:"opacity 300ms ease-in"
            ~height:28 ~min_height:28 ~padding_horizontal:4 ~padding_vertical:2
            ~margin_left:(-4)
@@ -567,7 +574,7 @@ let filter_options inst fields =
 
 (* Shared value phase for new clauses and indexed edits. The picker owns
    one clause and preserves its current operator and selection. *)
-let filter_value_phase inst ~anchor ?index (c : V.column) =
+let filter_value_phase inst ~anchor ?align_end ?index (c : V.column) =
   let current = V.current_view inst in
   let state = V.get inst in
   let filters = state.V.filters in
@@ -608,6 +615,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
             List.mapi
               (fun index it ->
                 { P.si_label = (match W.get it "label" with
+                    | Some (W.String lang) when ident = "logseq.property.code/lang" ->
+                        Code_mirror.language_label lang
                     | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
@@ -629,10 +638,16 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         let initial_values=match initial with
           | Some {V.c_val=Some (W.Set values | W.Array values | W.List values);_} -> values
           | _ -> [] in
+        let matches item selected =
+          match value item, selected with
+          | W.String a, W.String b when ident = "logseq.property.code/lang" ->
+              let key s = Ui_text.of_string_lossy s |> Moji.Case.lowercase |> Ui_text.to_string in
+              key a = key b
+          | a, b -> a = b in
         let selected_values=List.filter_map (fun item ->
-          if List.mem (value item) initial_values then Some item.P.si_value else None) items in
+          if List.exists (matches item) initial_values then Some item.P.si_value else None) items in
         let unlisted_values=List.filter (fun selected ->
-          not (List.exists (fun item -> value item=selected) items)) initial_values in
+          not (List.exists (fun item -> matches item selected) items)) initial_values in
         let position=ref index in
         let set_clause clause =
           let state=V.get inst in
@@ -671,7 +686,7 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               (if initial<>None then [I.t "view.filter/empty",operator]
                else [I.t "view.filter/is-empty","is";I.t "view.filter/is-not-empty","is-not"])
         in
-        P.show_select ~anchor ~align_end:(initial=None) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
+        P.show_select ~anchor ~align_end:(Option.value align_end ~default:(initial=None)) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
           ~input_padding_horizontal:(if initial=None then 8 else 12)
           ~footer:ops ~custom_content
           ~on_chosen:(fun item _ selected ->
@@ -695,7 +710,9 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
                   {item with si_label = Option.value ~default:item.si_label (Hashtbl.find_opt labels uuid)}
               | _ -> item) items)))
 
-let filter_popup inst anchor =
+let filter_popup ?(align_end=true) inst anchor =
+  (* Keep the row in sight while its filters are being edited. *)
+  V.update inst (fun s -> { s with V.filters_open = Some true });
   let items context =
     Logseq_el.own context
       (Signal.map (fun state ->
@@ -704,7 +721,7 @@ let filter_popup inst anchor =
           (filterable_columns state)) (sig_of inst))
   in
   ignore
-    (P.show_select ~anchor ~align_end:true ~toggle:true ~items ~placeholder:(I.t "view.filter/filter")
+    (P.show_select ~anchor ~align_end ~toggle:true ~items ~placeholder:(I.t "view.filter/filter")
        ~on_chosen:(fun it _ _ ->
          let s = V.get inst in
          match
@@ -716,7 +733,7 @@ let filter_popup inst anchor =
                 is not :string; only unresolved :string columns go
                 straight to a text-contains filter *)
              (if c.V.c_prop <> None || c.V.c_many || c.V.c_type <> "string"
-              then filter_value_phase inst ~anchor c
+              then filter_value_phase inst ~anchor ~align_end c
               else
                 set_filters inst
                   (s.V.filters
@@ -883,7 +900,7 @@ let gallery_menu_items inst =
         [ preset "default" (I.t "view.gallery/default-size")
         ; preset "compact" (I.t "view.gallery/compact-size")
         ; P.MCustom (I.t "view.gallery/custom-size",
-            gallery_custom_size inst cancel_custom_size_persist) ]) ]
+            gallery_custom_size inst cancel_custom_size_persist, (fun () -> false)) ]) ]
 
 let more_actions_anchor_id inst = "vmore-" ^ inst.V.collapse_scope
 
@@ -1095,6 +1112,9 @@ let filter_value_label inst (f : V.filter_clause) =
           Printf.sprintf "%04d-%02d-%02d" f.year f.month f.day
       | W.Map _ -> Option.value (Wr.ref_title v) ~default:""
       | W.Uuid u -> title_of u
+      | (W.Array xs | W.Set xs | W.List xs) when f.c_prop = "logseq.property.code/lang" ->
+          List.map (fun x -> Code_mirror.language_label (Wr.prop_text x)) xs
+          |> List.sort_uniq String.compare |> String.concat ", "
       | W.Array xs | W.Set xs | W.List xs ->
           String.concat ", "
             (List.map
@@ -1301,7 +1321,7 @@ let filters_row ?(margin_bottom=0) inst : t =
     refresh inst
   in
   if Ui_services.env_publishing () then Lui_elements.mount ctx ?parent Logseq_el.nothing else
-  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
+  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (V.filters_shown inst) (sig_of inst))
          (row ~style_class:"filters-row" ~cross:`center
              ~main:`space_between ~gap:16 ~padding_vertical:8 ~min_width:0 ~margin_bottom
              ~flex_wrap:`wrap
@@ -1310,7 +1330,14 @@ let filters_row ?(margin_bottom=0) inst : t =
                ~data_attrs:[ ("style", "max-width:100%") ]
                [keyed ~source:(reactive (fun state -> List.mapi (fun index clause -> (state.V.view_uuid,index),clause) state.V.filters) (sig_of inst))
                   ~key:(fun (index,clause) -> index,clause.V.c_prop) ~cmp:Stdlib.compare
-                  ~mount:(filter_chip inst)]
+                  ~mount:(filter_chip inst)
+               ; (if V.filters_collapsible inst then
+                    let id = "vfadd-" ^ string_of_int inst.V.id in
+                    action_button ~label:(I.t "view.filter/add") ~accessibility_identifier:id
+                      ~on_press:(fun _ ->
+                        Option.iter (filter_popup ~align_end:false inst) (Ui_services.dom_by_id id))
+                      [ icon ~name:(`app "plus") ~point_size:15 [] ]
+                  else D.nothing)]
            ; if_ ~test:(reactive (fun state -> List.length state.V.filters>1) (sig_of inst))
                 (* ls-vf-logic keeps its class for the .75->1 opacity
                    hooks; the box chrome migrated to props *)
@@ -1573,6 +1600,34 @@ let refs_filter_btn inst : t =
          | None -> ())
        [ icon ~name:(Icons.name_ref "filter-cog") ~point_size:18 [] ])))
 
+(* While the view has filters the button carries their count and folds the
+   filter row, so a collapsed row never hides that rows are filtered out. *)
+let filter_button inst : toolbar_el =
+  let id = "vfilter-" ^ string_of_int inst.V.id in
+  let counted (s : V.vstate) = V.filters_collapsible inst && s.V.filters <> [] in
+  Ui_components.toolbar_button ~text:"" ~variant:`ghost ~size:`sm
+    ~label:(reactive (fun s ->
+      if counted s then I.t1 "view.filter/filter-count" (string_of_int (List.length s.V.filters))
+      else I.t "view.filter/filter") (sig_of inst))
+    ~accessibility_identifier:id
+    ~data_attrs:(reactive (fun s ->
+      ("data-tooltip", "")
+      :: (if counted s then ["aria-expanded", string_of_bool (V.filters_shown inst s)] else []))
+      (sig_of inst))
+    ~min_width:24 ~height:24 ~min_height:24 ~padding:0 ~gap:2 ~main:`center ~cross:`center
+    ~foreground:(reactive (fun s ->
+      if counted s then Ui_theme.Semantic.accent else Ui_theme.Semantic.text_muted) (sig_of inst))
+    ~on_press:(fun _ ->
+      if not (P.close_if_anchor_open id) then
+        if counted (V.get inst) then
+          V.update inst (fun s -> { s with V.filters_open = Some (not (V.filters_shown inst s)) })
+        else Option.iter (filter_popup inst) (Ui_services.dom_by_id id))
+    [ icon ~name:(Icons.name_ref "filter") ~point_size:18 []
+    ; if_ ~test:(reactive counted (sig_of inst))
+        (text ~font_size:"0.75rem" ~font_weight:500
+           ~value:(reactive (fun (s : V.vstate) -> string_of_int (List.length s.V.filters))
+             (sig_of inst)) []) ]
+
 (* ---------- head ---------- *)
 
 (* cljs view-head fades actions/tabs to opacity-75, lit on hover —
@@ -1696,17 +1751,7 @@ let render_head inst : t =
                     | Some a -> sorting_popup inst a
                     | None -> ())
                   [ icon ~name:(Icons.name_ref "arrows-up-down") ~point_size:18 [] ])
-           ; toolbar_action_button ~label:(I.t "view.filter/filter")
-               ~accessibility_identifier:
-                 ("vfilter-" ^ string_of_int inst.V.id)
-               ~on_press:(fun _ ->
-                 match
-                   Ui_services.dom_by_id
-                     ("vfilter-" ^ string_of_int inst.V.id)
-                 with
-                 | Some a -> filter_popup inst a
-                 | None -> ())
-               [ icon ~name:(Icons.name_ref "filter") ~point_size:18 [] ]
+           ; filter_button inst
            ; toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst
            ; display_type_el inst
            ; more_actions_el inst

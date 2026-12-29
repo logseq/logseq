@@ -348,6 +348,18 @@ let ellipsis_count s =
   go 0 0
 
 let test_ensure_highlighted_snippet_multi_term_split () =
+  let gap = repeat_str 150 "😀 " in
+  let text = String.make 49 'a' ^ gap ^ "first " ^ gap ^ "last" in
+  let split =
+    Option.value
+      (Search_index.ensure_highlighted_snippet None (Some text) "first last")
+      ~default:"<nil>"
+  in
+  check "split prefix ending inside a surrogate pair uses the replacement character"
+    (starts_with split (String.make 49 'a' ^ "�" ^ ellipsis));
+  check "two distant hits survive astral character windows"
+    (str_contains split (mk_open ^ "first" ^ mk_close)
+     && str_contains split (mk_open ^ "last" ^ mk_close));
   let filler = repeat_str 20 "甲乙丙丁戊己庚辛壬癸，子丑寅卯辰巳午未申酉戌亥。" in
   let text = "君不见黄河之水天上来，" ^ filler ^ "奔流到海不复回" in
   let result =
@@ -719,11 +731,13 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
   let page = test_uuid_string 99 and id = test_uuid_string 42 in
   let q = "café and $Δ$" and special = "*foo and bar" in
   let task_id = test_uuid_string 43 and special_id = test_uuid_string 44 in
+  let braced_id = test_uuid_string 45 and braced_q = "task {client} and urgent" in
   Search_index.upsert_blocks sdb
     [ Search_index.mk_index_item ~id ~page
         ~title:("alpha " ^ Search_index.sanitize q ^ " omega") ()
     ; Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" ()
-    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) () ];
+    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) ()
+    ; Search_index.mk_index_item ~id:braced_id ~page ~title:("Task " ^ braced_q ^ " today") () ];
   let ids rows = List.map (fun (r : Search_index.result) -> r.id) rows in
   let search q =
     Search_index.search_blocks_aux sdb
@@ -740,6 +754,33 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
   check "malformed namespace tail retries within its page" (scoped ("folder/" ^ q) = [ id ]);
   check "unknown column selectors in namespace tails match literally"
     (scoped "projects/status:open and urgent" = [ task_id ]);
+  check "braced unknown column input without a colon matches literally"
+    (search braced_q = [ braced_id ]);
+  Sqlite.close sdb
+
+
+let test_code_only_literal_hit_does_not_skip_fuzzy () =
+  let conn = T.create_conn () in
+  let q = "task {client} and urgent" in
+  let page = test_uuid_string 990 in
+  let normal_id = test_uuid_string 991 and code_id = test_uuid_string 992 in
+  let code_title = "task x{client} and urgent" in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"%s\"}
+            {:block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.node/display-type :code}]"
+          normal_id q code_id code_title));
+  let sdb = open_search_db () in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id:normal_id ~page ~title:q ()
+    ; Search_index.mk_index_item ~id:code_id ~page ~title:code_title () ];
+  let rows =
+    run_search conn sdb q ~opts:(opts ~code_only:true ~enable_snippet:false ()) ()
+    |> outcome_rows |> result_titles
+  in
+  check "code-only search keeps fuzzy code hits behind literal non-code hits"
+    (rows = [ code_title ]);
   Sqlite.close sdb
 
 let test_search_blocks_does_not_retry_unrelated_sql_errors () =
@@ -791,6 +832,54 @@ let test_palette_same_block_terms () =
         ["page 15"; "see page 15"; "15 pending page"] (search true) Fun.id;
       check "literal callers still require adjacency"
         (not (List.mem "15 pending page" (search false))))
+
+let test_utf16_cursor () =
+  List.iter (fun text ->
+      let expected = Unicode.utf16_units text in
+      let cursor = Worker_text.make_unit_cursor text in
+      let actual = Array.init (Array.length expected) (fun _ -> Worker_text.next_unit cursor) in
+      check "native UTF-16 stream agrees with the platform decoder"
+        (expected = actual && Worker_text.next_unit cursor = -1
+         && cursor.units_read = Array.length expected);
+      Array.iteri (fun i unit ->
+          check "index match may start within a surrogate pair"
+            (Search_index.U16.index_of_utf8 text [|unit|] i = Some i);
+          let suffix = Array.sub expected i (Array.length expected - i) in
+          check "streamed suffix compares code units"
+            (Search_index.U16.ends_with_utf8 text suffix)) expected)
+    [""; "abc"; "中😀e\u{301}"; "\255x\240\159"]
+
+let test_search_cache_admission () =
+  let module C = Search_fuzzy.Byte_cache in
+  let mutex = Mutex.create () in
+  let make () = C.create ~mutex ~budget:4 ~entry_bytes:(fun key _ -> String.length key) 4 in
+  let cache = make () and other = make () in
+  let get = C.get cache Fun.id in
+  let nested key =
+    ignore (C.get other Fun.id key);
+    get key
+  in
+  ignore (C.get cache nested "ab");
+  ignore (get "cd");
+  check "a second miss for the same key does not evict it at exact capacity"
+    (C.find cache "ab" = Some "ab" && C.find cache "cd" = Some "cd");
+  ignore (get "large");
+  check "oversized entries bypass the cache without evicting smaller keys"
+    (C.find cache "large" = None && C.find cache "ab" = Some "ab");
+  ignore (get "e");
+  check "overflow clears only the affected cache"
+    (C.find cache "ab" = None && C.find cache "e" = Some "e"
+     && C.find other "ab" = Some "ab")
+
+let test_palette_utf16_boundaries () =
+  let conn, sdb = graph_with_blocks ["😀xalpha beta"; "😀：alpha beta"] in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let opts = { (opts ~enable_snippet:false ()) with opt_exact_built_in_properties = true } in
+      List.iter (fun query ->
+          let titles = run_search conn sdb query ~opts () |> outcome_rows |> result_titles in
+          check_list ("Cmd-K ranks a full-width separator after an emoji for " ^ query)
+            ["😀：alpha beta"; "😀xalpha beta"] titles Fun.id)
+        ["alpha beta"; "beta alpha"; "alpha alp beta"])
 
 let test_palette_overflow_intersection_and_fuzzy_alias_rank () =
   let conn, sdb = graph_with_blocks [] in
@@ -896,7 +985,30 @@ let test_node_picker_ranks_multiword () =
       check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
+let test_page_prefix_keeps_whitespace_prefixed_pages () =
+  let conn = T.create_conn () in
+  let uuid = test_uuid_string 10701 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"\u{00a0}Alpha\" :block/name \"\u{00a0}alpha\" :block/tags [:logseq.class/Page]}]"
+          uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let rows =
+        Search_index.page_name_prefix_results (Datascript.db conn) sdb
+          ~q:"\u{00a0}a" ~limit:5 ~remove_accents:true ~candidate_limit:0
+      in
+      check_list "page prefix keeps a whitespace-prefixed page" [ "\u{00a0}Alpha" ]
+        (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id)
+
 let test_highlight_unicode_case_expansion_offsets () =
+  let marked s = mk_open ^ s ^ mk_close in
+  check_eq "multiple original spans after astral characters and case expansion"
+    ("😀\n😀İ " ^ marked "One" ^ " é " ^ marked "TWO" ^ " 中")
+    (Option.get (Search_index.ensure_highlighted_snippet None
+      (Some "😀\n😀İ One é TWO 中") "one two"));
   let terms = [ "i"; "\u{0307}" ] in
   check "both terms contribute to vector ranking on a single scalar"
     (Search_index.matched_term_set (Some "\u{0130}") terms = terms);
@@ -960,12 +1072,84 @@ let test_search_blocks_fuzzy_matches_from_search_db () =
   check_list "fuzzy returns New Project" [ "New Project" ]
     (result_titles rows) Fun.id
 
+let test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill () =
+  let conn, sdb = graph_with_blocks [ "New Project" ] in
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET fuzzy_title = NULL" ~bind:[||];
+  let res =
+    run_search conn sdb "nwp" ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
+  in
+  check_list "fuzzy backfill gap still returns New Project" [ "New Project" ]
+    (result_titles (outcome_rows res)) Fun.id
+
 let test_search_blocks_fuzzy_matches_sanitized_umlaut () =
   let conn, sdb = graph_with_blocks [ "Grun" ] in
   let res =
     run_search conn sdb "grün" ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
   in
   check "umlaut fuzzy finds Grun" (result_titles (outcome_rows res) = [ "Grun" ])
+
+let test_search_blocks_fuzzy_bounds_like_pattern () =
+  (* The ffi ligature keeps the indexed block below the 10000 UTF-16-unit
+     index cutoff while NFKC expands it into a long ASCII fuzzy target. *)
+  let title = repeat_str 9000 "\u{fb03}" in
+  let normalized_title = repeat_str 9000 "ffi" in
+  let query_buffer = Buffer.create (String.length normalized_title) in
+  String.iteri
+    (fun i c -> if (i + 1) mod 101 <> 0 then Buffer.add_char query_buffer c)
+    normalized_title;
+  let query = Buffer.contents query_buffer in
+  let conn, sdb = graph_with_blocks [ title ] in
+  let res =
+    run_search conn sdb query ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
+  in
+  check "a very long fuzzy query still finds its indexed title"
+    (result_titles (outcome_rows res) = [ title ])
+
+let test_search_blocks_fuzzy_long_query_survives_prefix_candidates () =
+  (* Prefix-only truncation must not let short-prefix candidates consume the
+     whole SQL candidate budget before the full-query match is scored. *)
+  let prefix = repeat_str 8192 "a" in
+  let query = prefix ^ repeat_str 100 "b" ^ "q" in
+  let filler = prefix ^ repeat_str 1000 "z" in
+  let target = query ^ "tail" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a long fuzzy query is not hidden by prefix-only candidates"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
+
+let test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget () =
+  let prefix = repeat_str 8191 "a" in
+  let query = prefix ^ "bq" in
+  let filler = prefix ^ "zq" in
+  let target = "x" ^ prefix ^ "xbq" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a fuzzy pattern within the byte budget keeps every scalar"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
 
 let test_search_blocks_fuzzy_prioritizes_page_candidates () =
   (* page row (id=page) "New Project" + block "New Project task" *)
@@ -1125,14 +1309,18 @@ let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   check "exact title hit returns Tag"
     (result_titles (outcome_rows res) = [ "Tag" ])
 
-let test_palette_alias_opens_canonical_page () =
-  let conn, sdb = graph_with_blocks [] in
+let add_project_alias conn =
   let canonical = test_uuid_string 1502 and alias = test_uuid_string 1503 in
   ignore (transact_conn_string conn (Printf.sprintf
     "[{:block/uuid #uuid \"%s\" :block/title \"项目\" :block/name \"项目\" :block/tags [:logseq.class/Page]}
       {:block/uuid #uuid \"%s\" :block/title \"Project notes\" :block/name \"project notes\"
        :block/alias [[:block/uuid #uuid \"%s\"]] :block/tags [:logseq.class/Page]}]"
     alias canonical alias));
+  canonical, alias
+
+let test_palette_alias_opens_canonical_page () =
+  let conn, sdb = graph_with_blocks [] in
+  let canonical, alias = add_project_alias conn in
   ignore (index_conn_blocks conn sdb);
   let opts = { (opts ~limit:1 ()) with opt_exact_built_in_properties = true } in
   let rows = run_search conn sdb "项目" ~opts () |> outcome_rows in
@@ -1179,6 +1367,111 @@ let test_search_blocks_ranks_page_prefixes_before_candidate_limit () =
        check_list ("page prefix ranked first for " ^ query)
          [ "Qz Próject Z" ] (result_titles rows) Fun.id)
     [ "qz project"; "qz" ]
+
+let test_partial_navigation_page_prefix () =
+  let conn, sdb = graph_with_blocks [] in
+  let page title id =
+    ignore (transact_conn_string conn (Printf.sprintf
+      "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+      (test_uuid_string id) title title))
+  in
+  page "_notes" 5601;
+  page "_other" 5602;
+  ignore (index_conn_blocks conn sdb);
+  let check_pages label =
+    let opts = opts ~page_only:true ~enable_snippet:false () in
+    let titles = run_search conn sdb "_" ~opts () |> outcome_rows |> result_titles in
+    check_list label ["_notes"; "_other"] (List.sort String.compare titles) Fun.id
+  in
+  List.iter (fun version ->
+      Sqlite.exec sdb ~sql:(Printf.sprintf
+        "PRAGMA user_version = %d; DELETE FROM navigation" version) ~bind:[||];
+      check_pages (Printf.sprintf "page prefix before v%d backfill" version);
+      Search_index.insert_names sdb (test_uuid_string 5602) ["_other"];
+      check_pages (Printf.sprintf "page prefix during v%d backfill" version))
+    [4; 6];
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  Sqlite.exec sdb ~sql:"PRAGMA user_version = 8" ~bind:[||];
+  check_pages "page prefix after backfill";
+  Sqlite.close sdb
+
+let test_page_prefix_normalization_order () =
+  let conn, sdb = graph_with_blocks [] in
+  let name = "\u{00a8}alpha" in
+  ignore (transact_conn_string conn (Printf.sprintf
+    "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+    (test_uuid_string 5603) name name));
+  ignore (index_conn_blocks conn sdb);
+  let rows = Search_index.page_name_prefix_results (Datascript.db conn) sdb
+      ~q:"\u{00a8}a" ~limit:1 ~remove_accents:false ~candidate_limit:0 in
+  check_list "navigation preserves whitespace introduced by normalization"
+    [name] (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id;
+  Sqlite.close sdb
+
+let test_prefix_rejects_folded_spellings_before_limit () =
+  let titles = "e_target" :: List.init 129 (Printf.sprintf "é_%03d") in
+  let pages_and_blocks =
+    List.map (fun title ->
+        T.{ page = { default_page with pg_title = Some title }; blocks = [] }) titles
+  in
+  let conn = T.create_conn_with_blocks ~pages_and_blocks () in
+  let sdb = open_search_db () in
+  ignore (index_conn_blocks conn sdb);
+  let picker = { (opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ())
+                 with opt_node_picker = true; opt_remove_accents = false } in
+  let options = { (opts ~limit:11 ~search_limit:100 ~built_in:true ~enable_snippet:false ())
+                  with opt_remove_accents = false; opt_exact_built_in_properties = true } in
+  let search opts = run_search conn sdb "e_" ~opts () |> outcome_rows in
+  let check_prefix label rows =
+    check_list ("folded-only spellings do not crowd out " ^ label)
+      ["e_target"] (result_titles rows) Fun.id
+  in
+  check_prefix "a picker prefix" (search picker);
+  check_prefix "navigation" (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
+  check_prefix "Cmd-K" (search options);
+  let check_spellings () =
+    let rows = Sqlite.query sdb ~bind:[||]
+        ~sql:"SELECT count(*) FROM navigation WHERE kind < 2 AND name GLOB 'e_*'" in
+    check "accent-sensitive range excludes folded-only rows before hydration"
+      (rows = [ [| Sqlite.Integer 1L |] ]);
+    let folded = { options with opt_remove_accents = true } in
+    check "folded navigation still returns accented titles"
+      (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:folded
+       |> result_titles |> List.exists (String.starts_with ~prefix:"é_"))
+  in
+  check_spellings ();
+  Sqlite.exec sdb ~sql:"PRAGMA user_version = 8; UPDATE navigation SET kind = kind & 1" ~bind:[||];
+  check_prefix "legacy navigation before backfill"
+    (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  check_spellings ();
+  Sqlite.close sdb
+
+let test_page_only_short_prefix_across_batches () =
+  let pages_and_blocks =
+    List.init 600 (fun i ->
+        let title = Printf.sprintf "資料 %d" i in
+        T.{ page = { default_page with pg_title = Some title }; blocks = [] })
+  in
+  let conn = T.create_conn_with_blocks ~pages_and_blocks () in
+  let target = "星空" in
+  ignore (transact_conn_string conn
+    (Printf.sprintf
+       "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+       (test_uuid_string 5501) target target));
+  let sdb = open_search_db () in
+  let _ = index_conn_blocks conn sdb in
+  let storage = Datascript.memory_storage () in
+  ignore (Datascript.store ~storage (Datascript.db conn));
+  let restored = Option.get (Datascript.restore_conn storage) in
+  let search q =
+    run_search restored sdb q
+      ~opts:(opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ()) ()
+    |> outcome_rows |> result_titles
+  in
+  check_list "short page prefix skips unrelated non-ASCII pages" [] (search "雪") Fun.id;
+  check_list "short page prefix finds the matching page" [target] (search "星") Fun.id;
+  Sqlite.close sdb
 
 let test_combine_results_large_result_benchmark () =
   (* 2500 blocks "Result n", one page "Result 42" (page boost) *)
@@ -1289,6 +1582,67 @@ let test_search_blocks_can_return_matched_count () =
 (* result record -> search_result_to_block_result *)
 let call_result_to_block conn q ?(code_class = None) o r =
   Search_index.search_result_to_block_result ~conn ~q ~code_class ~opts:o r
+
+let test_search_blocks_excludes_query_source_values () =
+  let conn = T.create_conn () in
+  let page_uuid = test_uuid_string 7300
+  and host_uuid = test_uuid_string 7301
+  and internal_uuid = test_uuid_string 7302
+  and visible_uuid = test_uuid_string 7303 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid %S :block/title \"P\" :block/name \"p\" :block/tags [:logseq.class/Page]}
+            {:block/uuid #uuid %S :block/title \"\" :block/page [:block/uuid #uuid %S]}
+            {:block/uuid #uuid %S :block/title \"needle\" :block/page [:block/uuid #uuid %S] :block/parent [:block/uuid #uuid %S] :logseq.property/created-from-property :logseq.property/query}
+            {:block/uuid #uuid %S :block/title \"needle visible\" :block/page [:block/uuid #uuid %S]}]"
+          page_uuid host_uuid page_uuid internal_uuid page_uuid host_uuid
+          visible_uuid page_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let indexed = index_conn_blocks conn sdb in
+      check "query-source value blocks are not indexed"
+        (not
+           (List.exists
+              (fun (it : Search_index.index_item) -> it.item_id = internal_uuid)
+              indexed));
+      let db = Datascript.db conn in
+      let internal_eid =
+        match Datascript.entity db (Lookup_ref ("block/uuid", Uuid internal_uuid)) with
+        | Some e -> e.id
+        | None -> failwith "query-source block missing"
+      in
+      check "batched query-source value blocks are not indexed"
+        (Search_index.index_batch db ~include_vector_title:false [ internal_eid ] = []);
+      let query_property =
+        { pulled_id = 20
+        ; pulled_attrs = [ pscalar "db/ident" (Keyword "logseq.property/query") ] }
+      in
+      let pulled_query_block =
+        pulled_node 10
+          [ pscalar "block/uuid" (Uuid internal_uuid)
+          ; pscalar "block/title" (String "needle")
+          ; ( Keyword "logseq.property/created-from-property"
+            , Pulled_entity query_property ) ]
+      in
+      check "pulled query-source value blocks are not indexed"
+        (Search_index.block_to_index pulled_query_block = None);
+      let bare_pulled_query_block =
+        pulled_node 11
+          [ pscalar "block/uuid" (Uuid visible_uuid)
+          ; pscalar "block/title" (String "needle visible")
+          ; pscalar "logseq.property/created-from-property" (Ref 20) ]
+      in
+      check "bare pulled property refs do not synthesize query-source data"
+        (Search_index.block_to_index bare_pulled_query_block <> None);
+      let rows =
+        run_search conn sdb "needle"
+          ~opts:(opts ~limit:1 ~enable_snippet:false ()) ()
+        |> outcome_rows
+      in
+      check_list "visible matches fill the final search limit" [ visible_uuid ]
+        (List.filter_map (fun row -> br_uuid row "block/uuid") rows)
+        Fun.id)
 
 let test_search_result_omits_empty_optional_fields () =
   let conn, _sdb = graph_with_blocks [ "logseq result" ] in
@@ -1598,7 +1952,12 @@ let test_block_index_includes_vector_title_when_enabled () =
   | None -> check "index item produced" false
   | Some it ->
       check_eq "title" "Hybrid retrieval" it.item_title;
-      check "vector-title = title" (it.item_vector_title = Some "Hybrid retrieval")
+      check "vector-title = title" (it.item_vector_title = Some "Hybrid retrieval");
+      (* Existing version 3 embeddings include a replacement at a split pair. *)
+      let prefix = String.make 2047 'a' in
+      let item = { it with item_vector_title = Some (prefix ^ "😀x") } in
+      check "preserve version 3 embedding input at the UTF-16 boundary"
+        (Endpoint_search.vector_embedding_title item = prefix ^ "�")
 
 let test_block_index_skips_vector_title_when_disabled () =
   let block =
@@ -2243,19 +2602,19 @@ let test_search_result_keeps_page_title_when_canonical_matches () =
 
 let test_search_result_replaces_page_title_uuid_refs () =
   let page_id = "00000000-0000-0000-0000-000000000246" in
-  let ref_id = "00000000-0000-0000-0000-000000000247" in
+  let ref_id = "00000000-0000-0000-0000-000000000a47" in
   let page =
     pulled_node 1
       [ pscalar "block/uuid" (Uuid page_id)
       ; pscalar "block/title"
-          (String (Printf.sprintf "Artificial [[%s]]" ref_id))
+          (String (Printf.sprintf "Artificial [[%s]] #[[%s]]" ref_id (String.uppercase_ascii ref_id)))
       ; ( Keyword "block/refs",
           Pulled_many
             [ Pulled_entity
                 { pulled_id = 9
                 ; pulled_attrs =
                     [ pscalar "block/uuid" (Uuid ref_id)
-                    ; pscalar "block/title" (String "Machine Learning") ] } ] )
+                    ; pscalar "block/title" (String "机器 Learning 🚀") ] } ] )
       ; ( Keyword "block/alias",
           Pulled_many [ pulled_alias "00000000-0000-0000-0000-000000000248" "ai" ] )
       ; ( Keyword "block/tags",
@@ -2264,14 +2623,14 @@ let test_search_result_replaces_page_title_uuid_refs () =
   let conn = T.create_conn () in
   let r =
     Search_index.result_of_row ~id:page_id ~page:page_id
-      ~title:"Artificial [[Machine Learning]] ai" ~block:page ()
+      ~title:"Artificial [[机器 Learning 🚀]] #[[机器 Learning 🚀]] ai" ~block:page ()
   in
   match call_result_to_block conn "Artificial" (opts ~enable_snippet:false ()) r
   with
   | None -> check "result produced" false
   | Some br ->
       check_eq "uuid refs resolved"
-        "Artificial [[Machine Learning]]"
+        "Artificial [[机器 Learning 🚀]] #[[机器 Learning 🚀]]"
         (Option.value (br_string br "block/title") ~default:"");
       check "no alias [uuid]" (br_get br "alias" = None)
 
@@ -2538,6 +2897,80 @@ let index_items page id_titles : Search_index.index_item list =
     (fun (id, title) -> Search_index.mk_index_item ~id ~page ~title ())
     id_titles
 
+let test_fuzzy_title_backfill () =
+  let conn = T.create_conn () in
+  let id, _ = add_project_alias conn in
+  let path = Filename.temp_file "search-v7-" ".sqlite" in
+  let sdb = Sqlite.open_db ~path in
+  let exec sql = Sqlite.exec sdb ~sql ~bind:[||] in
+  let query sql = Sqlite.query sdb ~sql ~bind:[||] in
+  exec "PRAGMA user_version = 7;
+    CREATE TABLE blocks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, page TEXT);
+    CREATE VIRTUAL TABLE blocks_fts USING fts5(id, title, page, tokenize='trigram');
+    CREATE TABLE navigation (name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
+      PRIMARY KEY(name, kind, id)) WITHOUT ROWID;
+    CREATE TRIGGER navigation_update AFTER UPDATE ON blocks WHEN old.id = old.page
+      BEGIN DELETE FROM navigation WHERE id = old.id; END;
+    CREATE TRIGGER blocks_au AFTER UPDATE ON blocks BEGIN
+      DELETE FROM blocks_fts WHERE rowid = old.rowid;
+      INSERT INTO blocks_fts (rowid, id, title, page)
+        VALUES (new.rowid, new.id, new.title, new.page);
+    END;";
+  Sqlite.exec sdb ~sql:"INSERT INTO blocks VALUES (?1, 'Project notes 项目', ?1)"
+    ~bind:[| Sqlite.Text id |];
+  exec "INSERT INTO blocks_fts (rowid, id, title, page) SELECT rowid, id, title, page FROM blocks";
+  Search_index.insert_names sdb id ["Project notes"; "项目"];
+  exec "PRAGMA query_only = ON";
+  check "a failed v7 schema upgrade aborts initialization"
+    (match Search_index.create_tables_and_triggers sdb with
+     | () -> false
+     | exception Sqlite.Sqlite_error _ -> true);
+  exec "PRAGMA query_only = OFF";
+  Search_index.create_tables_and_triggers sdb;
+  let lookup db q =
+    Search_index.search_navigation ~conn db ~q ~opts:(opts ())
+    |> List.filter_map (fun row -> br_uuid row "block/uuid")
+  in
+  check_list "alias before backfill" [id] (lookup sdb "项目") Fun.id;
+  check_list "search before backfill" [id] (search_ids sdb "project") Fun.id;
+  let changes () =
+    match query "SELECT total_changes()" with
+    | [[| Sqlite.Integer n |]] -> n
+    | _ -> assert false
+  in
+  let before = changes () in
+  Search_index.backfill_fuzzy_titles sdb ~after:0L ~last:Int64.max_int;
+  check "backfill writes only the cached title" (changes () = Int64.succ before);
+  check "backfills normalized fuzzy title"
+    (query "SELECT fuzzy_title FROM blocks" = [[| Sqlite.Text "projectnotes项目" |]]);
+  Sqlite.close sdb;
+  let reopened = Sqlite.open_db ~path in
+  Search_index.create_tables_and_triggers reopened;
+  check_list "page survives interrupted upgrade" [id] (lookup reopened "Project notes") Fun.id;
+  check_list "alias survives interrupted upgrade" [id] (lookup reopened "项目") Fun.id;
+  Search_index.upsert_blocks reopened
+    [Search_index.mk_index_item ~id ~page:id ~title:"Renamed" ~names:["Renamed"] ()];
+  check_list "rename removes the old alias" [] (lookup reopened "项目") Fun.id;
+  check_list "rename updates full-text search" [id] (search_ids reopened "renamed") Fun.id;
+  Sqlite.close reopened;
+  Sys.remove path
+
+let test_large_fts_result () =
+  let sdb = open_search_db () in
+  let limit = 32767 in
+  Sqlite.exec sdb ~sql:"WITH RECURSIVE ids(i) AS
+    (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < ?)
+    INSERT INTO blocks (id, page, title, fuzzy_title)
+    SELECT printf('00000000-0000-0000-0000-%012x',i), 'p', 'sample title', 'sampletitle' FROM ids"
+    ~bind:[| Sqlite.Integer (Int64.of_int limit) |];
+  let graph = Datascript.db (T.create_conn ()) in
+  let hits =
+    Search_index.keyword_candidates graph sdb "sample title" false limit limit
+      (opts ~limit ()) false
+  in
+  check "FTS returns more hits than SQLite's default bind limit" (List.length hits = limit);
+  Sqlite.close sdb
+
 let test_fts_rows_keep_blocks_rowids () =
   let sdb = Sqlite.open_db ~path:":memory:" in
   Search_index.create_tables_and_triggers sdb;
@@ -2614,11 +3047,13 @@ let test_fts_rowid_migration_keeps_search_right () =
            ids (search_ids sdb q) Fun.id)
       expected
   in
-  Search_index.upsert_blocks sdb
-    (index_items page
-       [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
-       ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ]);
-  Search_index.upsert_blocks sdb (index_items page [ (a, "alpha apricot") ]);
+  List.iter (fun (id, title) ->
+      Sqlite.exec sdb ~sql:"INSERT INTO blocks (id, title, page) VALUES (?, ?, ?)"
+        ~bind:[| Sqlite.Text id; Sqlite.Text title; Sqlite.Text page |])
+    [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
+    ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ];
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET title = 'alpha apricot' WHERE id = ?"
+    ~bind:[| Sqlite.Text a |];
   (* the graph open path, which leaves an existing index as it is *)
   Search_index.create_tables_and_triggers sdb;
   check_list "version 4 moved the updated row to a new FTS rowid" [ a ]
@@ -2676,6 +3111,20 @@ let test_fts_rowid_migration_keeps_search_right () =
   Sqlite.close sdb
 
 (* ---------- fuzzy-search (frontend.common.search-fuzzy) ---------- *)
+
+let test_repeated_score_normalization () =
+  let title = repeat_str 256 "[Grün_東京 / (A😀)]" in
+  let expected = repeat_str 256 "grun東京a😀" in
+  check "score normalization folds accents and strips delimiters"
+    (Search_fuzzy.normalize_for_score title = expected);
+  check "ordinary accent-sensitive normalization keeps the original delimiters"
+    (Search_fuzzy.search_normalize false title = repeat_str 256 "[grün_東京 / (a😀)]");
+  let before = Gc.allocated_bytes () in
+  for _ = 1 to 32 do
+    ignore (Sys.opaque_identity (Search_fuzzy.normalize_for_score title))
+  done;
+  check "repeated scoring avoids copying the full title on each lookup"
+    (Gc.allocated_bytes () -. before < float_of_int (32 * String.length title))
 
 let test_fuzzy_search_umlauts () =
   let data = [ "Überprüfen"; "Grün"; "Ändern"; "Todo" ] in
@@ -2935,10 +3384,14 @@ let () =
   if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_palette_same_block_terms ();
+  test_utf16_cursor ();
+  test_search_cache_admission ();
+  test_palette_utf16_boundaries ();
   test_palette_overflow_intersection_and_fuzzy_alias_rank ();
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
+  test_page_prefix_keeps_whitespace_prefixed_pages ();
   test_highlight_unicode_case_expansion_offsets ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
@@ -2957,11 +3410,16 @@ let () =
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
   test_search_blocks_malformed_fts_falls_back_to_literal ();
+  test_code_only_literal_hit_does_not_skip_fuzzy ();
   test_search_blocks_does_not_retry_unrelated_sql_errors ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();
+  test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
+  test_search_blocks_fuzzy_bounds_like_pattern ();
+  test_search_blocks_fuzzy_long_query_survives_prefix_candidates ();
+  test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
   test_search_blocks_namespace_page_filter ();
@@ -2971,9 +3429,14 @@ let () =
   test_search_blocks_skips_direct_page_scan_after_exact_title ();
   test_palette_alias_opens_canonical_page ();
   test_search_blocks_ranks_page_prefixes_before_candidate_limit ();
+  test_page_only_short_prefix_across_batches ();
+  test_partial_navigation_page_prefix ();
+  test_page_prefix_normalization_order ();
+  test_prefix_rejects_folded_spellings_before_limit ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
+  test_search_blocks_excludes_query_source_values ();
   test_search_result_omits_empty_optional_fields ();
   test_search_result_includes_canonical_breadcrumb ();
   test_breadcrumb_resolves_page_uuid_and_ident_refs ();
@@ -3011,8 +3474,11 @@ let () =
   test_search_result_includes_block_unique_title ();
   test_upsert_blocks_batched_single_statement ();
   test_upsert_blocks_throws_on_invalid_input ();
+  test_fuzzy_title_backfill ();
+  test_large_fts_result ();
   test_fts_rows_keep_blocks_rowids ();
   test_fts_rowid_migration_keeps_search_right ();
+  test_repeated_score_normalization ();
   test_fuzzy_search_umlauts ();
   test_fuzzy_search_multi ();
   Printf.printf "\n%d failures\n%!" !failures;

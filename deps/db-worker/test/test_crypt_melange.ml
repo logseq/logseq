@@ -630,6 +630,30 @@ let () =
                 kwm [ ("reason", Wire.Keyword "decrypt-user-rsa-private-key") ] ) ];
           reset_hooks ()));
 
+  Fest.Promise.test "preflight-upload-does-not-clear-rsa-cache-for-key-pair-connect-error-test"
+    (fun () ->
+      let get_pair_calls = ref 0 in
+      let clear_cache_calls = ref 0 in
+      stub_state ~refresh_token:(Some "current-refresh-token") ~id_token:None
+        ~access_token:None ();
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      resolve_user_uuid_fn := (fun () -> pure (Some "user-1"));
+      get_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          incr get_pair_calls;
+          error
+            (ex_info "connect"
+               [ (Wire.Keyword "code", Wire.String "sync-connect/no-reachable-address") ]));
+      clear_user_rsa_key_pair_cache_fn :=
+        (fun _base _user_id ->
+          incr clear_cache_calls;
+          pure ());
+      expect_rejection (!preflight_upload_e2ee_fn "logseq_db_demo" true) (fun e ->
+          eq (exn_code e) (Some "sync-connect/no-reachable-address");
+          eq !get_pair_calls 1;
+          eq !clear_cache_calls 0;
+          reset_hooks ()));
+
   Fest.Promise.test "preflight-upload-reuses-invalid-ui-password-after-cache-refresh-test"
     (fun () ->
       let get_pair_calls = ref 0 in
@@ -1074,6 +1098,37 @@ let () =
              reset_hooks ();
              Js.Promise.resolve ()));
 
+  Fest.Promise.test "preflight-upload-treats-unreadable-rsa-cache-as-miss-test"
+    (fun () ->
+      let fetch_pair_calls = ref 0 in
+      stub_state ~refresh_token:(Some "current-refresh-token") ~id_token:None
+        ~access_token:None ();
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      resolve_user_uuid_fn := (fun () -> pure (Some "user-1"));
+      platform_env_fn := (fun () -> env "node" "electron");
+      kv_get_fn := (fun _platform' _key -> pure (Wire.String "corrupt-cache"));
+      transit_read_fn :=
+        (fun value ->
+          if value = "corrupt-cache" then raise Invalid_transit
+          else Wire.String value);
+      fetch_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          incr fetch_pair_calls;
+          pure
+            (kwm
+               [ ("public-key", Wire.String "public-key");
+                 ("encrypted-private-key", Wire.String "encrypted-private-key") ]));
+      import_public_key_fn := (fun _public_key -> pure (Wire.Keyword "public-key"));
+      read_e2ee_password_text_fn := (fun _refresh_token -> pure (Some "payload"));
+      decrypt_e2ee_password_text_fn := (fun _refresh_token _payload -> pure "password");
+      decrypt_private_key_crypt_fn :=
+        (fun _password _encrypted_private_key -> pure (Wire.Keyword "private-key"));
+      promise_of_task (!preflight_upload_e2ee_fn "logseq_db_demo" true)
+      |> Js.Promise.then_ (fun () ->
+             eq !fetch_pair_calls 1;
+             reset_hooks ();
+             Js.Promise.resolve ()));
+
   Fest.Promise.test "fetch-graph-aes-key-for-download-rethrows-without-user-id-test"
     (fun () ->
       let clear_user_rsa_cache_calls = ref 0 in
@@ -1223,4 +1278,149 @@ let () =
              Js.Promise.resolve ())
       |> Js.Promise.catch (fun _e ->
              Fest.expect |> Fest.ok false;
+             Js.Promise.resolve ()));
+
+  (* master crypt_test.cljs electron-reuses-the-cached-e2ee-password-for-different-graphs.
+     master stubs crypt/<decrypt-private-key (the password-decrypt of the RSA
+     key); the LUI equivalent seam is [decrypt_private_key_crypt_fn]. *)
+  Fest.Promise.test "electron-reuses-the-cached-e2ee-password-for-different-graphs" (fun () ->
+      let secrets : (string, string) Hashtbl.t = Hashtbl.create 3 in
+      let first_graph = "graph-reuse-first" in
+      let second_graph = "graph-reuse-second" in
+      stub_state ~refresh_token:(Some "electron-session-token") ~id_token:None
+        ~access_token:None ();
+      platform_env_fn := (fun () -> env "node" "electron");
+      read_text_fn :=
+        (fun _ -> pure "{\"refresh-token\":\"separate-cli-file-token\"}");
+      secret_save_fn :=
+        (fun ~key text ->
+          Hashtbl.replace secrets key text;
+          pure ());
+      secret_read_fn := (fun ~key -> pure (Hashtbl.find_opt secrets key));
+      secret_delete_fn :=
+        (fun ~key ->
+          Hashtbl.remove secrets key;
+          pure ());
+      clear_item_fn := (fun _ -> pure ());
+      set_item_fn := (fun _ _ -> pure ());
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      get_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          pure
+            (kwm
+               [ ("public-key", Wire.String "test-public-key");
+                 ( "encrypted-private-key",
+                   Wire.String (transit_write (Wire.Keyword "test-encrypted-private-key")) ) ]));
+      fetch_graph_encrypted_aes_key_raw_fn :=
+        (fun _base graph_id ->
+          pure
+            (kwm
+               [ ( "encrypted-aes-key",
+                   Wire.String (transit_write (Wire.String graph_id)) ) ]));
+      decrypt_private_key_crypt_fn :=
+        (fun password _encrypted_private_key ->
+          str_eq password "e2ee-password";
+          pure (Wire.Keyword "test-private-key"));
+      decrypt_aes_key_fn := (fun _private_key encrypted -> pure encrypted);
+      Sync_ui_request.ui_request_fn :=
+        (fun _action _payload ?hint:_ ?timeout_ms:_ () ->
+          error (ex_info "Unexpected E2EE password prompt" []));
+      promise_of_task
+        (bind (!save_e2ee_password_fn "e2ee-password") (fun () ->
+             bind
+               (!fetch_graph_aes_key_for_download_fn (Some first_graph))
+               (fun first_key ->
+                 map
+                   (fun second_key -> (first_key, second_key))
+                   (!fetch_graph_aes_key_for_download_fn (Some second_graph)))))
+      |> Js.Promise.then_ (fun (first_key, second_key) ->
+             eq first_key (Wire.String first_graph);
+             eq second_key (Wire.String second_graph);
+             Hashtbl.remove graph_aes_keys first_graph;
+             Hashtbl.remove graph_aes_keys second_graph;
+             reset_hooks ();
+             Js.Promise.resolve ())
+      |> Js.Promise.catch (fun _e ->
+             Fest.expect |> Fest.ok false;
+             reset_hooks ();
+             Js.Promise.resolve ()));
+
+  (* master crypt_test.cljs semantic-ciphertext-decrypts-after-download-for-each-graph-member-test.
+     master produces the ciphertext through the db-sync edge worker's
+     :semantic/e2ee-encrypt handler; LUI has no port of that edge worker, so
+     the ciphertext is produced through the client canonical Transit AES-GCM
+     package — the same wire format the edge handler writes. *)
+  Fest.Promise.test "semantic-ciphertext-decrypts-after-download-for-each-graph-member-test"
+    (fun () ->
+      decrypt_snapshot_datoms_batch_fn := decrypt_snapshot_datoms_batch_impl;
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      clear_item_fn := (fun _ -> pure ());
+      set_item_fn := (fun _ _ -> pure ());
+      get_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          pure
+            (kwm
+               [ ("public-key", Wire.String "synthetic-public-key");
+                 ( "encrypted-private-key",
+                   Wire.String "synthetic-encrypted-private-key" ) ]));
+      let title = {js|Shared 名称|js} in
+      let name = {js|shared 名称|js} in
+      let member_roundtrip member graph_id aes_key encrypted_title encrypted_name =
+        bind (!generate_rsa_key_pair_fn ()) (fun kp ->
+            let public_key = Option.get (Wire.get "publicKey" kp) in
+            let private_key = Option.get (Wire.get "privateKey" kp) in
+            bind (!encrypt_aes_key_fn public_key aes_key) (fun wrapped ->
+                decrypt_private_key_fn := (fun _opts _enc -> pure private_key);
+                fetch_graph_encrypted_aes_key_raw_fn :=
+                  (fun _base _gid ->
+                    pure
+                      (kwm
+                         [ ( "encrypted-aes-key",
+                             Wire.String (transit_write wrapped) ) ]));
+                bind
+                  (!fetch_graph_aes_key_for_download_fn (Some graph_id))
+                  (fun downloaded_key ->
+                    let datoms =
+                      Wire.Array
+                        [ kwm
+                            [ ("a", Wire.Keyword "block/title");
+                              ("v", Wire.String encrypted_title) ];
+                          kwm
+                            [ ("a", Wire.Keyword "block/name");
+                              ("v", Wire.String encrypted_name) ] ]
+                    in
+                    map
+                      (fun decrypted ->
+                        let rows = Wire.as_seq decrypted in
+                        eq (Wire.get "v" (List.nth rows 0)) (Some (Wire.String title));
+                        eq (Wire.get "v" (List.nth rows 1)) (Some (Wire.String name));
+                        Hashtbl.remove graph_aes_keys graph_id;
+                        member)
+                      (!decrypt_snapshot_datoms_batch_fn downloaded_key datoms))))
+      in
+      promise_of_task
+        (bind (!generate_aes_key_fn ()) (fun aes_key ->
+             bind
+               (all
+                  [ encrypt_text_for_snapshot aes_key (Wire.String title);
+                    encrypt_text_for_snapshot aes_key (Wire.String name) ])
+               (fun encrypted ->
+                 let encrypted_title = List.nth encrypted 0 in
+                 let encrypted_name = List.nth encrypted 1 in
+                 bind
+                   (member_roundtrip "original-member" "graph-member-original" aes_key
+                      encrypted_title encrypted_name)
+                   (fun first ->
+                     map
+                       (fun second -> (first, second))
+                       (member_roundtrip "later-member" "graph-member-later" aes_key
+                          encrypted_title encrypted_name)))))
+      |> Js.Promise.then_ (fun (first, second) ->
+             str_eq first "original-member";
+             str_eq second "later-member";
+             reset_hooks ();
+             Js.Promise.resolve ())
+      |> Js.Promise.catch (fun _e ->
+             Fest.expect |> Fest.ok false;
+             reset_hooks ();
              Js.Promise.resolve ()))

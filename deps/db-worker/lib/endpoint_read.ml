@@ -21,9 +21,14 @@ let with_conn args f =
   | Some conn -> f (Datascript.db conn)
 
 (* entity->plain-map = entity-forward-map + with-explicit-ref-fields-recursive *)
-let plain_map_wire db (e : entity) : Wire.t =
+let plain_map_wire ?plain_cache db (e : entity) : Wire.t =
+  let value_to_plain =
+    Option.map
+      (fun cache -> Plain_value.attribute_value_to_plain_cached ~cache db)
+      plain_cache
+  in
   Plain_value.with_explicit_ref_fields_recursive
-    (Plain_value.entity_forward_map db e)
+    (Plain_value.entity_forward_map ?value_to_plain db e)
 
 (* Carry tag identity and icons with the route so a page can render from one snapshot. *)
 let tags_wire (page : entity) : Wire.t =
@@ -410,8 +415,8 @@ let with_navigation_title page key wire =
        | _ -> wire)
   | _ -> wire
 
-let navigation_page db page =
-  with_navigation_title page "block/title" (plain_map_wire db page)
+let navigation_page ?plain_cache db page =
+  with_navigation_title page "block/title" (plain_map_wire ?plain_cache db page)
 
 (* :thread-api/get-favorite-pages [repo] *)
 let get_favorite_pages args =
@@ -424,7 +429,9 @@ let get_favorite_pages args =
              |> List.filter_map (fun block -> Ldb.ref_ent block "block/link")
              |> Delete_blocks.distinct_entities
              |> List.filter (fun e -> not (Ldb.recycled e))
-             |> fun es -> Wire.Array (List.map (navigation_page db) es)))
+             |> fun es ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
+             Wire.Array (List.map (navigation_page ~plain_cache db) es)))
 
 (* :thread-api/favorited-page? [repo page-block-uuid] *)
 let favorited_page args =
@@ -463,6 +470,7 @@ let get_recent_pages args =
         | None -> []
       in
       let seen = Hashtbl.create 31 in
+      let plain_cache = Plain_value.new_plain_ref_cache () in
       Db_worker_effect.pure
         (Wire.Array
            (ids
@@ -481,7 +489,7 @@ let get_recent_pages args =
                       match Ldb.raw_title db e with
                       | Some (String s) -> Unicode.trim s = ""
                       | _ -> true))
-            |> List.map (navigation_page db))))
+            |> List.map (navigation_page ~plain_cache db))))
 
 (* :thread-api/get-block-source [repo id] — :db/id of first
    :block/_alias of the entity. *)
@@ -595,6 +603,11 @@ let get_page_route_info args =
              (match Ldb.get_page db v with
               | None -> Wire.nil
               | Some page ->
+                  let blank_title =
+                    match Ldb.string_value page "block/title" with
+                    | Some title -> Unicode.trim title = ""
+                    | None -> true
+                  in
                   let base =
                     [ ( Wire.keyword "page-id", Wire.Int page.id )
                     ; ( Wire.keyword "page-uuid",
@@ -609,6 +622,9 @@ let get_page_route_info args =
                               | Some _ as t -> t
                               | None -> Ldb.value page "block/title")
                              ~default:Nil) )
+                    ; ( Wire.keyword "route/eligible-for-recent?",
+                        Wire.Bool
+                          (Ldb.is_page page && not (Ldb.hidden page) && not blank_title) )
                     ; ( Wire.keyword "hidden?", Wire.Bool (Ldb.hidden page) )
                     ; ( Wire.keyword "internal?",
                         Wire.Bool (Ldb.internal_page page) )
@@ -717,10 +733,11 @@ let get_block_refs args =
         (match eid with
          | Some eid ->
              let res = Db_reference.get_linked_references db eid in
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
                (List.filter_map
                   (fun (b : entity) ->
-                    Some (plain_map_wire db b))
+                    Some (plain_map_wire ~plain_cache db b))
                   res.Db_reference.ref_blocks)
          | None -> Wire.nil))
 
@@ -732,8 +749,9 @@ let get_unlinked_references args =
       Db_worker_effect.pure
         (match eid with
          | Some eid ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
-               (List.map (plain_map_wire db)
+               (List.map (plain_map_wire ~plain_cache db)
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 
@@ -749,8 +767,9 @@ let get_unlinked_refs args =
       Db_worker_effect.pure
         (match eid with
          | Some eid ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
-               (List.map (plain_map_wire db)
+               (List.map (plain_map_wire ~plain_cache db)
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 
@@ -927,25 +946,29 @@ let page_parent_subtree db (page : entity) (have : entity_id list) :
 
 (* Read each child once. Its wildcard pull already includes the two
    exclusion attributes, and the tree builder orders siblings. *)
-let pull_page_subtree db (root_id : entity_id) =
-  let selector = Datascript.parse_pull_pattern_string db "[*]" in
+let pull_page_subtree ?(outline_only = false) ?(pattern = "[*]") ?max_depth db (root_id : entity_id) =
+  let selector = Datascript.parse_pull_pattern_string db pattern in
   let rec loop acc = function
     | [] -> acc
-    | id :: rest ->
+    | (id, depth) :: rest ->
         match Ds_timed.pull ~caller:__FUNCTION__ db selector (Entity_id id) with
         | None -> loop acc rest
         | Some block ->
             let excluded = id <> root_id &&
-              (List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
+              ((outline_only && List.mem_assoc (Keyword "block/name") block.pulled_attrs)
+                 || List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
                || List.mem_assoc (Keyword "block/closed-value-property") block.pulled_attrs) in
             if excluded then loop acc rest
             else
-              let pending = Seq.fold_left (fun pending (d : datom) ->
+              let pending =
+                if Option.fold ~none:false ~some:(fun limit -> depth >= limit) max_depth
+                then rest
+                else Seq.fold_left (fun pending (d : datom) ->
                 if d.e = root_id then invalid_arg "Cycle in page outline";
-                d.e :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
+                (d.e, depth + 1) :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
               loop (block :: acc) pending
   in
-  loop [] [root_id]
+  loop [] [root_id, 1]
 
 (* :thread-api/get-page-blocks-tree *)
 let get_page_blocks_tree args =
@@ -959,8 +982,31 @@ let get_page_blocks_tree args =
       Db_worker_effect.pure
         (match ref_t with
          | Some ref_t -> (
-             match Cljs_map.get option "initial-limit" with
-             | Some w when wire_truthy w ->
+             match Cljs_map.get option "children-selector", Cljs_map.get option "initial-limit" with
+             | Some selector, _ ->
+                 (* The tree builder needs parent, order and exclusion attributes. *)
+                 (match selector with
+                  | Wire.Array fields when List.mem (Wire.Symbol "*") fields -> ()
+                  | _ -> invalid_arg "children-selector requires a wildcard pull");
+                 let pattern = Ds_wire.edn_text_of_arg selector in
+                 let max_depth =
+                   match Cljs_map.get option "max-depth" with
+                   | None -> None
+                   | Some value ->
+                       (match Wire.as_int value with
+                        | Some depth when depth >= 1 -> Some depth
+                        | _ -> invalid_arg "max-depth must be a positive integer")
+                 in
+                 let children =
+                   match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
+                   | None -> []
+                   | Some root ->
+                       let blocks = pull_page_subtree ~outline_only:true ~pattern ?max_depth db root.id in
+                       Outliner_tree.vec_tree_data ~projected:true
+                         ~include_root:false ~db ~root:None ~root_id:root.id blocks
+                 in
+                 Wire.kw_map [ "block/children", Wire.Array children ]
+             | None, Some w when wire_truthy w ->
                  get_page_block_index db ref_t w
              | _ -> (
                  match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with

@@ -3,85 +3,56 @@
 
 open Test_check
 
-let () = Layout_model_test.force
+let () = Installed_plugins.install ()
 
 (* pin the suite to a macOS platform string — decorate_binding renders
    mod as ⌘ on mac and ctrl elsewhere; node's real navigator.platform
    reports the host OS, making the check host-dependent *)
 let () =
   [%mel.raw
-    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel'})"]
+    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel',writable:true})"]
 
 (* The Node host has an in-memory clipboard, not an operating-system clipboard. *)
 let () =
   [%mel.raw {|(() => {
     let text = "";
     Object.defineProperty(globalThis.navigator, "clipboard", {writable: true, configurable: true, value: {
-      writeText(value) { text = value; return Promise.resolve(); },
+      writeText(value) { text = value; globalThis.__luiTestClipboardText = value; return Promise.resolve(); },
       readText() { return Promise.resolve(text); }
     }});
+    globalThis.__luiTestClipboardText = "";
   })()|}]
+
+let test_clipboard_text () : string =
+  [%mel.raw "globalThis.__luiTestClipboardText || ''"]
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
-(* Regression harness for layout scroll restoration: the scroller clamps like
-   a short DOM page, while timers are pumped manually so the stale retry runs
-   at the exact navigation boundary. *)
-let test_layout_scroll_restore_retry () =
+(* Graph switching reuses the target graph's saved leaf as its destination.
+   The chooser itself is not graph content: restoring it would send every
+   row click straight back to All graphs. *)
+let test_all_graphs_not_initial_destination () =
   let module L = Layout_model in
-  let initial = L.of_page (L.Page "short") in
-  let layout = L.set_scroll initial (L.active initial).focus 720. in
+  let layout = L.of_page (L.Screen All_graphs) in
   let scheduler = Signal.scheduler () in
   let st =
     { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None
+    ; enabled = true
     ; restore_pending = false
     ; persisted_layout = layout
     }
   in
-  let scroller = Stub_dom.make_element "div" in
-  let scroll = ref 0. and scroll_max = ref 0. in
-  let descriptor = Js.Json.object_ (Js.Dict.empty ()) in
-  Stub_dom.set_field descriptor "configurable" true;
-  Stub_dom.set_field descriptor "get" (fun () -> !scroll);
-  Stub_dom.set_field descriptor "set"
-    (fun v -> scroll := Float.max 0. (Float.min v !scroll_max));
-  Stub_dom.define_prop scroller "scrollTop" descriptor;
-  let document = Stub_dom.document () and window = Stub_dom.window () in
-  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
-  let previous_timeout : (unit -> unit) -> int -> int = Stub_dom.get_field window "setTimeout" in
-  let pending = Queue.create () in
-  Stub_dom.set_field document "getElementById"
-    (fun id -> if id = "main-content-container" then scroller else previous_by_id id);
-  Stub_dom.set_field window "setTimeout"
-    (fun f _ms ->
-      Queue.add f pending;
-      Queue.length pending);
-  let previous_hash = Ui_services.nav_hash () in
-  let restore () =
-    Ui_services.nav_replace_hash previous_hash;
-    Stub_dom.set_field document "getElementById" previous_by_id;
-    Stub_dom.set_field window "setTimeout" previous_timeout
-  in
-  let run_timer () = (Queue.take pending) () in
-  Fun.protect
-    ~finally:restore
-    (fun () ->
-      Ui_services.nav_replace_hash "#/page/short";
-      Layout_state.route_committed st (Model.Page "short");
-      run_timer ();
-      check "the short page clamps the first restored offset"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
-      scroll_max := 1000.;
-      Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
-      Layout_state.sync_pane_from_route st (Model.Page "long");
-      run_timer ();
-      check "a stale scroll retry cannot cross into another visit"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.))
+  check "all graphs is not an initial graph destination"
+    (Layout_state.current_hash ~initial:true st = None);
+  check "the visible all graphs pane still owns its explicit hash"
+    (Layout_state.current_hash st = Some "#/graphs")
 
-let () = test_layout_scroll_restore_retry ()
+let () = test_all_graphs_not_initial_destination ()
 
 (* Consume the native benchmark's Transit rows through the palette's actual
    visibility and grouping logic. Only selectable node UUIDs are scored. *)
@@ -144,6 +115,11 @@ let () =
     {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "block labels use readable reference names and preserve literal code"
+    {js|See 中😀x and `[[literal]]` [[unfinished|js}
+    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
+  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}
@@ -194,6 +170,28 @@ let () =
        = [ "src", "  data:image/png;base64,AAAA  " ]
     && Logseq_el.attrs_json [ "title", "a\rb" ] = "{\"title\":\"a\\rb\"}"
     && not (Render_html_safety.allowed_tag "script"))
+
+let () =
+  let install_emoji_data : unit -> unit = [%mel.raw
+    "function () { window.__emojiData = require('@emoji-mart/data') }"] in
+  install_emoji_data ();
+  let emoji_tokens source =
+    List.filter
+      (fun (tok : Render_inline.span_tok) ->
+        match tok.tok_spec with
+        | Render_inline.Rs_atomic (_, "ed-emoji") -> true
+        | _ -> false)
+      (Render_inline.match_tokens source)
+  in
+  check "numeric clock fragments are not inline emoji tokens"
+    (emoji_tokens "zz71typed time 12:44:15 end" = []
+    && emoji_tokens "01:02:03 middle 12:44:15" = []);
+  check "unknown shortcodes remain source text"
+    (emoji_tokens "unknown :notarealemoji71: end" = []
+    && Render_inline.plain_text "unknown :notarealemoji71: end" = Some "unknown :notarealemoji71: end"
+    && Render_inline.plain_text "underscored :_draft_: end" = Some "underscored :_draft_: end");
+  check "valid emoji ids and aliases remain inline emoji tokens"
+    (List.length (emoji_tokens "valid :smile: numeric :100: alias :thumbsup:") = 3)
 
 let () =
   check "Hours that overflow seconds produce no timestamp"
@@ -276,21 +274,16 @@ let outcome_tag = function
   | Editor_cmds.Unknown c -> "unknown:" ^ c
   | Editor_cmds.No_target -> "no-target"
 
-let rec cmds_after n f =
-  ignore
-    (Js.Promise.(resolve () |> then_ (fun () ->
-         if n <= 0 then (f (); Js.Promise.resolve ())
-         else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
-
 let test_editor_cmds () =
-  let clip = ref [] and side = ref [] and dialogs = ref []
+  let clip = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
   let invokes = ref [] in
   let prev_model = !Runtime.read_model in
   Editor_cmds.install_host
     { Editor_cmds.clipboard_write = (fun s -> clip := !clip @ [ s ])
-    ; open_right_sidebar = (fun u -> side := !side @ [ u ])
     ; pick_files = (fun () -> incr picked)
+    ; show_file_in_folder =
+        Editor_cmds.Supported (fun uuid -> reveals := !reveals @ [ uuid ])
     ; exec_plugin_ctx =
         Editor_cmds.Supported
           (fun ~uuid ~plugin ~key ->
@@ -358,7 +351,7 @@ let test_editor_cmds () =
                         ~scope:"main" ~base:"Copy me" ())
                     u }))
     ; clipboard = (fun () -> !clip)
-    ; sidebars = (fun () -> !side)
+    ; reveals = (fun () -> !reveals)
     ; dialogs = (fun () -> !dialogs)
     ; picked = (fun () -> !picked)
     ; plugin_calls = (fun () -> !plugs)
@@ -666,9 +659,11 @@ let test_router () =
     (Router.parse_path "page/my%20page" = Page "my page");
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
-  (* master parity: only /page/* routes exist; a block uuid inside the
-     page segment resolves to the zoom view at load time, while /block/*
-     itself is an unknown route *)
+  (* A block uuid inside the page segment resolves to the zoom view at load
+     time, while /block/* itself is an unknown route. *)
+  check "route page block deep link"
+    (Router.parse_path "page/foo/block/header%202"
+     = Page_block ("foo", "header 2"));
   check "route block is Not_found"
     (match Router.parse_path "block/abc-123" with
      | Not_found _ -> true
@@ -745,6 +740,17 @@ let test_update_loaders () =
   let m2 = Update.update m1 (Action.Page_loaded p) in
   check "page_loaded sets route_page"
     (m2.route_page = Some p && not m2.page_missing);
+  let reading = { m2 with phase = Ready; repo = Some "Books"; route = Model.Page "Reading list";
+                          page_ref_count = 3; unlinked_exists = true } in
+  let reopen repo = Update.update reading (Action.Boot_graph_ready (repo, Wire.Map [])) in
+  let switching = reopen "Travels" in
+  check "the incoming graph never shows the previous page or its reference views while loading"
+    (switching.repo = Some "Travels" && switching.route <> reading.route
+     && switching.route_page = None && not switching.page_missing
+     && switching.page_ref_count = 0 && not switching.unlinked_exists);
+  let same = reopen "Books" in
+  check "reopening the same graph keeps its current page"
+    (same.route = reading.route && same.route_page = Some p);
   let m3 = Update.update m2 Action.Page_load_failed in
   check "page_load_failed clears page + flags missing"
     (m3.route_page = None && m3.page_missing);
@@ -795,11 +801,7 @@ let test_update_popups2 () =
   check "unlinked open toggles off" (not m8.unlinked_open);
   check "unlinked open toggles back"
     (Update.update m8 Action.Unlinked_toggle_open).unlinked_open;
-  let m11 = Update.update m8 Action.Help_toggle in
-  check "help open" m11.help_open;
-  check "help toggle back"
-    (not (Update.update m11 Action.Help_toggle).help_open);
-  let m12 = Update.update m11 Action.Toasts_clear in
+  let m12 = Update.update m8 Action.Toasts_clear in
   check "toasts cleared" (m12.toasts = []);
   (* Navigate_to resets all page-local UI state *)
   let dirty =
@@ -901,6 +903,14 @@ let test_edn2 () =
     check "EDN rejects invalid tagged values"
       (try ignore (Edn.parse source); false with Edn.Parse_error _ -> true))
     ["#uuid nil"; "#inst \"not a date\""];
+  let regex = {|#"\s+\uD83D\uDE00x"|} in
+  check "EDN preserves regex escapes across a query round trip"
+    (Edn.to_string (Edn.parse_exact regex) = regex);
+  check "browser backups isolate literal percent escapes"
+    (Asset_store.asset_dir "logseq_db_A B" = "/A B/assets"
+     && Asset_store.asset_dir "logseq_db_Field%2fNotes" = "/Field%2fNotes/assets"
+     && Asset_store.asset_dir "logseq_db_Field%41" = "/Field%41/assets"
+     && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
   check "EDN combines escaped surrogate pairs and keeps the next character"
     (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
   List.iter (fun source ->
@@ -1468,25 +1478,21 @@ let test_decode4 () =
   check "block/name makes it a page"
     ((Decode.block_of_wire (wmap [ ("block/name", Wire.String "n") ]))
        .block_is_page);
-  (* heading: direct field, property int in range, bool -> level+1 *)
-  check "heading-level field"
-    ((Decode.block_of_wire
-        (wmap [ ("block/heading-level", Wire.Int 4) ])).block_heading
+  let heading value = Decode.block_of_wire (wmap [ "logseq.property/heading", value ]) in
+  check "heading-level field takes precedence"
+    (Model.heading_level (Decode.block_of_wire
+       (wmap [ "block/heading-level", Wire.Int 4; "logseq.property/heading", Wire.Bool true ]))
      = Some 4);
-  check "heading prop int"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 3) ])).block_heading
-     = Some 3);
+  let fixed = heading (Wire.Int 3) in
+  check "explicit heading is independent of nesting"
+    (Model.heading_level { fixed with block_level = 4 } = Some 3);
   check "heading prop out of range"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 9) ])).block_heading
-     = None);
-  check "heading bool -> level+1"
-    ((Decode.block_of_wire
-        (wmap
-           [ ("block/level", Wire.Int 2)
-           ; ("logseq.property/heading", Wire.Bool true) ])).block_heading
-     = Some 3)
+    (Model.heading_level (heading (Wire.Int 9)) = None);
+  let auto = heading (Wire.Bool true) in
+  check "automatic heading follows the level assigned after decoding"
+    (Model.heading_level auto = Some 2
+     && Model.heading_level { auto with block_level = 3 } = Some 4
+     && Model.heading_level { auto with block_level = 7 } = Some 6)
 
 let test_decode5 () =
   (* asset fields *)
@@ -1504,6 +1510,12 @@ let test_decode5 () =
     (a.block_asset_type = Some "image" && a.block_asset_width = Some 100
     && a.block_asset_height = Some 50 && a.block_asset_resize = Some 33
     && a.block_asset_align = Some "center");
+  let file block = Editor_state.local_asset_file "u1" block in
+  check "local assets use the stored extension for reveal" (file a = Some "u1.image");
+  check "remote assets do not offer local reveal"
+    (file {a with block_asset_url = Some "https://example.test/asset"} = None);
+  check "ordinary blocks do not offer local reveal"
+    (file {a with block_asset_type = None} = None);
   (* comment targets count *)
   let c =
     Decode.block_of_wire
@@ -1998,7 +2010,7 @@ let test_outliner_ops3 () =
         Wire.map_get_string copied "block/title"
     | _ -> None
   in
-  xfail "structured clipboard uses raw titles instead of display titles"
+  check "structured clipboard uses raw titles instead of display titles"
     (copied_title
        (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
           [ raw_title_block ])
@@ -2186,14 +2198,15 @@ let test_outliner_ops5 () =
     && not (Decode.tag_hidden (wmap [])));
   let mixed = Decode.block_of_wire (wmap [
     "block/tags", Wire.Array [
+      Wire.Keyword "logseq.class/Asset";
       wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
             "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
       wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
-            "block/title", Wire.String "Topic"; "block/uuid", Wire.Uuid "topic";
+            "block/title", Wire.String "Topic name"; "block/uuid", Wire.Uuid "topic";
             "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
-  check "Hidden tags keep their class without displacing visible chip identities"
+  check "Only titled, visible tags contribute chip labels and identities"
     (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
-     && mixed.block_tags = ["Topic"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tags = ["Topic name"] && mixed.block_chip_idents = ["user.class/Topic"]
      && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]
@@ -2545,6 +2558,72 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
+let test_cmdk_search_completion ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
+  let scheduler = Signal.scheduler () in
+  let searches = ref [] in
+  let page = wmap [ "block/uuid", Wire.Uuid "match"
+                  ; "block/title", Wire.String "Needle result"
+                  ; "page?", Wire.Bool true ] in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; set_timeout = (fun f _ -> f ())
+    ; reset_search_scroll = (fun () -> ())
+    ; invoke = (fun name args ->
+        match name, args with
+        | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+            Ui_task.resolve (Wire.Array [page])
+        | "thread-api/search-blocks", [_; Wire.String q; _] ->
+            searches := q :: !searches;
+            (match q with
+             | "missing" -> failwith "dispatch failed"
+             | "needle" -> Ui_task.reject (Failure "search failed")
+             | _ ->
+                 let model = Runtime.model () in
+                 Runtime.read_model := (fun () ->
+                     { model with context_revision = model.context_revision + 1 });
+                 Ui_task.resolve (Wire.Array [page]))
+        | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let has_create v =
+    Array.exists (fun (it : C.item) ->
+        match it.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+      (C.flat_items v)
+  in
+  let opens_match v =
+    Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+    = Some (C.Open_page "match")
+  in
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "missing";
+  C.run_highlighted st;
+  settle (fun () ->
+      let v = C.get st in
+      check "Dispatch failure settles without creating or replaying Enter"
+        (v.open_ && v.results_query = "missing" && not (has_create v)
+         && !(st.pending_enter) = None);
+      C.on_input st "needle";
+      settle (fun () ->
+          let v = C.get st in
+          check "A rejected full search retains the matching page and hides creation"
+            (v.results_query = "needle" && opens_match v && not (has_create v));
+          C.on_input st "Need";
+          settle (fun () ->
+              let v = C.get st in
+              check "A context update during search still publishes the current match"
+                (v.results_query = "Need" && opens_match v && has_create v);
+              check "Each query dispatches one full search"
+                (List.rev !searches = ["missing"; "needle"; "Need"]);
+              Runtime.read_model := previous_model;
+              C.services_ref := previous_services;
+              Signal.stabilize scheduler;
+              finish ())))
+
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -2708,8 +2787,6 @@ let test_cmdk_block_reveal ~finish =
   let cases =
     [ "Original block gets its page and anchor", `None, false,
         "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
-    ; "Sidebar filter clearing keeps the selected block reveal active", `Sidebar, false,
-        "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
     ; "Property-origin reveal retains the resolved target's own page", `Tagged, false,
         "#/page/page-q?graph-id=graph-g&anchor=ls-block-owner-o"
     ; "Original collapsed ancestors zoom the resolved target", `Tagged, true,
@@ -2731,7 +2808,7 @@ let test_cmdk_block_reveal ~finish =
           else original in
         let parents =
           match origin_shape with
-          | `None | `Sidebar -> []
+          | `None -> []
           | `Scalar ->
             [ wmap ["db/id", Wire.Int 195; "block/uuid", Wire.Uuid "page-p"]
             ; wmap ["db/id", Wire.Int 205; "block/uuid", Wire.Uuid "owner-o";
@@ -2771,53 +2848,13 @@ let test_cmdk_block_reveal ~finish =
             Ui_task.resolve answer) } in
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
-        let sidebar = origin_shape = `Sidebar in
-        let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; sidebar; filter};
+        C.set st {C.initial_view with open_ = true};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
-        if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
-          check label (Ui_services.nav_hash () = expected
-                       && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
+          check label (Ui_services.nav_hash () = expected);
           run rest) 0)
   in
   run cases
-
-let test_cmdk_sidebar_recents ~finish =
-  let module C = Cmdk_state in
-  let recent_ids = ref [42] in
-  let page id =
-    wmap ["block/uuid", Wire.Uuid ("recent-" ^ string_of_int id);
-          "block/title", Wire.String ("Recent page " ^ string_of_int id)]
-  in
-  let services = { (Cmdk_host.services ()) with
-    repo = (fun () -> Some "cmdk-fixture");
-    sidebar_recent_ids = (fun _ -> !recent_ids);
-    invoke = (fun name args ->
-      Ui_task.resolve (match name, args with
-        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List ids] ->
-            Wire.Array (List.filter_map (function Wire.Int id -> Some (page id) | _ -> None) ids)
-        | _ -> Wire.Nil)) } in
-  let input = {js|   |js} in
-  let st = C.make_sidebar (Signal.scheduler ()) services input in
-  let recents () =
-    match List.find_opt (fun (g : C.group) -> g.gid = C.G_recently_updated) (C.get st).groups with
-    | Some group -> List.map (fun (it : C.item) -> it.act) group.gitems
-    | None -> []
-  in
-  ignore (Ui_services.timers_timeout (fun () ->
-    check "Whitespace-only sidebar search keeps its query and shows recent pages"
-      ((C.get st).input = input
-       && recents () = [C.Open_page "recent-42"]
-       && not (List.exists (fun (g : C.group) -> g.gid = C.G_create)
-                 (C.get st).groups));
-    C.on_input st "Nonblank search";
-    recent_ids := [43; 42];
-    ignore (C.clear_or_close st);
-    ignore (Ui_services.timers_timeout (fun () ->
-      check "Clearing a mounted sidebar search includes pages visited since mounting"
-        (recents () = [C.Open_page "recent-43"; C.Open_page "recent-42"]);
-      finish ()) 0)) 0)
 
 let test_cmdk_groups () =
   let gids v q rows total =
@@ -2976,44 +3013,22 @@ let test_cmdk_result_destinations () =
       is_mac = (fun () -> mac);
       repo = (fun () -> None);
       matches_shortcut = (fun _ _ -> false);
-      layout_open_tab_uuid = (fun uuid -> opened := (`Tab, uuid) :: !opened);
-      sidebar_open_uuid = (fun uuid -> opened := (`Sidebar, uuid) :: !opened) } in
+      layout_open_tab_uuid = (fun uuid -> opened := uuid :: !opened) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     let results query uuid =
       let hit = cmdk_item ~act:(C.Open_page uuid) query in
       C.set st { C.initial_view with open_ = true; input = "new"; results_query = query;
         hl = 0; groups = [cmdk_group C.G_nodes [hit]] } in
-    List.iter (fun (alt, expected) ->
-      opened := [];
       results "old" "stale";
       ignore (Cmdk_view.handle_keydown st
-        { key = "Enter"; ctrl = not mac && not alt; meta = mac && not alt; shift = false;
-          alt; composing = false; query_text_selected = false });
+        { key = "Enter"; ctrl = not mac; meta = mac; shift = false;
+          alt = false; composing = false; query_text_selected = false });
       check "Modified Enter never opens a stale result" (!opened = [] && (C.get st).open_);
       let pending = Option.get !(st.pending_enter) in
       results "new" "current";
       pending.enter_fire ();
       check "Deferred Enter keeps its original destination on both platforms"
-        (!opened = [expected, "current"] && not (C.get st).open_))
-      [false, `Tab; true, `Sidebar]) [true; false]
-
-let test_cmdk_blank_sidebar_pin () =
-  let module C = Cmdk_state in
-  let pins_query input =
-    let pinned = ref None in
-    let services =
-      { (Cmdk_host.services ()) with
-        is_mac = (fun () -> true);
-        matches_shortcut = (fun _ _ -> false);
-        sidebar_add_search = (fun query -> pinned := Some query) } in
-    let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input };
-    ignore (Cmdk_view.handle_keydown st
-      { key = "Enter"; ctrl = false; meta = true; shift = true; alt = false;
-        composing = false; query_text_selected = false });
-    not (C.get st).open_ && !pinned = Some input
-  in
-  check "Cmd+K pins the original blank query" (List.for_all pins_query [ ""; "   " ])
+        (!opened = ["current"] && not (C.get st).open_)) [true; false]
 
 let test_cmdk_whitespace_escape () =
   let module C = Cmdk_state in
@@ -3039,7 +3054,7 @@ let test_cmdk_whitespace_escape () =
 let test_cmdk_move_shift_return () =
   let module C = Cmdk_state in
   let selected = [ "first"; "second" ] in
-  let applied = ref [] and opened_in_sidebar = ref [] in
+  let applied = ref [] in
   let move_op = Wire.String "move-selected-blocks" in
   let services =
     { (Cmdk_host.services ()) with
@@ -3052,8 +3067,7 @@ let test_cmdk_move_shift_return () =
         check "move uses both selected blocks in order and the highlighted destination"
           (uuids = selected && target = "destination");
         move_op);
-      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
-      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ()) } in
   let st = C.make ~register:false (Signal.scheduler ()) services in
   C.set st
     { C.initial_view with open_ = true; move_mode = true;
@@ -3064,7 +3078,7 @@ let test_cmdk_move_shift_return () =
         alt = false; composing = false; query_text_selected = false } in
   check "Move blocks to uses Shift+Return to move the selection"
     (answer.prevent && answer.stop && !applied = [ move_op ]
-     && !opened_in_sidebar = [] && not (C.get st).open_)
+     && not (C.get st).open_)
 
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
@@ -3906,6 +3920,9 @@ let test_views_db () =
     (Ui_unicode.utf16_units {js|😀|js} = [| 0xD83D; 0xDE00 |]);
   check "utf16 mixed"
     (Ui_unicode.utf16_units {js|aé中|js} = [| 0x61; 0xE9; 0x4E2D |]);
+  let emojis count = String.concat "" (List.init count (fun _ -> {js|😀|js})) in
+  check "truncate utf16 counts surrogate pairs"
+    (Ui_unicode.truncate_utf16 (emojis 25) (Ui_unicode.utf16_budget 48) = emojis 24);
   eqi "hash empty" 0 (Views_db.hash_string "");
   eqi "hash known answer" 1968171120 (Views_db.hash_string "abc");
   check "hash deterministic"
@@ -4065,6 +4082,20 @@ let test_views_state () =
   check "filters no filters key keeps or"
     (Views_state.filters_of_wire (wmap [ "or?", Wire.Bool true ])
      = ([], true));
+  check "scalar filter values render their property value"
+    (let scalar_uuid = "scalar-value" in
+     let blocks = Hashtbl.create 1 in
+     Hashtbl.replace blocks scalar_uuid
+       (wmap
+          [ "block/uuid", Wire.Uuid scalar_uuid
+          ; "logseq.property/value", Wire.Int 1 ]);
+     let label_inst = mk_view_inst "class-objects" in
+     Views_state.set label_inst
+       { (vget label_inst) with Views_state.blocks = blocks };
+     Views_head.filter_value_label label_inst
+       { Views_state.c_prop = "p/n"; c_op = "is"
+       ; c_val = Some (Wire.Set [ Wire.Uuid scalar_uuid ]) }
+     = "1");
   (* ctx_of: query-result emits row uuids; filters land when set *)
   let inst = mk_view_inst "query-result" in
   Views_state.set inst
@@ -4572,7 +4603,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false; show_chip = true }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -4585,13 +4616,13 @@ let test_popups_state () =
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
-     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | [{ ai_act = Tag_apply { title = "MyTag"; class_id = 1; _ }; _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
   popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
   popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
   check "trailing space reuses an existing multiword tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
-     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | [ { ai_act = Tag_apply { title = "Project Alpha"; class_id = 4; _ }; _ } ] -> true
      | _ -> false);
   check "new tag trims surrounding whitespace without removing internal spaces"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
@@ -4695,6 +4726,12 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
+  check "Autocomplete does not preview classes hidden on the node"
+    (match Popups_state.class_titles_of [wmap [
+       "db/id", Wire.Int 43; "block/title", Wire.String "Private";
+       "logseq.property.class/hide-from-node", Wire.Bool true]] with
+     | [{show_chip=false; _}] -> true
+     | _ -> false);
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
@@ -4702,8 +4739,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
@@ -4892,9 +4929,6 @@ let test_editor_actions () =
 
 let test_update2 () =
   let m0 = Model.initial in
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggle"
-    (m1.Model.right_sidebar_open = not m0.Model.right_sidebar_open);
   let rtc =
     { Model.rtc_lock = true; rtc_ws_state = "on"; rtc_graph_uuid = None
     ; rtc_local_tx = Some 3; rtc_remote_tx = Some 4
@@ -4902,7 +4936,7 @@ let test_update2 () =
     ; rtc_pending_asset = 2; rtc_pending_server = 3
     ; rtc_online_users = []; rtc_missing_files = [] }
   in
-  let m2 = Update.update m1 (Action.Rtc_state rtc) in
+  let m2 = Update.update m0 (Action.Rtc_state rtc) in
   check "rtc_state sets" (m2.Model.rtc = Some rtc);
   let m3 = Update.update m2 Action.Rtc_state_clear in
   check "rtc cleared" (m3.Model.rtc = None);
@@ -5057,115 +5091,21 @@ let test_properties_data () =
    | _ -> check "positioned row" false);
   check "positioned missing" (Properties_data.positioned_rows block_w "zzz" = [])
 
-(* ---- sidebar_state ---- *)
-
-let test_sidebar_favorite_order () =
-  let original = ["a"; "b"; "c"] in
-  check "favorite moves preserve every identity at the target's original index"
-    (List.for_all (fun (source, target, expected) ->
-       Sidebar_state.favorite_order ~source ~target original = expected)
-      [ ("a", "c", ["b"; "c"; "a"])
-      ; ("c", "a", ["c"; "a"; "b"])
-      ; ("a", "b", ["b"; "a"; "c"])
-      ; ("b", "a", ["b"; "a"; "c"])
-      ; ("b", "b", original)
-      ; ("gone", "b", original)
-      ; ("a", "gone", original) ]
-     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = []);
-  check "favorite downward outside drop moves the source to the end"
-    (Sidebar_state.favorite_order_end ~source:"a" original = ["b"; "c"; "a"]
-     && Sidebar_state.favorite_order_end ~source:"c" original = original
-     && Sidebar_state.favorite_order_end ~source:"gone" original = original)
-
-let test_sidebar_recents () =
-  let previous = Ui_services.storage_get "recent-pages" in
-  Fun.protect
-    ~finally:(fun () ->
-      match previous with
-      | Some value -> Ui_services.storage_set "recent-pages" value
-      | None -> Ui_services.storage_remove "recent-pages")
-    (fun () ->
-      Ui_services.storage_set "recent-pages" "{}";
-      List.iter (Sidebar_state.push_recent "first") (List.init 16 (fun i -> i + 1));
-      Sidebar_state.push_recent "second" 99;
-      Sidebar_state.push_recent "first" 5;
-      check "recent navigation keeps insertion order, limit and graph isolation"
-        (Sidebar_state.recent_ids_of_storage "first" = List.init 15 (fun i -> 16 - i)
-         && Sidebar_state.recent_ids_of_storage "second" = [99]))
-
-let test_sidebar_state () =
-  let p = page [ block "b" "B" ] in
-  let it = Sidebar_state.item_of_page p in
-  let other = { it with Sidebar_state.key = "second"; title = "Second" } in
-  let snapshot = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; other] in
-  check "sidebar state survives its storage round trip"
-    (Edn.parse (Edn.to_string snapshot) = snapshot);
-  let unchanged = Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-      ~repo:"graph" ~open_:false [{ other with collapsed = true }; it] in
-  check "sidebar open state persists without reorder or collapse"
-    (Wire.get unchanged "open?" = Some (Wire.Bool false)
-     && Wire.get unchanged "items" = Wire.get snapshot "items");
-  let search = { other with kind = "search"; title = "original" } in
-  let before_edit = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; search] in
-  let after_edit = Sidebar_state.right_sidebar_snapshot ~previous:before_edit
-      ~repo:"graph" ~open_:false [{ search with title = "" }; it] in
-  check "sidebar storage saves a cleared search without changing pane order"
-    (List.map (fun item -> Wire.map_get_string item "key",
-                           Wire.map_get_string item "title")
-      (Sidebar_state.saved_sidebar_items after_edit)
-     = [Some it.key, Some it.title; Some search.key, Some ""]);
-  check "closing all sidebar items persists empty membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"graph" ~open_:false []) = []);
-  check "a different graph cannot reuse saved sidebar membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"other" ~open_:true [other]) <>
-      Sidebar_state.saved_sidebar_items snapshot);
-  check "item_of_page"
-    (it.Sidebar_state.key = "page-p" && it.kind = "page"
-    && it.title = "p" && it.page_ref = Some "p"
-    && it.props_collapsed);
-  check "item_of_page tag keeps props"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_is_tag = true }).props_collapsed
-     = false);
-  check "item_of_page uuid ref"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_title = "" }).page_ref
-     = Some "p");
-  eqs "page_key uuid" "u:p" (Sidebar_state.page_key p);
-  eqs "page_key dbid" "d:5"
-    (Sidebar_state.page_key
-       { p with Model.page_uuid = None; page_db_id = Some 5 });
-  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
-  check "sidebar resolves page references and preserves unknown references"
-    (Sidebar_state.breadcrumb_titles
-       (wmap ["ancestors", Wire.Array
-          [wmap ["block/title", Wire.String "T1"];
-           wmap ["block/name", Wire.String "n2"];
-           wmap ["block/title", Wire.String ({js|서울 [[|js} ^ id ^ "]] [[unknown]]")];
-           Wire.Int 3];
-         "ref-titles", Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}]])
-     = ["T1"; "n2"; {js|서울 [[京都]] [[unknown]]|js}]);
-  check "is_page_entity class"
-    (Sidebar_state.is_page_entity
-       (wmap
-          [ "block/tags"
-          , Wire.Set [ wmap [ "db/ident", Wire.String "logseq.class/Page" ] ]
-          ; "block/page", Wire.Int 1 ]));
-  check "is_page_entity name no page"
-    (Sidebar_state.is_page_entity (wmap [ "block/name", Wire.String "n" ]));
-  check "is_page_entity block"
-    (not
-       (Sidebar_state.is_page_entity
-          (wmap [ "block/page", Wire.Int 1; "block/title", Wire.String "t" ])));
-  check "sidebar block_of_pair"
-    (Sidebar_state.block_of_pair (Wire.Map [ (Wire.Keyword "block", Wire.Int 4) ])
-     = Wire.Int 4)
+let test_pane_document () =
+  let child = block "child" "Child" in
+  let document = Pane_document.of_page
+      (page [ block ~children:[ child ] "root" "Root" ]) in
+  let changed key uuid = [ Subs_state.watch_key_uuid key uuid ] in
+  check "a pane follows its page and every descendant"
+    (List.for_all (fun affected -> Pane_document.affected_by affected document)
+      [ changed "entity" "p"; changed "children" "root"; changed "entity" "child"
+      ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
+  check "a pane ignores other pages"
+    (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "new rows keep the pane frame"
+    (Pane_document.same_frame document { document with blocks = [ child ] });
+  check "a new title replaces the pane frame"
+    (not (Pane_document.same_frame document { document with title = "Renamed" }))
 
 (* ---- settings_state / cards_state / graphs_ops / boot ---- *)
 
@@ -5190,68 +5130,6 @@ let test_settings_state () =
     (Settings_state.map_dissoc "k" kvs = [ (Wire.String "s", Wire.Int 9) ]);
   check "map_dissoc keeps strings"
     (Settings_state.map_dissoc "s" kvs = kvs)
-
-let test_cards_state () =
-  check "cards elems"
-    (Wire.elems (Wire.Set [ Wire.Int 1 ]) = [ Wire.Int 1 ]);
-  check "cards elems other" (Wire.elems Wire.Nil = []);
-  (* uuid refs -> names; spaced names keep [[..]] *)
-  check "refs_to_names"
-    (Cards_state.refs_to_names "x [[u1]] #[[u2]] and #u3"
-       [ ("u1", "A"); ("u2", "B C"); ("u3", "D") ]
-     = "x [[A]] #[[B C]] and #u3");
-  check "refs_to_names untouched"
-    (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
-  let saved = !model_stub in
-  let previous_cards = !Cards_state.st_ref in
-  let source = Signal.(value (state (scheduler ()) Model.initial)) in
-  let cards = Cards_state.init source in
-  Fun.protect
-    ~finally:(fun () ->
-      Cards_state.close cards;
-      model_stub := saved;
-      Cards_state.st_ref := previous_cards)
-    (fun () ->
-       model_stub := {Model.initial with Model.graph_config =
-         Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
-       Cards_state.open_cards None;
-       check "disabled flashcards block the modal entry point"
-         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed))
-
-let test_cards_retry ~finish =
-  let saved = !model_stub and previous_cards = !Cards_state.st_ref
-  and previous_worker = !Runtime.worker in
-  Cards_state.st_ref := None;
-  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
-  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
-  let fail_decks = ref true in
-  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
-  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
-      if name = "thread-api/q" && !fail_decks then
-        Js.Promise.reject (Failure "deck fixture unavailable")
-      else worker.invoke_fn name args)};
-  Cards_state.open_cards None;
-  check "Flashcards waits for the first result before showing the modal"
-    (Runtime.signal_get cards.Cards_state.status = Cards_state.Opening);
-  ignore (Js.Global.setTimeout ~f:(fun () ->
-    check "A rejected deck load leaves Flashcards open with a retry state"
-      (Runtime.signal_get cards.Cards_state.status = Cards_state.Failed);
-    fail_decks := false;
-    Cards_state.reload cards;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
-      check "Retry distinguishes an empty deck from a failed load"
-        (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
-         && Runtime.signal_get cards.Cards_state.all_cards = []);
-      Cards_state.close cards;
-      Cards_state.open_cards None;
-      model_stub := {Model.initial with repo=Some "another-graph"};
-      ignore (Js.Global.setTimeout ~f:(fun () ->
-        check "A pending flashcard session closes when the graph changes"
-          (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
-        Cards_state.st_ref := previous_cards;
-        Runtime.worker := previous_worker;
-        model_stub := saved;
-        finish ()) 0)) 0)) 0)
 
 (* frontend.handler.search-test: the SDK search handler resolves a string
    page filter through the worker before invoking block search. *)
@@ -5309,10 +5187,732 @@ let test_sdk_search_page_filter ~finish =
      finish ();
      Js.Promise.resolve ())
 
+(* frontend.handler.export-test/export-sqlite-db-on-web-uses-file-system-writable:
+   when the browser exposes showSaveFilePicker, SQLite export should stream
+   the worker snapshot through the picker instead of falling back to a silent
+   blob download. *)
+let test_web_sqlite_export_save_picker ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_team/fieldlogseq_db_notes\\archive" in
+  let picked = ref [] in
+  let writes = ref [] in
+  let capture_save_file_picker : (string -> unit) -> (string -> unit) -> unit -> unit =
+    [%mel.raw {|function(pick, write) {
+      const previous = window.showSaveFilePicker;
+      window.showSaveFilePicker = (opts) => {
+        pick((opts && opts.suggestedName) || "");
+        return Promise.resolve({createWritable() {
+          return Promise.resolve({
+            write() { write("write"); return Promise.resolve(); },
+            close() { write("close"); return Promise.resolve(); }
+          });
+        }});
+      };
+      return () => { window.showSaveFilePicker = previous; };
+    }|}]
+  in
+  let restore_picker = capture_save_file_picker
+      (fun name -> picked := !picked @ [ name ])
+      (fun event -> writes := !writes @ [ event ]) in
+  let restore () =
+    restore_picker ();
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    finish ()
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            Js.Promise.resolve
+              (if name = "thread-api/export-db-binary"
+               then Wire.Binary ""
+               else Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let valid_suggested_name name =
+    let prefix = "logseq_db_team_fieldlogseq_db_notes_archive_" in
+    Str_util.starts_with_ci name prefix
+    && Str_util.ends_with name ".sqlite"
+    && String.length name > String.length prefix + 7 + 1
+  in
+  ignore
+    ((let* () = Exporter.export_binary () in
+      let* () =
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+            ignore
+              (Js.Global.setTimeout ~f:(fun () ->
+                   let value = () in
+                   resolve value [@u])
+                10))
+      in
+      check "Web SQLite export uses the File System Access save picker"
+        (List.exists valid_suggested_name !picked && !writes = [ "write"; "close" ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("web sqlite export test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
+   and logout asks the worker to discard the persisted E2EE password before
+   clearing the auth session. *)
+let test_user_token_lifecycle ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  Ui_services.storage_set "refresh-token" "refresh-existing";
+  ignore
+    ((let* () = Platform.save_auth_tokens "id-v2" "access-v2" "" in
+      check "Saving refreshed auth tokens preserves the existing refresh token"
+        (Ui_services.storage_get "refresh-token" = Some "refresh-existing");
+      let* () = Platform.save_auth_tokens "id-v3" "access-v3" "refresh-new" in
+      check "A Cognito refresh token replaces the stored one"
+        (Ui_services.storage_get "id-token" = Some "id-v3"
+         && Ui_services.storage_get "access-token" = Some "access-v3"
+         && Ui_services.storage_get "refresh-token" = Some "refresh-new");
+      let calls = ref [] in
+      ignore
+        (Fake_worker.install (fun name _ ->
+             calls := !calls @ [ name ];
+             Wire.Nil));
+      let* () = Rtc_flows.sign_out () in
+      check "Logout asks the worker to clear the persisted E2EE password"
+        (List.mem "thread-api/clear-e2ee-password" !calls);
+      check "Logout clears all stored auth tokens"
+        (Ui_services.storage_get "id-token" = None
+         && Ui_services.storage_get "access-token" = None
+         && Ui_services.storage_get "refresh-token" = None);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.common.page-test/delete-page and after-page-renamed:
+   deleting or renaming the configured default-home page must update
+   :default-home without dropping its sidebar configuration. *)
+let test_page_home_config_updates ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_page_home_config" in
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  let initial_config = "{:default-home {:page \"Old Page\" :sidebar [\"Contents\"]}}" in
+  let file_content = ref (Wire.String initial_config) in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  let transacted_contents () =
+    List.filter_map
+      (fun (name, args) ->
+        match name, args with
+        | ( "thread-api/transact"
+          , [ Wire.String _; Wire.Array [ file ]; _; _ ] ) -> (
+            match Wire.map_get_string file "file/content" with
+            | Some content -> Some content
+            | None -> None)
+        | _ -> None)
+      !calls
+  in
+  let contains needle text = Str_util.contains text needle in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/get-file-content" -> !file_content
+               | "thread-api/pull" ->
+                   Wire.Map
+                     [ Wire.kw "block/uuid", Wire.Uuid uuid
+                     ; Wire.kw "block/title", Wire.String "Old Page" ]
+               | "thread-api/apply-outliner-ops" ->
+                   Wire.Map [ Wire.kw "result", Wire.Nil ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo
+    ; graph_config = Wire.Map [ Wire.kw "default-home", Wire.Map [ Wire.kw "page", Wire.String "Old Page"; Wire.kw "sidebar", Wire.Array [ Wire.String "Contents" ] ] ] };
+  ignore
+    ((let* () = Page_ops.rename uuid "New Page" in
+      check "Page rename uses the atomic worker rename op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "rename-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.String "New Page" ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Renaming the default home page updates default-home config"
+        (List.exists
+           (fun content ->
+             contains ":page \"New Page\"" content
+             && not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      calls := [];
+      file_content := Wire.String initial_config;
+      let* () = Page_ops.delete uuid in
+      check "Page delete uses the atomic worker delete op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "delete-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.Map [] ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Deleting the default home page clears only its default-home page entry"
+        (List.exists
+           (fun content ->
+             not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("page home config test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
+   the worker must receive the auth app state before db-sync-start tries to
+   open the remote-graph websocket. LUI also awaits the sync config because
+   daemon transports do not preserve un-awaited invocation ordering. *)
+let test_rtc_start_ordering ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    finish ()
+  in
+  let repo = "logseq_db_RTCOrdering" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  (match Rtc_flows.graph_session () with
+   | Some session ->
+       Graphs_ops.remote_cache :=
+         Some
+           ( session
+           , [ { Graphs_ops.name = "RTCOrdering"
+               ; uuid = "rtc-ordering-graph"
+               ; e2ee = false
+               ; role = "manager"
+               ; ready = true
+               ; schema_version = None
+               ; created_at = None } ] )
+   | None -> check "RTC ordering test has a graph session" false);
+  Rtc_ops.start repo;
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            0))
+  in
+  ignore
+    ((let* () = settle () in
+      let expected_payload =
+        Wire.Map
+          [ Wire.kw "git/current-repo", Wire.String repo
+          ; Wire.kw "auth/id-token", Wire.String "id-token"
+          ; Wire.kw "auth/access-token", Wire.String "access-token"
+          ; Wire.kw "auth/refresh-token", Wire.String "refresh-token"
+          ; Wire.kw "auth/oauth-client-id", Wire.String Rtc_ops.client_id
+          ; Wire.kw "auth/oauth-token-url", Wire.String Rtc_ops.oauth_token_url
+          ]
+      in
+      check "RTC start sends auth state, sync config, then db-sync-start"
+        (!calls
+         = [ "thread-api/sync-app-state", [ expected_payload ]
+           ; "thread-api/set-db-sync-config", [ Rtc_ops.db_sync_config () ]
+           ; "thread-api/db-sync-start", [ Wire.String repo ] ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC start ordering test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-skips-while-graph-upload-is-active
+   and rtc-start-skips-when-remote-graph-is-not-ready-for-use: start must
+   refuse an upload-in-progress or not-ready remote graph and stop sync instead
+   of opening db-sync-start. *)
+let test_rtc_start_readiness_gate ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state
+  and previous_graphs_meta = Ui_services.storage_get Graphs_meta.key in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage Graphs_meta.key previous_graphs_meta;
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_StartGate" in
+  let remote ?(ready=true) () =
+    { Graphs_ops.name = "StartGate"
+    ; uuid = "start-gate-graph"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready
+    ; schema_version = None
+    ; created_at = None }
+  in
+  let calls = ref [] in
+  let stop_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-stop") !calls in
+  let start_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-start") !calls in
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Rtc_flows.graph_session_state := None;
+  (match Rtc_flows.graph_session () with
+   | Some session -> Graphs_ops.remote_cache := Some (session, [ remote () ])
+   | None -> check "RTC readiness test has a graph session" false);
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start while graph upload is active"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      calls := [];
+      (match Rtc_flows.graph_session () with
+       | Some session -> Graphs_ops.remote_cache := Some (session, [ remote ~ready:false () ])
+       | None -> check "RTC readiness test keeps its graph session" false);
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start when the remote graph is not ready"
+        ((not (start_requested ())) && stop_requested ());
+      calls := [];
+      Graphs_meta.remember_uuid repo "start-gate-graph";
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start resumes a linked graph whose repair snapshot is not ready"
+        (start_requested () && not (stop_requested ()));
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC readiness gate test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
+   a slow account-A response must not populate the remote-graph cache after
+   the user has switched to account B. *)
+let test_remote_graph_account_isolation ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let finish_request = ref None in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            if name = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  finish_request := Some (fun value -> resolve value [@u]))
+            else Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "account-a";
+  Graphs_ops.remote_cache := None;
+  Rtc_flows.graph_session_state := None;
+  let request = Graphs_ops.list_remote_graphs () in
+  check "Remote graph list is loading for the first account"
+    (Graphs_ops.remote_loading ());
+  Ui_services.storage_set "id-token" "account-b";
+  let graph =
+    Wire.Map
+      [ Wire.kw "graph-name", Wire.String "Sample"
+      ; Wire.kw "graph-id", Wire.String "graph-id"
+      ; Wire.kw "role", Wire.String "manager"
+      ; Wire.kw "graph-ready-for-use?", Wire.Bool true ]
+  in
+  (match !finish_request with
+   | Some finish -> finish (Wire.List [ graph ])
+   | None -> check "Remote graph list reached the worker" false);
+  ignore
+    ((let* result = request in
+      check "A stale account response resolves without remote graphs"
+        (result = []);
+      check "A stale account response does not populate the cache"
+        (Graphs_ops.remote_graphs () = [] && not (Graphs_ops.remote_loading ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("remote graph account isolation test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test graph transfer mutex tests: a download
+   or upload must reject before touching the worker while another graph
+   transfer is active. *)
+let test_transfer_operation_mutex ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         Wire.Nil));
+  let rejected promise =
+    (let* () = promise in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let remote =
+    { Graphs_ops.name = "Demo"
+    ; uuid = "graph-2"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready = true
+    ; schema_version = None
+    ; created_at = None }
+  in
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
+      let* download_rejected = rejected (Graphs_ops.download_remote remote) in
+      check "Downloading a graph rejects while an upload is active"
+        (download_rejected && !calls = []);
+      Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
+      let* upload_rejected =
+        rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
+      in
+      check "Uploading a graph rejects while a download is active"
+        (upload_rejected && !calls = []);
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("transfer mutex test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-upload-graph-creates-remote-graph-as-not-ready
+   and rtc-upload-graph-syncs-cleared-refresh-token: upload syncs auth state
+   first, passes the requested e2ee flag to the worker, refreshes remote
+   graphs, and restarts sync. *)
+let test_rtc_upload_graph_flow ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_model = !model_stub
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_UploadFlow" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/db-sync-upload-graph" ->
+                   Wire.Map [ Wire.kw "graph-id", Wire.String "uploaded-graph" ]
+               | "thread-api/db-sync-list-remote-graphs" ->
+                   Wire.Array
+                     [ Wire.Map
+                         [ Wire.kw "graph-name", Wire.String "UploadFlow"
+                         ; Wire.kw "graph-id", Wire.String "uploaded-graph"
+                         ; Wire.kw "graph-e2ee?", Wire.Bool false
+                         ; Wire.kw "graph-ready-for-use?", Wire.Bool true ] ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_remove "refresh-token";
+  Rtc_flows.graph_session_state := None;
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  ignore
+    ((let* () = Graphs_ops.upload ~graph_e2ee:false repo in
+      let* () = settle () in
+      let first_calls = List.take 4 !calls in
+      check "RTC upload syncs auth and config before uploading"
+        (List.map fst first_calls
+         = [ "thread-api/sync-app-state"
+           ; "thread-api/set-db-sync-config"
+           ; "thread-api/db-sync-upload-graph"
+           ; "thread-api/db-sync-list-remote-graphs" ]);
+      check "RTC upload preserves a cleared refresh token key"
+        (match first_calls with
+         | ("thread-api/sync-app-state", [ Wire.Map entries ]) :: _ ->
+             List.exists
+               (fun (key, value) ->
+                 key = Wire.kw "auth/refresh-token" && value = Wire.Nil)
+               entries
+         | _ -> false);
+      check "RTC upload passes the requested e2ee flag"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/db-sync-upload-graph"
+             && args = [ Wire.String repo; Wire.Bool false ])
+           !calls);
+      check "RTC upload refreshes graphs and starts sync"
+        (List.exists (fun (name, _) -> name = "thread-api/db-sync-list-remote-graphs") !calls
+         && List.exists
+              (fun (name, args) ->
+                name = "thread-api/db-sync-start" && args = [ Wire.String repo ])
+              !calls);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC upload flow test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remove-member-request-test,
+   leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
+   Member management is a plain authenticated REST DELETE; it must not carry
+   the worker client-revision header used by sync HTTP coercion. *)
+let test_collaborator_member_requests ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let capture_fetch : (string -> string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(capture) {
+      const previous = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        capture(String(url), JSON.stringify({
+          method: init && init.method,
+          headers: init && init.headers,
+          body: init && init.body
+        }));
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}')
+        });
+      };
+      return () => { globalThis.fetch = previous; };
+    }|}]
+  in
+  let restore_fetch = ref (fun () -> ()) in
+  let restore () =
+    !restore_fetch ();
+    restore_storage "id-token" previous_id;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let requests = ref [] in
+  restore_fetch := capture_fetch (fun url init -> requests := !requests @ [ url, init ]);
+  let jwt_user2 = "x.eyJzdWIiOiJ1c2VyLTIifQ.y" in
+  let ensure_token = ref jwt_user2 in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun _name _args ->
+            Js.Promise.resolve
+              (Wire.Map [ Wire.kw "id-token", Wire.String !ensure_token ]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" jwt_user2;
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  ignore
+    ((let* removed = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Removing a collaborator accepts the REST success response" removed;
+      let jwt_user1 = "x.eyJzdWIiOiJ1c2VyLTEifQ.y" in
+      ensure_token := jwt_user1;
+      Ui_services.storage_set "id-token" jwt_user1;
+      let* left = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph accepts the REST success response" left;
+      Ui_services.storage_set "id-token" "token-without-user-claim";
+      let* missing = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph without a user claim does not issue a request"
+        (not missing);
+      let delete_requests =
+        List.filter
+          (fun (_url, init) ->
+            Str_util.contains init "\"method\":\"DELETE\"")
+          !requests
+      in
+      check "Member removal uses the member REST DELETE URL"
+        (List.exists
+           (fun (url, init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-2"
+             && Str_util.contains init ("Bearer " ^ jwt_user2)
+             && not (Str_util.contains init "x-sync-client-revision"))
+           delete_requests);
+      check "Leaving a graph deletes the current user's own member row"
+        (List.exists
+           (fun (url, _init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-1")
+           delete_requests);
+      check "The missing-user leave attempt stays below the REST layer"
+        (List.length delete_requests = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("collaborator member request test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
   check "invalid_chars ok" (Graphs_ops.invalid_chars "MyGraph" = []);
+  let cjk = String.concat "" (List.init 80 (fun _ -> {js|中|js})) in
+  check "new graph accepts exactly 255 UTF-8 bytes including the OPFS prefix"
+    (not (Graphs_ops.invalid_name (cjk ^ "ab")));
+  check "new graph rejects 256 UTF-8 bytes before submitting"
+    (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
+  check "web graph rejects the db storage prefix at the start"
+    (Graphs_ops.invalid_name "logseq_db_notes");
+  check "web graph rejects the db storage prefix when embedded"
+    (Graphs_ops.invalid_name "notes-logseq_db_suffix");
+  check "web validation reports invalid graph name reasons"
+    (List.map Platform.validate_graph_name
+       [ "notes-logseq_db_suffix"; "."; cjk ^ {js|中|js} ^ "logseq_db_"; "notes.v2" ]
+     = [ Some Platform.Db_version_prefix; Some Platform.Reserved_name
+       ; Some Platform.Name_too_long; None ]);
+  check "new graph rejects a single dot path segment"
+    (Graphs_ops.invalid_name ".");
+  check "new graph rejects a parent directory path segment"
+    (Graphs_ops.invalid_name "..");
+  check "new graph still accepts dotted normal names"
+    (not (Graphs_ops.invalid_name "notes.v2"));
+  let previous_send = !Runtime.app_send in
+  let state = ref Model.initial in
+  Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
+    Runtime.app_send := (fun action -> state := Update.update !state action; true);
+    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done;
+    check "repeated long names show one temporary warning"
+      (match !state.Model.toasts with
+       | [{Model.toast_duration = Some ms; _}] -> ms > 0
+       | _ -> false);
+    Graphs_ops.warn_invalid_name "notes-logseq_db_suffix";
+    check "embedded db storage prefix keeps the browser warning"
+      (match !state.Model.toasts with
+       | {Model.toast_text = text; toast_kind = "error"; _} :: _ ->
+           text = I18n.t "graph.validation/name-db-prefix-browser-error"
+       | _ -> false));
   eqs "short_name" "MyGraph" (Graphs_ops.short_name "logseq_db_MyGraph");
   eqs "short_name other" "other" (Graphs_ops.short_name "other");
   check "is_demo exact" (Graphs_ops.is_demo "logseq_db_Demo");
@@ -5355,6 +5955,401 @@ let test_rtc_error () =
   in
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
+
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
+
+(* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
+   stable navigation guard: deep links win, then this tab's graph, then the
+   persisted current graph, then the first registered graph. *)
+let test_startup_graph_resolution ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_boot-test-first"
+  and tab = "logseq_db_boot-test-tab"
+  and current = "logseq_db_boot-test-current"
+  and url = "logseq_db_boot-test-url"
+  and source = "logseq_db_boot-test-source"
+  and work = "logseq_db_boot-test-work"
+  and prefixed = "logseq_db_LOGSEQ_DB_Work"
+  and unicode = "logseq_db_" ^ {js|Équipe|js} in
+  let repos = [ first; tab; current; url; source; work; prefixed; unicode ] in
+  let url_uuid = "11111111-1111-1111-1111-111111111111"
+  and shared_uuid = "22222222-2222-4222-8222-222222222222"
+  and tab_uuid = "33333333-3333-4333-8333-333333333333" in
+  let previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo" in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let clear () =
+    Ui_services.session_set "ls-tab-repo" "";
+    Ui_services.session_set "ls-tab-graph-id" "";
+    Ui_services.storage_remove "ls-last-repo";
+    Ui_services.nav_set_hash "#/"
+  in
+  let run_case (name, expected, setup, expected_failure) =
+    clear ();
+    setup ();
+    let* selected = Boot.pick_graph repos in
+    if expected_failure then xfail name (selected = expected)
+    else check name (selected = expected);
+    Js.Promise.resolve ()
+  in
+  let rec sequence cases =
+    match cases with
+    | [] ->
+        Ui_services.nav_set_hash previous_hash;
+        restore_session "ls-tab-repo" previous_tab_repo;
+        restore_session "ls-tab-graph-id" previous_tab_graph_id;
+        restore_storage "ls-last-repo" previous_last_repo;
+        List.iter Graphs_meta.drop [ first; tab; current; url; source; work; prefixed; unicode ];
+        finish ();
+        Js.Promise.resolve ()
+    | case :: rest ->
+        let* () = run_case case in
+        sequence rest
+  in
+  ignore
+    (sequence
+       [ ( "startup resolution prefers this tab's repo over the persisted graph"
+         , tab
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution resolves a tab graph id through graph metadata"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab tab_uuid;
+             Ui_services.session_set "ls-tab-graph-id" tab_uuid)
+         , false )
+       ; ( "startup resolution prefers a graph-id deep link over the tab graph"
+         , url
+         , (fun () ->
+             Graphs_meta.remember_uuid url url_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ url_uuid))
+         , false )
+       ; ( "startup resolution keeps the tab copy when graphs share a graph id"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab shared_uuid;
+             Graphs_meta.remember_uuid source shared_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ shared_uuid))
+         , false )
+       ; ( "startup resolution ignores an unknown graph id and uses the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.storage_set "ls-last-repo" current;
+             Ui_services.nav_set_hash "#/page/Home?graph-id=99999999-9999-4999-8999-999999999999")
+         , false )
+       ; ( "startup resolution skips a missing tab repo before the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" "logseq_db_boot-test-missing";
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution skips a stale persisted repo before the first graph"
+         , first
+         , (fun () -> Ui_services.storage_set "ls-last-repo" "logseq_db_boot-test-deleted")
+         , false )
+       ; ( "startup resolution accepts legacy graph-name deep links"
+         , work
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
+         , false )
+       ; ( "startup resolution preserves names that only share the database prefix case-insensitively"
+         , prefixed
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=logseq_db_LOGSEQ_DB_Work")
+         , false )
+       ; ( "startup resolution matches legacy graph names with Unicode casing"
+         , unicode
+         , (fun () -> Ui_services.nav_set_hash ("#/page/Home?graph=" ^ {js|équipe|js}))
+         , false ) ])
+
+(* frontend.handler.graph-test: graph creation trims and lowercases the
+   user-entered short name, passes creation/opening intent explicitly to the
+   worker, and opening a graph remembers both the tab-scoped and persistent
+   graph selections plus the worker graph uuid. *)
+let test_graph_creation_and_open ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_Lifecycle Create"
+  and imported = "logseq_db_Lifecycle Import"
+  and uuid = "44444444-4444-4444-8444-444444444444" in
+  let previous_worker = !Runtime.worker
+  and previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo"
+  and previous_graph_uuid = !Runtime.current_graph_uuid
+  and previous_standalone = !Quick_add_state.standalone in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let restore () =
+    Ui_services.nav_set_hash previous_hash;
+    restore_session "ls-tab-repo" previous_tab_repo;
+    restore_session "ls-tab-graph-id" previous_tab_graph_id;
+    restore_storage "ls-last-repo" previous_last_repo;
+    Runtime.current_graph_uuid := previous_graph_uuid;
+    Quick_add_state.standalone := previous_standalone;
+    Runtime.worker := previous_worker;
+    Graphs_meta.drop first;
+    Graphs_meta.drop imported;
+    finish ()
+  in
+  let calls = ref [] in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ (name, args) ];
+         (match name with
+          | "thread-api/get-graph-uuid" -> Wire.Uuid uuid
+          | _ -> Wire.Nil)));
+  ignore
+    ((let* created = Graph.create_graph ~remote:true "  Lifecycle Create  " in
+      check "Graph creation trims whitespace without changing the entered name"
+        (created = first);
+      let* created_import =
+        Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" "Lifecycle Import"
+      in
+      check "Background import creation returns its normalized graph name"
+        (created_import = imported);
+      let creations =
+        List.filter_map
+          (fun (name, args) ->
+            match name, args with
+            | "thread-api/create-or-open-db", [ Wire.String repo; options ] ->
+                Some (repo, options)
+            | _ -> None)
+          !calls
+      in
+      (match creations with
+       | [ (repo1, opts1); (repo2, opts2) ] ->
+           check "Graph creation passes the normalized names to the worker"
+             (repo1 = first && repo2 = imported);
+           check "Interactive creation carries default config and remote intent"
+             (Wire.get opts1 "config" = Some (Wire.String Graph.default_config)
+              && Wire.get opts1 "creating-remote-graph?" = Some (Wire.Bool true)
+              && Wire.get opts1 "background?" = None
+              && Wire.get opts1 "create-only?" = None);
+           check "Interactive creation records the application revision as graph-git-sha"
+             (match Wire.get opts1 "graph-git-sha" with
+              | Some (Wire.String sha) -> sha <> ""
+              | _ -> false);
+           check "File import creation carries create-only intent"
+             (Wire.get opts2 "creating-remote-graph?" = None
+              && Wire.get opts2 "create-only?" = Some (Wire.Bool true));
+           check "File import creation marks the graph as a file-graph import"
+             (Wire.get opts2 "import-type" = Some (Wire.Keyword "file-graph"))
+       | _ -> check "Graph creation invokes the worker once per graph" false);
+      Ui_services.session_set "ls-tab-repo" "";
+      Ui_services.session_set "ls-tab-graph-id" "";
+      Ui_services.storage_remove "ls-last-repo";
+      Ui_services.nav_set_hash "#/";
+      Quick_add_state.standalone := false;
+      Runtime.hooks.on_graph_opened first;
+      cmds_after 15 (fun () ->
+        check "Opening a graph remembers the tab repo"
+          (Ui_services.session_get "ls-tab-repo" = Some first);
+        check "Opening a graph remembers the persistent graph"
+          (Ui_services.storage_get "ls-last-repo" = Some first);
+        check "Opening a graph remembers the worker graph uuid"
+          (Ui_services.session_get "ls-tab-graph-id" = Some uuid
+           && Graphs_meta.uuid_of first = Some uuid
+           && !Runtime.current_graph_uuid = Some uuid);
+        restore ());
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("graph creation lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.repo-config-test restore cases: reading graph config
+   goes through the worker file endpoint, and a missing or malformed file
+   falls back to usable defaults instead of breaking startup/settings. *)
+let test_repo_config_restore_fallback ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let bool_value key config = Wire.get config key in
+  ignore
+    ((let* valid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "Repo config restore reads config.edn through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_repo_config_restore"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Repo config restore uses the persisted setting"
+        (bool_value "ui/show-brackets?" valid = Some (Wire.Bool false));
+      file_content := Wire.Nil;
+      let* missing = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A missing repo config still provides default settings"
+        (bool_value "feature/enable-search-remove-accents?" missing
+         = Some (Wire.Bool true));
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A malformed repo config falls back to default settings"
+        (bool_value "feature/enable-search-remove-accents?" invalid
+         = Some (Wire.Bool true));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "repo config restore completed" false;
+          Ui_services.log_error ("repo config restore test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
+   set-config-recreates-missing-config-edn-test, and
+   set-config-repairs-invalid-config-edn-test. LUI persists file entities through
+   thread-api/transact instead of master's save-file!, but the recovery contract
+   is the same: a settings write must not be locked by a missing or malformed
+   config.edn. *)
+let test_config_mutation_recovery ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let restore () =
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let writes = ref [] in
+  let reject = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name, args with
+         | "thread-api/get-file-content", _ -> !file_content
+         | "thread-api/transact", [ Wire.String _; Wire.Array files; _; _ ] ->
+             let batch = List.map (fun file ->
+               Option.get (Wire.map_get_string file "file/path"),
+               Option.get (Wire.map_get_string file "file/content")) files in
+             writes := batch :: !writes;
+             if !reject then Wire.Tagged ("error", Wire.String "Write failed")
+             else (
+               file_content := Wire.String (List.assoc Sdk_config.config_path batch);
+               Wire.Nil)
+         | _ -> Wire.Nil));
+  let transacted_contents () =
+    List.concat !writes |> List.filter_map (fun (path, text) ->
+      if path = Sdk_config.config_path then Some text else None)
+  in
+  let write_key repo key value =
+    Sdk_config.mutate_config repo (fun cfg ->
+        let key_wire = Wire.kw key in
+        let entries =
+          match cfg with Wire.Map entries -> entries | _ -> []
+        in
+        let kept =
+          List.filter (fun (existing, _) -> existing <> key_wire) entries
+        in
+        Wire.Map (kept @ [ key_wire, Wire.Bool value ]))
+  in
+  let write_brackets repo value = write_key repo "ui/show-brackets?" value in
+  let contains needle text = Str_util.contains text needle in
+  ignore
+    ((let* () = write_brackets "logseq_db_config_valid" true in
+      check "Config mutation reads the current config through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_config_valid"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Config mutation preserves and updates the current config entry"
+        (!writes = [[Sdk_config.config_path, "{:ui/show-brackets? true}"]]);
+      writes := [];
+      file_content := Wire.Nil;
+      let* () = write_brackets "logseq_db_config_missing" false in
+      let missing_content = String.concat "
+" (transacted_contents ()) in
+      check "A missing config file is recreated with the requested setting"
+        (contains ":ui/show-brackets? false" missing_content);
+      check "A missing config file is recreated from the default config"
+        (contains ":meta/version 1" missing_content);
+      writes := [];
+      let check_repair source =
+        writes := [];
+        file_content := Wire.String source;
+        let* () = write_brackets "logseq_db_config_invalid" false in
+        let backup = match !writes with
+          | [[(path, original); (config, repaired)]]
+            when config = Sdk_config.config_path && path <> config && original = source
+                 && contains ":ui/show-brackets? false" repaired && contains ":meta/version 1" repaired
+                 && Wire.map_get_int (Edn.parse_exact repaired) "start-of-week" = Some 6 ->
+              Some path
+          | _ -> None in
+        check "A single transaction backs up the exact source before repairing config"
+          (Option.is_some backup);
+        Js.Promise.resolve backup in
+      let broken = "{; preserve this comment\r\n :preferred-format :markdown :ui/show-brackets?" in
+      let* first_backup = check_repair broken in
+      let* second_backup = check_repair "{:a 1 :a 2}" in
+      check "Successive config repairs retain distinct backups" (first_backup <> second_backup);
+      writes := [];
+      file_content := Wire.String broken;
+      reject := true;
+      let* failed =
+        (let* () = write_brackets "logseq_db_config_invalid" true in Js.Promise.resolve false)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+      reject := false;
+      check "A failed transaction leaves the original file intact without a repair-only retry"
+        (failed && !file_content = Wire.String broken && List.length !writes = 1);
+      writes := [];
+      file_content := Wire.String "{}";
+      let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
+      let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
+      let* () = first in
+      let* () = second in
+      let final_content =
+        match !file_content with Wire.String text -> text | _ -> ""
+      in
+      check "Overlapping config mutations preserve both settings"
+        (contains ":ui/enable-tooltip? true" final_content
+         && contains ":ui/show-brackets? false" final_content
+         && List.length (transacted_contents ()) = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "config mutation recovery completed" false;
+          Ui_services.log_error ("config mutation recovery test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
 
 let test_boot () =
   Array.iter (fun (key, value) ->
@@ -5444,6 +6439,43 @@ let test_runtime_nav () =
     (not (Page_ops.cloud_graph ~sync_server:None "00000000-1234-4567-8901-000000000001"));
   check "Self-hosted graphs use desktop links"
     (not (Page_ops.cloud_graph ~sync_server:(Some "https://example.org") "graph-id"));
+  (* frontend.handler.page-test/copy-page-url cases: cloud graph ids produce
+     web links, while missing, local and self-hosted ids produce desktop links. *)
+  let previous_model = !Runtime.read_model
+  and previous_uuid = !Runtime.current_graph_uuid
+  and previous_sync_server = Ui_services.storage_get "sync-server-url" in
+  Fun.protect
+    ~finally:(fun () ->
+      Runtime.read_model := previous_model;
+      Runtime.current_graph_uuid := previous_uuid;
+      (match previous_sync_server with
+       | Some value -> Ui_services.storage_set "sync-server-url" value
+       | None -> Ui_services.storage_remove "sync-server-url"))
+    (fun () ->
+      let uuid = "33333333-3333-3333-3333-333333333333" in
+      Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_work" });
+      Ui_services.storage_remove "sync-server-url";
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses the cloud web URL"
+        ("https://app.logseq.com/#/page/" ^ uuid ^ "?graph-id=remote-graph-uuid")
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := None;
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL falls back to a desktop URL without a graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "00000000-b7a0-4824-9d31-60fdbf37d922";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for a local graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Ui_services.storage_set "sync-server-url" "https://sync.example.com";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for self-hosted sync"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ()));
   let saved_uuid = !Runtime.current_graph_uuid in
   Runtime.current_graph_uuid := None;
   eqs "nav_hash no uuid" "#/page/u" (Runtime.nav_hash "#/page/u");
@@ -5532,6 +6564,27 @@ let test_edn3 () =
   check "as_int int64" (Wire.as_int (Wire.Int64 7L) = Some 7)
 
 (* ---- block_parse edges ---- *)
+
+(* frontend.handler.editor-test/extract-nearest-link-from-text-test: caret
+   link extraction recognizes page refs, tags, block refs, bare URLs and
+   markdown/org links. *)
+let test_editor_nearest_link () =
+  let open Editor_keys in
+  check "nearest link finds the first page ref"
+    (link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
+  check "nearest link finds the second page ref"
+    (link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+  check "nearest link finds a tag"
+    (link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
+  check "nearest link finds a bare URL"
+    (link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds a markdown URL"
+    (link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds an org URL"
+    (link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"))
 
 let test_block_parse3 () =
   (* only whitespace/brackets/parens/# delimit a bare tag name — a
@@ -5654,6 +6707,15 @@ let test_scoped_keyboard_selection () =
         [journal "today" [block "a" "First"]; journal "empty" [];
          journal "older" [block "b" "Last"]] };
       S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let full = !model_stub in
+      model_stub := {full with journals = [journal "today" []; journal "older" [block "b" "Last"]]};
+      A.move_selection_focus false;
+      check "Down starts on the first empty journal without creating a block"
+        ((S.value ()).selected_footer = Some "today" && A.selected_uuids () = []);
+      A.move_selection_focus false;
+      check "Down from the empty journal reaches the next journal"
+        (A.selected_uuids () = ["b"] && (S.value ()).selected_footer = None);
+      model_stub := full;
       A.select_single_in ~scope:"main" "a";
       List.iter (fun (up, blocks, footer) ->
         A.move_selection_focus up;
@@ -6130,6 +7192,10 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
+      let selected = S.String_set.singleton "shared" in
+      let shows scope = S.is_selected_in_view ~scope "shared" ("pane-2", selected) in
+      check "a selection stays in the pane where it was made"
+        (shows "pane-2" && not (shows "pane-3") && not (shows "main"));
       let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
         (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
@@ -6169,6 +7235,121 @@ let test_scoped_keyboard_selection () =
           (A.selected_uuids () = expected))
         [["linked"; "between"]; ["linked"; "between"; "target"]])
 
+let test_page_delta_cyclic_embed_source ~finish =
+  let donor_shell =
+    {(block "donor" "Donor") with Model.block_db_id = Some 42}
+  in
+  (* The link back to the displayed page is cut in every occurrence. *)
+  let route_id = 44 in
+  let before = {(block "before" "") with Model.block_link = Some route_id} in
+  let cyclic_host =
+    {(block "host" "") with Model.block_link = Some 42}
+  in
+  let embedded_parent =
+    {(block ~children:[before; cyclic_host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let embedded_donor =
+    {donor_shell with Model.block_children = [embedded_parent]}
+  in
+  let host =
+    {(block "host" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]}
+  in
+  let parent =
+    {(block ~children:[before; host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let donor = {donor_shell with Model.block_children = [parent]} in
+  let anchor = block "anchor" "Anchor" in
+  let canon_parent = Wire.Map
+    [ Wire.kw "block/uuid", Wire.Uuid "parent"
+    ; Wire.kw "block/title", Wire.String "Parent"
+    ; Wire.kw "block/order", Wire.String "parent-order" ] in
+  let pair uuid order = Wire.Array [Wire.Uuid uuid; Wire.String order] in
+  let patch remove upsert = Wire.Map
+    [ Wire.kw "base-rev", Wire.Int 0
+    ; Wire.kw "remove", Wire.Array remove
+    ; Wire.kw "upsert", Wire.Array upsert ] in
+  let delta = Wire.Map
+    [ Wire.kw "rev", Wire.Int 77
+    ; Wire.kw "blocks", Wire.Map [Wire.Uuid "parent", canon_parent]
+    ; Wire.kw "deleted", Wire.Map []
+    ; Wire.kw "children", Wire.Map
+        [ Wire.Uuid "donor", patch [pair "parent" "parent-order"] []
+        ; Wire.Uuid "anchor", patch [] [pair "parent" "parent-order"] ]
+    ; Wire.kw "affected-keys", Wire.List [] ] in
+  let helpers =
+    { Page_delta.resolve = (fun bs -> Ui_task.resolve bs)
+    ; fill_embeds = (fun bs -> Ui_task.resolve bs)
+    ; merge_collapsed = (fun _ _ -> ())
+    ; refresh_page_fields = (fun p -> Ui_task.resolve p) } in
+  let restored blocks =
+    let find uuid = List.find_opt (fun b -> b.Model.block_uuid = Some uuid) in
+    let find_child uuid b = find uuid b.Model.block_children in
+    let moved = Option.bind (find "anchor" blocks) (find_child "parent") in
+    match Option.bind moved (find_child "host") with
+    | Some {Model.block_embed_children = [linked]; _} ->
+        linked.block_uuid = Some "donor" && linked.block_children = []
+    | _ -> false in
+  let roots = [donor; anchor] in
+  let outer = {(block "outer" "") with Model.block_link = Some 43;
+    block_embed_children = roots} in
+  let apply blocks =
+    Page_delta.reset ();
+    let current = {(page blocks) with Model.page_db_id = Some route_id} in
+    Page_delta.apply_to_page ~strict:false helpers current delta in
+  let ( let* ) = Ui_task.bind in
+  ignore (
+    let* direct = apply roots in
+    check "Undo moves the structural parent out of a cyclic embed"
+      (match direct with
+       | Page_delta.Applied p -> restored p.Model.page_blocks
+       | _ -> false);
+    let direct_embed = {(block "other" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]} in
+    let check_embedded label blocks =
+      let* result = apply blocks in
+      check label (match result with
+        | Page_delta.Applied p ->
+            List.exists (fun b -> b.Model.block_uuid = Some "outer"
+              && restored b.block_embed_children) p.Model.page_blocks
+        | _ -> false);
+      Ui_task.resolve () in
+    let* () = check_embedded "Undo restores the donor when the whole page is embedded"
+        [outer] in
+    let* () = check_embedded "A later donor embed cannot hide the restored donor"
+        [outer; direct_embed] in
+    let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
+        [direct_embed; outer] in
+    let* missing = apply [direct_embed; anchor] in
+    check "Moving out of the only cyclic copy requires a refetch"
+      (missing = Page_delta.Failed);
+    (* Each projection of the same parent cuts a different link. *)
+    let projection link =
+      let linked uuid target =
+        let children = if target = link then [] else [block uuid "Linked"] in
+        {(block ("link-" ^ uuid) "") with Model.block_link = Some target;
+          block_embed_children = children} in
+      let copy = {parent with Model.block_children = [linked "a" 50; linked "b" 51]} in
+      let source = {donor_shell with Model.block_children = [copy]} in
+      {(block (string_of_int link) "") with Model.block_link = Some link;
+        block_embed_children = [source; anchor]} in
+    let* both = apply [projection 50; projection 51] in
+    let visible (root : Model.block) =
+      match root.block_embed_children with
+      | [_; {block_children = [moved]; _}] ->
+          List.concat_map (fun b -> b.Model.block_embed_children) moved.block_children
+          |> List.map (fun b -> b.Model.block_uuid)
+      | _ -> [] in
+    check "Each destination restores links outside its own cycle"
+      (match both with
+       | Page_delta.Applied p -> List.map visible p.Model.page_blocks = [[Some "b"]; [Some "a"]]
+       | _ -> false);
+    Page_delta.reset ();
+    finish ();
+    Ui_task.resolve ())
+
 let test_embedded_undo ~finish =
   let module S = Editor_state in
   let module A = Editor_actions in
@@ -6205,8 +7386,10 @@ let test_embedded_enter ~finish =
   let target = block ~children:[child] "enter-target" "Embedded only" in
   let host = {(block "enter-host" "") with Model.block_link = Some 91;
     block_embed_children = [target]} in
+  let journal = {(block "enter-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
   let reference_row = {(block "enter-reference" "Reference") with
-    Model.block_children = [host]} in
+    Model.block_children = [host; journal]} in
   let outer_scope = "enter-reference-row" in
   let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
   let projected_target = List.hd projected_row.Model.block_children in
@@ -6240,9 +7423,30 @@ let test_embedded_enter ~finish =
         (match S.editing () with
          | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
          | None -> false);
-      model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
-      S.pending_focus := saved_focus;
-      finish ()) 20)) 20)
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = outer_scope;
+        selected = S.String_set.singleton "enter-journal";
+        selected_hosts = S.Hosts.of_list ["enter-journal", ("enter-journal", outer_scope)];
+        anchor = Some "enter-journal"});
+      A.open_selected_block ~at_end:true ();
+      ignore (Ui_services.timers_timeout (fun () ->
+        check "Enter keeps a selected journal row read-only"
+          (S.editing () = None
+           && S.String_set.mem "enter-journal" (S.value ()).S.selected);
+        model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+        S.pending_focus := saved_focus;
+        finish ()) 20)) 20)) 20)
+
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
 
 let test_retired_embed_selection () =
   let module S = Editor_state in
@@ -6270,18 +7474,9 @@ let test_retired_embed_selection () =
 
 (* ---- Update.update: remaining arm ---- *)
 
-let test_update_sidebar2 () =
+let test_update_noop () =
   let m0 = Model.initial in
-  check "right sidebar closed" (not m0.Model.right_sidebar_open);
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggles on" m1.Model.right_sidebar_open;
-  let m2 = Update.update m1 Action.Toggle_right_sidebar in
-  check "right sidebar toggles off" (not m2.Model.right_sidebar_open);
-  (* left/right are independent *)
-  let m3 = Update.update m1 Action.Toggle_left_sidebar in
-  check "sidebars independent"
-    (m3.Model.right_sidebar_open && m3.Model.left_sidebar_open);
-  check "noop identity" (Update.update m3 Action.Noop == m3)
+  check "noop identity" (Update.update m0 Action.Noop == m0)
 
 (* ---- Decode: collection wrappers ---- *)
 
@@ -7247,7 +8442,7 @@ let test_delta_merge_sibling_order () =
   let old_c = child "c" "a0" and new_c = child "c" "z9" in
   let p : D.parsed =
     { rev = 1; canon = D.SMap.empty; deleted = D.SSet.singleton "deleted";
-      affected = []; patches = D.SMap.singleton "page"
+      patches = D.SMap.singleton "page"
         { D.base_rev = 0; remove = D.SSet.singleton "removed"; upsert = ["c", "a1"] } } in
   let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
   Hashtbl.add canon_nodes "c" new_c;
@@ -7314,6 +8509,33 @@ let test_coalesced_root_insertions () =
      delta ~remove:[pair "start" "a0"] 1_203 1_205 "new-2" "b1";
      delta 1_203 1_205 "new-1" "b1"]
 
+let test_delta_auto_heading () =
+  let module D = Page_delta in
+  let heading = { (block "heading" "Original") with Model.block_heading = Some `Auto;
+    block_level = 3 } in
+  let nested = { (block "nested" "Nested") with Model.block_level = 2;
+    block_children = [heading] } in
+  let parent = { (block "parent" "Parent") with Model.block_children = [nested] } in
+  let canon_nodes = Hashtbl.create 2 in
+  Hashtbl.add canon_nodes "nested" {nested with block_children = []; block_level = 1};
+  Hashtbl.add canon_nodes "heading" {heading with block_title = "Edited"; block_level = 1};
+  let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
+    patches=D.SMap.empty} in
+  let env : D.env = {p;destinations=D.destinations p;canon_nodes;
+    idx_nodes=Hashtbl.create 0;consumed=Hashtbl.create 1;failed=false} in
+  let updated = D.splice_children env (Some "page") [parent] 1 in
+  check "An edit without wire levels preserves nested Auto Heading depth"
+    (match updated with
+     | [{Model.block_children = [{block_children = [b]; _}]; _}] ->
+         b.block_title = "Edited" && Model.heading_level b = Some 4
+     | _ -> false);
+  let embed = { (block "embed" "") with Model.block_link = Some 41;
+    block_embed_children = [heading] } in
+  check "A linked heading replaces its host at the same depth during a delta"
+    (match D.splice_children env None [embed] 2 with
+     | [{block_embed_children=[target]; _}] -> Model.heading_level target = Some 3
+     | _ -> false)
+
 let test_delta_preserves_embed_children () =
   let module D = Page_delta in
   List.iter (fun membership ->
@@ -7325,7 +8547,7 @@ let test_delta_preserves_embed_children () =
     Hashtbl.add canon_nodes "embed-target" canonical;
     Hashtbl.add idx_nodes "embed-target" old;
     let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
-      affected=[];patches=(if membership then D.SMap.singleton "page"
+      patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
     let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
@@ -7351,7 +8573,7 @@ let test_delta_recursive_embed () =
   let occurrence uuid = { (block uuid "") with Model.block_link = Some 213;
     block_embed_children = [source] } in
   List.iter (fun (name, upsert, failed) ->
-    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;affected=[];
+    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
       patches=D.SMap.singleton "source-parent" {D.base_rev=0;remove=D.SSet.empty;upsert}} in
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
@@ -7442,12 +8664,42 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_core_plugins () =
+  let module C = Core_plugins in
+  let module L = Layout_model in
+  let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  check "Web exposes only the built-ins it can render"
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
+  check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
+  let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
+  check "Sidebar can be disabled independently and remembers its open state"
+    (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
+     && C.enabled Layout disabled && Model.sidebar_visible {disabled with graph_config = Wire.Map []});
+  check "Layout can be disabled without changing card review"
+    (not (C.enabled Layout (off "feature/enable-layout?"))
+     && C.enabled Flashcards (off "feature/enable-layout?"));
+  check "The existing Flashcards preference remains authoritative"
+    (not (C.enabled Flashcards (off "feature/enable-flashcards?")));
+  check "Core plugins are independent of third-party plugin support"
+    (C.enabled Layout (off "feature/enable-plugins?")
+     && C.enabled Flashcards (off "feature/enable-plugins?"));
+  let initial = L.of_page (L.Page "unchanged") in
+  let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
+  let picker = (L.active opened).focus in
+  let selected = L.replace_payload opened picker C.cards in
+  check "The chosen plugin replaces its picker without a history entry"
+    (not (L.can_back selected picker) && L.leaf_count selected = 2);
+  check "Plugin pane payloads round trip with the layout"
+    (L.deserialize (L.serialize selected) = Some selected)
+
 let () =
+  test_core_plugins ();
   test_notion ();
   test_roam ();
   test_workflowy ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
+  test_delta_auto_heading ();
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();
@@ -7492,7 +8744,6 @@ let () =
   test_cmdk_cached_filters ();
   test_cmdk_control_arrow_aliases ();
   test_cmdk_result_destinations ();
-  test_cmdk_blank_sidebar_pin ();
   test_cmdk_whitespace_escape ();
   test_cmdk_move_shift_return ();
   test_model_delete ();
@@ -7517,11 +8768,8 @@ let () =
   test_update2 ();
   test_decode_rtc ();
   test_properties_data ();
-  test_sidebar_recents ();
-  test_sidebar_favorite_order ();
-  test_sidebar_state ();
+  test_pane_document ();
   test_settings_state ();
-  test_cards_state ();
   test_graphs_ops ();
   test_rtc_error ();
   test_boot ();
@@ -7530,12 +8778,13 @@ let () =
   test_views_pinned ();
   test_edn3 ();
   test_block_parse3 ();
+  test_editor_nearest_link ();
   test_title_refs3 ();
   test_block_source_remount ();
   test_selected_uuids ();
   test_scoped_keyboard_selection ();
   test_retired_embed_selection ();
-  test_update_sidebar2 ();
+  test_update_noop ();
   test_decode7 ();
   test_edn3 ();
   test_sdk_convert ();
@@ -7567,29 +8816,46 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
-  Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
-  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
-  Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
-  Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
-  Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
-  test_embedded_undo ~finish:(fun () ->
-  test_embedded_enter ~finish:(fun () ->
-  test_annotation_writes ~finish:(fun () ->
-  test_sdk_search_page_filter ~finish:(fun () ->
-  test_cards_retry ~finish:(fun () ->
-  test_cmdk_filter_dispatch ~finish:(fun () ->
-  test_cmdk_enter_pending ~finish:(fun () ->
-  test_cmdk_block_reveal ~finish:(fun () ->
-  test_cmdk_empty_page_url ~finish:(fun () ->
-  test_cmdk_sidebar_recents ~finish:(fun () ->
-  Parity_drive_test.run ~finish:(fun () ->
-  Test_drive.run ~finish:(fun () ->
-      Handbook_scenarios.run ~check;
-      Test_drive_sidebar.run ~finish:(fun () ->
-      Bug_report_drive.run ~finish:(fun () ->
-      Handbook_drive.run ~finish:(fun () ->
-      Views_drive.run ~session:(Test_drive.s ()) ~finish:(fun () ->
-          (* after the drive mount + deferred assertions — Editor_state's
-             cell and Platform_web services exist by then; the summary
-             runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))
+  let rec run_stages = function
+    | [] ->
+        (* The drive mount and its deferred assertions have finished. *)
+        test_editor_cmds ()
+    | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
+  in
+  run_stages
+    [ test_zip_asset_exclusions
+    ; test_startup_graph_resolution
+    ; test_graph_creation_and_open
+    ; test_repo_config_restore_fallback
+    ; test_config_mutation_recovery
+    ; Ui_dom_web_regression_test.backup_pruning
+    ; Ui_dom_web_regression_test.worker_call_lifetime
+    ; Ui_dom_web_regression_test.desktop_create_reservation
+    ; Ui_dom_web_regression_test.page_rename_route
+    ; Theme_web_test.custom_css_graph_switch
+    ; test_page_delta_cyclic_embed_source
+    ; test_embedded_undo
+    ; test_embedded_enter
+    ; test_annotation_writes
+    ; test_web_sqlite_export_save_picker
+    ; test_user_token_lifecycle
+    ; test_page_home_config_updates
+    ; test_rtc_start_ordering
+    ; test_rtc_start_readiness_gate
+    ; test_remote_graph_account_isolation
+    ; test_rtc_upload_graph_flow
+    ; test_collaborator_member_requests
+    ; test_transfer_operation_mutex
+    ; test_sdk_search_page_filter
+    ; test_cmdk_filter_dispatch
+    ; test_cmdk_search_completion
+    ; test_cmdk_enter_pending
+    ; test_cmdk_block_reveal
+    ; test_cmdk_empty_page_url
+    ; Parity_drive_test.run
+    ; Test_drive.run
+    ; (fun ~finish -> Handbook_scenarios.run ~check; finish ())
+    ; Bug_report_drive.run
+    ; Handbook_drive.run
+    ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ]

@@ -62,7 +62,7 @@ let ast_export_markdown ~ast ~config ~references : string =
     ~references:(match references with "" -> default_references | r -> r)
 
 (* mldoc/remove-indentation-spaces *)
-let remove_indentation_spaces (s : string) (level : int) (remove_first_line : bool)
+let remove_indentation_spaces ?(preserve_cr = false) (s : string) (level : int) (remove_first_line : bool)
     : string =
   let lines =
     (* cljs string/split-lines: split on \n|\r\n and drops every trailing
@@ -75,7 +75,7 @@ let remove_indentation_spaces (s : string) (level : int) (remove_first_line : bo
         (fun i l ->
           let ln = String.length l in
           if
-            ln > 0 && l.[ln - 1] = '\r'
+            not preserve_cr && ln > 0 && l.[ln - 1] = '\r'
             && (i < n - 1 || ends_with_lf)
           then String.sub l 0 (ln - 1)
           else l)
@@ -112,6 +112,7 @@ let remove_indentation_spaces (s : string) (level : int) (remove_first_line : bo
 let src_space_re = Regexp.compile "^[\t ]+"
 
 let update_src_full_content (ast : value list) (content : string) : value list =
+  let source = lazy (Gp_utf8.encode content) in
   List.map
     (fun pair ->
       match pair with
@@ -122,7 +123,7 @@ let update_src_full_content (ast : value list) (content : string) : value list =
            let end_pos = Clj_value.map_get_int pos_meta "end_pos" in
            (match start_pos, end_pos with
             | Some sp, Some ep ->
-              let full = Gp_utf8.substring content sp ~end_:ep () in
+              let full = Gp_utf8.slice (Lazy.force source) sp ~end_:ep () in
               let first_line =
                 match String.split_on_char '\n' full with
                 | l :: _ -> l

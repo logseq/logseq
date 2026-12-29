@@ -1,31 +1,28 @@
-(* Shared views receive UTF-16 units on Melange and UTF-8 bytes on native. *)
-let melange = Sys.backend_type = Other "Melange"
+let utf16_units = Ui_text.utf16_units
 
-let utf16_units s =
-  if melange then Array.init (String.length s) (fun i -> Char.code s.[i])
-  else
-    let buffer = Buffer.create (String.length s * 2) in
-    let rec loop i =
-      if i < String.length s then begin
-        let decoded = String.get_utf_8_uchar s i in
-        Buffer.add_utf_16le_uchar buffer (Uchar.utf_decode_uchar decoded);
-        loop (i + Uchar.utf_decode_length decoded)
-      end
-    in
-    loop 0;
-    let bytes = Buffer.contents buffer in
-    Array.init (String.length bytes / 2) (fun i -> String.get_uint16_le bytes (2 * i))
+let utf16_budget limit =
+  match Moji.length_of_int Units limit with
+  | Ok n -> n
+  | Error _ -> invalid_arg "Ui_unicode.truncate_utf16"
+
+let truncate_utf16 ?(preserve_graphemes = false) s max_units =
+  Ui_text.of_string_lossy s
+  |> Moji.truncate ~preserve_graphemes ~max_units
+  |> Ui_text.to_string
+
+let trim_js_whitespace s =
+  Ui_text.of_string_lossy s |> Moji.Space.trim Ecmascript |> Ui_text.to_string
+
+let trim_left_js_whitespace s =
+  Ui_text.of_string_lossy s |> Moji.Space.trim ~side:`Left Ecmascript |> Ui_text.to_string
+
+let drop_js_whitespace s =
+  (* String.sub consumes the offset in the original host string. *)
+  let width = Moji.offset_to_int ((Ui_text.leading_space_end [@alert "-unicode_unit"]) s) in
+  if width = 0 then s else String.sub s width (String.length s - width)
 
 let add_scalar buffer codepoint =
-  match Sys.backend_type with
-  | Native | Bytecode -> Buffer.add_utf_8_uchar buffer (Uchar.of_int codepoint)
-  | Other "Melange" ->
-      if codepoint <= 0xFFFF then Buffer.add_char buffer (Char.unsafe_chr codepoint)
-      else begin
-        Buffer.add_char buffer (Char.unsafe_chr (0xD800 + ((codepoint - 0x10000) lsr 10)));
-        Buffer.add_char buffer (Char.unsafe_chr (0xDC00 + ((codepoint - 0x10000) land 0x3FF)))
-      end
-  | Other backend -> invalid_arg ("Ui_unicode: unsupported text backend " ^ backend)
+  Uchar.of_int codepoint |> Moji.of_scalar |> Ui_text.to_string |> Buffer.add_string buffer
 
 (* The cursor starts on the first hex digit and ends after the complete scalar. *)
 let add_json_escape buf s pos error =
@@ -44,11 +41,14 @@ let add_json_escape buf s pos error =
     !code
   in
   let first = read () in
-  if first >= 0xd800 && first <= 0xdbff then begin
-    if !pos + 2 > String.length s || String.sub s !pos 2 <> "\\u" then raise error;
-    pos := !pos + 2;
-    let second = read () in
-    if second < 0xdc00 || second > 0xdfff then raise error;
-    add_scalar buf (0x10000 + ((first - 0xd800) lsl 10) + second - 0xdc00)
-  end else if not (Uchar.is_valid first) then raise error
-  else add_scalar buf first
+  let second =
+    if first < 0xd800 || first > 0xdbff then None
+    else begin
+      if !pos + 2 > String.length s || String.sub s !pos 2 <> "\\u" then raise error;
+      pos := !pos + 2;
+      Some (read ())
+    end
+  in
+  match Moji.Utf16.scalar ~first ~second with
+  | Error _ -> raise error
+  | Ok scalar -> add_scalar buf (Uchar.to_int scalar)

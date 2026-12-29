@@ -28,16 +28,17 @@ module U16 = struct
 
   let sub_string (u : t) start len = to_string (sub_u u start len)
 
+  let rec eq_at (text : t) (sub : t) i m j =
+    j >= m || (text.(i + j) = sub.(j) && eq_at text sub i m (j + 1))
+
   let index_of (text : t) (sub : t) (from : int) : int option =
     let n = Array.length text and m = Array.length sub in
     if m = 0 then Some (min (max 0 from) n)
     else begin
       let rec go i =
         if i + m > n then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i + 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i + 1)
       in
       if from >= n then None else go (max 0 from)
     end
@@ -49,27 +50,78 @@ module U16 = struct
     else begin
       let rec go i =
         if i < 0 then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i - 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i - 1)
       in
       go (n - m)
     end
 
   let starts_with (text : t) (prefix : t) : bool =
     let n = Array.length text and m = Array.length prefix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(i) = prefix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text prefix 0 m 0
 
   let ends_with (text : t) (suffix : t) : bool =
     let n = Array.length text and m = Array.length suffix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(n - m + i) = suffix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text suffix (n - m) m 0
 
-  let char_at (u : t) i = u.(i)
+  (* Search verification rejects most candidates.  Scanning UTF-8 directly
+     avoids materializing every candidate as a UTF-16 array just to discover
+     that the needle is absent.  The ring keeps the last [m] UTF-16 units and
+     follows [String.get_utf_8_uchar] malformed-input semantics, matching
+     [utf16_units]. *)
+  let rec ring_eq_at ring (sub : t) start m j =
+    j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
+
+  let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
+    if not Worker_text.native_utf8_strings then index_of (of_string text) sub from
+    else
+      let m = Array.length sub in
+      if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+      else
+        let ring = Array.make m 0 in
+        let matches ending =
+          let start = ending - m + 1 in
+          start >= from && ring_eq_at ring sub start m 0
+        in
+        let feed u unit_pos =
+          ring.(unit_pos mod m) <- u;
+          if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
+          else None
+        in
+        let cursor = Worker_text.make_unit_cursor text in
+        let rec scan () =
+          match Worker_text.next_unit cursor with
+          | -1 -> None
+          | unit ->
+              match feed unit (cursor.units_read - 1) with
+              | Some _ as hit -> hit
+              | None -> scan ()
+        in
+        scan ()
+
+  (* Only materialize the snippet, even for long native titles. Preserve
+     split surrogate units until to_string applies the replacement policy. *)
+  let sub_utf8 text total start len =
+    let cursor = Worker_text.make_unit_cursor text in
+    for _ = 1 to start do ignore (Worker_text.next_unit cursor) done;
+    Array.init (min len (total - start)) (fun _ -> Worker_text.next_unit cursor)
+
+  let ends_with_utf8 (text : string) (suffix : t) : bool =
+    let m = Array.length suffix in
+    if m = 0 then true
+    else begin
+      let ring = Array.make m 0 in
+      let cursor = Worker_text.make_unit_cursor text in
+      let rec scan () =
+        match Worker_text.next_unit cursor with
+        | -1 -> cursor.units_read
+        | unit ->
+            ring.((cursor.units_read - 1) mod m) <- unit;
+            scan ()
+      in
+      let total = scan () in
+      total >= m && ring_eq_at ring suffix total m 0
+    end
 end
 
 let is_blank (s : string) : bool =
@@ -95,7 +147,18 @@ let create_blocks_table (db : Sqlite.db) =
   Sqlite.exec db ~sql:"CREATE TABLE IF NOT EXISTS blocks (
                         id TEXT NOT NULL PRIMARY KEY,
                         title TEXT NOT NULL,
-                        page TEXT)" ~bind:[||]
+                        page TEXT,
+                        fuzzy_title TEXT)" ~bind:[||]
+
+let ensure_blocks_fuzzy_column (db : Sqlite.db) =
+  let exists =
+    Sqlite.query db ~sql:"PRAGMA table_info(blocks)" ~bind:[||]
+    |> List.exists (function
+         | [| _; Sqlite.Text name; _; _; _; _ |] -> name = "fuzzy_title"
+         | _ -> false)
+  in
+  if not exists then
+    Sqlite.exec db ~sql:"ALTER TABLE blocks ADD COLUMN fuzzy_title TEXT" ~bind:[||]
 
 (* blocks-fts-triggers — triggers that keep `fts_table` in step with
    blocks. An FTS row has the rowid of its blocks row, so delete/update
@@ -117,7 +180,7 @@ let blocks_fts_triggers ~(trigger_prefix : string) ~(fts_table : string) :
          END;"
       trigger_prefix fts_table
   ; Printf.sprintf
-      "CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE ON blocks
+      "CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE OF id, title, page ON blocks
          BEGIN
              DELETE FROM %s WHERE rowid = old.rowid;
              INSERT INTO %s (rowid, id, title, page)
@@ -145,9 +208,34 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
     (fun sql -> Sqlite.exec db ~sql ~bind:[||])
     (blocks_fts_triggers ~trigger_prefix:"blocks" ~fts_table:"blocks_fts")
 
+let pre_spelling_search_db_version = 8
+let pre_fuzzy_search_db_version = 7
+let pre_navigation_version = 6
+let fts_id_keyed_search_db_version = 4
+
+let needs_navigation_backfill version =
+  version = fts_id_keyed_search_db_version || version = pre_navigation_version
+
+let needs_search_backfill version =
+  needs_navigation_backfill version || version = pre_fuzzy_search_db_version
+  || version = pre_spelling_search_db_version
+
+let search_index_version (db : Sqlite.db) : int =
+  match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
+  | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
+  | _ -> failwith "Invalid search index version"
+
 let create_tables_and_triggers (db : Sqlite.db) =
-  try
+  Sqlite.transaction db (fun () ->
     create_blocks_table db;
+    ensure_blocks_fuzzy_column db;
+    (* IF NOT EXISTS would keep triggers that invalidate navigation and
+       rewrite FTS on fuzzy-only updates. Version 4 still uses id keys. *)
+    let version = search_index_version db in
+    if version = pre_navigation_version || version = pre_fuzzy_search_db_version then
+      Sqlite.exec db ~bind:[||] ~sql:"
+        DROP TRIGGER IF EXISTS navigation_update;
+        DROP TRIGGER IF EXISTS blocks_au;";
     Sqlite.exec db ~bind:[||] ~sql:"
       CREATE TABLE IF NOT EXISTS navigation (
         name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
@@ -155,14 +243,11 @@ let create_tables_and_triggers (db : Sqlite.db) =
       CREATE INDEX IF NOT EXISTS navigation_id ON navigation(id);
       CREATE TRIGGER IF NOT EXISTS navigation_delete AFTER DELETE ON blocks
         WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;
-      CREATE TRIGGER IF NOT EXISTS navigation_update AFTER UPDATE ON blocks
+      CREATE TRIGGER IF NOT EXISTS navigation_update AFTER UPDATE OF id, title, page ON blocks
         WHEN old.id = old.page BEGIN DELETE FROM navigation WHERE id = old.id; END;";
     create_blocks_fts_table db "blocks_fts";
     create_blocks_title_index db;
-    add_blocks_fts_triggers db
-  with exn ->
-    Worker_log.error "Failed to create tables and triggers"
-      [ ("error", Printexc.to_string exn) ]
+    add_blocks_fts_triggers db)
 
 let drop_tables_and_triggers (db : Sqlite.db) =
   Sqlite.exec db ~sql:"DROP TABLE IF EXISTS navigation" ~bind:[||];
@@ -193,7 +278,17 @@ let start_fts_rowid_migration (db : Sqlite.db) : unit =
       List.iter
         (fun sql -> Sqlite.exec db ~sql ~bind:[||])
         (blocks_fts_triggers ~trigger_prefix:"blocks_fts_next"
-           ~fts_table:"blocks_fts_next"))
+           ~fts_table:"blocks_fts_next");
+      (* The legacy update trigger fires for the fuzzy-title backfill too.
+         Restrict it to the columns stored in FTS; an unqualified UPDATE
+         trigger makes every backfilled row scan the whole old FTS table. *)
+      Sqlite.exec db
+        ~sql:"DROP TRIGGER IF EXISTS blocks_au;
+        CREATE TRIGGER blocks_au AFTER UPDATE OF id, title, page ON blocks BEGIN
+          DELETE from blocks_fts where id = old.id;
+          INSERT INTO blocks_fts (id, title, page) VALUES (new.id, new.title, new.page);
+        END;"
+        ~bind:[||])
 
 let batch_last_rowid db ~after ~limit =
   match
@@ -247,9 +342,9 @@ let clj_list_to_sql ids =
 let upsert_blocks_batch_size = 2000
 
 let upsert_blocks_sql row_count =
-  "INSERT INTO blocks (id, title, page) VALUES "
-  ^ String.concat ", " (List.init row_count (fun _ -> "(?, ?, ?)"))
-  ^ " ON CONFLICT (id) DO UPDATE SET (title, page) = (excluded.title, excluded.page)"
+  "INSERT INTO blocks (id, title, page, fuzzy_title) VALUES "
+  ^ String.concat ", " (List.init row_count (fun _ -> "(?, ?, ?, ?)"))
+  ^ " ON CONFLICT (id) DO UPDATE SET (title, page, fuzzy_title) = (excluded.title, excluded.page, excluded.fuzzy_title)"
 
 (* search upsert/delete items — the cljs bean {:id :title :page
    :embedding :vector-title}. *)
@@ -276,14 +371,15 @@ let insert_names db id names =
   List.iteri (fun i name ->
       let key = navigation_key false name in
       let folded = navigation_key true name in
-      let insert key =
+      (* Bit zero distinguishes aliases. Bit one marks a folded-only spelling. *)
+      let insert key flag =
         if not (is_blank key) then
           Sqlite.exec db ~sql:"INSERT OR IGNORE INTO navigation VALUES (?, ?, ?)"
-            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then 0L else 1L);
+            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then flag else Int64.succ flag);
                      Sqlite.Text id |]
       in
-      insert key;
-      if key <> folded then insert folded)
+      insert key 0L;
+      if key <> folded then insert folded 2L)
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
@@ -316,7 +412,8 @@ let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
                   (fun it ->
                      [| Sqlite.Text it.item_id
                       ; Sqlite.Text it.item_title
-                      ; Sqlite.Text it.item_page |])
+                      ; Sqlite.Text it.item_page
+                      ; Sqlite.Text (Fz.normalize_for_score it.item_title) |])
                   batch)
            in
            Sqlite.exec db ~sql:(upsert_blocks_sql (List.length batch)) ~bind:binds;
@@ -329,8 +426,11 @@ let delete_blocks (db : Sqlite.db) (ids : string list) : unit =
     ~bind:[||]
 
 let truncate_table (db : Sqlite.db) : unit =
-  drop_tables_and_triggers db;
-  create_tables_and_triggers db;
+  (* SQLite DDL is transactional. Keep the drop/recreate atomic so a failed
+     or concurrent rebuild cannot expose a half-dropped search schema. *)
+  Sqlite.transaction db (fun () ->
+      drop_tables_and_triggers db;
+      create_tables_and_triggers db);
   Sqlite.exec db ~sql:"PRAGMA user_version = 0" ~bind:[||]
 
 (* ---- snippet / highlight ---- *)
@@ -368,19 +468,13 @@ let split_ws (s : string) : string list =
   (* string/split on #"\s+" *)
   let re = Regexp.compile "\\s+" in
   let n = String.length s in
-  let rec go pos acc =
-    if pos >= n then List.rev acc
-    else
-      match Regexp.exec ~pos re s with
-      | None -> List.rev (String.sub s pos (n - pos) :: acc)
-      | Some m ->
-          let acc' =
-            if m.offset > pos then String.sub s pos (m.offset - pos) :: acc
-            else acc
-          in
-          go m.last acc'
-  in
-  go 0 []
+  let gap acc first last =
+    if last > first then String.sub s first (last - first) :: acc else acc in
+  let pos, words =
+    Regexp.matches re s
+    |> Seq.fold_left (fun (pos, words) (m : Regexp.re_match) ->
+        m.last, gap words pos m.offset) (0, []) in
+  List.rev (gap words pos n)
 
 let query_to_terms (q : string) : string list =
   split_ws (Unicode.trim q)
@@ -388,97 +482,108 @@ let query_to_terms (q : string) : string list =
   |> List.filter (fun t ->
          not (List.mem (Unicode.lowercase t) query_boolean_operators))
 
-type term_match = { term : string; idx : int; len : int; mend : int }
+type term_match = { term : string; idx : int; mend : int }
+
+(* Search snippets and fuzzy verification revisit the same titles on every
+   keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
+   hostile titles do not pay full conversion for every result render. *)
+let utf16_unit_cache_mu = Mutex.create ()
+
+let new_utf16_unit_cache () =
+  let entry_bytes text units =
+    String.length text + 96 + (Array.length units * (Sys.word_size / 8))
+  in
+  Fz.Byte_cache.create ~mutex:utf16_unit_cache_mu ~budget:(2 * 1024 * 1024)
+    ~entry_bytes 128
+
+let normalized_unit_cache = new_utf16_unit_cache ()
+let lowercase_unit_cache = new_utf16_unit_cache ()
+
+let cached_utf16_units text =
+  Fz.Byte_cache.get normalized_unit_cache U16.of_string text
+
+let lowercase_units text =
+  Fz.Byte_cache.get lowercase_unit_cache
+    (fun s -> cached_utf16_units (Unicode.lowercase s)) text
 
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
 
-(* works on UTF-16 units; term measured in units too *)
-let find_non_overlap_term_match (text_lc : U16.t) (term : string)
-    (term_u : U16.t) (selected : term_match list) : term_match option =
-  let rec loop from =
-    match U16.index_of text_lc term_u from with
-    | None -> None
-    | Some idx ->
-        let m = { term; idx; len = Array.length term_u; mend = idx + Array.length term_u } in
-        if List.exists (overlap_match m) selected then loop (idx + 1)
-        else Some m
+let ascii_only s =
+  let rec loop i =
+    i = String.length s || (Char.code s.[i] < 0x80 && loop (i + 1))
   in
   loop 0
 
-(* Unicode case mappings can change UTF-16 length: for example, U+0130
-   lowercases to "i" plus U+0307. Matching is performed in lowercased
-   coordinates, while snippets and highlights are sliced from the original
-   string. Build monotone boundary maps so a match overlapping part of an
-   expanded scalar covers that scalar in original coordinates. *)
-let lowercase_boundary_maps (text : string) (lower_len : int)
-    : int array * int array =
-  let original = U16.of_string text in
-  let n = Array.length original in
-  let start_map = Array.make (lower_len + 1) 0 in
-  let end_map = Array.make (lower_len + 1) 0 in
-  let rec loop original_pos lower_pos =
-    if original_pos < n then begin
-      let scalar_len =
-        if original_pos + 1 < n && original.(original_pos) >= 0xD800
-           && original.(original_pos) <= 0xDBFF
-           && original.(original_pos + 1) >= 0xDC00
-           && original.(original_pos + 1) <= 0xDFFF
-        then 2 else 1
-      in
-      let scalar = U16.sub_string original original_pos scalar_len in
-      let mapped_len =
-        Unicode.js_length (Unicode.lowercase scalar)
-      in
-      for k = 0 to mapped_len do
-        let lp = lower_pos + k in
-        if lp <= lower_len then begin
-          start_map.(lp) <-
-            (if k = mapped_len then original_pos + scalar_len
-             else original_pos);
-          end_map.(lp) <-
-            (if k = 0 then original_pos else original_pos + scalar_len)
-        end
-      done;
-      loop (original_pos + scalar_len) (lower_pos + mapped_len)
-    end
-    else if lower_pos <> lower_len then
-      invalid_arg "Inconsistent UTF-16 length after lowercasing"
-  in
-  loop 0 0;
-  start_map, end_map
+let ascii_lower_code c =
+  if c >= Char.code 'A' && c <= Char.code 'Z' then c + 32 else c
 
-let select_matches text_lc terms =
-  let with_order = List.mapi (fun i t -> (i, t)) terms in
-  let sorted =
-    List.stable_sort
-      (fun (i1, t1) (i2, t2) ->
-        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
-        if l1 <> l2 then compare l2 l1 else compare i1 i2)
-      with_order
+let rec ascii_lowercase_eq_at text term i j m =
+  j >= m
+  || (ascii_lower_code (Char.code text.[i + j])
+      = ascii_lower_code (Char.code term.[j])
+      && ascii_lowercase_eq_at text term i (j + 1) m)
+
+let index_of_ascii_lowercase text term from =
+  let n = String.length text and m = String.length term in
+  if m = 0 then Some (min (max 0 from) n)
+  else
+    let rec loop i =
+      if i + m > n then None
+      else if ascii_lowercase_eq_at text term i 0 m then Some i
+      else loop (i + 1)
+    in
+    if from >= n then None else loop (max 0 from)
+
+let lowercase_contains text needle =
+  if ascii_only text then
+    let lowered = Unicode.lowercase needle in
+    ascii_only lowered && index_of_ascii_lowercase text lowered 0 <> None
+  else Ns_util.str_contains (Unicode.lowercase text) needle
+
+(* Prefer longer terms. Ties keep query order, even when casing expands a term. *)
+let select_matches ~needle terms =
+  let select selected term =
+    let len, index_of = needle (Unicode.lowercase term) in
+    let rec loop from =
+      match index_of from with
+      | None -> selected
+      | Some idx ->
+          let m = { term; idx; mend = idx + len } in
+          if List.exists (overlap_match m) selected then loop (idx + 1)
+          else m :: selected
+    in
+    loop 0
   in
-  List.fold_left
-    (fun sel (_, term) ->
-       match find_non_overlap_term_match text_lc term
-               (U16.of_string (Unicode.lowercase term)) sel with
-       | Some m -> m :: sel
-       | None -> sel)
-    [] sorted
+  List.stable_sort (fun a b -> compare (Fz.utf16_length b) (Fz.utf16_length a)) terms
+  |> List.fold_left select []
+
+let select_unicode_matches text_lc terms =
+  select_matches terms ~needle:(fun lowered ->
+      let units = U16.of_string lowered in
+      Array.length units, U16.index_of text_lc units)
 
 let find_matches text terms =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
-  let matches =
-    select_matches text_lc terms
-    |> List.stable_sort (fun a b -> compare a.idx b.idx)
-  in
-  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+  (* Order before projection: distinct hits can cover the same source scalar. *)
+  let by_position = List.stable_sort (fun a b -> compare a.idx b.idx) in
+  if ascii_only text then
+    (* Scan ASCII titles in place. A non-ASCII term like K can lowercase to ASCII. *)
+    select_matches terms ~needle:(fun lowered ->
+        String.length lowered, index_of_ascii_lowercase text lowered)
+    |> by_position
   else
-    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-    List.map
-      (fun m ->
-        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-        { m with idx; len = mend - idx; mend })
-      matches
+    let text_lc = lowercase_units text in
+    let hits = select_unicode_matches text_lc terms |> by_position in
+    if hits = [] || Unicode.js_length text = Array.length text_lc then hits
+    else
+      let source_range = Unicode.lowercase_source_range text in
+      (* A JS query may match just one surrogate. Moji projects scalar boundaries. *)
+      let splits_pair i = i > 0 && Worker_text.scalar_width text_lc (i - 1) = 2 in
+      List.map (fun m ->
+          let first = if splits_pair m.idx then m.idx - 1 else m.idx in
+          let last = if splits_pair m.mend then m.mend + 1 else m.mend in
+          let idx, mend = source_range (first, last) in
+          { m with idx; mend }) hits
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
@@ -488,79 +593,75 @@ let highlight_ranges matches =
       match ranges with
       | prev :: rest when overlap_match prev m ->
           let mend = max prev.mend m.mend in
-          { prev with mend; len = mend - prev.idx } :: rest
+          { prev with mend } :: rest
       | _ -> m :: ranges)
     [] matches
 
-let find_break_before (s : U16.t) (start : int) (e : int) : int option =
-  let rec loop i =
-    if i < start then None
-    else if List.mem (U16.char_at s i) query_break_units then Some i
-    else loop (i - 1)
+let snippet_window slice idx window_len =
+  let before = min idx (window_len / 2) in
+  let units = slice (idx - before) (before + window_len) in
+  let rec after_break i =
+    if i < 0 then 0
+    else if List.mem units.(i) query_break_units then i + 1
+    else after_break (i - 1)
   in
-  loop (e - 1)
-
-let snippet_window (text : U16.t) (idx : int) (match_len : int) (window_len : int) : string =
-  let text_len = Array.length text in
-  let window_start = max 0 (idx - (window_len / 2)) in
-  let min_end = min text_len (idx + match_len) in
-  let window_end = min text_len (max min_end (window_start + window_len)) in
-  let break_idx = find_break_before text window_start idx in
-  let snippet_start =
-    min window_end
-      (max window_start (match break_idx with Some b -> b + 1 | None -> window_start))
-  in
-  let snippet_end = min text_len (snippet_start + window_len) in
-  U16.sub_string text snippet_start (snippet_end - snippet_start)
+  U16.sub_string units (after_break (before - 1)) window_len
 
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped = U16.sub_u text_u 0 max_len in
+  let clipped =
+    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
+  in
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
-  let matches = find_matches clipped_s terms |> highlight_ranges in
-  List.fold_left
-    (fun (acc : string) (m : term_match) ->
-       let acc_u = U16.of_string acc in
-       U16.sub_string acc_u 0 m.idx
-       ^ snippet_highlight_start
-       ^ U16.sub_string acc_u m.idx m.len
-       ^ snippet_highlight_end
-       ^ U16.sub_string acc_u (m.idx + m.len) (Array.length acc_u - m.idx - m.len))
-    clipped_s matches
+  (* highlight_ranges consumes ascending matches by prepending, so reversing
+     its result emits ranges in input order. *)
+  let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
+  if ranges = [] then clipped_s
+  else begin
+    let marker_len = Array.length hl_start_u + Array.length hl_end_u in
+    let out_len = Array.length clipped + (List.length ranges * marker_len) in
+    let out = Array.make out_len 0 in
+    let input_pos = ref 0 and output_pos = ref 0 in
+    let emit units start len =
+      Array.blit units start out !output_pos len;
+      output_pos := !output_pos + len
+    in
+    List.iter (fun m ->
+        emit clipped !input_pos (m.idx - !input_pos);
+        emit hl_start_u 0 (Array.length hl_start_u);
+        emit clipped m.idx (m.mend - m.idx);
+        emit hl_end_u 0 (Array.length hl_end_u);
+        input_pos := m.mend) ranges;
+    emit clipped !input_pos (Array.length clipped - !input_pos);
+    if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
+    U16.to_string out
+  end
 
 let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
   highlight_terms_u (U16.of_string text) terms max_len
 
-let enough_highlighted (text : string) (num : int) : bool =
-  let text_u = U16.of_string text in
-  let rec loop from cnt =
-    match U16.index_of text_u hl_start_u from with
-    | None -> false
-    | Some idx ->
-        if cnt + 1 >= num then true
-        else loop (idx + Array.length hl_start_u) (cnt + 1)
-  in
-  loop 0 0
-
-let strip_highlight_markers (s : string) : string =
-  let rep_all (src : string) ~(pattern : string) =
-    let n = String.length src and m = String.length pattern in
-    let b = Buffer.create n in
-    let rec go i =
-      if i + m <= n && String.sub src i m = pattern then begin
-        Buffer.add_string b ""; go (i + m)
-      end else if i < n then begin
-        Buffer.add_char b src.[i]; go (i + 1)
-      end
+let count_byte_substring (text : string) (needle : string) : int =
+  let n = String.length needle and len = String.length text in
+  if n = 0 then len + 1
+  else
+    let rec loop i count =
+      if i + n > len then count
+      else if String_scan.match_bytes text i needle 0 n then loop (i + n) (count + 1)
+      else loop (i + 1) count
     in
-    go 0; Buffer.contents b
-  in
-  rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
+    loop 0 0
 
-let keep_result_tail (result : string) (text : string) : bool =
+let enough_highlighted (text : string) (num : int) : bool =
+  let count = count_byte_substring text snippet_highlight_start in
+  if num <= 0 then count > 0 else count >= num
+
+let strip_highlight_markers s =
+  Db_content.replace_all s ~pattern:snippet_highlight_start ~replacement:""
+  |> Db_content.replace_all ~pattern:snippet_highlight_end ~replacement:""
+
+let keep_result_tail (result : string) ends_with : bool =
   let plain = U16.of_string (strip_highlight_markers result) in
-  let text_u = U16.of_string text in
   let tail =
     match U16.last_index_of plain ellipsis_u with
     | Some idx ->
@@ -568,7 +669,7 @@ let keep_result_tail (result : string) (text : string) : bool =
           (Array.length plain - idx - Array.length ellipsis_u)
     | None -> plain
   in
-  U16.length tail = 0 || U16.ends_with text_u tail
+  U16.length tail = 0 || ends_with tail
 
 (* strip leading/trailing literal "..." (cljs replace #"^(?:\.{3})|(?:\.{3})$") *)
 let strip_edge_dots (s : string) : string =
@@ -608,10 +709,17 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         in
         (match text', matches with
          | Some text_s, (m1 :: _ as ms) ->
-             let text_u = U16.of_string text_s in
-             let prefix =
-               U16.sub_string text_u 0 (min snippet_prefix_length (Array.length text_u))
+             let text_len, units, ends_with =
+               if Worker_text.native_utf8_strings then
+                 let len = Unicode.js_length text_s in
+                 len, U16.sub_utf8 text_s len, U16.ends_with_utf8 text_s
+               else
+                 let text = U16.of_string text_s in
+                 U16.length text, U16.sub_u text, U16.ends_with text
              in
+             let window = snippet_window units in
+             let slice start len = U16.to_string (units start len) in
+             let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
              in
@@ -623,7 +731,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let match_terms = List.map (fun m -> m.term) ms in
              let m2 = match ms with _ :: m2 :: _ -> Some m2 | _ -> None in
              let use_window =
-               Array.length text_u > max_snippet_length
+               text_len > max_snippet_length
                && (match m2 with Some m -> m.mend | None -> m1.mend) >= max_snippet_length
              in
              let close =
@@ -636,7 +744,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let result =
                if not use_window then highlight_terms text_s terms max_snippet_length
                else if use_merge then
-                 let snip = snippet_window text_u m1.idx m1.len merged_window_len in
+                 let snip = window m1.idx merged_window_len in
                  prefix ^ snippet_ellipsis
                  ^ highlight_terms snip match_terms merged_window_len
                else begin
@@ -646,7 +754,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  if prefix_full_hit then
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx split_window_len
                      | None -> ""
                    in
                    let hp =
@@ -655,7 +763,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 split_window_len
                  else if cross_prefix_hit then
                    let prefix_for_split =
-                     U16.sub_string text_u 0 (min m1.mend (Array.length text_u))
+                     slice 0 (min m1.mend text_len)
                    in
                    let cross_window_len =
                      max 0
@@ -665,7 +773,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len cross_window_len
+                     | Some m -> window m.idx cross_window_len
                      | None -> ""
                    in
                    let hp =
@@ -674,10 +782,10 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 cross_window_len
                  else
-                   let snip1 = snippet_window text_u m1.idx m1.len split_window_len in
+                   let snip1 = window m1.idx split_window_len in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx split_window_len
                      | None -> ""
                    in
                    prefix ^ snippet_ellipsis
@@ -688,7 +796,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              in
              if (not (String.length result >= 3
                       && String.sub result (String.length result - 3) 3 = "..."))
-                && not (keep_result_tail result text_s)
+                && not (keep_result_tail result ends_with)
              then Some (result ^ "...")
              else Some result
          | _ -> base)
@@ -714,26 +822,14 @@ let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
 let non_word_re = Regexp.compile "[^\\w\\s]"
 
-let str_replace_literal src ~pattern ~replacement =
-  let n = String.length src and m = String.length pattern in
-  let b = Buffer.create n in
-  let rec go i =
-    if i + m <= n && String.sub src i m = pattern then begin
-      Buffer.add_string b replacement; go (i + m)
-    end else if i < n then begin
-      Buffer.add_char b src.[i]; go (i + 1)
-    end
-  in
-  go 0; Buffer.contents b
-
 let get_match_input (q : string) : string =
   let match_input =
     q
-    |> fun s -> str_replace_literal s ~pattern:" and " ~replacement:" AND "
-    |> fun s -> str_replace_literal s ~pattern:" & " ~replacement:" AND "
-    |> fun s -> str_replace_literal s ~pattern:" or " ~replacement:" OR "
-    |> fun s -> str_replace_literal s ~pattern:" | " ~replacement:" OR "
-    |> fun s -> str_replace_literal s ~pattern:" not " ~replacement:" NOT "
+    |> Db_content.replace_all ~pattern:" and " ~replacement:" AND "
+    |> Db_content.replace_all ~pattern:" & " ~replacement:" AND "
+    |> Db_content.replace_all ~pattern:" or " ~replacement:" OR "
+    |> Db_content.replace_all ~pattern:" | " ~replacement:" OR "
+    |> Db_content.replace_all ~pattern:" not " ~replacement:" NOT "
   in
   if dangling_boolean_operator match_input then fts_phrase_input match_input
   else if
@@ -755,7 +851,7 @@ let get_match_input (q : string) : string =
     && not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
   then fts_phrase_input match_input
   else if q <> match_input then
-    str_replace_literal match_input ~pattern:"," ~replacement:""
+    Db_content.replace_all match_input ~pattern:"," ~replacement:""
   else match_input
 
 (* ---- result record ---- *)
@@ -830,6 +926,20 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
+let cached_normalized_title row =
+  match row with
+  | [| _; _; _; Sqlite.Text cached |]
+  | [| _; _; _; _; Sqlite.Text cached |] -> Some cached
+  | _ -> None
+
+let score_index_row normalized_qu row title =
+  let normalized_title =
+    match cached_normalized_title row with
+    | Some cached -> cached
+    | None -> Fz.normalize_for_score title
+  in
+  Fz.score_normalized_units normalized_qu normalized_title
+
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
   let rows_of ~match_input input =
@@ -839,17 +949,19 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     Sqlite.query db ~sql ~bind
   in
   let results_of rows =
+    let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
     List.filter_map
       (fun row ->
-         match row with
-         | [| id; page; title |] | [| id; page; title; _ |] ->
-             (match bind_text_opt title with
-              | Some t ->
-                  Some
-                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
-                       ~title:t ~keyword_score:(Fz.score q t) ())
-              | None -> None)
-         | _ -> None)
+         if Array.length row >= 3 then
+           let id = row.(0) and page = row.(1) and title = row.(2) in
+           match bind_text_opt title with
+           | Some t ->
+               let score = score_index_row normalized_qu row t in
+               Some
+                 (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
+                    ~title:t ~keyword_score:score ())
+           | None -> None
+         else None)
       rows
   in
   let rows =
@@ -862,7 +974,7 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
              when Ns_util.str_contains message "fts5: syntax error"
                   || Ns_util.str_contains message "unterminated string"
                   || Ns_util.str_contains message "unknown special query:"
-                  || (String.contains q ':' && Ns_util.str_contains message "no such column:") ->
+                  || Ns_util.str_contains message "no such column:" ->
              rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q))
     with Sqlite.Sqlite_error _ as exn ->
       Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
@@ -882,11 +994,50 @@ let fuzzy_candidate_limit limit =
 
 (* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
    both native and Melange, independently of the UTF-16 scoring rules. *)
-let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
+let low_surrogate = Worker_text.low
 
 let has_trigram s =
   Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
     0 (U16.of_string s) >= 3
+
+(* SQLite LIKE only prefilters candidates; the full fuzzy scorer makes the
+   final decision. When a query is too long for SQLite's pattern limit,
+   sampling scalars across the whole query preserves every full-query match
+   while retaining characters from the middle and end as evidence. At most
+   five UTF-8/wildcard bytes are needed per sampled scalar, so this bound
+   stays below SQLite's 50000-byte LIKE pattern limit. *)
+let fuzzy_like_max_scalars = 8192
+
+let bounded_fuzzy_units text units =
+  let len = Array.length units in
+  if len <= fuzzy_like_max_scalars then units
+  else
+    let scalars = ref 0 and escapes = ref 0 in
+    Array.iter (fun u ->
+        if not (low_surrogate u) then incr scalars;
+        if u = Char.code '%' || u = Char.code '_' || u = Char.code '\\' then incr escapes)
+      units;
+    if Unicode.utf8_length text + !scalars + !escapes + 1 <= 50000 then units
+    else
+      (* Carry the fractional stride instead of multiplying two potentially
+         large indices on platforms with 32-bit integers. *)
+      let intervals = fuzzy_like_max_scalars - 1 in
+      let stride = (!scalars - 1) / intervals and remainder = (!scalars - 1) mod intervals in
+      let out = Array.make (2 * fuzzy_like_max_scalars) 0 in
+      let rec sample src dst fraction remaining =
+        let width = Worker_text.scalar_width units src in
+        Array.blit units src out dst width;
+        let dst = dst + width in
+        if remaining = 1 then Array.sub out 0 dst
+        else
+          let fraction = fraction + remainder in
+          let next = ref src in
+          for _ = 1 to stride + fraction / intervals do
+            next := !next + Worker_text.scalar_width units !next
+          done;
+          sample !next dst (fraction mod intervals) (remaining - 1)
+      in
+      sample 0 0 0 fuzzy_like_max_scalars
 
 let like_escape ?(fuzzy = false) s =
   let wildcard = Char.code '%' and escape = Char.code '\\' in
@@ -897,7 +1048,9 @@ let like_escape ?(fuzzy = false) s =
     in
     if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
   in
-  Array.fold_right prepend (U16.of_string s) (if fuzzy then [ wildcard ] else [])
+  let units = U16.of_string s in
+  let units = if fuzzy then bounded_fuzzy_units s units else units in
+  Array.fold_right prepend units (if fuzzy then [ wildcard ] else [])
   |> Array.of_list |> U16.to_string
 
 let fuzzy_like_pattern q = like_escape ~fuzzy:true q
@@ -905,20 +1058,22 @@ let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
 let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result list =
+  let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
   let scored =
     List.filter_map
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
-           match bind_text_opt title with
-           | Some t ->
-               let score = Fz.score q t in
+           let title = bind_text_opt title in
+           match title, cached_normalized_title row with
+           | None, None -> None
+           | _ ->
+               let score = score_index_row normalized_qu row (Option.value title ~default:"") in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
-                      ~title:t ~keyword_score:score ())
+                      ?title ~keyword_score:score ())
                else None
-           | None -> None
          else None)
       rows
   in
@@ -947,7 +1102,7 @@ let exact_title_query (q : string) : bool = not (Regexp.test ws_re q)
 let search_blocks_exact_title_aux (db : Sqlite.db) ~q ~page ~limit : result list =
   try
     let sql =
-      "select id, page, title from blocks where "
+      "select id, page, title, fuzzy_title from blocks where "
       ^ (if page <> None then "page = ? and " else "")
       ^ "title = ? COLLATE NOCASE limit ?"
     in
@@ -962,7 +1117,12 @@ let search_blocks_exact_title_aux (db : Sqlite.db) ~q ~page ~limit : result list
       [ ("error", Printexc.to_string exn) ];
     []
 
-let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result list =
+(* Scoring only needs the normalized title. Result rendering resolves the
+   display title from the pulled entity, so fuzzy candidates do not copy the
+   original title through SQLite as well. Semantic search is the exception:
+   hybrid scoring compares query terms with the indexed title. *)
+let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit
+    ~include_title : result list =
   let q' = Fz.clean_str (Fz.search_normalize true q) in
   let q' =
     if String.length q' > 0 && q'.[0] = '#' then String.sub q' 1 (String.length q' - 1)
@@ -973,23 +1133,27 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
     try
       let candidate_limit = fuzzy_candidate_limit limit in
       let pattern = fuzzy_like_pattern q' in
+      let title_expr =
+        if include_title then "title"
+        else "case when fuzzy_title is null then title else null end"
+      in
       let rows =
         match page with
         | Some p ->
             exec_rows db
-              ~sql:"select id, page, title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
+              ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?")
               ~bind:[| Sqlite.Text p; Sqlite.Text pattern
                      ; Sqlite.Integer (Int64.of_int candidate_limit) |]
         | None ->
             let page_blocks =
               exec_rows db
-                ~sql:"select id, page, title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
+                ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?")
                 ~bind:[| Sqlite.Text pattern; Sqlite.Integer (Int64.of_int candidate_limit) |]
             in
             let page_ids =
               List.fold_left
                 (fun s row -> match row with
-                   | [| Sqlite.Text id; _; _ |] -> id :: s
+                   | [| Sqlite.Text id; _; _; _ |] -> id :: s
                    | _ -> s)
                 [] page_blocks
             in
@@ -997,13 +1161,13 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
             if remaining > 0 then
               let block_candidates =
                 exec_rows db
-                  ~sql:"select id, page, title from blocks where lower(title) like ? escape '\\' limit ?"
+                  ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?")
                   ~bind:[| Sqlite.Text pattern
                          ; Sqlite.Integer
                              (Int64.of_int (remaining + List.length page_blocks)) |]
                 |> List.filter (fun row ->
                        match row with
-                       | [| Sqlite.Text id; _; _ |] -> not (List.mem id page_ids)
+                       | [| Sqlite.Text id; _; _; _ |] -> not (List.mem id page_ids)
                        | _ -> false)
               in
               let rec take n = function
@@ -1042,6 +1206,56 @@ let page_or_object (n : Ev.node) : bool =
 
 let sanitize (content : string) : string = search_index_normalize content
 
+(* Use trigrams where SQLite folding agrees with the reference predicate.
+   For short or cased Unicode queries, LIKE only folds ASCII. Search the
+   pre-normalized title instead and verify candidates against the live DB. *)
+let substring_block_exists (db : Sqlite.db) (q : string) ~limit ~matches =
+  let indexed_q = Unicode.lowercase (sanitize q) in
+  let units = U16.of_string indexed_q in
+  let incompatible_unicode_case =
+    let rec loop i =
+      if i >= Array.length units then false
+      else
+        let width =
+          if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1
+        in
+        let scalar = U16.sub_string units i width in
+        (* U+0307 is the combining mark produced by lowercasing U+0130. *)
+        let non_ascii_cased =
+          (width = 2 || units.(i) >= 0x80)
+          && Unicode.uppercase scalar <> Unicode.lowercase scalar
+        in
+        if units.(i) = 0x0307 || non_ascii_cased then true else loop (i + width)
+    in
+    loop 0
+  in
+  if is_blank indexed_q || limit <= 0 then false
+  else
+    let sql, query =
+      if not incompatible_unicode_case && has_trigram indexed_q then
+        "SELECT blocks_fts.rowid, b.id FROM blocks_fts JOIN blocks b ON b.rowid = blocks_fts.rowid
+         WHERE blocks_fts MATCH ? AND blocks_fts.rowid > ? ORDER BY blocks_fts.rowid LIMIT ?",
+        "title:" ^ fts_literal indexed_q
+      else
+        match Fz.normalize_for_score indexed_q with
+        | "" -> "SELECT rowid, id FROM blocks WHERE instr(title, ?) AND rowid > ? ORDER BY rowid LIMIT ?", indexed_q
+        | key -> "SELECT rowid, id FROM blocks WHERE instr(fuzzy_title, ?) AND rowid > ? ORDER BY rowid LIMIT ?", key
+    in
+    let rec page after =
+      let rows = exec_rows db ~sql
+        ~bind:[| Sqlite.Text query; Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |] in
+      let rec visit remaining = function
+        | [] -> false
+        | [| Sqlite.Integer rowid; Sqlite.Text uuid |] :: rest ->
+            if matches ~uuid then true
+            else if remaining = 1 then page rowid
+            else visit (remaining - 1) rest
+        | _ -> failwith "Invalid substring search result"
+      in
+      visit limit rows
+    in
+    page 0L
+
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
    (possibly overridden) title — cljs assocs :block/title before calling. *)
@@ -1058,7 +1272,7 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   | Some ref_title ->
       if hash_prefix = "#" && not (String.contains ref_title ' ') then
         "#" ^ ref_title
-      else hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else hash_prefix ^ Db_content.page_ref ref_title
   | None -> match_
 
 let replace_title_refs_once content id_to_title =
@@ -1203,6 +1417,22 @@ let navigation_names block =
     | None -> []
     | Some name -> name :: List.filter_map Ev.title (Ev.ref_nodes block "block/alias")
 
+let backfill_fuzzy_titles db ~after ~last =
+  let rows =
+    Sqlite.query db
+      ~sql:"SELECT rowid, title FROM blocks WHERE rowid > ? AND rowid <= ? AND fuzzy_title IS NULL"
+      ~bind:[| Sqlite.Integer after; Sqlite.Integer last |]
+  in
+  Sqlite.transaction db (fun () ->
+      List.iter
+        (function
+          | [| Sqlite.Integer rowid; Sqlite.Text title |] ->
+              Sqlite.exec db
+                ~sql:"UPDATE blocks SET fuzzy_title = ? WHERE rowid = ? AND fuzzy_title IS NULL"
+                ~bind:[| Sqlite.Text (Fz.normalize_for_score title); Sqlite.Integer rowid |]
+          | _ -> ())
+        rows)
+
 let backfill_navigation db graph_db ~after ~last =
   let rows = Sqlite.query db
       ~sql:"SELECT id FROM blocks WHERE rowid > ? AND rowid <= ? AND id = page"
@@ -1210,14 +1440,22 @@ let backfill_navigation db graph_db ~after ~last =
   Sqlite.transaction db (fun () ->
       List.iter (function
         | [| Sqlite.Text id |] ->
+            (* Replace the v7/v8 unmarked spellings atomically per batch. *)
+            Sqlite.exec db ~sql:"DELETE FROM navigation WHERE id = ?" ~bind:[| Sqlite.Text id |];
             Option.iter (fun e -> insert_names db id (navigation_names (Ev.of_entity e)))
               (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
         | _ -> ()) rows)
+
+let query_source_value (block : Ev.node) : bool =
+  match Ev.ref_node block "logseq.property/created-from-property" with
+  | Some property -> Ev.ident property = Some "logseq.property/query"
+  | None -> false
 
 let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_item option =
   let uuid = Ev.uuid block in
   let title_raw = Ev.title block in
   if Ev.closed_value block
+     || query_source_value block
      || (match title_raw with Some t when Fz.utf16_length t > 10000 -> true | _ -> false)
      || is_blank_opt title_raw
   then None
@@ -1351,7 +1589,7 @@ let reciprocal_rank_fusion ?(weights = []) (result_lists : result list list) : r
 let matched_term_set (text : string option) (terms : string list) : string list =
   match text with
   | Some t when not (is_blank t) ->
-      select_matches (U16.of_string (Unicode.lowercase t)) terms
+      select_unicode_matches (lowercase_units t) terms
       |> List.map (fun m -> Unicode.lowercase m.term)
       |> List.sort_uniq compare
   | _ -> []
@@ -1761,9 +1999,9 @@ let truthy_datom (db : db) (e : entity_id) (a : attr) : bool =
   | None -> false
 
 (* Ev.hidden: own hide?/deleted-at or any block/parent ancestor's *)
-let hidden_datom (db : db) (e : entity_id) : bool =
+let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
   let flags id =
-    truthy_datom db id "logseq.property/hide?"
+    (not include_hidden && truthy_datom db id "logseq.property/hide?")
     || truthy_datom db id "logseq.property/deleted-at"
   in
   let parent_of id =
@@ -1791,10 +2029,11 @@ let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
 (* hidden_entity: is_property entities check deleted-at or private
    built-in (property: built-in? && not public?); others take the
    hidden walk; plus the block/page hidden-unless-"Quick add" rule. *)
-let hidden_entity_datom (db : db) (e : entity_id) : bool =
+let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
   (if has_tag_datom db e "logseq.class/Property" then
-     (* hidden_search_node treats deleted-at by presence, not truthy *)
-     Option.is_some
+     (* Outline searches also respect explicit hide flags on properties and ancestors. *)
+     (outline && hidden_datom db e)
+     || Option.is_some
        (find_datom db Eavt ~e ~a:"logseq.property/deleted-at" ())
      || (truthy_datom db e "logseq.property/built-in?"
          && not (truthy_datom db e "logseq.property/public?"))
@@ -2099,19 +2338,39 @@ let rec take n = function
    appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
    Recheck the live spelling: folded keys share the same index and the
    listener can still be catching up to a rename or visibility change. *)
+(* A spelling hit can be stale, hidden, duplicated or accent-folded. Only
+   verified rows count towards the limit. Each query supplies a total order. *)
+let verified_prefix_batches ~limit ~batch_size ~fetch ~verify ~rank_window =
+  let rec collect offset size remaining acc =
+    let rows = fetch ~offset ~size in
+    let hits =
+      if rank_window then List.filter_map verify rows
+      else List.to_seq rows |> Seq.filter_map verify |> Seq.take remaining |> List.of_seq
+    in
+    let acc = List.rev_append hits acc in
+    let remaining = remaining - List.length hits in
+    if remaining <= 0 || List.length rows < size then List.rev acc
+    else collect (offset + size) (size * 2) remaining acc
+  in
+  collect 0 batch_size limit []
+
+let prefix_batch db sql query ~offset ~size =
+  exec_rows db ~sql
+    ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
+             Sqlite.Integer (Int64.of_int offset) |]
+
 let navigation_hits ?accept graph_db search_db ~q ~opts =
   let key = navigation_key opts.opt_remove_accents in
   let prefix = key q in
   if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
      || opts.opt_code_only || opts.opt_node_class_ids <> None then []
   else
-    let rows condition order =
-      Sqlite.query search_db
-        ~sql:("SELECT name, kind, id FROM navigation WHERE " ^ condition
-              ^ " ORDER BY " ^ order)
-        ~bind:[| Sqlite.Text prefix |]
+    let select =
+      "SELECT name, kind & 1 AS role, id FROM navigation WHERE "
+      ^ (if opts.opt_remove_accents then "" else "kind < 2 AND ")
     in
-    let exact = rows "name = ?1" "kind, id" in
+    let exact = Sqlite.query search_db
+        ~sql:(select ^ "name = ?1 ORDER BY role, id") ~bind:[| Sqlite.Text prefix |] in
     let seen = Hashtbl.create 32 in
     let verify = function
       | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
@@ -2143,17 +2402,19 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
     in
     let exact = List.filter_map verify exact in
     let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let select = select ^ range in
+    let sql, batch_size =
+      match accept with
+      | None -> select ^ " ORDER BY length(name), name, role, id LIMIT ?2 OFFSET ?3", 32
+      | Some _ ->
+          (* Cmd-K ranks a bounded window of the name index by length. *)
+          "SELECT name, role, id FROM (" ^ select
+          ^ " ORDER BY name, kind, id LIMIT ?2 OFFSET ?3)"
+          ^ " ORDER BY length(name), name, role, id", 128
+    in
     let prefixes =
-      (match accept with
-       | None -> rows range "length(name), name, kind, id LIMIT 32"
-       | Some _ ->
-           (* Bound the index range before sorting by length. Refill
-              from up to four batches of spellings after verification. *)
-           Sqlite.query search_db ~bind:[| Sqlite.Text prefix |]
-             ~sql:("SELECT name, kind, id FROM (SELECT name, kind, id FROM navigation WHERE "
-                   ^ range ^ " ORDER BY name, kind, id LIMIT 128)"
-                   ^ " ORDER BY length(name), name, kind, id"))
-      |> List.to_seq |> Seq.filter_map verify |> Seq.take 32 |> List.of_seq
+      verified_prefix_batches ~limit:32 ~batch_size
+        ~fetch:(prefix_batch search_db sql prefix) ~verify ~rank_window:false
       |> List.stable_sort (fun (_, _, _, a) (_, _, _, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
 
@@ -2187,38 +2448,50 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
   if is_blank prefix || limit <= 0 then []
   else
-    let indexed_prefix = Fz.search_normalize true prefix in
+    let lookup_prefix = navigation_key remove_accents q in
     let sql, query =
-      if has_trigram indexed_prefix then
-        "select id from blocks_fts where id = page and title match ?",
-        fts_phrase_input indexed_prefix
+      if lookup_prefix = "" || needs_navigation_backfill (search_index_version search_db) then
+        (* An empty navigation key would scan every page. The complete
+           blocks index also serves queries until navigation backfill commits. *)
+        let indexed = Fz.search_normalize true prefix in
+        if has_trigram indexed then
+          "SELECT id FROM blocks_fts WHERE id = page AND title MATCH ?1 ORDER BY length(title), id",
+          fts_phrase_input indexed
+        else
+          "SELECT id FROM blocks WHERE id = page AND (title LIKE ?1 ESCAPE '\\' OR title GLOB '*[^ -~]*') ORDER BY length(title), id",
+          "%" ^ like_escape indexed ^ "%"
       else
-        (* Trigrams need three code points and LIKE only folds ASCII. *)
-        "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        "%" ^ like_escape indexed_prefix ^ "%"
+        (* Keys trim boundary whitespace. Probe the wider range, then
+           verify the untrimmed spelling against the current graph. *)
+        "SELECT id FROM navigation WHERE "
+        ^ (if remove_accents then "kind IN (0,2)" else "kind = 0")
+        ^ " AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
+        ^ "GROUP BY id ORDER BY length(MIN(name)), MIN(name), id",
+        lookup_prefix
     in
-    let rows =
-      if candidate_limit > 0 then
-        exec_rows search_db ~sql:(sql ^ " order by length(title) limit ?")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
-      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+    (* Short prefix ranges can still contain many pages, so this batch cannot
+       retain every page. *)
+    let read = Ev.batch_reader ~max_entries:256 graph_db in
+    let verify = function
+      | [| Sqlite.Text id |] ->
+          Option.bind
+            (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
+            (fun entity_datom ->
+               Option.bind (read entity_datom.e) (fun page ->
+                   match Ev.string_value page "block/name", Ev.title page with
+                   | Some name, Some title
+                     when Ev.is_page page && not (hidden_entity page)
+                          && String.starts_with ~prefix
+                               (Fz.search_normalize remove_accents name) ->
+                       Some (result_of_row ~id ~page:id ~title
+                               ~keyword_score:(Fz.score q title) ())
+                   | _ -> None))
+      | _ -> None
     in
-    rows
-    |> List.filter_map (function
-           | [| Sqlite.Text id |] ->
-               Option.bind
-                 (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
-                 (fun entity ->
-                    let page = Ev.of_entity entity in
-                    match Ev.string_value page "block/name", Ev.title page with
-                    | Some name, Some title
-                      when Ev.is_page page && not (hidden_entity page)
-                           && String.starts_with ~prefix
-                                (Fz.search_normalize remove_accents name) ->
-                        Some (result_of_row ~id ~page:id ~title
-                                ~keyword_score:(Fz.score q title) ())
-                    | _ -> None)
-           | _ -> None)
+    (if candidate_limit > 0 then
+       verified_prefix_batches ~limit ~batch_size:candidate_limit ~verify ~rank_window:true
+         ~fetch:(prefix_batch search_db (sql ^ " LIMIT ?2 OFFSET ?3") query)
+     else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |] |> List.filter_map verify)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
 
@@ -2251,8 +2524,9 @@ let scoped_row_batches ?(fts = false) ?page search_db condition pattern batch_si
       let scope, args = match page with
         | None -> "", []
         | Some id -> "page = ? and ", [Sqlite.Text id] in
+      let fuzzy_column = if fts then "" else ", fuzzy_title" in
       exec_rows search_db
-        ~sql:("select id, page, title, rowid from " ^ table ^ " where "
+        ~sql:("select id, page, title, rowid" ^ fuzzy_column ^ " from " ^ table ^ " where "
               ^ scope ^ condition ^ " and rowid > ? order by rowid limit ?")
         ~bind:(Array.of_list (args @ [Sqlite.Text pattern; Sqlite.Integer after;
                                       Sqlite.Integer (Int64.of_int batch_size)]))
@@ -2278,7 +2552,7 @@ let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
   else
     let prefix =
       exec_rows search_db
-        ~sql:"select id, page, title from blocks where title like ? escape '\\' order by title collate nocase limit ?"
+        ~sql:"select id, page, title, fuzzy_title from blocks where title like ? escape '\\' order by title collate nocase limit ?"
         ~bind:[| Sqlite.Text (like_escape normalized ^ "%")
                ; Sqlite.Integer (Int64.of_int batch_size) |]
       |> List.to_seq
@@ -2328,7 +2602,7 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         if uuids = [] then List.to_seq []
         else
           exec_rows search_db
-            ~sql:("select id, page, title from blocks where id in ("
+            ~sql:("select id, page, title, fuzzy_title from blocks where id in ("
                   ^ String.concat "," (List.map (fun _ -> "?") uuids) ^ ")")
             ~bind:(Array.of_list (List.map (fun u -> Sqlite.Text u) uuids))
           |> List.to_seq
@@ -2365,7 +2639,9 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> List.of_seq
   |> fuzzy_block_rows_to_results q
 
-let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
+let keyword_candidates ?navigation ?(include_candidate_titles = false) graph_db search_db q
+    tag_title limit limit_p opts node_picker =
+
   let short_literal =
     if has_trigram q then None
     else
@@ -2404,7 +2680,10 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
                          && has_tag_datom graph_db d.e "logseq.class/Property"
              | None -> false)
   in
-  let select = "select id, page, title, rank from blocks_fts where " in
+  let select =
+    "select id, page, title, (select fuzzy_title from blocks where blocks.id = blocks_fts.id)
+     from blocks_fts where "
+  in
   let pg_sql = if opts.opt_page <> None then "page = ? and" else "" in
   let match_sql =
     if Ns_util.namespace_page (Some q) then
@@ -2412,7 +2691,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     else select ^ pg_sql ^ " title match ? limit ?"
   in
   let non_match_sql =
-    "select id, page, title from blocks where " ^ pg_sql
+    "select id, page, title, fuzzy_title from blocks where " ^ pg_sql
     ^ " title like ? escape '\\' limit ?"
   in
   let match_limit =
@@ -2449,11 +2728,15 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
        drops underscores, and inserted wildcards break adjacency. *)
     || literal_only
-    || (multi_term_query q && matched_result <> [])
+    (* Code-only filtering happens after candidate generation, so a raw
+       literal hit does not prove that a visible code hit exists. *)
+    || ((not opts.opt_code_only) && multi_term_query q && matched_result <> [])
   in
   let fuzzy_result =
     if skip_fuzzy then []
-    else search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
+    else
+      search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
+        ~include_title:include_candidate_titles
   in
   property_result @ page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
   @ non_match_result
@@ -2493,26 +2776,56 @@ module Cmdk = struct
     ; "match-normalized-offsets-utf16", List (List.map (fun (i, j) ->
           List [offset i; offset j]) hit.spans) ]
 
-  let boundary units i =
-    i = 0 || units.(i - 1) <= 32
-    || List.mem units.(i - 1) [45; 47; 58; 95; 0xFF1A]
+  let boundary_unit unit =
+    unit <= 32 || List.mem unit [45; 47; 58; 95; 0xFF1A]
 
-  let make_hit row tier source units spans score =
+  let boundary units i = i = 0 || boundary_unit units.(i - 1)
+
+  let make_hit_metrics row tier source text_length boundaries spans score =
     let field = match tier, source with
       | _, Context -> 2
       | Phrase, (Page_name | Alias_name) when fst (List.hd spans) > 0 -> 1
       | Fuzzy, Alias_name -> 1
       | Fuzzy, Body -> 2
       | _ -> 0 in
-    let first, last, boundaries = List.fold_left (fun (lo, hi, n) (i, j) ->
-        min i lo, max j hi, (if boundary units i then n + 1 else n))
-        (Array.length units, 0, 0) spans in
+    let first, last = List.fold_left (fun (lo, hi) (i, j) ->
+        min i lo, max j hi) (text_length, 0) spans in
     let width = max 0 (last - first) in
     { row; tier; source; spans;
-      quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, Array.length units }
+      quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, text_length }
+
+  let make_hit row tier source units spans score =
+    let boundaries = List.fold_left (fun n (i, _) ->
+        if boundary units i then n + 1 else n) 0 spans in
+    make_hit_metrics row tier source (Array.length units) boundaries spans score
+
+  let make_scanned_hit row tier source text spans score =
+    let cached =
+      if Worker_text.native_utf8_strings then Fz.Byte_cache.find normalized_unit_cache text
+      else Some (cached_utf16_units text)
+    in
+    match cached with
+    | Some units -> make_hit row tier source units spans score
+    | None ->
+        (* Visit starts in UTF-16 order, retaining repeated starts and the
+           original query order of the spans returned to the caller. *)
+        let cursor = Worker_text.make_unit_cursor text in
+        let previous = ref (-1) in
+        let boundaries = List.fold_left (fun n (i, _) ->
+            while cursor.units_read < i do
+              previous := Worker_text.next_unit cursor;
+              if !previous = -1 then invalid_arg "Cmdk.make_scanned_hit: span outside text"
+            done;
+            if i = 0 || boundary_unit !previous then n + 1 else n)
+            0 (List.sort compare spans) in
+        while Worker_text.next_unit cursor <> -1 do () done;
+        make_hit_metrics row tier source cursor.units_read boundaries spans score
 
   let locate text term =
     Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
+
+  let locate_text text term =
+    Option.map (fun i -> i, i + Array.length term) (U16.index_of_utf8 text term 0)
 
   (* Keep surrogate pairs together when matching initials. *)
   let fuzzy_spans text query =
@@ -2672,7 +2985,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (U16.of_string text)
+            classify result source text
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
@@ -2695,8 +3008,8 @@ module Cmdk = struct
       List.iter remember hits;
       hits
     in
-    let literal row source text units =
-      match locate units needle with
+    let literal row source text =
+      match locate_text text needle with
       | None -> None
       | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
           (* Prefix hits have their own budget, not a second one in FTS. *)
@@ -2704,17 +3017,17 @@ module Cmdk = struct
       | Some span ->
           let tier = if text <> query then Phrase else match source with
             | Body -> Exact_block | Alias_name -> Alias | Page_name -> Canonical | Context -> Phrase in
-          Some (make_hit row tier source units [span] 0.)
+          Some (make_scanned_hit row tier source text [span] 0.)
     in
     let exact = rows "title = ? collate nocase" (sanitize query) 100 |> pool 100 literal in
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
-    let all_terms row source _ units =
-      if source <> Body || locate units needle <> None then None else
-        let spans = List.filter_map (locate units) term_units in
+    let all_terms row source text =
+      if source <> Body || locate_text text needle <> None then None else
+        let spans = List.filter_map (locate_text text) term_units in
         if List.length spans <> List.length terms then None
-        else Some (make_hit row All_terms source units spans 0.)
+        else Some (make_scanned_hit row All_terms source text spans 0.)
     in
     let apart =
       match terms with
@@ -2740,27 +3053,38 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row source _ units =
-          Option.map (fun span -> make_hit row Component source units [span] 0.)
-            (locate units component)
+        let classify row source text =
+          Option.map (fun span -> make_scanned_hit row Component source text [span] 0.)
+            (locate_text text component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
     in
     let cleaned = Fz.clean_str query in
     let initials = U16.of_string cleaned in
+    (* Scoring every candidate with [Fz.score] would normalize and decode the
+       same query once per candidate. Hoist that pure input; candidate text
+       remains normalized per candidate below. *)
+    let score_query_units = Fz.utf16_units (Fz.normalize_for_score query) in
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
     let indexed_short = List.map sanitize short in
     let possible row =
-      let title = Unicode.lowercase (bind_text row.(2)) in
-      List.for_all (Ns_util.str_contains title) indexed_short
+      let title = bind_text row.(2) in
+      List.for_all (lowercase_contains title) indexed_short
     in
-    let fuzzy row source text units =
-      if source = Context || locate units needle <> None
+    let fuzzy row source text =
+      if source = Context || locate_text text needle <> None
          || List.exists (fun term -> not (Ns_util.str_contains text term)) short
       then None else
+        let units = cached_utf16_units text in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
-        else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
+        else
+          Option.map
+            (fun spans ->
+               hit spans
+                 (Fz.score_normalized_units score_query_units
+                    (Fz.normalize_for_score text)))
+            (fuzzy_spans units initials)
     in
     let fuzzy_hits =
       if is_blank cleaned || has_like_metacharacter query || Array.length initials < 2 then []
@@ -2803,6 +3127,12 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
         Some (navigation_results db_ctx db ~q ~opts)
       else None
     in
+    let semantic_search_active =
+      match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search,
+            opts.opt_query_embedding with
+      | Some _, false, true, Some embedding when Array.length embedding > 0 -> true
+      | _ -> false
+    in
     let candidates =
       match node_class_ids with
       | Some class_ids ->
@@ -2814,6 +3144,7 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
                hit.row)
       | None ->
           keyword_candidates ?navigation db_ctx db q tag_title limit limit_p opts node_picker
+            ~include_candidate_titles:semantic_search_active
     in
     let vector_result =
       match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search with

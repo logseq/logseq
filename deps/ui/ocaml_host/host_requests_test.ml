@@ -3,11 +3,15 @@ module Lui_text = Host_platform.Text
 open Lui_protocol
 
 let () =
+  Native_plugins.install (Lui_extension.registry ());
   Native_code_runtime.install ();
   Option.iter (fun dir -> Host_platform.register_font_directories [dir])
     (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
 
 let check message condition = if not condition then failwith message
+
+let local_graphs repos =
+  Wire.Array (List.map (fun repo -> Wire.Map [Wire.kw "name", Wire.String repo]) repos)
 
 let () =
   let id = "00000000-0000-0000-0000-000000000037" in
@@ -54,7 +58,69 @@ let () =
   check "Transit rejects cache digits beyond the alphabet"
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
-    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true)
+    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  let rich_payload =
+    Wire.Map
+      [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
+      ; Wire.Keyword "items",
+        Wire.Array
+          [ Wire.String "first"
+          ; Wire.Int 3
+          ; Wire.Int64 4_000_000_000L
+          ; Wire.Float 2.5
+          ; Wire.Binary "\000\255bytes"
+          ; Wire.Nil
+          ; Wire.Date_ms 1_700_000_000_123L
+          ; Wire.Uuid "00000000-0000-0000-0000-000000000037" ]
+      ; Wire.Keyword "set", Wire.Set [ Wire.Keyword "alpha"; Wire.Symbol "beta" ]
+      ; Wire.Keyword "list", Wire.List [ Wire.Bool true; Wire.Bool false ]
+      ; Wire.Keyword "tagged", Wire.Tagged ("custom/tag", Wire.String "payload")
+      ; Wire.Array [ Wire.String "compound" ], Wire.String "complex key" ]
+  in
+  check "Transit direct wire roundtrips compound values and cache references"
+    (Transit.of_string (Transit.to_string rich_payload) = rich_payload);
+  let integers =
+    {|[2147483647,2147483648,9007199254740993,-9007199254740993,"~i9007199254740993","~i-9007199254740993"]|}
+  in
+  let expected =
+    Wire.Array
+      [ Wire.Int 2_147_483_647
+      ; Wire.Int64 2_147_483_648L
+      ; Wire.Int64 9_007_199_254_740_992L
+      ; Wire.Int64 (-9_007_199_254_740_992L)
+      ; Wire.Int64 9_007_199_254_740_993L
+      ; Wire.Int64 (-9_007_199_254_740_993L) ]
+  in
+  check "Transit readers round bare numbers like JavaScript and preserve tagged integers"
+    (Transit.of_string integers = expected
+     && Transit.of_lexbuf (Lexing.from_string integers) = expected);
+  check "Transit arrays preserve a leading plain string"
+    (Transit.of_string {|["first",1]|}
+     = Wire.Array [ Wire.String "first"; Wire.Int 1 ]);
+  check "Transit decodes JSON unicode escapes and NUL"
+    (Transit.of_string {|["~#'","a\u0000\u4e2d\ud83d\ude00"]|}
+     = Wire.String "a\000中😀");
+  check "Transit rejects misspelled JSON literals"
+    (try ignore (Transit.of_string {|["~#'",truz]|}); false with Transit.Decode_error _ -> true);
+  let rejects input =
+    try ignore (Transit.of_string input); false
+    with Transit.Decode_error _ -> true
+  in
+  check "Transit rejects malformed JSON arrays and numbers"
+    (rejects {|["~#'",[1,2,]]|}
+     && rejects {|["~#'",01]|}
+     && rejects {|["^ ","key",1,]|}
+     && Transit.of_string {|["~#'",0]|} = Wire.Int 0);
+  check "Transit duplicate map keys keep first position and last value"
+    (Transit.of_string
+       (Transit.to_string
+          (Wire.Map
+             [ Wire.Keyword "dup", Wire.Int 1
+             ; Wire.Keyword "dup", Wire.Int 2
+             ; Wire.Keyword "tail", Wire.Int 3 ]))
+     = Wire.Map
+         [ Wire.Keyword "dup", Wire.Int 2
+         ; Wire.Keyword "tail", Wire.Int 3 ])
 
 let () =
   let initial = Views_state.empty_vstate () in
@@ -403,6 +469,80 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let engine = create () in
+  let apply generation ops =
+    Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+    List.iter (Lui_store.apply_op store) ops;
+    Text_engine.finish_batch engine store
+  in
+  let measure engine = Option.get (Text_engine.text_flow engine 1 160.) in
+  apply 1
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "short")
+    ; InsertChild (1, 2, 0); CreateNode (3, Text) ];
+  let first = measure engine in
+  apply 2 [ SetProp (3, TextValue, StringValue "unrelated") ];
+  check "An unrelated patch reuses the cached text flow" (first == measure engine);
+  apply 3 [ SetProp (2, TextValue, StringValue "a long label that wraps across multiple lines") ];
+  let wrapped = measure engine in
+  check "Child text changes refresh wrapped geometry"
+    (wrapped.flow_height > first.flow_height && wrapped = measure (create ()));
+  apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
+  let resized = measure engine in
+  check "A new font size refreshes the cached text flow"
+    (resized <> wrapped && resized = measure (create ()));
+  apply 5
+    [ CreateNode (4, Row)
+    ; SetProp (4, DataAttrs, StringValue
+        (Lui_protocol.data_attrs_encode [Render_inline.formatted_line_attr, "true"]))
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "Formatted line")
+    ; InsertChild (4, 5, 0) ];
+  check "A newly mounted formatted row participates in shared text layout"
+    (Option.is_some (Text_engine.text_flow engine 4 160.));
+  apply 6 [RemoveProp (4, DataAttrs)];
+  check "Removing formatting retires the shared row layout"
+    (Option.is_none (Text_engine.text_flow engine 4 160.))
+
+let () =
+  let verify label patch =
+    let store = Lui_store.create () in
+    let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+      ~scene:(fun () -> failwith "Text measurement should not paint") in
+    let engine = create () in
+    let measure engine id = Text_engine.text_flow engine id 220. in
+    let apply generation ops =
+      Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+      List.iter (Lui_store.apply_op store) ops;
+      Text_engine.finish_batch engine store
+    in
+    apply 1
+      [ CreateExtension (1, "logseq-span", "")
+      ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+      ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "label")
+      ; InsertChild (1, 2, 0)
+      ; CreateExtension (3, "logseq-span", "")
+      ; SetExtensionProp (3, "style-class", StringValue "property-value-title") ];
+    let before = measure engine 1 in
+    ignore (measure engine 3);
+    patch store (apply 2);
+    let fresh = create () in
+    check label (before <> measure fresh 1 && measure fresh 1 = measure engine 1
+                 && measure fresh 3 = measure engine 3)
+  in
+  verify "Inline borders update the cached insets"
+    (fun _ apply -> apply [ SetProp (2, BorderWidth, FloatValue 4.) ]);
+  verify "Extension padding updates the cached insets"
+    (fun _ apply -> apply [ SetExtensionProp (2, "padding-left", FloatValue 9.) ]);
+  verify "Inserting an attached child refreshes both title flows"
+    (fun _ apply -> apply [ InsertChild (3, 2, 0) ]);
+  verify "Vertical padding changes refresh rectangles outside a patch batch"
+    (fun store _ -> Lui_store.apply_op store (SetProp (2, PaddingTop, FloatValue 6.)))
+
+let () =
+  let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
   List.iter (Lui_store.apply_op store)
@@ -480,6 +620,29 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Paragraph); SetProp (1, LineClamp, IntValue 1)
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "Before")
+    ; CreateExtension (3, "logseq-b", "")
+    ; SetExtensionProp (3, "margin-horizontal", FloatValue 4.)
+    ; SetExtensionProp (3, "margin-right", FloatValue 7.)
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue "Bold")
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "After")
+    ; InsertChild (3, 4, 0); InsertChild (1, 2, 0)
+    ; InsertChild (1, 3, 1); InsertChild (1, 5, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let flow = Text_engine.text_flow engine 1 300. in
+  check "Inline margins keep styled text in the clamped paragraph" (Option.is_some flow);
+  let rect id = List.assoc id (Option.get flow).Lui_paint.flow_rects in
+  let before = rect 2 and bold = rect 3 and after = rect 5 in
+  check "Margins separate the runs outside the styled bounds"
+    (abs_float (bold.x -. before.x -. before.w -. 4.) < 0.01
+     && abs_float (after.x -. bold.x -. bold.w -. 7.) < 0.01
+     && before.y = bold.y && bold.y = after.y)
+
+let () =
+  let store = Lui_store.create () in
   let tex = "\\frac{X^2}{g_j}" in
   let math = Result.get_ok (Native_katex.layout ~tex ~display:false) in
   let width, height, _ = Native_katex.logical_size math in
@@ -541,6 +704,9 @@ let () =
     ; CreateNode (2, Text)
     ; SetProp (2, TextValue, StringValue "Wrapped prose")
     ; CreateExtension (3, "logseq-b", "")
+    (* A vertical margin keeps these synthetic item bounds on the
+       independently laid out path even when emphasis can share a flow. *)
+    ; SetExtensionProp (3, "margin-top", FloatValue 2.)
     ; CreateNode (4, Text)
     ; SetProp (4, TextValue, StringValue "Bold")
     ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
@@ -707,6 +873,75 @@ let check_pasted_block_url () =
         [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
          "logseq://x-callback-url/invokeCommand?action=test"]));
   print_endline "native pasted block URLs: OK"
+
+let check_formatted_title_wrapping () =
+  let suffix = " build still has enough words to wrap onto another line." in
+  let check_line before formatted =
+    with_read_title (before ^ "Text. " ^ formatted ^ suffix) (fun store engine title _ ->
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale:1. ~width:260. ~height:300.
+        ~text_flow:(Text_engine.text_flow engine)
+        ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+          ~width:(Host_interaction.measure_width width))) layout store;
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text_node text =
+        Lui_store.preorder store
+        |> List.find (fun id -> Lui_store.string_prop store id "text" = Some text) in
+      let node = text_node suffix in
+      let first = rect (text_node "Text. ") and tail = rect node in
+      check ("Text after " ^ formatted ^ " starts on the first line and wraps naturally")
+        (tail.y < first.y +. first.h && tail.h > first.h);
+      if before <> "" then begin
+        let previous = rect (text_node "Earlier") in
+        check "The formatted line preserves the preceding hard break"
+          (first.y >= previous.y +. previous.h)
+      end;
+      let row = Option.get (Lui_store.parent store node) in
+      let surface = Option.get (Text_engine.flow_surface engine row (rect row)) in
+      let shaped = surface.surface_layout in
+      let from_end = String.length "line." in
+      let caret = Lui_text.caret_rect shaped (String.length shaped.lay_text - from_end) in
+      let x = surface.surface_x +. caret.rx and y = surface.surface_y +. caret.ry +. caret.rh /. 2. in
+      check "The click is on a continuation line" (y > first.y +. first.h);
+      let hit = Text_engine.wrapped_title_text_hit engine ~title ~title_rect:(rect title)
+          ~rect_of:(Lui_layout.rect layout) ~node ~rect:tail ~x ~y in
+      check ("Clicking the wrapped suffix maps past " ^ formatted)
+        (hit = Some (String.length (before ^ "Text. " ^ formatted ^ suffix) - from_end)))
+  in
+  check_line "Earlier\n" "**The latest**";
+  List.iter (check_line "")
+    ["**The latest**"; "*The latest*"; "~~The latest~~"; "==The latest=="; "`The latest`"]
+
+let check_formatted_line_edges () =
+  let prefix = "Earlier\n" in
+  let check_row source test =
+    with_read_title (prefix ^ source ^ "\nLater") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let _, natural = Option.get (Text_engine.shaped_flow engine row 0.) in
+      let _, snapped = Option.get (Text_engine.shaped_flow engine row (natural.lay_width -. 0.5)) in
+      check "A formatted line stays on one row when its measured width rounds down"
+        (Array.length snapped.lay_lines = 1);
+      let title_rect = Lui_scene.rect 0. 0. 400. 72. in
+      let rect = Lui_scene.rect 0. 24. 400. 24. in
+      let rect_of id = if id = row then Some rect else None in
+      let surface = Option.get (Text_engine.flow_surface engine row rect) in
+      let line = surface.surface_layout.lay_lines.(0) in
+      let edge = surface.surface_x +. line.ll_line.width in
+      let y = surface.surface_y +. line.ll_height /. 2. in
+      let hit node x = Text_engine.wrapped_title_text_hit engine ~title ~title_rect
+          ~rect_of ~node ~rect ~x ~y in
+      test store row hit edge)
+  in
+  check_row "Text **bold**" (fun store row hit edge ->
+    let bold = List.find (fun id -> Lui_store.string_prop store id "text" = Some "bold")
+        (Lui_store.preorder store) in
+    check "The last bold glyph keeps the caret inside its closing markup"
+      (hit bold (edge -. 1.) = Some (String.length (prefix ^ "Text **bold")));
+    check "The margin after bold text skips the closing markup"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "Text **bold**"))));
+  check_row "**Label** שלום" (fun _ row hit edge ->
+    check "The right margin beside Hebrew text maps to its visual edge"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "**Label** "))))
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -1475,6 +1710,8 @@ let check_pdf_annotation_click () =
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let id = List.find (fun id -> Lui_store.kind store id = "text") (Lui_store.preorder store) in
+    check "PDF annotation link uses the hand cursor"
+      (Host_interaction.pointer_cursor (Lui_window.Ui.create ()) store (Lui_window.Rects.create ()) id = "pointer");
     let click modifiers =
       let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
       check "Annotation accepts a pointer down" (Lui_app.dispatch_event app (PointerDown (id, detail)));
@@ -2463,6 +2700,17 @@ let () =
     Theme_vars.set_dark (mode = Ui_theme.Dark);
     List.iter (fun accent ->
       Theme_vars.set_accent accent;
+      let resolve token = match Theme_vars.color_of token with
+        | Some color -> color
+        | None -> failwith ("Unresolved terminal token " ^ token) in
+      let ansi = Ui_theme.terminal_palette mode ~resolve in
+      check "Terminal has all 16 ANSI colors" (Array.length ansi = 16);
+      check "Terminal ANSI black and bright white coincide" (ansi.(0) <> ansi.(15));
+      let distinct start = Array.sub ansi start 6 |> Array.to_list |> List.sort_uniq compare in
+      check ("Terminal ANSI hues collapsed for " ^ accent)
+        (List.length (distinct 1) = 6 && List.length (distinct 9) = 6);
+      check "Terminal text and background are distinct"
+        (resolve Ui_theme.application_foreground <> resolve Ui_theme.application_background);
       List.iter (fun name ->
         check ("Native semantic color ignores shared theme: " ^ accent ^ "/" ^ name)
           (Theme_vars.color_of name = Theme_vars.color_of ("var(--lui-" ^ name ^ ")")))
@@ -3099,6 +3347,12 @@ let () =
   let _,measured_height = Text_engine.measure_text ~width:rect.w engine 1 text in
   check "No-wrap measurement disagreed with painted text"
     (abs_float (measured_height -. single.lay_height *. 2.) < 0.01);
+  let label = "Measure and paint" in
+  ignore (Text_engine.measure_text ~width:rect.w engine 1 label);
+  let hits, misses = Lui_text.Cache.stats engine.layouts in
+  ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
+  check "No-wrap painting reuses the measured display layout"
+    (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
@@ -3253,24 +3507,42 @@ let () =
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"
         (Host_requests.try_set_input_focus env "focus-scroll" true);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Focus scrolled using an unmeasured editor rectangle"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
       Hashtbl.replace rects 2 (Lui_scene.rect 0. 900. 800. 40.);
       Lui_window.Ui.notify_layout ui;
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check
         "A newly focused editor below the viewport was not revealed after \
          layout"
         (Lui_window.Ui.scroll_offset ui 1 = 340.);
       ignore (Lui_window.Ui.scroll_to ui store 1 0.);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Idle focus recovery undid a manual scroll"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      let reveal_end () =
+        Host_requests.dom_op env "scroll-into-view" {|{"ref":{"node-id":2},"edge":"end"}|} in
+      reveal_end ();
+      check "Revealing the last row includes space after the editor"
+        (Lui_window.Ui.scroll_offset ui 1 = 400.);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
+      Hashtbl.replace rects 2 (Lui_scene.rect 0. 200. 800. 40.);
+      reveal_end ();
+      check "A tall footer must not push the target out of view"
+        (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      Lui_window.Ui.set_focused ui store 0;
+      Host_requests.flush_pending_focus ~restore_editor:false;
+      check "A mounted editor reclaimed focus from the browser"
+        (Lui_window.Ui.focused ui = 0);
+      Host_requests.flush_pending_focus ~restore_editor:true;
+      check "The editor did not recover focus after leaving the browser"
+        (Lui_window.Ui.focused ui = 3);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" true);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" false);
       Lui_store.apply_op store (DropNode 3);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "A blurred editor retained a pending scroll request"
         (Lui_window.Ui.scroll_offset ui 1 = 0.));
   print_endline "native deferred focus reveal: OK"
@@ -3351,11 +3623,26 @@ let () = with_test_entry (fun () ->
     Unix.mkdir graph 0o700;
     let root = Filename.concat graph "backup" in
     Unix.mkdir root 0o700;
-    let manual = Filename.concat root "manual" in
-    Unix.mkdir manual 0o700;
     let write path = Out_channel.with_open_bin path (fun out -> output_string out "fixture") in
-    write (Native_backup.db manual);
-    write (Native_backup.metadata manual);
+    let write_backup name metadata =
+      let dir = Filename.concat root (Graph_dir.encode_graph_dir_name name) in
+      Unix.mkdir dir 0o700;
+      write (Native_backup.db dir);
+      (match metadata with
+       | Some (source, created) ->
+           let info = Wire.Map
+             [ Wire.kw "schema-version", Wire.Int 1; Wire.kw "source", Wire.kw source;
+               Wire.kw "name", Wire.String name; Wire.kw "repo", Wire.String repo;
+               Wire.kw "created-at-ms", Wire.Int created;
+               Wire.kw "db-path", Wire.String (Native_backup.db dir) ] in
+           Out_channel.with_open_bin (Native_backup.metadata dir)
+             (fun out -> output_string out (Edn.to_string info))
+       | None -> ());
+      dir
+    in
+    let malformed = write_backup "malformed-old" None in
+    Out_channel.with_open_bin (Native_backup.metadata malformed)
+      (fun out -> output_string out "{");
     let time i = 1_700_000_000_000 + i * Native_backup.hour_ms in
     let delayed = ref None in
     let run_at now snapshot = Native_backup.run ~graphs_dir ~repo ~now ~snapshot
@@ -3379,13 +3666,49 @@ let () = with_test_entry (fun () ->
     resolve (); finish first;
     finish (run_at (time 1 - 1000) unexpected);
     check "Reopening keeps the original hourly deadline" (!delayed = Some 1000);
-    for i = 1 to Native_backup.keep do
+    for i = 1 to Native_backup.keep - 1 do
       finish (run i (fun path -> write path; Js.Promise.resolve ()))
     done;
-    check "Rotation retains the newest automatic snapshots and preserves manual backups"
+    let oldest_auto = match List.assoc_opt (time 0) (Native_backup.entries root repo) with
+      | Some path -> path
+      | None -> failwith "Missing the oldest automatic backup before rotation" in
+    let manual = write_backup "manual-old" (Some ("native-manual", 1)) in
+    let cli = write_backup "cli-old" (Some ("cli", 1)) in
+    let unknown = write_backup "unknown-old" None in
+    let loose_file = Filename.concat root "loose-user-file.txt" in
+    write loose_file;
+    let nonbackup = Filename.concat root "not-a-backup" in
+    Unix.mkdir nonbackup 0o700;
+    let nonbackup_file = Filename.concat nonbackup "user-note.txt" in
+    write nonbackup_file;
+    (* master graph_backup_test.cljs automatic-retention-only-prunes-explicit-auto-backups,
+       adapted to native-auto. Extra user content in an automatic backup is a deliberate
+       safety exception: rotation may select that backup, but deletion is limited to the
+       standard two-file backup layout. *)
+    let nonstandard_time = time 0 + (Native_backup.hour_ms / 2) in
+    let nonstandard = write_backup "auto-nonstandard" (Some ("native-auto", nonstandard_time)) in
+    let nonstandard_file = Filename.concat nonstandard "user-note.txt" in
+    write nonstandard_file;
+    finish (run Native_backup.keep (fun path -> write path; Js.Promise.resolve ()));
+    check "Rotation prunes only the oldest standard automatic snapshot"
       (List.map fst (Native_backup.entries root repo) =
-       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
-       && Sys.file_exists (Native_backup.db manual))))
+       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i)) @ [nonstandard_time]
+       && not (Sys.file_exists oldest_auto));
+    let intact_backup dir =
+      Sys.file_exists (Native_backup.db dir) && Sys.file_exists (Native_backup.metadata dir) in
+    check "Rotation preserves manual, CLI, unknown, and malformed backups"
+      (intact_backup manual && intact_backup cli
+       && Sys.file_exists (Native_backup.db unknown)
+       && intact_backup malformed);
+    check "Rotation preserves unrelated and nonstandard backup contents"
+      (Sys.file_exists loose_file && Sys.file_exists nonbackup_file
+       && intact_backup nonstandard && Sys.file_exists nonstandard_file);
+    (* master graph_backup_test.cljs backup-paths-reject-directory-traversal-names,
+       adapted: the native host rejects dot-encoded graph directory names. *)
+    let traversal = Native_backup.run ~graphs_dir ~repo:"logseq_db_.." ~now:0
+        ~snapshot:(fun _ -> Js.Promise.resolve ()) ~defer:(fun _ -> ()) in
+    check "Automatic backups reject directory traversal graph names"
+      (try finish traversal; false with Invalid_argument _ -> true)))
 
 let test_pdf_asset_link () =
   with_test_entry (fun () ->
@@ -3404,23 +3727,39 @@ let test_pdf_asset_link () =
     let title = "Reading notes" in
     let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
+    let remote_id = "10000000-0000-4000-8000-000000000015" in
+    let url = "https://example.org/missing.pdf?edition=2#page=4" in
+    let remote = { block with block_uuid = Some remote_id; block_title = "Online notes";
+                              block_asset_url = Some url } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
     let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
-        (fun _ model _ ->
+        (fun ctx model _ ->
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
-          Asset_dom.content_view uuid block) in
+          let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+            ~kind:Views_state.KAllPages ~feature:"asset-table" ~owner:Wire.Nil in
+          let file = Wire.Map [Wire.Keyword "block/title", Wire.String "Table PDF";
+            Wire.Keyword "logseq.property.asset/type", Wire.String "pdf";
+            Wire.Keyword "logseq.property.asset/external-url", Wire.String url] in
+          Lui_elements.column [Asset_dom.content_view uuid block; Asset_dom.content_view remote_id remote;
+            Views_table.cell_content inst ~row_uuid:remote_id ~blk:file
+              { (Views_table.title_column ()) with c_id = "file" }]) in
+    let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
+      Platform.dom_parent_of := old_parent;
       Pdf_assets.current_asset_state := previous) (fun () ->
+      Platform.dom_parent_of := Lui_store.parent store;
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title]);
+      check "PDF asset renders the block title once" (labels = [title; remote.block_title; "Table PDF"]);
       let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
           (Lui_store.preorder store) in
+      check "PDF asset uses the hand cursor"
+        (Host_interaction.pointer_cursor (Lui_window.Ui.create ()) store (Lui_window.Rects.create ()) id = "pointer");
       let layout = Layout_state.get () in
       let original = Runtime.signal_get layout.layout in
       let previous_request = !Platform.host_request and windows = ref 0 in
@@ -3428,21 +3767,67 @@ let test_pdf_asset_link () =
         (fun () ->
           Platform.host_request := (fun request ->
             if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let press detail =
+            ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+            ignore (Lui_app.flush app)
+          in
+          let current_uuid () =
+            Option.bind !Pdf_state.current (fun asset -> asset.Model.pdf_block_uuid)
+          in
+          let remote_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some remote.block_title) (Lui_store.preorder store) in
+          let old_op = !Host.host_op and opened = ref [] in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            List.iter (fun modifiers ->
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (remote_node, detail)));
+              ignore (Lui_app.flush app)) [0; (if Ui_services.env_is_mac () then 4 else 1)];
+            check "Remote PDF clicks open the configured URL without requiring a graph file"
+              (!opened = [url; url] && current_uuid () = None && !windows = 0
+               && Runtime.signal_get layout.layout = original));
+          press { x = 0.; y = 0.; modifiers = 0; button = 0; target_class = "" };
+          check "Primary PDF click opens the viewer without a tab or another window"
+            (current_uuid () = Some uuid && !windows = 0
+             && Runtime.signal_get layout.layout = original);
+          Pdf_state.current := None;
           let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
-          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
-          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
-          ignore (Lui_app.flush app);
+          press { x = 0.; y = 0.; modifiers; button = 0; target_class = "" };
           check "Modified PDF click opens a separate window without a tab"
-            (!windows = 1 && Runtime.signal_get layout.layout = original);
+            (!windows = 1 && current_uuid () = None
+             && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          Platform.emit_event "auxclick"
+            (Js.Json.JObject
+               [ "nodeId", Js.Json.JNumber (float_of_int id)
+               ; "target", target
+               ; "button", Js.Json.JNumber 1. ]);
           let after = Runtime.signal_get layout.layout in
-          check "Middle-click opens the PDF block in a new workspace without another window"
+          check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws
              && List.length after.workspaces = List.length original.workspaces + 1
              && match (Layout_model.active after).root with
-                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
-                | Split _ -> false))))
+                | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+                | Split _ -> false);
+          Layout_state.switch_workspace layout original.active_ws;
+          check "Switching back keeps the source workspace intact"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          let table_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some "Table PDF") (Lui_store.preorder store) in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            let table_press modifiers =
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (table_node, detail)));
+              ignore (Lui_app.flush app) in
+            opened := [];
+            table_press 0;
+            check "A remote PDF table click opens the system browser" (!opened = [url]);
+            table_press 2;
+            let workspace = Layout_model.active (Runtime.signal_get layout.layout) in
+            check "Shift-clicking a remote PDF table cell opens a browser split"
+              (!opened = [url] && List.exists (fun leaf -> leaf.Layout_model.payload = Layout_model.Browser url)
+                (Layout_model.leaves workspace.root))))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -4152,6 +4537,8 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> [id]));
+    check "A click inside the PDF gives it scroll keys even without widget focus"
+      (Pdf.owns_scroll_keys store);
     state.scroll_y <- 0.;
     let clicked_arrow = press arrow_down "ArrowDown" 0 in
     let arrow_scroll = state.scroll_y in
@@ -4186,6 +4573,8 @@ let check_pdf_page_shortcuts () =
     let drag_scroll = state.scroll_y in
     state.drag <- None;
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> []));
+    check "A click outside the PDF returns scroll keys to the outliner"
+      (not (Pdf.owns_scroll_keys store));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
     let outside_scroll = state.scroll_y in
@@ -4355,6 +4744,8 @@ let () = with_test_entry (fun () ->
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_pasted_block_url ();
+  check_formatted_title_wrapping ();
+  check_formatted_line_edges ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
@@ -4716,12 +5107,15 @@ let () = with_test_entry (fun () ->
   Logseq_el.register_all registry;Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
-  let initial = {Model.initial with left_sidebar_open=true; right_sidebar_open=false} in
+  let initial = {Model.initial with left_sidebar_open=true} in
   let page = {initial with route=Model.Page "tab-position"} in
   Chrome.set_window_controls ~maximized:(Some false);
   Host.set_titlebar_left 80.;
+  let previous_source = !Runtime.model_source in
   let app = Lui_app.create_with_extensions backend registry page
-      (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
+      (fun _ next -> next) (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Chrome.shell model) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
   let layout = Lui_layout.create () in
@@ -4743,9 +5137,9 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some name)
     (Lui_store.preorder store) in
   let left_menu = toggle "left-menu" in
-  check "Native sidebar toggles use mirrored panel icons"
+  check "The sidebar and split buttons use panel icons of one size"
     (Lui_store.string_prop store left_menu "icon" = Some "app:layout-sidebar"
-     && Lui_store.string_prop store (toggle "rs-toggle") "icon" = Some "app:layout-sidebar-right");
+     && Lui_store.string_prop store (toggle "split-add") "icon" = Some "app:layout-columns");
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let menu_rect = Option.get (Lui_layout.rect layout left_menu) in
   let sidebar_rect = Option.get (Lui_layout.rect layout sidebar) in
@@ -4765,6 +5159,11 @@ let () = with_test_entry (fun () ->
     (graph.x +. graph.w <= search.x && graph.y = search.y
      && search.y >= forward.y +. forward.h && search.x = forward.x);
   Host.set_titlebar_left 0.;
+  ignore (Lui_app.flush app);
+  Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
+  let open_toggle = bounds "left-menu" in
+  check "The toggle aligns with the graph selector without window controls"
+    (open_toggle.x = (bounds "graph-selector").x);
   ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -4815,10 +5214,10 @@ let () = with_test_entry (fun () ->
     press "window-close";
     let st = Option.get (Sidebar_state.current ()) in
     let viewport = Signal.get_state st.viewport_w and dock = Signal.get_state st.left_width in
-    let resize ?(right = false) width sidebar =
+    let resize width sidebar =
       Signal.set st.viewport_w width;
       Signal.set st.left_width 460.;
-      ignore (Lui_app.send app {page with left_sidebar_open=sidebar; right_sidebar_open=right});
+      ignore (Lui_app.send app {page with left_sidebar_open=sidebar});
       ignore (Lui_app.flush app);
       Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
       let r = bounds "toolbar-space" in
@@ -4837,19 +5236,13 @@ let () = with_test_entry (fun () ->
            && Lui_query.press_target store (Lui_query.hit_path store rects ~x ~y) = Some (toggle name))
       in
       List.iter hit ["window-minimize"; "window-restore"; "window-close"];
-      if right then (
-        let reveal = List.hd (Lui_store.child_ids store (toggle "right-sidebar")) in
-        let panel = Option.get (Lui_layout.rect layout reveal) and close = bounds "window-close" in
-        check "Floating right sidebar must clear the window controls"
-          (panel.w > 0. && panel.y >= close.y +. close.h))
-      else if sidebar && width < 640. then (
+      if sidebar && width < 640. then (
         hit "left-menu";
         let forward = bounds "nav-fwd" and minimize = bounds "window-minimize" in
         check "Floating history must clear the window controls"
           (forward.y >= minimize.y +. minimize.h))
-      else List.iter hit ["left-menu"; "toolbar-dots-btn"; "rs-toggle"]
+      else List.iter hit ["left-menu"; "toolbar-dots-btn"; "split-add"]
     in
-    resize ~right:true 240. false;
     resize 240. true;
     resize 240. false;
     resize 640. true;
@@ -4861,8 +5254,8 @@ let () = with_test_entry (fun () ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     print_endline "native borderless window controls: OK");
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
-  check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
-    (abs_float closed_menu_rect.x <= 0.01);
+  check "Toggling the sidebar keeps the button in place without window controls"
+    (closed_menu_rect.x = open_toggle.x);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
   let closed_back = bounds "nav-back" and closed_forward = bounds "nav-fwd" in
   check "Closing the sidebar puts history immediately after the toggle"
@@ -4910,19 +5303,7 @@ let () = with_test_entry (fun () ->
     (contracted >= expanded -. 2.);
   Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value));
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
-  let right_sidebar = List.find (fun id ->
-    Lui_store.string_prop store id "accessibility-identifier" = Some "right-sidebar")
-    (Lui_store.preorder store) in
-  let right_split = List.find (fun id -> Lui_store.parent store right_sidebar=Some id) splits in
-  ignore (Lui_app.send app {initial with right_sidebar_open=true});
-  ignore (Lui_app.flush app);
-  Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
-  let main_edge=Option.get (Lui_layout.rect layout left_split)
-  and right_edge=Option.get (Lui_layout.rect layout right_sidebar) in
-  check "The right dock resize handle must not reserve content width"
-    (abs_float (right_edge.x-.main_edge.x-.main_edge.w)<0.01);
-  let expanded_value=Option.get (Lui_store.float_prop store left_split "first-pane-width")
-  and right_value=Option.get (Lui_store.float_prop store right_split "value") in
+  let expanded_value=Option.get (Lui_store.float_prop store left_split "first-pane-width") in
   List.iter (fun (split,pane,endpoint) ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     let rects = Lui_window.Rects.create () in
@@ -4930,7 +5311,7 @@ let () = with_test_entry (fun () ->
       (Lui_layout.rect layout id)) (Lui_store.preorder store);
     let first = List.hd (Lui_store.child_ids store split) in
     let first_rect = Lui_window.Rects.get rects first in
-    let x = (first_rect.x +. first_rect.w) /. 2. +. (if split=left_split then 0.5 else 2.5) in
+    let x = (first_rect.x +. first_rect.w) /. 2. +. 0.5 in
     let ui = Lui_window.Ui.create () in
     Lui_window.Ui.set_scale ui 2.;
     ignore (Lui_window.Ui.handle ui store rects
@@ -4940,11 +5321,10 @@ let () = with_test_entry (fun () ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     check (Printf.sprintf "Dragging native sidebar %d leaves %.1f points (split %d, value %.4f)"
       pane ((Option.get (Lui_layout.rect layout pane)).Lui_scene.w /. 2.) split
-      (Option.get (Lui_store.float_prop store split (if split=left_split then "first-pane-width" else "value"))))
+      (Option.get (Lui_store.float_prop store split "first-pane-width")))
       ((Option.get (Lui_layout.rect layout pane)).Lui_scene.w >= 479.);
-    Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value));
-    Lui_store.apply_op store (SetProp (right_split,ProgressValue,FloatValue right_value)))
-    [left_split,sidebar,-2000.;right_split,right_sidebar,3000.];
+    Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value)))
+    [left_split,sidebar,-2000.];
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -4978,7 +5358,7 @@ let () = with_test_entry (fun () ->
         (Option.is_some toolbar_ink && ink = toolbar_ink
          && Lui_store.float_prop store id "opacity" = Some 0.7
          && Lui_store.float_prop store id "hover-opacity" = Some 1.))
-      ["left-menu"; "search-button"; "nav-back"; "nav-fwd"; "toolbar-dots-btn"; "rs-toggle"];
+      ["left-menu"; "search-button"; "nav-back"; "nav-fwd"; "toolbar-dots-btn"; "split-add"];
     let region = Option.get (Lui_layout.rect layout inner) in
     check "Native sidebar must paint the same semantic surface as the Web theme"
       (List.exists (function
@@ -5067,6 +5447,8 @@ let () = with_test_entry (fun () ->
       Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
     on_message=(fun _ _ -> ());
     dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+  let tabs = Layout_state.get () in
+  let original = Runtime.signal_get tabs.layout in
   let graph_model={initial with Model.repo=Some "logseq_db_Demo";
     repos=["logseq_db_Demo";"logseq_db_Other"]} in
   ignore (Lui_app.send app graph_model);
@@ -5082,7 +5464,7 @@ let () = with_test_entry (fun () ->
       && List.mem (I18n.t "graph.switch/prompt") (popup_texts ()));
   let graph_popup_id=find_class "repos-list" in
   let menu_items () =
-    match Host_interaction.native_menu_spec store graph_popup_id ~x:12. ~y:80. with
+    match Host_interaction.native_menu_spec store (find_class "repos-list") ~x:12. ~y:80. with
     | Some (`Assoc spec) ->
         (match List.assoc_opt "items" spec with Some (`List items) -> items | _ -> [])
     | _ -> [] in
@@ -5121,6 +5503,25 @@ let () = with_test_entry (fun () ->
      && not (List.mem separator single_graph_items));
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
+  let saved_send = !Runtime.app_send and pending_worker = !Runtime.worker in
+  Fun.protect ~finally:(fun () ->
+    Runtime.app_send := saved_send;
+    Runtime.worker := pending_worker;
+    Signal.set sidebar_state.open_menu "";
+    ignore (Lui_app.flush app)) (fun () ->
+    let worker = Option.get pending_worker in
+    Runtime.worker := Some {worker with invoke_fn = (fun name args ->
+      if name = "thread-api/list-db" then
+        Js.Promise.resolve (local_graphs graph_model.repos)
+      else worker.invoke_fn name args)};
+    Runtime.app_send := (function
+      | Action.Repos_loaded repos -> Lui_app.send app {graph_model with repos}
+      | action -> saved_send action);
+    ignore (Lui_app.dispatch_event app (Press (toggle "graph-selector")));
+    Host.drain ();
+    ignore (Lui_app.flush app);
+    check "Opening the switcher discovers a graph added after startup"
+      (List.mem "Other" (actions (menu_items ()))));
   let previous_auth = !Platform.auth_tokens
   and previous_remote = !Graphs_ops.remote_cache
   and previous_host_op = !Host.host_op in
@@ -5132,9 +5533,10 @@ let () = with_test_entry (fun () ->
     let repo = "logseq_db_Cloud fixture & copy" in
     let name = "Cloud fixture & copy" in
     Platform.auth_tokens := ["id-token", "fixture"];
-    Graphs_ops.set_remote_graphs [
+    let cloud : Graphs_ops.remote_graph =
       { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
-        role = "manager"; ready = true; schema_version = None; created_at = None }];
+        role = "manager"; ready = true; schema_version = None; created_at = None } in
+    Graphs_ops.set_remote_graphs [cloud];
     let requests = ref [] in
     Host.host_op := (fun kind payload ->
       if kind = "open-url" then requests := payload :: !requests);
@@ -5150,7 +5552,17 @@ let () = with_test_entry (fun () ->
       match rows with [id] -> id | _ -> failwith "The cloud graph must appear once" in
     let locked id = Host_icons.icon_name store id = Some "app:lock" in
     check "The remote-only encrypted graph must offer its lock indicator" (locked (graph_row ()));
+    let preparing = name ^ " · " ^ I18n.t "graph/preparing" in
+    Graphs_ops.set_remote_graphs [{cloud with ready = false}];
+    ignore (Lui_app.flush app);
+    let enabled label = List.mem label (actions (menu_items ())) in
+    check "A preparing remote-only graph cannot be downloaded"
+      (List.mem preparing (popup_texts ()) && not (enabled preparing));
     ignore (Lui_app.send app {graph_model with repos = ["logseq_db_Demo"; repo]});
+    ignore (Lui_app.flush app);
+    check "A preparing cloud graph does not block opening an existing local copy"
+      (enabled preparing);
+    Graphs_ops.set_remote_graphs [cloud];
     ignore (Lui_app.flush app);
     let id = graph_row () in
     check "A downloaded encrypted graph keeps its lock" (locked id);
@@ -5164,6 +5576,22 @@ let () = with_test_entry (fun () ->
        && !Graphs_ops.nav_req = nav_req));
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
+  let split = Layout_model.split_leaf (Layout_model.empty ()) 2 H Home in
+  let frame value =
+    Runtime.signal_set tabs.layout value;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
+  frame split;
+  let left = bounds "leaf-2" and right = bounds "leaf-3" in
+  check "Native split panes share the document area and put the route on the right"
+    (left.w > 0. && abs_float (left.w -. right.w) <= 2. (* one point at this scale *)
+     && left.x +. left.w < right.x && (bounds "main-content-container").x >= right.x);
+  frame (Layout_model.minimize_leaf split 3);
+  check "Minimizing the right pane fills the workspace and leaves a thumbnail"
+    ((bounds "single-pane").w > left.w +. right.w && (bounds "pane-thumb-3").w > 0.);
+  frame original;
+  (* Leaving the split mounts a new document subtree. *)
+  let restored_main = find_class "cp__sidebar-main-content" in
   Runtime.worker := saved_worker;
   let snapshot = Ui_theme.snapshot Ui_theme.Light in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
@@ -5230,11 +5658,11 @@ let () = with_test_entry (fun () ->
   ignore (Lui_app.flush app);
   List.iter (Lui_store.apply_op store)
     [CreateNode (100000, Box); SetProp (100000, HeightValue, IntValue 4000);
-     InsertChild (main, 100000, 0)];
+     InsertChild (restored_main, 100000, 0)];
   List.iter (fun (width,height) ->
     Lui_layout.sync ~scale:2. ~width ~height layout store;
     let root_rect = Option.get (Lui_layout.rect layout root) in
-    let scroll_rect = Option.get (Lui_layout.rect layout scroll) in
+    let scroll_rect = bounds "main-content-container" in
     check (Printf.sprintf "Resized shell escaped its %.0fx%.0f viewport" width height)
       (root_rect.w <= width && root_rect.h <= height);
     check "Scroll viewport consumed the header or document extent"
@@ -5272,62 +5700,13 @@ let () = with_test_entry (fun () ->
        (overlay_forward.x +. overlay_forward.w <= 1000.
         && overlay_forward.x = (bounds "search-button").x
         && (bounds "left-menu").x = menu_rect.x);
-     let sidebar_state = Option.get !Sidebar_state.st_ref in
-     Signal.set sidebar_state.Sidebar_state.right_fraction 0.3;
-     ignore (Lui_app.send app {initial with right_sidebar_open=false});
-     set_width 990.;
-     let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send in
-     Fun.protect
-       ~finally:(fun () ->
-         Runtime.read_model := previous_read;
-         Runtime.app_send := previous_send)
-       (fun () ->
-         Runtime.read_model := (fun () -> {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=false});
-         Runtime.app_send := (fun action ->
-           match action with
-           | Action.Toggle_right_sidebar ->
-               Lui_app.send app {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=true}
-           | _ -> false);
-         Sidebar_state.open_shortcuts ());
-     set_width 990.;
-     let narrow_pdf = bounds "app-single-container" in
-     let narrow_right = bounds "right-sidebar-container" in
-     let shortcut_panel = bounds "sbi-shortcut-settings" in
-     let narrow_content = bounds "main-content-container" in
-     check "A command-opened sidebar overlays a narrow PDF workspace"
-       (narrow_right.w >= 640.
-        && narrow_right.x >= narrow_pdf.x +. narrow_pdf.w -. 1.
-        && narrow_right.x +. narrow_right.w <= 1980.5
-        && shortcut_panel.w > 0.
-        && shortcut_panel.x >= narrow_right.x
-        && shortcut_panel.x +. shortcut_panel.w <= narrow_right.x +. narrow_right.w +. 1.);
-     check "The overlaid right dock leaves readable journal width beside a narrow PDF"
-       (narrow_content.w >= 600.);
-     let scroller = toggle "rs-scroll" in
-     let ui = Lui_window.Ui.create () in
-     Lui_window.Ui.set_scroll_cap ui scroller 1200.;
-     ignore (Lui_window.Ui.scroll_to ui store scroller 480.);
-     let check_scroll message =
-       check message (Lui_window.Ui.scroll_offset ui (toggle "rs-scroll") = 480.) in
-     Pdf_assets.publish_current_asset None;
-     set_width 990.;
-     check_scroll "Closing an inline PDF keeps the scrolled sidebar at fixed window width";
-     Pdf_assets.publish_current_asset
-       (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
-     set_width 990.;
-     check_scroll "Opening an inline PDF keeps the scrolled sidebar at fixed window width";
-     List.iter (fun scale ->
-       Signal.set viewport (2300. /. scale);
-       ignore (Lui_app.flush app);
-       Lui_layout.sync ~scale ~width:2300. ~height:1400. layout store;
-       check "Zoom keeps the existing scroller for native DPI restoration"
-         (toggle "rs-scroll" = scroller)) [2.; 2.2; 2.];
      ignore (Lui_app.send app initial);
      set_width previous_width);
   show_pdf None;
   check "Returning from a PDF restores history above Search"
     ((bounds "nav-fwd").x = (bounds "search-button").x);
   ignore (Lui_app.dispose app);
+  Runtime.model_source := previous_source;
   Host.set_titlebar_left 0.;
   Chrome.set_window_controls ~maximized:None;
   print_endline "native shell resize bounds: OK")
@@ -5470,17 +5849,14 @@ let () = with_test_entry (fun () ->
         data=Views_wire.VFlat {rows=["neutral-row"];count=1;previews=Hashtbl.create 0;qprops=[]} } in
       let table={created with Views_state.st=Signal.state sched state} in
       Lui_elements.column ~foreground:"foreground"
-        [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") ignore;
-         Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
+        [Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
          Views_table.action_bar table]) in
   ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
   let store=Lui_host.store host in
   let buttons=List.filter (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
   let labelled=List.filter (fun id -> Option.value (Lui_store.string_prop store id "text") ~default:""<>"") buttons in
-  let contents_button = List.find (fun id ->
-    Lui_store.string_prop store id "text" = Some (I18n.t "page/contents")) labelled in
-  check "Native neutral fixture includes sidebar and table labels and a named key search button"
-    (List.length labelled>=4 && List.exists (fun id ->
+  check "Native neutral fixture includes table labels and a named key search button"
+    (List.length labelled>=3 && List.exists (fun id ->
        Lui_store.string_prop store id "accessibility-label" = Some (I18n.t "keymap/search-by-keys")) buttons);
   List.iter (fun (mode,override) ->
     let snapshot=Ui_theme.snapshot mode in
@@ -5494,8 +5870,7 @@ let () = with_test_entry (fun () ->
       let scene=Lui_host.scene host in
       let expected id =
         let token =
-          if id = contents_button then "foreground"
-          else if Lui_store.string_prop store id "variant" = Some "outline" then
+          if Lui_store.string_prop store id "variant" = Some "outline" then
             if hovered then "hsl(var(--foreground))" else "hsl(var(--foreground) / 0.82)"
           else if hovered then "hsl(var(--secondary-foreground))" else "foreground" in
         Option.get (Theme_vars.color_of token) in
@@ -5552,7 +5927,7 @@ let () = with_test_entry (fun () ->
   and previous_fields = !Editor_state.field_sigs_opt
   and previous_sources = !Editor_state.extra_sources
   and previous_width = Host.inner_width () and previous_height = Host.inner_height () in
-  let keys = ["ls-left-sidebar-width";"ls-left-sidebar-width-px";"ls-right-sidebar-width"] in
+  let keys = ["ls-left-sidebar-width";"ls-left-sidebar-width-px"] in
   let saved_storage = List.map (fun key -> key,Ui_services.storage_get key) keys in
   let listeners = Hashtbl.copy Platform.window_listeners
   and captures = Hashtbl.copy Platform.capture_listeners in
@@ -5589,7 +5964,7 @@ let () = with_test_entry (fun () ->
         Lui_host.set_reduced_motion (A.host surface) true;
         let registry = Lui_extension.registry () in
         Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
-        let initial = {Model.initial with left_sidebar_open=true;right_sidebar_open=false} in
+        let initial = {Model.initial with left_sidebar_open=true} in
         let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost))
           registry initial (fun _ next -> next) (fun _ ms _ -> Chrome.shell ms) in
         Runtime.read_model:=(fun () -> Lui_app.model app);
@@ -5607,7 +5982,7 @@ let () = with_test_entry (fun () ->
         let store = A.store surface in
         let find name = List.find (fun id ->
           Lui_store.string_prop store id "accessibility-identifier"=Some name) (Lui_store.preorder store) in
-        let left = find "left-sidebar" and right = find "right-sidebar" in
+        let left = find "left-sidebar" in
         let rect id = W.Rects.get (A.rects surface) id in
         let assert_width id expected label =
           let actual=(rect id).w/.scale in
@@ -5624,7 +5999,7 @@ let () = with_test_entry (fun () ->
         let apply actions = List.iter (function W.Dispatch ev -> ignore (Lui_app.dispatch_event app ev) | _ -> ()) actions;refresh () in
         let drag first target =
           let r=rect first in
-          let x=(r.x+.r.w)/.scale+.(if first=left then 0.5 else 2.5) in
+          let x=(r.x+.r.w)/.scale+.0.5 in
           apply (A.handle surface (W.Input.Button_down (x,180.,W.Input.Left,1,W.Input.mods_none)));
           apply (A.handle surface (W.Input.Move (target,180.)));
           apply (A.handle surface (W.Input.Button_up (target,180.,W.Input.Left,W.Input.mods_none))) in
@@ -5717,10 +6092,7 @@ let () = with_test_entry (fun () ->
          | _ -> ());
         Lui_host.set_reduced_motion (A.host surface) false;
         Lui_host.tick (A.host surface) ~now:0.;
-        set_model (fun m -> {m with right_sidebar_open=true});
-        List.iter (fun now -> Lui_host.tick (A.host surface) ~now;refresh ();
-          assert_width left 246. "Right dock animation moves the left dock")
-          [0.05;0.1;0.15;0.2;0.25;0.35];
+        Lui_host.tick (A.host surface) ~now:0.35;
         let history_x () =
           let presented name =
             (Option.get (Lui_host.presented_frame (A.host surface) (find name))).f_rect in
@@ -5754,19 +6126,10 @@ let () = with_test_entry (fun () ->
         toggle_left true;
         expect "Reduced motion restores history above Search immediately"
           (history_x () = expanded);
-        assert_width left 246. "Opening the right dock moves the left dock";
-        assert_width right (Float.min (width*.0.3) 420.) "Default right dock";
-        let left_split = Option.get (Lui_store.parent store left) in
-        drag left_split (width*.0.45+.2.5);
-        assert_width right (width*.0.55) "Resized right dock";
-        assert_width left 246. "Resizing the right dock moves the left dock";
-        List.iter (fun next -> resize next;assert_width left 246. "Window resize drifts the left dock";
-          assert_width right (next*.0.55) "Window resize changes the right ratio")
+        List.iter (fun next -> resize next;assert_width left 246. "Window resize drifts the left dock")
           [1000.;1600.;width];
         drag left 300.5;assert_width left 300. "Resized left dock";
         check_navigation ();
-        List.iter (fun open_ -> set_model (fun m -> {m with right_sidebar_open=open_});
-          assert_width left 300. "Toggling the right dock changes the resized left width") [false;true;false];
         List.iter (fun target -> drag left target;assert_width left 460. "Left maximum drag bound")
           [width-.10.;width-.5.];
         drag left 10.;assert_width left 240. "Left minimum drag bound";
@@ -5911,10 +6274,9 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state [];
            open_menu=state ""; groups_collapsed=state [];
-           left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
-           restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+           left_width=state 246.; viewport_w=state 1440.} in
         Left_sidebar_view.content_group st ~key:"native-recent" ~class_:"recent"
           ~label:"Recent" ~empty_label:"No recent pages yet"
           ~items_sig:(Signal.value st.recents)
@@ -5976,13 +6338,13 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
-  let nav title shortcut ?on_shift_click () =
+  let nav title shortcut =
     Left_sidebar_view.nav_link ~key:title ~class_:"test-nav" ~active:true
-      ~title ~icon_name:"home" ~shortcut ?on_shift_click ~on_click:ignore () in
+      ~title ~icon_name:"home" ~shortcut ~on_click:ignore () in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
       (fun _ _ _ -> Lui_elements.column
-        [ nav "Journals" "go/journals" ~on_shift_click:ignore ()
-        ; nav "Home" "go/home" ()
+        [ nav "Journals" "go/journals"
+        ; nav "Home" "go/home"
         ; Left_sidebar_view.nav_route ~class_:"all-pages-nav" ~active:false
             ~title:"Pages" ~icon_name:"files" ~shortcut:"go/all-pages" "#/all-pages" ]) in
   let saved = Ui_services.storage_get "ls-shortcuts" in
@@ -6272,6 +6634,46 @@ let () = with_test_entry (fun () ->
   print_endline "native empty journals projection: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let worker = !Runtime.worker in
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name _ -> match name with
+      | "thread-api/get-display-properties" -> Js.Promise.resolve Wire.Nil
+      | _ -> failwith ("Unexpected journal layout request: " ^ name));
+    on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context _ _ ->
+      Editor_state.ensure context;
+      let day date =
+        let key = string_of_int date in
+        Option.get (Decode.page_of_route_info (Wire.Map
+          [Wire.kw "block/uuid", Wire.Uuid key; Wire.kw "block/title", Wire.String key;
+           Wire.kw "block/journal-day", Wire.Int date])) in
+      Page.journals_view_ms (Signal.constant context.Lui_ui.ui_scheduler
+        {Model.initial with route=Model.Journals; journals_status=Model.Journal_loaded;
+         journals=[day 20261224; day 20261223]})) in
+  Fun.protect ~finally:(fun () -> Runtime.worker := worker; ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~width:800. ~height:1200. layout store;
+    let rect id = Option.get (Lui_layout.rect layout id) in
+    let nodes = Lui_store.preorder store in
+    let separator = nodes |> List.filter_map (Lui_layout.rect layout)
+      |> List.find (fun (r : Lui_scene.rect) -> r.h = 1. && r.w = 800.) in
+    let actions = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-page-title-actions") (List.rev nodes) in
+    let buttons = Lui_store.child_ids store actions
+      |> List.filter (fun id -> Lui_store.kind store id = "button") |> List.map rect in
+    check "Journal title buttons must clear the separator without shrinking"
+      (List.length buttons = 2 && List.for_all (fun (r : Lui_scene.rect) ->
+         r.y > separator.y +. separator.h && r.h = 24.) buttons));
+  print_endline "native journal title actions: OK")
+
+let () = with_test_entry (fun () ->
   let module W = Wire in
   let days = List.init 9 (fun i ->
     W.Map [W.kw "block/uuid", W.Uuid ("day-" ^ string_of_int i);
@@ -6497,23 +6899,33 @@ let () = with_test_entry (fun () ->
   let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
   let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
     block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
-    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
-    block_asset_width = Some 400; block_asset_height = Some 300 } in
+    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png" } in
+  let measured = {block with block_asset_width = Some 400; block_asset_height = Some 300} in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
     block_asset_width = Some 16; block_asset_height = Some 16} in
-  Properties_state.prime_empty_block_areas [uuid; "tiny"];
+  let pin = {tiny with block_uuid = Some "small"; block_title = "Marker"} in
+  Properties_state.prime_empty_block_areas [uuid; "tiny"; "small"];
   let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
+  let block_state = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context models _ ->
       Editor_state.ensure context;
       Dialogs_state.mount context Dialogs_state.initial;
       Runtime.model_source := Some models;
-      Lui_elements.column [Tree.block_row block; Tree.block_row ~editable:false tiny]) in
+      let source = Signal.state context.Lui_ui.ui_scheduler block in
+      block_state := Some source;
+      Lui_elements.column
+        [ Asset_dom.content_view uuid {tiny with block_uuid = Some uuid}
+        ; Tree.block_row_sig (Signal.value source)
+        ; Tree.block_row ~editable:false tiny
+        ; Tree.block_row pin ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous;
     Dialogs_state.st := dialogs) (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    Signal.set (Option.get !block_state) measured;
+    ignore (Lui_app.flush app);
     let nodes () = Lui_store.preorder store in
     let named label id = Lui_store.string_prop store id "text" = Some label in
     check "Image block displays its human title once" (List.length (List.filter (named title) (nodes ())) = 1);
@@ -6529,11 +6941,14 @@ let () = with_test_entry (fun () ->
     let rect = Lui_window.Rects.get rects in
     Lui_window.Ui.set_content_rect ui rect;
     let button = rect trigger in
-    let image = rect (Option.get (Lui_store.find_identifier store ("asset-img-" ^ uuid))) in
+    let live_image =
+      match List.filter (fun id ->
+        Lui_store.string_prop store id "accessibility-identifier" = Some ("asset-img-" ^ uuid)) (nodes ()) with
+      | [_thumbnail; editable] -> editable
+      | _ -> failwith "Expected a thumbnail and an editable image for the same asset" in
+    let image = rect live_image in
     let caption = rect (List.find (named title) (nodes ())) in
     check "Image title sits below its preview" (caption.y >= image.y +. image.h);
-    check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
-      (button.w >= 24. && button.h >= 24.);
     let dispatch input =
       Lui_window.Ui.handle ui store rects input
       |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
@@ -6542,23 +6957,84 @@ let () = with_test_entry (fun () ->
     let menu () = Lui_window.Ui.open_menu ui in
     let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
     check "Image actions start closed" (menu () = 0);
+    let wrapper = Option.get (Lui_store.parent store trigger) in
+    let frame = rect wrapper in
+    check "The image menu icon is centered in its frame"
+      (button.x +. button.w /. 2. = frame.x +. frame.w /. 2. &&
+       button.y +. button.h /. 2. = frame.y +. frame.h /. 2.);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
+    let opacity () = Lui_store.float_prop store trigger "icon-opacity" in
+    check "Image actions start hidden"
+      (opacity () = Some 0. && Lui_store.string_prop store wrapper "background" = Some "transparent");
+    check "Compact image action frame" (frame.w = 24. && frame.h = 24.);
+    let small = rect (Option.get (Lui_store.find_identifier store "asset-img-small")) in
+    let small_menu = Option.get (Lui_store.find_identifier store "asset-menu-btn-small") in
+    let beside = rect (Option.get (Lui_store.parent store small_menu)) in
+    let sy = beside.y +. beside.h /. 2. and sx = beside.x +. beside.w /. 2. in
+    check "A tiny preview keeps its menu beside the image" (beside.x >= small.x +. small.w);
+    dispatch (Move (small.x +. small.w /. 2., small.y +. small.h /. 2.));
+    dispatch (Move (beside.x -. 2., sy));
+    check "Crossing the gap keeps small image actions visible"
+      (Lui_store.float_prop store small_menu "icon-opacity" = Some 1.);
+    dispatch (Move (sx,sy));
+    dispatch (Button_down (sx,sy,Left,1,Lui_window.Input.mods_none));
+    dispatch (Button_up (sx,sy,Left,Lui_window.Input.mods_none));
+    check "The adjacent menu opens" (menu () <> 0);
+    press Escape;
+    let hover_image () = dispatch (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.)) in
+    hover_image ();
+    check "Hovering the image reveals actions" (opacity () = Some 1.);
+    dispatch (Move (x,y));
+    check "Moving onto the trigger keeps actions visible" (opacity () = Some 1.);
+    check "Image beside the button stays clickable"
+      (not (List.mem trigger (Lui_window.hit_path store rects ~x:(frame.x -. 2.) ~y)));
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Empty row space hides image actions" (opacity () = Some 0.);
+    dispatch (Move (x,y));
+    check "Entering through the trigger reveals actions" (opacity () = Some 1.);
     dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
     dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
     check "Click opens image actions" (menu () <> 0);
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Moving off the preview keeps the menu open" (menu () <> 0);
     press Escape;
+    check "The hover state clears without hiding keyboard focus"
+      (opacity () = Some 0. && Lui_store.float_prop store wrapper "opacity" = None
+       && Lui_window.Ui.focused ui = trigger);
     press Return;
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
       ["asset/align"; "asset/copy"; "asset/open-in-browser"; "asset/delete"];
+    let check_icon key icon =
+      let id = List.find (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
+      check ("Image menu icon for " ^ key) (Lui_store.string_prop store id "icon" = Some ("app:" ^ icon)) in
+    check_icon "asset/align" "layout-align-left";
+    check_icon "asset/copy" "copy";
     let top = menu () in
+    let hover key =
+      let id = List.find (fun id -> named (I18n.t key) id && Lui_query.is_desc store id top) (nodes ()) in
+      Host_interaction.hover_submenu ui store [id; top; trigger] in
+    hover "asset/align";
+    check "Hover opens the alignment submenu" (visible "asset/align-center");
+    hover "asset/copy";
+    check "Hovering Copy returns to image actions" (menu () = top);
     press Arrow_right;
     check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
     List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))
       ["asset/align-left"; "asset/align-center"; "asset/align-right"];
+    check_icon "asset/align-center" "layout-align-center";
     press Escape;
     press Escape;
     check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
+    let copied = ref None in
+    let previous_image_png = !Asset_dom.image_png in
+    Fun.protect ~finally:(fun () -> Asset_dom.image_png := previous_image_png) (fun () ->
+      Asset_dom.image_png := (fun node -> copied := Some node; None);
+      press Return;
+      press Arrow_down;
+      press Return;
+      check "Image copy uses the live node retained across dimension updates"
+        (!copied = Some live_image));
     press Return;
     press End;
     press Return;
@@ -6568,6 +7044,124 @@ let () = with_test_entry (fun () ->
            && dialog.desc = I18n.t "asset/confirm-delete-image-desc"
        | None -> false);
     print_endline "native image title, pointer and keyboard menu, and delete confirmation: OK"))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile WindowsOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  Asset_dom.install ();
+  let uuid = "10000000-0000-4000-8000-000000000125" in
+  let owner = "10000000-0000-4000-8000-000000000126" in
+  let source = "[[" ^ uuid ^ "]]" in
+  let block = Model.empty_block ~uuid:owner ~title:source ~is_page:false in
+  let page = Option.get (Decode.page_of_summary (Wire.Map
+    [Wire.kw "block/uuid", Wire.Uuid "reference-fixture"; Wire.kw "block/title", Wire.String "References"])) in
+  let model = {Model.initial with repo=Some "native-reference-fixture"; phase=Model.Ready;
+    route=Model.Page "reference-fixture"; route_page=Some {page with page_blocks=[block]}} in
+  let previous_read = !Runtime.read_model and previous_source = !Runtime.model_source in
+  Runtime.read_model := (fun () -> model);
+  Properties_state.prime_empty_block_areas [owner];
+  let tiny = "10000000-0000-4000-8000-000000000127" in
+  let prime uuid name width height =
+    Render_inline.prime_pull_meta ~name ~uuid ~entity:(Wire.Map
+      [Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String name;
+       Wire.kw "logseq.property.asset/type", Wire.String "png";
+       Wire.kw "logseq.property.asset/width", Wire.Int width;
+       Wire.kw "logseq.property.asset/height", Wire.Int height;
+       Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.org/map.png"]) in
+  prime uuid "Trail map" 220 140;
+  prime tiny "Marker" 16 16;
+  let untitled = ["10000000-0000-4000-8000-000000000128"; "10000000-0000-4000-8000-000000000129"] in
+  List.iter (fun id -> prime id "" 220 140) untitled;
+  let formatted editable =
+    Render.title ~editable ~heading:2 source
+    @ Render.title ~editable ~heading:2 ("Map\n" ^ source)
+    @ Render.title ~editable ("> " ^ source)
+    @ Render.title ~editable ("> Map: " ^ source)
+    @ Render.title ~editable ("Map: **^^<i>" ^ source ^ "</i>^^**")
+    @ Render.title ~editable (source ^ "{{video https://example.org/tour.mp4}}") in
+  let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
+    (fun context models _ ->
+      Editor_state.ensure context;
+      Runtime.model_source := Some models;
+      Lui_elements.column ~cross:`stretch
+        ([Tree.block_row block]
+         @ Render.title ~editable:true ("Map: " ^ source)
+         @ Render.title ~editable:false source
+         @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]")
+         @ [Lui_elements.column ~accessibility_identifier:"editable-formatted" (formatted true);
+            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)]
+         @ List.map (Render_inline.page_ref ~asset_reference:Editor_reference ~refs:[] ~self:owner) untitled)) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_read;
+    Runtime.model_source := previous_source;
+    Render_inline.invalidate_pull_caches ()) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let engine = Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
+      ~scale:(fun () -> 1.) ~store:(fun () -> store) in
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:720. ~height:600.
+      ~text_flow:(Text_engine.text_flow engine)
+      ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+        ~width:(Host_interaction.measure_width width))) layout store;
+    let rects = Lui_window.Rects.create () in
+    Lui_store.iter_preorder store (fun id ->
+      Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id));
+    let rect = Lui_window.Rects.get rects in
+    let nodes = Lui_store.preorder store in
+    let matching key = List.filter (fun id ->
+      Lui_store.string_prop store id "accessibility-identifier" = Some (key ^ uuid)) nodes in
+    let within key =
+      let root = Option.get (Lui_store.find_identifier store key) in
+      fun id -> Lui_query.is_desc store id root in
+    let editable = within "editable-formatted" and readonly = within "readonly-formatted" in
+    let regular id = not (editable id || readonly id) in
+    let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
+    let named name id = Lui_store.string_prop store id "text" = Some name in
+    let count pred items = List.length (List.filter pred items) in
+    check "Untitled images have distinct filenames when editing references"
+      (List.for_all (fun id -> List.exists (named ("[[" ^ id ^ ".png]]")) nodes) untitled);
+    check "Editable headings, quotes, nested formatting and video segments keep image controls"
+      (count editable images = 6 && count editable menus = 6);
+    check "Image references never duplicate the original asset caption"
+      (not (List.exists (named "Trail map") nodes));
+    check "Read-only formatted references stay previews"
+      (count readonly images = 6 && count readonly menus = 0);
+    let images = List.filter regular images and menus = List.filter regular menus in
+    check "Standalone and mixed references have menus, read-only previews do not"
+      (List.length images = 3 && List.length menus = 2);
+    let image = rect (List.hd images) and menu = List.hd menus in
+    let ui = Lui_window.Ui.create () in
+    ignore (Lui_window.Ui.store_changed ui store);
+    Lui_window.Ui.set_content_rect ui rect;
+    Lui_window.Ui.handle ui store rects (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.))
+    |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
+    ignore (Lui_app.flush app);
+    check "Hover reveals the image actions inside the reference"
+      (Lui_store.float_prop store menu "icon-opacity" = Some 1.
+       && (rect menu).x >= image.x && (rect menu).y >= image.y);
+    let tiny_menu = rect (Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ tiny))) in
+    check "A tiny mixed reference keeps its filename clear of the menu"
+      (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
+    check "The reference cannot delete the original image"
+      (not (List.exists (named (I18n.t "asset/delete")) nodes));
+    let content = Option.get (Lui_store.find_identifier store ("block-content-" ^ owner)) in
+    check "An image-only block leaves an edit target below the lightbox"
+      ((rect content).y +. (rect content).h > image.y +. image.h);
+    let click id =
+      let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
+      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
+      ignore (Lui_app.flush app) in
+    click (List.hd images);
+    check "The lightbox target does not edit the reference" (Editor_state.editing () = None);
+    click content;
+    check "Clicking outside the image edits the containing block and preserves its reference"
+      (Option.exists (fun e -> e.Editor_state.uuid = owner && e.model.source = source) (Editor_state.editing ()));
+    print_endline "native image reference editing and controls: OK"))
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
@@ -6649,7 +7243,7 @@ let () = with_test_entry (fun () ->
       let child = Model.empty_block ~uuid:"guide-child" ~title:"Child" ~is_page:false in
       let block = {(Model.empty_block ~uuid:"guide-parent" ~title:"Parent" ~is_page:false)
         with Model.block_children=[child;{child with block_uuid=Some "guide-second"}];
-             block_heading=heading;
+             block_heading=Option.map (fun n -> `Level n) heading;
              block_order_list=(if ordered then Some "number" else None);
              block_order_index=(if ordered then Some 1 else None)} in
       let block_state = ref None in
@@ -6711,7 +7305,7 @@ let () = with_test_entry (fun () ->
   let parent = Model.empty_block ~uuid:"flat-parent" ~title:"Parent" ~is_page:false in
   Properties_state.prime_empty_block_areas ["flat-parent"; "flat-child"];
   let row heading =
-    P.Block {block={parent with block_heading=heading; block_children=[child]};
+    P.Block {block={parent with block_heading=Option.map (fun n -> `Level n) heading; block_children=[child]};
       scope="main"; row_key="flat-parent"; header_key="header"; page_uuid=None;
       depth=0; ancestors=[]} in
   let source = ref None in
@@ -6893,6 +7487,7 @@ let () = with_test_entry (fun () ->
       active_key := Some active;
       rows := Some items;
       Lazy_children.lazy_rows ~active_key:(Some (Signal.value active)) ~key ~cmp:String.compare
+        ~editor_key:(fun id -> if id = 19 then "embedded-target" else key id)
         ~initial_rows:3 ~on_end:(fun () -> incr paginated) ~estimate_height:(fun _ -> 40.)
         ~mount:(fun _ -> Lui_elements.scoped (fun context -> incr mounted; (Lui_elements.column ~height:40 [])))
         (Signal.value items)) in
@@ -6902,7 +7497,7 @@ let () = with_test_entry (fun () ->
     | Some attrs -> Host_interaction.has_attribute attrs "data-lazy-mount" | None -> false)
     (Lui_store.preorder store) in
   let last = List.nth markers 19 in
-  Signal.set (Option.get !active_key) (Some (key 19));
+  Signal.set (Option.get !active_key) (Some "embedded-target");
   ignore (Lui_app.flush app);
   check "An active offscreen editor must mount before the next viewport pass"
     (!mounted=4 && Lui_store.string_prop store last "height"=Some "auto");
@@ -6984,7 +7579,9 @@ let () = with_test_entry (fun () ->
                Wire.Keyword "block/title", Wire.String "outline"])) in
   let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
     let block = Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false in
-    if id = 0 then {block with block_db_collapsable=true} else block)} in
+    if id = 0 then {block with block_db_collapsable=true}
+    else if id = 1 then {block with block_asset_type=Some "png"; block_asset_width=Some 64; block_asset_height=Some 32}
+    else block)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
@@ -7072,7 +7669,7 @@ let () = with_test_entry (fun () ->
         Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun id -> !keep = Some id)
           ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
-          ~reveal:(fun id ->
+          ~reveal:(fun (id, _) ->
             incr reveals;
             offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
@@ -7145,9 +7742,10 @@ let () = with_test_entry (fun () ->
         (row 2 = reversal_row);
       offset := 600.;
       update ~fast:true ();
-      check "The reversal stability band stays bounded" (row 2 = None);
+      check "The reversal stability band stays bounded" (row 2 = None && row 1 = None);
       offset := 0.;
       update ~fast:true ();
+      check "A returning image has a real row instead of an empty preview during a fling" (row 1 <> None);
       update ();
       check "A distant outline end does not request a page" (!page_requests = 0);
       let report_extent ~top extent =
@@ -7310,9 +7908,19 @@ let () = with_test_entry (fun () ->
     (Hashtbl.mem Native_embed.attrs_parse_cache id);
   check "A live extension lost its DOM mutation overlay"
     (Hashtbl.mem Dom_ext.overlays id);
+  check "Extension selectors read current class and id"
+    (Native_embed.node_dom_class rt id = "updated-class"
+     && Native_embed.node_dom_id rt id = "cache-lifetime");
+  Lui_runtime.set_extension_prop rt id "accessibility-identifier" (StringValue "fallback-id");
+  Lui_runtime.set_extension_prop rt id "attrs" (StringValue {|{"id":"row-id"}|});
+  ignore (Lui_app.flush app);
+  check "Changed extension id wins over the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "row-id");
   Lui_runtime.remove_extension_prop rt id "attrs";
   ignore (Lui_app.flush app);
   Native_embed.invalidate_stale_snapshots rt;
+  check "Removing extension attributes restores the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "fallback-id");
   check "Removed attributes remain in the parsed snapshot cache"
     (not (Hashtbl.mem Native_embed.attrs_parse_cache id));
   ignore (Lui_app.dispose app);
@@ -7388,6 +7996,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let rt=Lui_app.runtime app in
     let root=Lui_app.root_node app in
+    Native_embed.invalidate_stale_snapshots rt;
+    let before_classes = Gc.allocated_bytes () in
+    let missing = Native_embed.node_by_id "absent-id" in
+    let matches = Native_embed.nodes_by_simple_selector [] ["absent-class"] ~all:true in
+    let class_bytes = Gc.allocated_bytes () -. before_classes in
+    check "Missing selectors must not build snapshots of every standard row"
+      (missing = None && matches = [] && class_bytes < 500000.);
     ignore (Native_embed.collect_subtree root);
     let target=List.find (fun id -> Lui_store.string_prop store id "text"=Some "snapshot row 0")
       (Lui_store.preorder store) in
@@ -7410,7 +8025,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.flush app);
     let updated=Native_embed.ext_snapshot rt target in
     check "A changed attribute returned stale parsed data"
-      (Dom_ext.el_attr updated "data-owner"=Some "updated"));
+      (Dom_ext.el_attr updated "data-owner"=Some "updated");
+    Lui_runtime.set_prop rt target AccessibilityIdentifier (StringValue "row-id");
+    Lui_runtime.set_prop rt target StyleClass (StringValue "updated-row");
+    ignore (Lui_app.flush app);
+    check "Selectors must see changed attributes and classes"
+      (Option.is_some (Native_embed.node_by_id "row-id")
+       && List.length (Native_embed.nodes_by_simple_selector [] ["updated-row"] ~all:true) = 1));
   print_endline "native per-node snapshot reuse: OK")
 
 let () = with_test_entry (fun () ->
@@ -7726,9 +8347,11 @@ let () =
   let verify message condition = if not condition then errors := message :: !errors in
   List.iter (fun kind ->
     let store=Lui_store.create () in
+    let long_caption=String.make 4101 'l' in
     Lui_store.apply_batch store {generation=1;ops=[CreateNode (1,kind);
       SetProp (1,TextValue,StringValue "x");
-      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption")
+      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption");
+      CreateNode (3,Text);SetProp (3,TextValue,StringValue long_caption)
     ]};
     if kind=Text then
       Lui_store.apply_op store (SetProp (1,StyleClass,StringValue "ed-r ed-raw"));
@@ -7766,16 +8389,84 @@ let () =
      verify "Caret-prefix measurement evicted the current wrapped layout" (current==repeated));
     let repeated_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editing invalidated an unrelated caption layout" (caption==repeated_caption);
+    let long_disposed=Weak.create 1 in
+    (let current,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     Weak.set long_disposed 0 (Some current);
+     ignore (Text_engine.measure_text ~width:0. engine 3 long_caption);
+     ignore (Text_engine.text_layout engine 3 {rect with w=320.} long_caption);
+     let repeated,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     verify "Long static text was not cached while its node was mounted" (current==repeated));
+    Lui_store.apply_op store (DropNode 3);
+    ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
     let live_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editor disposal invalidated the live caption cache" (caption==live_caption);
-    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None)
+    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None);
+    (* Static layouts may outlive their node inside the shared LRU. The memory
+       contract is bounded eviction, not immediate ownership-based release. *)
+    for index=0 to 359 do
+      let payload=Bytes.make 1000 'x' in
+      Bytes.set payload 0 (Char.chr (48 + (index / 100 mod 10)));
+      Bytes.set payload 1 (Char.chr (48 + (index / 10 mod 10)));
+      Bytes.set payload 2 (Char.chr (48 + (index mod 10)));
+      let pressure_text=Bytes.to_string payload in
+      ignore (Text_engine.text_layout engine 2 rect pressure_text)
+    done;
+    Gc.full_major ();
+    verify "Static layout memory pressure retained a disposed long layout" (Weak.get long_disposed 0=None);
+    let static_cache_bytes=Obj.reachable_words (Obj.repr engine.Text_engine.layouts)*(Sys.word_size/8) in
+    verify "Static layout cache exceeded its measured memory budget" (static_cache_bytes <= 66*1024*1024)
   ) [Text;Input];
   List.iter prerr_endline (List.rev !errors);
   check "Native edited layout ownership failed" (!errors=[]);
   print_endline "native edited layout ownership: OK"
+
+let () =
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  for id = 1 to 129 do
+    Lui_store.apply_op store (CreateNode (id, Textarea))
+  done;
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout id text = (Text_engine.input_layout engine id rect text).shaped in
+  let focus id now =
+    Lui_window.Ui.set_focused ui store id;
+    ignore (Text_engine.tick_input engine ui ~now)
+  in
+  focus 1 0.;
+  let text = String.make 3000 'x' in
+  let line = layout 1 text in
+  for id = 2 to 129 do ignore (layout id "x") done;
+  check "Editor cache exceeded the node limit"
+    (Text_engine.Int_tbl.length engine.editing_layouts = 128);
+  ignore (Text_engine.tick_input engine ui ~now:1.);
+  check "Caret repaint reshaped a focused line under editor cache pressure"
+    (line == layout 1 text);
+  check "Editor cache retained the oldest inactive node"
+    (not (Text_engine.Int_tbl.mem engine.editing_layouts 2));
+  focus 129 2.;
+  check "Previous editor kept its focused layout after focus moved"
+    (line != layout 1 text);
+  let next = layout 129 text in
+  focus 0 3.;
+  check "Blurred editor kept its focused layout" (next != layout 129 text);
+  print_endline "native focused editor layout retention: OK"
+
+let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateNode (1, Textarea));
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout text = (Text_engine.input_layout engine 1 rect text).shaped in
+  let text = String.make 3000 'x' in
+  let first = layout text in
+  check "Large inactive editable text reshapes every paint"
+    (first == layout text);
+  print_endline "native large inactive editor layout cache: OK"
 
 let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
@@ -8662,7 +9353,21 @@ let () =
       apply [SetProp (830001, BorderWidth, StringValue "1 2 3 4")];
       expect ~measured:(12., 8., 12., 8.) 16. 9. 14. 11.;
       apply [SetProp (830001, BorderWidth, IntValue 0)];
-      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.)
+      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.;
+      let hint = "Search for a project page or a related block in the graph" in
+      apply [SetProp (830001, PlaceholderValue, StringValue hint)];
+      let draw value =
+        apply [SetProp (830001, TextValue, StringValue value)];
+        scene.glyphs <- [];
+        ignore (Text_engine.text_ops engine 830001 region (Lui_scene.color 0 0 0 255) hint);
+        scene.glyphs in
+      let placeholder = draw "" in
+      check "Search hint stays inside the trailing padding"
+        (placeholder <> [] && List.for_all (fun g ->
+           g.Lui_scene.gbox.gx +. g.gbox.gw <= region.x +. region.w -. (12. *. scale) +. 2.)
+           placeholder);
+      check "An identical typed query retains its full text for caret scrolling"
+        (List.length (draw hint) > List.length placeholder))
     [ 1.; 2. ];
   print_endline "native text padding edges: OK"
 
@@ -9322,6 +10027,11 @@ let () =
           ignore (Lui_app.flush app);
           ignore (A.store_changed surface);
           ignore (A.repaint surface);
+          List.iter (fun (binding, name) ->
+            let conflicts = Keymap_data.binding_conflicts "tabs/new" binding in
+            check ("Named tab shortcut conflict for " ^ binding)
+              (List.exists (fun row -> Settings_shortcuts.keymap_label row = name) conflicts.exact))
+            ["mod+1", "Select tab 1"; "mod+9", "Select last tab"];
           let keymap_nodes = Lui_store.preorder ~root:(find_class "settings-article") store in
           let keymap_find name = List.find (fun id -> has_class id name) keymap_nodes in
           let keymap_header = keymap_find "cp__settings-header" in
@@ -9702,7 +10412,7 @@ let () =
               key "c" true;
               expect
                 "Native recorded prefixes must include multi-stroke command bindings"
-                (count_class "shortcut-row" = 3);
+                (count_class "shortcut-row" = 2);
               let timer_ids_before =
                 Hashtbl.fold (fun id _ ids -> id :: ids) Host.timers []
               in
@@ -10211,7 +10921,7 @@ let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let failures = ref [] in
   let expect message condition = if not condition then failures := message :: !failures in
-  List.iter (fun recent ->
+  begin
     let store = Lui_store.create () in
     let backend = {backend_profile=profile MacOS GenericHost;
       apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
@@ -10223,15 +10933,14 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state [];
            open_menu=state ""; groups_collapsed=state [];
-           left_width=state 246.; right_fraction=state 0.3; viewport_w=state 240.;
-           restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+           left_width=state 246.; viewport_w=state 240.} in
         (* Leave room for a real outside-click target below the anchored menu. *)
         Lui_elements.column ~width:240 ~height:640
           [Left_sidebar_view.page_item_el st page
-             ~li_class:(if recent then "recent-item" else "favorite-item")
-             ~recent ~key:"menu-page-row"]) in
+             ~li_class:"favorite-item"
+             ~recent:false ~key:"menu-page-row"]) in
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let layout = Lui_layout.create () in
     let rects = W.Rects.create () in
@@ -10290,7 +10999,7 @@ let () = with_test_entry (fun () ->
         W.Ui.open_menu ui = menu
         && List.exists (fun id ->
           Lui_store.kind store id = "menu-item"
-          && Lui_store.string_prop store id "text" = Some (I18n.t "sidebar.right/open")) ids in
+          && Lui_store.string_prop store id "text" = Some (I18n.t "page/unfavorite")) ids in
     let reaches_page_navigation acts = List.exists (function
       | W.Dispatch (Press id) when id = entry -> true
       | W.Dispatch (PressDetail (id, _)) when id = entry -> true
@@ -10357,7 +11066,8 @@ let () = with_test_entry (fun () ->
       expect "Sidebar title and file icon must retain their Shift page-navigation target"
         (List.exists (fun (id,d) -> id=entry && d.modifiers land 2 <> 0) ds))
       [find "page-title"; find "page-icon"];
-    ignore (Lui_app.dispose app)) [false;true];
+    ignore (Lui_app.dispose app)
+  end;
   List.iter prerr_endline (List.rev !failures);
   check "Native sidebar page and menu input ownership" (!failures = []);
   print_endline "native sidebar page and menu input ownership: OK")
@@ -10385,10 +11095,9 @@ let () = with_test_entry (fun () ->
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;
+         nav_tag_uuids=state [];
          open_menu=state "";groups_collapsed=state [];
-         left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
-         restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+         left_width=state 246.;viewport_w=state 1440.} in
       sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
       Lui_elements.column (Page_menu.page_items target @ [Left_sidebar_view.nav_edit_menu st])) in
   Fun.protect ~finally:(fun () ->
@@ -10606,8 +11315,26 @@ let () = with_test_entry (fun () ->
   print_endline "native table geometry and paint parity: OK")
 
 let () = with_test_entry (fun () ->
+  let scope = Signal.scope "title-picker" and commits = ref 0 in
+  let previous_click = !Platform.last_click_ms in
+  Fun.protect ~finally:(fun () ->
+    Signal.dispose_scope scope;
+    Platform.last_click_ms := previous_click) (fun () ->
+    Page_ops.register_title_commit ~scope ~editor_id:"title-editor"
+      (fun () -> incr commits; Js.Promise.resolve true);
+    let click attrs =
+      Platform.last_click_ms := neg_infinity;
+      Platform.emit_event "click" (Js.Json.JObject
+        ["target", Js.Json.JObject ["attrs", Js.Json.JObject attrs]]) in
+    click ["data-editor-popup-ref", Js.Json.JString "page-search-hashtag"];
+    check "Clicking the tag picker padding keeps the title draft open" (!commits = 0);
+    click [];
+    check "Clicking outside the title and picker commits once" (!commits = 1)))
+
+let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
   and previous_send= !Runtime.app_send and previous_flush= !Runtime.app_flush
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
@@ -10618,6 +11345,7 @@ let () = with_test_entry (fun () ->
   and previous_refresh=Runtime.hooks.refresh_after_ops
   and previous_properties=Runtime.hooks.refresh_property_areas in
   Fun.protect ~finally:(fun () ->
+    Runtime.model_source := previous_source;
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
     Runtime.app_send:=previous_send;Runtime.app_flush:=previous_flush;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
@@ -10631,7 +11359,10 @@ let () = with_test_entry (fun () ->
       reset_view_state ();
       let writes=ref [] and complete=ref (fun () -> ()) in
       Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
-        if method_="thread-api/apply-outliner-ops" then begin
+        if method_="thread-api/pull" then
+          Js.Promise.resolve (Wire.Map [Wire.kw "block/uuid",Wire.Uuid "title-edit-owner";
+                                        Wire.kw "block/title",Wire.String "Task"])
+        else if method_="thread-api/apply-outliner-ops" then begin
           writes:=args::!writes;
           let response=Js.Promise.make (fun ~resolve ~reject:_ ->
             complete:=(fun () -> resolve Wire.Nil [@u])) in
@@ -10655,6 +11386,7 @@ let () = with_test_entry (fun () ->
           | Action.Title_edit_done | Action.Title_edit_start -> Update.update model action
           | _ -> model)
         (fun context ms _ -> let open Lui_elements in
+          Runtime.model_source := Some ms;
           Editor_state.ensure context;
           column [reactive (fun model -> Page.page_title_el model page) ms]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -10757,10 +11489,12 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_model= !Runtime.read_model and previous_worker= !Runtime.worker
   and previous_flush= !Runtime.app_flush and previous_editor= !Editor_state.st
   and previous_fields= !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () -> Runtime.read_model:=previous_model;Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.app_flush:=previous_flush;Editor_state.st:=previous_editor;
     Editor_state.field_sigs_opt:=previous_fields) (fun () ->
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
@@ -10780,10 +11514,11 @@ let () = with_test_entry (fun () ->
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
       let app=Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
-        registry model (fun value () -> value) (fun _ _ _ ->
+        registry model (fun value () -> value) (fun _ ms _ ->
+          Runtime.model_source := Some ms;
           Lui_elements.column ~gap:32 ~padding_horizontal:40
             ([Page.page_title_el model page] @ if icon then
-              (Page.page_tabs_el model :: Right_sidebar_view.object_tabs_host (Sidebar_state.item_of_page page))
+              [Page.page_tabs_el model; Page.object_tabs_el ~key_prefix:"tabs-pane" page]
               else [])) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
@@ -10806,7 +11541,7 @@ let () = with_test_entry (fun () ->
            && abs_float (row.x+.row.w-.title.x-.title.w)<0.1);
         if icon then begin
           let panels=List.filter (fun id -> has_class id "ui__tabs-content") ids in
-          expect "Main and sidebar object views both mount their content panel" (List.length panels=2);
+          expect "Page and pane object views both mount their content panel" (List.length panels=2);
           List.iter (fun id ->
             let rec panel_host node=if has_class node "page-tabs" then node
               else panel_host (Option.get (Lui_store.parent store node)) in
@@ -10907,8 +11642,9 @@ let () = with_test_entry (fun () ->
   and previous_sidebar= !Sidebar_state.st_ref and previous_ms= !Sidebar_state.model_signal
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
   and previous_sources= !Editor_state.extra_sources and previous_ops= !Views_state.ops_ref
-  and previous_page= !Runtime.current_page in
+  and previous_page= !Runtime.current_page and previous_layout= !Layout_state.st_ref in
   Fun.protect ~finally:(fun () ->
+    Layout_state.st_ref:=previous_layout;
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_read;
     Runtime.app_flush:=previous_flush;Runtime.app_send:=previous_send;
     Sidebar_state.st_ref:=previous_sidebar;Sidebar_state.model_signal:=previous_ms;
@@ -10952,6 +11688,8 @@ let () = with_test_entry (fun () ->
             Js.Promise.resolve (map ["slots", Wire.Map slots])
         | "thread-api/get-class-properties",_ | "thread-api/get-all-properties",_
         | "thread-api/pull-many",_ -> Js.Promise.resolve (Wire.Array [])
+        | "thread-api/get-block-parents", [_; Wire.List [Wire.Keyword "block/uuid"; Wire.Uuid uuid]; _]
+          when Some uuid = !inserted -> Js.Promise.resolve (Wire.List [])
         | _ -> failwith ("Unexpected New object fixture request: " ^ method_));
         on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
       let host=Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
@@ -10961,18 +11699,21 @@ let () = with_test_entry (fun () ->
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       Views_view.install_ops ();
-      let sidebar=ref None and model=ref {Model.initial with repo=Some "new-object-fixture";
-        route=Model.Page "new-property-owner";right_sidebar_open=false} in
+      Ui_services.storage_remove "ls-layout-state-v2-new-object-fixture";
+      let layout_state=ref None and model=ref {Model.initial with repo=Some "new-object-fixture";
+        route=Model.Page "new-property-owner"} in
       let app=Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
         registry !model (fun value () -> value) (fun context ms _ ->
           Editor_state.ensure context;
           let state value=Signal.state context.Lui_ui.ui_scheduler value in
           let st:Sidebar_state.t={favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-            nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-            left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
-            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
-          sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
-          Sidebar_state.bind_editor_sources st context;
+            nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+            left_width=state 246.;viewport_w=state 1000.} in
+          Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
+          Layout_state.st_ref:=None;
+          let layout=Layout_state.ensure ms in
+          Pane_items.init layout;
+          layout_state:=Some layout;
           let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:(if property_type="tag" then Views_state.KTagPage "new-property-owner"
               else Views_state.KPropertyPage "new-property-owner") ~feature:"property-objects"
@@ -10983,13 +11724,6 @@ let () = with_test_entry (fun () ->
       Fun.protect ~finally:(fun () -> Editor_actions.cancel_pending_focus ();ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
         Runtime.read_model:=(fun () -> !model);Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
-        let opens=ref 0 in
-        Runtime.app_send:=(function
-          | Action.Toggle_right_sidebar ->
-              incr opens;
-              model := { !model with right_sidebar_open = not (!model).right_sidebar_open };
-              true
-          | _ -> false);
         let store=Lui_host.store host in
         let ids=Lui_store.preorder store in
         let control=if header then List.find (fun id -> Lui_store.string_prop store id
@@ -11009,28 +11743,33 @@ let () = with_test_entry (fun () ->
                 [Wire.kw "block/uuid";Wire.Uuid "new-property-owner"]]) else None) | _ -> false);
         expect "Table New resolves an empty placeholder only for non-checkbox properties"
           (!placeholder_reads=(if property_type="checkbox" || property_type="tag" then 0 else 1));
-        expect "Table New opens its sidebar once" (!opens=1);
-        expect "Table New waits for loaded sidebar blocks before editing"
-          (Editor_state.editing ()=None && Runtime.signal_get (Option.get !sidebar).items=[]);
-        if leave_page then model:={!model with route=Model.Journals};
+        expect "Table New waits for the loaded row before editing" (Editor_state.editing ()=None);
         (!complete) ();
+        let layout=Option.get !layout_state in
+        let pane ()=Layout_model.active (Runtime.signal_get layout.Layout_state.layout) in
+        let rec until n done_ = if n>0 && not (done_ ()) then begin
+          ignore (Unix.select [] [] [] 0.02);Host.drain ();ignore (Lui_app.flush app);until (n-1) done_ end in
+        until 50 (fun () -> Layout_model.tiled (pane ()));
+        if leave_page then Layout_state.focus layout
+          (List.hd (Layout_model.leaves (pane ()).root)).Layout_model.leaf_id;
         for _=1 to 20 do Host.drain ();ignore (Lui_app.flush app) done;
-        expect "Table New loads its actual block into the sidebar"
-          (match Runtime.signal_get (Option.get !sidebar).items,!inserted with
-           | [item],Some uuid -> item.Sidebar_state.uuid=Some uuid
-             && List.exists (fun block -> block.Model.block_uuid=Some uuid) item.blocks
-           | _ -> false);
-        expect "Table New edits the loaded sidebar block without stealing focus after navigation"
-          (match Editor_state.editing (),!inserted with
-           | None,_ -> leave_page
-           | Some editing,Some uuid -> not leave_page && editing.Editor_state.uuid=uuid
-               && editing.scope=Sidebar_state.item_scope (List.hd (Runtime.signal_get (Option.get !sidebar).items))
+        let leaves=Layout_model.leaves (pane ()).root in
+        let leaf=List.nth_opt leaves 1 in
+        expect "Table New opens its row in one pane"
+          (List.length leaves=2
+           && Option.map (fun leaf -> leaf.Layout_model.payload) leaf
+              = Option.map (fun uuid -> Layout_model.Page uuid) !inserted);
+        expect "Table New edits the loaded row without taking focus back after moving away"
+          (match Editor_state.editing (),!inserted,leaf with
+           | None,_,_ -> leave_page
+           | Some editing,Some uuid,Some leaf -> not leave_page && editing.Editor_state.uuid=uuid
+               && editing.scope=Layout_state.editing_scope leaf.leaf_id
                && editing.model.Edit_model.source=""
            | _ -> false))) ["number",false,false;"checkbox",true,false;"string",true,true;
       "tag",false,false;"tag",true,false]);
   List.iter prerr_endline (List.rev !failures);
-  check "Table New creates and edits objects through the sidebar lifecycle" (!failures=[]);
-  print_endline "table New creates and edits objects through the sidebar lifecycle: OK")
+  check "Table New creates and edits objects beside their table" (!failures=[]);
+  print_endline "table New creates and edits objects beside their table: OK")
 
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
@@ -11060,14 +11799,12 @@ let () = with_test_entry (fun () ->
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       let inst_cell = ref None in
       let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost))
-        registry {Model.initial with left_sidebar_open=true;right_sidebar_open=false}
+        registry {Model.initial with left_sidebar_open=true}
         (fun model () -> model) (fun context model _ ->
           let state value = Signal.state context.Lui_ui.ui_scheduler value in
           let sidebar : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
-             items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1140.;
-             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+             left_width=state 246.;viewport_w=state 1140.} in
           Sidebar_state.st_ref:=Some sidebar;Sidebar_state.model_signal:=Some model;
           let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:Views_state.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
@@ -11949,7 +12686,8 @@ let () = with_test_entry (fun () ->
               "logseq.property/icon",map ["id",Wire.String icon]] in
             let prop = map ["db/ident",Wire.Keyword ident;"logseq.property/type",Wire.Keyword "default";
               "property/closed-values",Wire.Array [choice]] in
-            Properties_dialog.open_dialog ~anchor:(20.,20.) ~phase:(Properties_dialog.Value_edit prop)
+            Properties_dialog.open_at ~remove:false ~phase:(Properties_dialog.Value_edit prop)
+              (Properties_dialog.Anchor_rect (20.,20.,1.,1.))
               {uuid="row-a";uuids=["row-a"];db_id=Some 123;is_tag=false;title=""};
             refresh ();Host.drain ();refresh ();
             expect (title^" shortcut choice is missing its icon")
@@ -12492,7 +13230,11 @@ let () = with_test_entry (fun () ->
                 (label ^ " navigation scrolling must not move the article")
                 (W.Ui.scroll_offset (A.ui surface) article = before));
             List.iter (fun (name, control) ->
-              if name = "keymap" && width < 768. then wheel features 2000.;
+              (* A short stacked dialog keeps the scroll offset from the previous
+                 resize. Scroll from the visible frame before targeting a row. *)
+              if width < 768. && not (visible control) then (
+                wheel inner 2000.;
+                if not (visible control) then wheel aside (-2.));
               expect
                 (label ^ " must expose a hit-testable category: " ^ name)
                 (visible control);
@@ -12510,7 +13252,7 @@ let () = with_test_entry (fun () ->
                 expect
                   (label ^ " must activate the category: " ^ name)
                   ((Settings_state.value ()).tab = name)))
-              ["features", features; "keymap", keymap];
+              ["features", features; "core-plugins", nav_id "core-plugins"; "keymap", keymap];
             if width < 768. && height < 500. then (
               Settings_state.set_tab "general";
               refresh ();
@@ -14530,6 +15272,7 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let previous_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker and previous_send = !Runtime.app_send
   and previous_graphs = !Graphs_ops.remote_cache and previous_refresh = !Graphs_ops.on_repos_changed in
   let previous_token=Hashtbl.find_opt Platform_native.ls "id-token"
   and previous_language=Hashtbl.find_opt Platform_native.ls "preferred-language"
@@ -14545,18 +15288,34 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend model (fun current () -> current) (fun _ ms _ ->
+  let listing, resolve_listing, _ = Js.Promise.pending () in
+  Runtime.worker := Some {Worker_client.invoke_fn = (fun name _ ->
+    if name = "thread-api/list-db" then listing
+    else failwith ("Unexpected graph request: " ^ name));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+  let app=Lui_app.create backend {model with repos=["logseq_db_First"]}
+    (fun current repos -> {current with repos}) (fun _ ms _ ->
     Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"hsl(var(--foreground))" [Graphs_view.view ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Runtime.read_model:=previous_model;
+    Runtime.worker:=previous_worker;Runtime.app_send:=previous_send;
     Graphs_ops.remote_cache:=previous_graphs;
     Graphs_ops.on_repos_changed:=previous_refresh;
     restore "id-token" previous_token;restore "preferred-language" previous_language;
     restore Graphs_meta.key previous_metadata;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq") (fun () ->
-    ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    Runtime.read_model := (fun () -> Lui_app.model app);
+    Runtime.app_send := (function
+      | Action.Repos_loaded repos -> Lui_app.send app repos
+      | action -> previous_send action);
+    ignore (Lui_app.start app);
+    resolve_listing (local_graphs model.repos);
+    Host.drain ();ignore (Lui_app.flush app);
     let ids=Lui_store.preorder store in
+    check "All Graphs discovers local databases added after startup"
+      (List.exists (fun id -> Lui_store.string_prop store id "text" = Some "Second") ids);
     let text label=List.find (fun id -> Lui_store.string_prop store id "text"=Some label) ids in
     let title=text (I18n.t "graph/all-graphs") and first=text "First" and second=text "Second" in
     let timestamp=List.find (fun id -> match Lui_store.string_prop store id "text" with
@@ -14845,6 +15604,7 @@ let () =
      {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
 
 let () = with_test_entry (fun () ->
+  let dialogs = !Dialogs_state.st in
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 1000.;
@@ -14855,11 +15615,13 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
+  let app=Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    Dialogs_state.mount ctx Dialogs_state.initial;
     Ui_components.overlay_typography (Lui_elements.column
       ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
       [Importer.view ()])) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app);Host.host_op:=previous_host;
+    Dialogs_state.st := dialogs;
     Runtime.app_flush:=previous_flush;Host.set_window_size previous_width previous_height;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq";
     check "Disposing Import releases its viewport subscription" (listener_count ()=listeners_before)) (fun () ->
@@ -14912,6 +15674,33 @@ let () = with_test_entry (fun () ->
         expect "Cancelling Import releases its native picker callback"
           (Hashtbl.length Browser_ui.pick_pending=0)
       end) choices;
+    let press_choice name =
+      ignore (Lui_app.dispatch_event app (Press (List.assoc name choices)));ignore (Lui_app.flush app);
+      let payload=Queue.pop requests in
+      let open Yojson.Safe.Util in
+      member "request" payload |> to_int in
+    let complete_pick request file_name =
+      Platform.emit_event "files-picked" (Js.Json.JObject
+        ["request",Js.Json.JNumber (float_of_int request);
+         "files",Js.Json.JArray [|Js.Json.JObject ["name",Js.Json.JString file_name]|]]);
+      Host.drain () in
+    let prompt_default () =
+      Option.map (fun (prompt: Dialogs_state.prompt) -> prompt.default_value)
+        (Dialogs_state.value ()).prompt in
+    let older=press_choice "import-notion" in
+    let newer=press_choice "import-roam" in
+    complete_pick newer "newer.json";
+    expect "The newer import picker opens its name prompt" (prompt_default ()=Some "newer");
+    complete_pick older "older.zip";
+    expect "A stale import picker cannot replace the newer selection" (prompt_default ()=Some "newer");
+    Dialogs_state.close_all ();
+    let pending=press_choice "import-notion" in
+    Dialogs_state.prompt ~title:"another prompt" ~on_submit:(fun _ -> ()) ();
+    complete_pick pending "other.zip";
+    expect "A stale import picker cannot replace another prompt"
+      (Option.exists (fun (prompt: Dialogs_state.prompt) -> prompt.title="another prompt")
+         (Dialogs_state.value ()).prompt);
+    Dialogs_state.close_all ();
     let layout=Lui_layout.create () in
     List.iter (fun (mode,name) ->
       let snapshot=Ui_theme.snapshot mode in
@@ -14984,12 +15773,11 @@ let () = with_test_entry (fun () ->
   Logseq_codemirror.register registry;
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test";
-    help_open=true;right_sidebar_open=false} in
+  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test"} in
   let app=Lui_app.create_with_extensions backend registry initial Update.apply
     (fun _ ms _ -> Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"foreground"
-        [Right_sidebar_view.render ms;Chrome.help_area ms])) in
+        [Help_view.shortcut_help ();Help_view.resources ~shortcuts:true ();Chrome.help_area ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_ms;Editor_state.extra_sources:=previous_sources;
@@ -15004,30 +15792,23 @@ let () = with_test_entry (fun () ->
     Runtime.app_send:=(fun action -> let changed=Lui_app.send app action in ignore (Lui_app.flush app);changed);
     Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
     ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    Fun.protect ~finally:(fun () -> Dialogs_state.close_named "shortcuts") (fun () ->
     let rec has_label id=Lui_store.string_prop store id "text"=Some (I18n.t "help.shortcuts/label")
       || List.exists has_label (Lui_store.child_ids store id) in
     let shortcut_entry ()=List.find (fun id -> Lui_store.bool_prop store id "press-enabled" && has_label id) (Lui_store.preorder store) in
     let send event=ignore (Lui_app.dispatch_event app event);ignore (Lui_app.flush app) in
-    let trigger=Option.get (Lui_store.find_identifier store "help-menu-trigger") in
-    check "Native floating Help must be a labelled standard button"
-      (Lui_store.kind store trigger="button" &&
-       Lui_store.string_prop store trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    let popup=List.find (fun id -> Lui_store.kind store id="popover") (Lui_store.preorder store) in
-    check "Native Help menu must anchor to its live retained trigger"
-      (Lui_store.string_prop store popup "anchor-target"=Some "help-menu-trigger");
+    check "Native Help leaves the bottom corner free for panes"
+      (Lui_store.find_identifier store "help-menu-trigger"=None);
     send (Press (shortcut_entry ()));
-    check "Native Help shortcut action must open the dock and close its popup"
-      ((Lui_app.model app).right_sidebar_open && not (Lui_app.model app).help_open);
+    check "Native Help shortcut action opens the dialog" (Dialogs_state.is_open "shortcuts");
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
-    check "Native shortcut help must include five triggers and ten syntax examples"
-      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=17);
+    check "Native shortcut help must include four triggers and ten syntax examples"
+      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=16);
     let search=List.find (fun id -> Lui_store.string_prop store id "placeholder"=Some (I18n.t "keymap/search-placeholder")) ids in
-    let scrolls=List.filter (fun id -> Lui_store.kind store id="scroll") ids in
-    check "The sidebar must own scrolling for its embedded keymap" (List.length scrolls=1);
-    let sidebar_state = Option.get (Sidebar_state.current ()) in
-    Runtime.signal_set sidebar_state.right_fraction 1.;
+    check "The dialog must own scrolling for its embedded keymap"
+      (not (List.exists (fun id -> Lui_store.kind store id="scroll") ids));
     let layout=Lui_layout.create () in
     List.iter (fun scale ->
       let scene=Lui_scene.create ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:1 ~h:1)
@@ -15037,17 +15818,15 @@ let () = with_test_entry (fun () ->
         ~measure:(fun id value width _ -> Some (Text_engine.measure_text
           ~width:(Host_interaction.measure_width width) engine id value)) layout store;
       List.iter (fun width ->
-        Runtime.signal_set sidebar_state.viewport_w width;
-        ignore (Lui_app.flush app);
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(720.*.scale)
           ~measure:(fun id value offered _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width offered) engine id value)) layout store;
         List.iter (fun table ->
           let table_rect=Option.get (Lui_layout.rect layout table) in
           check (Printf.sprintf
-            "Native reference tables must follow the resized sidebar content width (width=%.1f, scale=%.0f, actual=%.1f, expected=%.1f)"
-            width scale table_rect.w ((width-.40.)*.scale))
-            (abs_float (table_rect.w-.(width-.40.)*.scale)<0.1);
+            "Native reference tables must follow the resized content width (width=%.1f, scale=%.0f, actual=%.1f, expected=%.1f)"
+            width scale table_rect.w ((width-.20.)*.scale))
+            (abs_float (table_rect.w-.(width-.20.)*.scale)<0.1);
           let rows=Lui_store.child_ids store table in
           let header=List.hd rows in
           let columns=List.map (fun cell -> Option.get (Lui_layout.rect layout cell))
@@ -15066,20 +15845,7 @@ let () = with_test_entry (fun () ->
       check "Embedded keymap search must retain a usable width" (search_rect.w>100.*.scale)) [1.;2.];
     send (TextChanged (search,"Undo"));
     check "Filtering embedded keymap must retain the search control" (Lui_store.mem store search);
-    let st=Option.get (Sidebar_state.current ()) in
-    Runtime.signal_set st.items (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) (Runtime.signal_get st.items));
-    ignore (Lui_app.flush app);
-    Lui_layout.sync ~scale:1. ~width:512. ~height:720. layout store;
-    let panel=Option.get (Lui_store.find_identifier store "sbi-shortcut-settings") in
-    check "A collapsed native sidebar panel must occupy only its header"
-      (abs_float ((Option.get (Lui_layout.rect layout panel)).h-.32.)<0.1);
-    ignore (Lui_app.send app Action.Toggle_right_sidebar);ignore (Lui_app.send app Action.Help_toggle);
-    ignore (Lui_app.flush app);send (Press (shortcut_entry ()));
-    check "Native repeated shortcut entry must reopen and expand one item"
-      ((Lui_app.model app).right_sidebar_open &&
-       match Runtime.signal_get st.items with
-       | [{Sidebar_state.kind="shortcut-settings";collapsed=false;_}] -> true | _ -> false);
-    print_endline "native complete shortcut Help entry, flow and filtering: OK"))
+    print_endline "native complete shortcut Help entry, flow and filtering: OK")))
 
 
 let () = with_test_entry (fun () ->
@@ -15136,7 +15902,7 @@ let () = with_test_entry (fun () ->
     print_endline "native clipboard inspector input, Unicode and layout: OK"))
 
 let () = with_test_entry (fun () ->
-  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol>|} ^
+  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol><p>Type <code>#Task</code> and press <strong>Enter</strong>.</p>|} ^
     String.concat "" (List.init 6 (fun index -> Printf.sprintf "<h%d>Heading %d</h%d>" (index+1) (index+1) (index+1))) in
   let nodes=fst (Render_html.parse_nodes source 0 (String.length source) []) in
   let catalog=Handbook_data.parse {|{:title "Handbook" :children []}|} in
@@ -15162,8 +15928,8 @@ let () = with_test_entry (fun () ->
         else parent (Option.get (Lui_store.parent store id)) in parent leaf in
     let heading level=containing "heading" ("Heading " ^ string_of_int level) in
     let heading_specs=
-      [1,"24px","32px",700,40.;2,"20px","28px",700,36.;3,"18px","28px",600,36.;
-       4,"16px","24px",600,32.;5,"14px","20px",600,24.;6,"12px","16px",600,20.] in
+      [1,"24px","32px",700,32.;2,"20px","28px",700,28.;3,"18px","28px",600,28.;
+       4,"16px","24px",600,24.;5,"14px","20px",600,20.;6,"12px","16px",600,16.] in
     List.iter (fun (level,size,line,weight,_height) ->
       let id=heading level in
       expect (Printf.sprintf "Handbook heading %d retains the reference size, line height and weight" level)
@@ -15179,27 +15945,34 @@ let () = with_test_entry (fun () ->
       List.iter (fun width ->
         let layout=Lui_layout.create () in
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(1000.*.scale)
+          ~text_flow:(Text_engine.text_flow engine)
           ~measure:(fun id text offered _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width offered) engine id text)) layout store;
         let rect title=Option.get (Lui_layout.rect layout (paragraph title)) in
+        expect "Handbook composes mixed emphasis and code into one line"
+          (Text_engine.is_flow_root store (paragraph "Type ") && (rect "Type ").h <= 27. *. scale);
         let first=rect "First paragraph" and second=rect "Second paragraph" in
         let blocks=rect "Blocks" and pages=rect "Pages" and refs=rect "References" in
         let following=rect "Following paragraph" in
         let close actual expected=abs_float (actual/.scale-.expected)<=1. in
         List.iter (fun (level,_,_,_,height) ->
-          expect (Printf.sprintf "Handbook heading %d preserves padding at width %.0f scale %.0f" level width scale)
+          expect (Printf.sprintf "Handbook heading %d matches its line height at width %.0f scale %.0f" level width scale)
             (close (Option.get (Lui_layout.rect layout (heading level))).h height))
           heading_specs;
-        expect "Paragraph margins collapse to one twelve-point gap"
-          (close (second.y-.first.y-.first.h) 12.);
-        expect "List content keeps the reference indentation"
-          (close blocks.x 19.2 && close blocks.w (width-.19.2));
-        expect "List items use twenty-four-point lines and four-point gaps"
-          (close blocks.h 24. && close (pages.y-.blocks.y) 28. && close (refs.y-.pages.y) 28.);
-        expect "List margins collapse with adjacent paragraphs"
-          (close (blocks.y-.second.y-.second.h) 12. && close (following.y-.refs.y-.refs.h) 12.);
+        let section=Option.get (Lui_layout.rect layout (containing "heading" "Section heading")) in
+        expect "The heading sits closer to its steps than to the previous section"
+          (close (section.y-.following.y-.following.h) 36. &&
+           close ((rect "First ordered").y-.section.y-.section.h) 16.);
+        expect "Paragraphs use a single eighteen-point gap"
+          (close (second.y-.first.y-.first.h) 18.);
+        expect "List text clears the marker gutter"
+          (close blocks.x 24. && close blocks.w (width-.24.));
+        expect "List items use twenty-six-point lines and fourteen-point gaps"
+          (close blocks.h 26. && close (pages.y-.blocks.y) 40. && close (refs.y-.pages.y) 40.);
+        expect "Lists leave extra space between steps and surrounding paragraphs"
+          (close (blocks.y-.second.y-.second.h) 22. && close (following.y-.refs.y-.refs.h) 22.);
         expect "Nested list content remains indented beneath its parent item"
-          (close ((rect "Nested child").x-.(rect "First ordered").x) 19.2))
+          (close ((rect "Nested child").x-.(rect "First ordered").x) 24.))
         [320.;386.]) [1.;2.];
     List.iter prerr_endline (List.rev !errors);
     check "Native Handbook document flow and ordered lists" (!errors=[]);
@@ -15265,6 +16038,16 @@ let () = with_test_entry (fun () ->
         check "Native Handbook obeys its viewport height cap"
           (abs_float (rect.h-.Float.round (619.2*.scale))<0.1);
         let body=Option.get (Lui_layout.rect layout (find "handbook-scroll")) in
+        let input=find "handbook-search" in
+        let group=Lui_store.parent_id store input in
+        let icon=List.find (fun id -> Lui_store.kind store id="icon")
+          (Lui_store.preorder ~root:group store) in
+        let center id=let r=Option.get (Lui_layout.rect layout id) in r.y+.r.h/.2. in
+        check "Native Handbook centers the search icon and field at every scale"
+          (abs_float (center icon -. center input) <= 0.5);
+        check "Handbook search uses only the group border for focus"
+          (Lui_store.string_prop store input "focus-shadow"=Some "none" &&
+           Option.is_some (Lui_store.string_prop store group "focus-within-border"));
         let header=Option.get (Lui_layout.rect layout (find "handbook-header")) in
         check "Native Handbook header shares the positioned panel origin"
           (header.x>=rect.x && header.x+.header.w<=rect.x+.rect.w &&
@@ -15516,7 +16299,7 @@ let () = with_test_entry (fun () ->
           Lui_elements.stack ~width:1440 ~height:900
             [Ui_components.with_props [Ui_components.Prop.padding_right 48]
                (Ui_parts.int_prop Lui_protocol.WidthValue
-                  ~value:(reactive (fun model -> if model.Model.right_sidebar_open then 900 else 1440) ms)
+                  ~value:(reactive (fun model -> if model.Model.left_sidebar_open then 1440 else 900) ms)
                   (Lui_elements.row ~height:48 ~main:`end_ ~cross:`center [Chrome.dots_btn]));
              reactive ~equal:(fun a b -> a.Model.page_menu=b.Model.page_menu)
                (fun model -> Page_menu.dialog_view model) ms]) in
@@ -15582,13 +16365,13 @@ let () = with_test_entry (fun () ->
                 gaps rest
             | _ -> () in
           gaps rows) menu;
-        Runtime.send Action.Toggle_right_sidebar;refresh ();
+        Runtime.send Action.Toggle_left_sidebar;refresh ();
         expect "Header width changes must preserve the mounted More menu" (popup ()=menu);
         Option.iter (fun id ->
           let r=W.Rects.get rects id and trigger_rect=W.Rects.get rects trigger in
           expect "Native More menu must follow its trigger when the sidebar changes header width"
             (abs_float (r.x+.r.w-.trigger_rect.x-.trigger_rect.w-.33.*.scale)<0.6*.scale)) (popup ());
-        Runtime.send Action.Toggle_right_sidebar;refresh ();
+        Runtime.send Action.Toggle_left_sidebar;refresh ();
         escape ();
         expect "Native Escape must close the owning menu exactly once" (not (open_ ()) && !closes=1);
         expect "Native Escape must dispose the menu rather than retain an inert surface"
@@ -15632,7 +16415,7 @@ let () = with_test_entry (fun () ->
           expect "Window resizing must retain the open page menu" (popup ()=retained);
           Option.iter (fun id ->
             let r=W.Rects.get rects id in
-            let expected=Float.min 234. (height-.45.) in
+            let expected=Float.min 266. (height-.45.) in
             expect (Printf.sprintf "More must use live five-point viewport clearance: height=%.0f scale=%.0f actual=%.1f expected=%.1f"
               height scale (r.h/.scale) expected)
               (abs_float (r.y/.scale-.40.)<0.6 && abs_float (r.h/.scale-.expected)<0.6)) (popup ()))
@@ -15664,22 +16447,17 @@ let () = with_test_entry (fun () ->
   let previous_flush = !Runtime.app_flush and previous_hash = !Platform.hash_ref
   and previous_back = !Platform.back_stack and previous_forward = !Platform.fwd_stack
   and previous_hash_listeners = !Platform.hash_change_fns in
-  let event_name = "ls:open-right-sidebar" in
-  let previous_listeners = Hashtbl.find_opt Platform.window_listeners event_name in
+  let previous_layout = !Layout_state.st_ref in
   let failures = ref [] in
   let expect message condition = if not condition then failures:=message::!failures in
   Fun.protect ~finally:(fun () ->
     Runtime.app_flush:=previous_flush;Platform.hash_ref:=previous_hash;
     Platform.back_stack:=previous_back;Platform.fwd_stack:=previous_forward;
     Platform.hash_change_fns:=previous_hash_listeners;
-    match previous_listeners with
-    | Some listeners -> Hashtbl.replace Platform.window_listeners event_name listeners
-    | None -> Hashtbl.remove Platform.window_listeners event_name) (fun () ->
+    Layout_state.st_ref:=previous_layout) (fun () ->
     Platform.hash_change_fns:=[];
     List.iter (fun scale -> List.iter (fun width ->
-      let opened = ref [] in
-      Hashtbl.replace Platform.window_listeners event_name [fun payload ->
-        opened:=payload::!opened];
+      let layout = ref None in
       let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
         ~measure:(fun _ text _ _ -> Some (float_of_int (String.length text)*.7.*.scale,20.*.scale))
         ~renderer:{Lui_host.name="table-title-actions-test";render=(fun _ -> Bytes.empty)}
@@ -15687,7 +16465,10 @@ let () = with_test_entry (fun () ->
       let registry = Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       let app = Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
-        registry () (fun () () -> ()) (fun context _ _ ->
+        registry {Model.initial with repo=Some "title-actions";route=Model.Page "Task"}
+        (fun model () -> model) (fun context ms _ ->
+          Ui_services.storage_remove "ls-layout-state-v2-title-actions";
+          Layout_state.st_ref:=None;layout:=Some (Layout_state.ensure ms);
           let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:(Views_state.KTagPage "Task") ~feature:"title-actions" ~owner:Wire.Nil in
           let cell uuid title = Views_table.title_cell inst ~row_uuid:uuid
@@ -15752,8 +16533,10 @@ let () = with_test_entry (fun () ->
         let buttons = Lui_store.child_ids store first_ghost in
         let arrow = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
           Some (I18n.t "ui/open")) buttons in
-        let sidebar = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
-          Some (I18n.t "sidebar.right/open")) buttons in
+        let split = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
+          Some (I18n.t "ui/open-as-split")) buttons in
+        let payloads () = List.map (fun leaf -> leaf.Layout_model.payload)
+          (Layout_model.all_leaves (Runtime.signal_get (Option.get !layout).Layout_state.layout)) in
         let click id = let b=W.Rects.get rects id in
           let x=(b.x+.b.w/.2.)/.scale and y=(b.y+.b.h/.2.)/.scale in
           input (W.Input.Move (x,y));
@@ -15762,14 +16545,15 @@ let () = with_test_entry (fun () ->
           expect "Moving into a title action must not hide its owning row" (opacity first_ghost=1.);
           input (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none));
           input (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
-        Platform.hash_ref:="#/page/Task";opened:=[];
+        Platform.hash_ref:="#/page/Task";
         click arrow;
-        expect "Open must navigate to the row without opening a sidebar"
-          (Platform.location_hash ()="#/page/title-actions-first" && !opened=[]);
-        Platform.hash_ref:="#/page/Task";opened:=[];
-        click sidebar;
-        expect "Open in sidebar must dispatch once without changing the main route"
-          (Platform.location_hash ()="#/page/Task" && List.length !opened=1);
+        expect "Open must navigate to the row without splitting"
+          (Platform.location_hash ()="#/page/title-actions-first" && List.length (payloads ())=1);
+        Platform.hash_ref:="#/page/Task";
+        click split;
+        expect "Open as split must add one pane beside the table"
+          (match payloads () with
+           | [_;Layout_model.Page "title-actions-first"] -> true | _ -> false);
         input (W.Input.Move (10.,90.));
         expect "Leaving a title must hide its retained actions without remounting"
           (opacity first_ghost=0. && List.for_all (Lui_store.mem store) buttons))) [160.;400.]) [1.;2.]);
@@ -15870,9 +16654,8 @@ let () = with_test_entry (fun () ->
         for _=1 to 16 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Normal table title click must open the shared inline rich-text editor"
           (Option.is_some (sink ()));
-        expect "Inline title editing must keep its owning page and avoid a sidebar"
-          ((Lui_app.model app).Model.route=Model.Page "Task"
-           && not (Lui_app.model app).Model.right_sidebar_open);
+        expect "Inline title editing must keep its owning page"
+          ((Lui_app.model app).Model.route=Model.Page "Task");
         match sink () with
         | None -> ()
         | Some sink_id ->
@@ -16748,7 +17531,7 @@ let verify_reverse_links key view =
   let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
   Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
     ignore (Lui_app.dispose app)) (fun () ->
-    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ uuid ->
       opened := uuid :: !opened);
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let find key = List.find_opt (fun id -> Lui_store.string_prop store id
@@ -16773,8 +17556,6 @@ let verify_reverse_links key view =
 
 let () = with_test_entry (fun () ->
   verify_reverse_links (Properties_state.page_area_key "inverse-target") Properties_area.bidi_area;
-  verify_reverse_links "sb:test:inverse-target" (fun page -> Properties_area.sidebar_area ~scope:"test"
-    ~uuid:"inverse-target" ~db_id:(Some 7) ~title:page.page_title ~is_tag:false);
   print_endline "native bidirectional property links: OK")
 
 let () = with_test_entry (fun () ->
@@ -16795,6 +17576,7 @@ let () = with_test_entry (fun () ->
   let class_wire = map ["db/id",Wire.Int 7;"block/uuid",Wire.Uuid "class-page";
     "block/title",Wire.String "Fixture class"] in
   let page = {(Option.get (Decode.page_of_summary class_wire)) with Model.page_is_tag=true} in
+  let previous_source = !Runtime.model_source in
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_send = !Runtime.app_send and previous_flush = !Runtime.app_flush
   and previous_page = !Subs_state.current_page and previous_route = !Subs_state.current_route in
@@ -16810,7 +17592,7 @@ let () = with_test_entry (fun () ->
       | "thread-api/get-block-property-areas" -> map ["areas", Wire.Map []; "properties", Wire.Map []]
       | "thread-api/get-blocks" -> Wire.Array (List.map (fun entity -> map ["block",entity])
           [class_wire;map ["db/id",Wire.Int 8;"block/title",Wire.String "Other tag"]])
-      | "thread-api/get-case-page" -> class_wire
+      | "thread-api/get-case-page" | "thread-api/get-page-route-info" -> class_wire
       | "thread-api/get-render-snapshots" -> map []
       | "thread-api/get-display-properties" ->
           Wire.Map [Wire.Keyword "full-properties", Wire.List []]
@@ -16818,6 +17600,7 @@ let () = with_test_entry (fun () ->
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.read_model:=previous_model;Runtime.app_send:=previous_send;
     Runtime.app_flush:=previous_flush;Subs_state.current_page:=previous_page;
     Subs_state.current_route:=previous_route;Page_delta.reset ()) (fun () ->
@@ -16836,7 +17619,9 @@ let () = with_test_entry (fun () ->
     let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost)) registry
       {Model.initial with repo=Some "class-fixture";route=Model.Page "class-page";
         route_page=Some page} Update.apply
-      (fun _ model _ -> Page.page_view_ms model) in
+      (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Page.page_view_ms model) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       Runtime.read_model:=(fun () -> Lui_app.model app);
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
@@ -16860,9 +17645,9 @@ let () = with_test_entry (fun () ->
       expect "The actual class outliner must not mount its table-only object"
         (not (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"=
           Some "block-content-class-member") (Lui_store.preorder store)));
-      let sidebar = result (Sidebar_state.fetch_blocks page) in
-      expect "Sidebar class pages must use the same direct-child membership"
-        (titles sidebar.page_blocks=visible);
+      let pane = result (Pane_document.fetch_blocks page) in
+      expect "Class page panes must use the same direct-child membership"
+        (titles pane.page_blocks=visible);
       let normal = result (Outliner_ops.fetch_page_blocks "class-fixture" {page with page_is_tag=false}) in
       expect "Normal page loading must preserve identically tagged children"
         (titles normal=["Ordinary class note";"Table-only object";"Unrelated tag note"]);
@@ -16961,26 +17746,22 @@ let () = with_test_entry (fun () ->
           Sidebar_state.model_signal:=Some model_signal;
           let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
           let st : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
-             items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 800.;
-             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+             left_width=state 246.;viewport_w=state 800.} in
           sidebar:=Some st;
           let items = Signal.value (if recent then st.recents else st.favorites) in
           Lui_elements.column ~width:240
             [Left_sidebar_view.content_group st ~key:"node-icons" ~class_:"favorites"
                ~label:"sidebar/favorites" ~empty_label:"No favorites yet"
                ~items_sig:items ~li_class:"favorite-item"
-               ~ul_class:"" ~recent;
-             reactive (fun pages -> Lui_elements.column (List.map (fun page ->
-               Right_sidebar_view.item_title (Sidebar_state.item_of_page page)) pages)) items]) in
+               ~ul_class:"" ~recent]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
         Runtime.read_model:=(fun () -> Lui_app.model app);
         let st = Option.get !sidebar in
-        let both_icons name =
+        let one_icon name =
           List.length (List.filter (fun id -> Lui_store.string_prop store id "name"=Some name)
-            (Lui_store.preorder store))=2 in
+            (Lui_store.preorder store))=1 in
         List.iter (fun (name,value,expected) ->
           payload:=Wire.Array [value];
           (if recent then Sidebar_state.load_recents else Sidebar_state.load_favorites) "icon-fixture" st;
@@ -16992,10 +17773,10 @@ let () = with_test_entry (fun () ->
               Option.map (fun glyph -> "emoji:"^glyph) (Lui_store.string_prop store id "text") else None) nodes in
           let target=if expected="emoji:smile" then "emoji:😄" else expected in
           let count=List.length (List.filter ((=) target) glyphs) in
-          if count<>2 then Printf.eprintf "icon case %s: pages=%d glyphs=%s\n%!" name
+          if count<>1 then Printf.eprintf "icon case %s: pages=%d glyphs=%s\n%!" name
             (List.length (Runtime.signal_get (if recent then st.recents else st.favorites))) (String.concat "," glyphs);
-          expect (Printf.sprintf "%s icons must agree across both sidebars (scale %.0f, recent %b): expected %s twice"
-            name scale recent expected) (count=2);
+          expect (Printf.sprintf "%s shows its icon (scale %.0f, recent %b): expected %s once"
+            name scale recent expected) (count=1);
           let layout=Lui_layout.create () in
           Lui_layout.sync ~scale ~width:800. ~height:600. layout store;
           let icon_nodes=List.filter (fun id -> Lui_store.string_prop store id "name"=Some target) nodes in
@@ -17012,7 +17793,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Entity icon writes must refresh visible navigation summaries"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && both_icons "app:moon" | _ -> false);
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && one_icon "app:moon" | _ -> false);
         let updated=Option.get (Decode.page_of_summary
           (entity ~icon:(icon "tabler-icon" "Sun") "sync-page")) in
         let model={Model.initial with repo=Some "icon-fixture";phase=Model.Ready;route_page=Some updated} in
@@ -17021,7 +17802,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Own page writes must publish navigation icons without a remote echo"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Sun") && both_icons "app:sun" | _ -> false);
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Sun") && one_icon "app:sun" | _ -> false);
         let inherited icon_name = Wire.Array [entity "inherited-sync"
           ~tags:[tag 20 "user.class/Label" ~icon:(icon "tabler-icon" icon_name)]] in
         payload:=inherited "Star";
@@ -17032,7 +17813,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Tag icon writes must refresh navigation pages inheriting that icon"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && both_icons "app:moon" | _ -> false)))
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && one_icon "app:moon" | _ -> false)))
       [false;true]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native page icons through sidebar loaders" (!failures=[]);
@@ -17143,7 +17924,7 @@ let () = with_test_entry (fun () ->
       (click glyph false=0);
     expect "Title content owns exactly one edit request"
       (click title false=1);
-    expect "Shift-click title content preserves sidebar navigation ownership"
+    expect "Shift-click title content leaves the click to navigation"
       (click title true=0);
     let hit = List.find (fun id ->
       Lui_store.string_prop store id "style-class" = Some "block-title-wrap") nodes in
@@ -17156,12 +17937,6 @@ let () = with_test_entry (fun () ->
       let content = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some ("block-content-" ^ uuid)) nodes in
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) content in
-      let prior = Editor_state.editing () in
-      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject
-        ["target",target; "shiftKey",Js.Json.JBoolean true]));
-      settle ();
-      expect "Shift-clicking property text must leave editing to the sidebar gesture"
-        (Editor_state.editing () == prior);
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
       settle ();
       expect ("Page Text property must edit inline: " ^ uuid) (editing uuid title)) values;
@@ -17240,7 +18015,7 @@ let () = with_test_entry (fun () ->
       let services={ (Cmdk_host.services ()) with
         repo=(fun () -> Some "search-icon-fixture");route_is_page=(fun () -> false);
         commands=(fun () -> []);plugin_commands=(fun () -> []);
-        sidebar_recent_ids=(fun _ -> [70]);sidebar_open_uuid=(fun uuid -> opened:=uuid::!opened);
+        sidebar_recent_ids=(fun _ -> [70]);layout_open_tab_uuid=(fun uuid -> opened:=uuid::!opened);
         console_error=(fun label error -> raise (Failure (label^": "^Printexc.to_string error)));
         invoke=(fun name _ -> match name with
           | "thread-api/search-blocks" -> Ui_task.resolve (map
@@ -17358,7 +18133,7 @@ let () = with_test_entry (fun () ->
           let group : Cmdk_state.group={gid=G_nodes;gtitle="Results";gitems=[item];gtotal=1;
             glimit=10;gexpanded=false;gfilter_active=false} in
           Cmdk_state.set st {Cmdk_state.initial_view with open_=true;hl=0;groups=[group]};
-          opened:=[];Cmdk_state.run_highlighted ~destination:`Sidebar st;
+          opened:=[];Cmdk_state.run_highlighted ~destination:`Tab st;
           expect (label^" keyboard sidebar action retains entity identity") (!opened=["search-icon-owner"])) cases))
       [1.;2.]);
   node_icon_regression_failures := List.rev_append !failures !node_icon_regression_failures;
@@ -17640,7 +18415,7 @@ let () = with_test_entry (fun () ->
             {gid=G_nodes;gtitle="Nodes";gitems=[selected];gtotal=1;glimit=10;
              gexpanded=false;gfilter_active=false} in
           Signal.set state.Cmdk_state.vs
-            {Cmdk_state.initial_view with open_=true;groups=[group];hl=0;tip=1};
+            {Cmdk_state.initial_view with open_=true;groups=[group];hl=0};
           Lui_elements.column [Cmdk_view.hints services state]) in
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -17701,7 +18476,7 @@ let () = with_test_entry (fun () ->
   let old_read= !Runtime.read_model and old_send= !Runtime.app_send and old_flush= !Runtime.app_flush
   and old_sidebar= !Sidebar_state.st_ref and old_signal= !Sidebar_state.model_signal
   and old_width=Host.inner_width () and old_height=Host.inner_height () in
-  let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width";"ls-right-sidebar-width"] in
+  let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width"] in
   let storage=List.map (fun key -> key,Ui_services.storage_get key) keys in
   let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners
   and old_performance=(Option.get (Ui_services.native_performance ())).current () in
@@ -17758,9 +18533,9 @@ let () = with_test_entry (fun () ->
         refresh ();
         let find name=List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name)
           (Lui_store.preorder store) in
-        let left=find "left-sidebar" and detail=find "left-container" and right=find "right-sidebar"
+        let left=find "left-sidebar" and detail=find "left-container"
         and fps=find "native-performance-fps" and toggle=find "native-performance-toggle"
-        and more=find "toolbar-dots-btn" and right_toggle=find "rs-toggle" in
+        and more=find "toolbar-dots-btn" and split=find "split-add" in
         Lui_store.apply_op store (SetProp(detail,BackgroundValue,StringValue "#123456"));
         let rect id=W.Rects.get (A.rects surface) id in
         let bounded width r=r.Lui_scene.x>= -.0.1 && r.x+.r.w<=width*.scale+.0.1
@@ -17769,14 +18544,14 @@ let () = with_test_entry (fun () ->
         List.iter (fun width ->
           Host.set_window_size width 720.;Platform.emit_event "resize" (Js.Json.JObject []);
           Lui_host.resize (A.host surface) ~width:(int_of_float (width*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;
-          List.iter (fun (left_open,right_open) ->
-            set_model (fun model -> {model with left_sidebar_open=left_open;right_sidebar_open=right_open});
-            let tag=Printf.sprintf "width=%.0f scale=%.0f left=%b right=%b" width scale left_open right_open in
+          List.iter (fun left_open ->
+            set_model (fun model -> {model with left_sidebar_open=left_open});
+            let tag=Printf.sprintf "width=%.0f scale=%.0f left=%b" width scale left_open in
             expect ("Diagnostics are clipped: "^tag) (bounded width (rect fps) && bounded width (rect toggle));
             expect ("More control is clipped: "^tag) (bounded width (rect more));
-            (* Master keeps rs-toggle visible from ~500px (was LUI 640). *)
-            expect ("Right-toggle visibility differs across hosts: "^tag)
-              (((rect right_toggle).w>0.)=(width>=500.));
+            expect ("The split button is not the last header control: "^tag)
+              (let button=rect split and more=rect more in
+               bounded width button && button.x>=more.x+.more.w-.0.1);
             expect "Metrics controls remount during shell resize" (find "native-performance-toggle"=toggle);
             let status=List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
               =Some "native-performance-bar") (Lui_store.preorder store) in
@@ -17788,13 +18563,6 @@ let () = with_test_entry (fun () ->
             if width<640. then begin
               expect ("Small left dock still consumes the detail frame: "^tag)
                 (abs_float (rect detail).x<0.1 && abs_float ((rect detail).w-.width*.scale)<0.1);
-              if right_open then begin
-                let panel = rect (find "right-sidebar-container") in
-                expect ("Right overlay must cover the trailing 74 percent: "^tag)
-                  (abs_float (panel.w /. scale -. width *. 0.74) <= 1.
-                   && abs_float (panel.x +. panel.w -. width *. scale) <= 1.)
-              end else
-                expect ("Closed right sidebar still consumes space: "^tag) ((rect right).w<0.1);
               if left_open then begin
                 let inner=List.find (fun id -> Lui_store.string_prop store id "style-class"
                   =Some "left-sidebar-inner as-container") (Lui_store.preorder store) in
@@ -17816,13 +18584,12 @@ let () = with_test_entry (fun () ->
                     && x>=f.frect.x && x<f.frect.x+.f.frect.w
                     && y>=f.frect.y && y<f.frect.y+.f.frect.h -> Some f.fcolor
                   | _ -> result) None ops in
-                (* An open small-right overlay intentionally dims every surface below it. *)
                 expect ("Detail paints over the overlay sidebar: "^tag)
-                  (right_open || final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
+                  (final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
               end
-            end) [true,false;false,false;true,true;false,true])
+            end) [true;false])
           [1280.;360.;600.;639.;640.;800.;360.;1280.];
-        set_model (fun model -> {model with left_sidebar_open=true;right_sidebar_open=false});
+        set_model (fun model -> {model with left_sidebar_open=true});
         Host.set_window_size 360. 720.;Platform.emit_event "resize" (Js.Json.JObject []);
         Lui_host.resize (A.host surface) ~width:(int_of_float (360.*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;refresh ();
         let click x y =
@@ -17832,9 +18599,6 @@ let () = with_test_entry (fun () ->
           refresh () in
         click 340. 160.;
         expect "Pressing the overlay shade must close the left sidebar" (not (Lui_app.model app).left_sidebar_open);
-        set_model (fun model -> {model with right_sidebar_open=true});
-        click 20. 160.;
-        expect "Pressing the overlay shade must close the right sidebar" (not (Lui_app.model app).right_sidebar_open);
         let old_request= !Platform.host_request and requests=ref [] in
         Fun.protect ~finally:(fun () -> Platform.host_request:=old_request) (fun () ->
           Platform.host_request:=(fun request -> requests:=request::!requests);
@@ -18076,6 +18840,138 @@ let () = with_test_entry (fun () ->
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"code-navigation" ~value:"ab\ncd" ~source_role:"block"
+           ~on_event:(fun ~name ~value:_ ~key ->
+             if String.starts_with ~prefix:"navigate-" name then
+               keys := (name, Option.get key) :: !keys)
+           ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let press ?(mods = W.Input.mods_none) key =
+      keys := [];
+      ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false)));
+      !keys in
+    let shift = { W.Input.mods_none with shift = true } in
+    let chord = { shift with alt = true } in
+    let place offset =
+      for _ = 1 to 5 do ignore (press W.Input.Arrow_left) done;
+      for _ = 1 to offset do ignore (press W.Input.Arrow_right) done;
+      check "Code navigation test places the caret" (W.Ui.caret ui = offset) in
+    place 0;
+    check "Up and Left at the start of a code block leave it upwards"
+      (press W.Input.Arrow_up = ["navigate-up", ""]
+       && press W.Input.Arrow_left = ["navigate-up", ""]);
+    check "Shift-arrows at a code block boundary stay in the block"
+      (press ~mods:shift W.Input.Arrow_up = []);
+    place 3;
+    check "Arrows inside a code block stay in the block"
+      (press W.Input.Arrow_left = [] && press W.Input.Arrow_right = []
+       && press W.Input.Arrow_up = []);
+    place 3;
+    check "Alt-Shift-K and Alt-Shift-J leave a code block from any caret position"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", ""]
+       && press ~mods:chord (W.Input.Other 13) = ["navigate-down", ""]
+       && W.Ui.shadow ui = "ab\ncd");
+    place 4;
+    check "Leaving a code block reports the text before the caret on its line"
+      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", "c"]);
+    List.iter (fun (arrow, caret) ->
+      place 0;
+      for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;
+      check "Arrows collapse a selection that touches both code block edges"
+        (press arrow = [] && W.Ui.caret ui = caret && W.Ui.sel_anchor ui = caret))
+      [ W.Input.Arrow_left, 0; W.Input.Arrow_right, 5 ];
+    place 5;
+    check "Down and Right at the end of a code block leave it downwards"
+      (press W.Input.Arrow_down = ["navigate-down", "cd"]
+       && press W.Input.Arrow_right = ["navigate-down", "cd"]));
+  print_endline "native code block boundary navigation: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let keys = ref [] in
+  let on_event ~name ~value:_ ~key:_ =
+    if name = "key" || String.starts_with ~prefix:"navigate-" name then
+      keys := name :: !keys in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.column
+        [ Logseq_codemirror.cm ~uuid:"block-code" ~value:"a" ~source_role:"block" ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"query-code" ~value:"a" ~source_role:"query-code"
+            ~on_event ()
+        ; Logseq_codemirror.file_editor ~uuid:"file-code" ~value:"a" ()
+        ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let nodes = List.filter (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    check "Only block code editors navigate between blocks"
+      (List.map Logseq_codemirror.navigates nodes = [true; false; false]);
+    let chord = { W.Input.mods_none with alt = true; shift = true } in
+    List.iter (fun node ->
+      W.Ui.set_focused ui store node;
+      List.iter (fun (key, mods) ->
+        ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))))
+        [ W.Input.Other 14, chord; W.Input.Other 13, chord
+        ; W.Input.Arrow_up, W.Input.mods_none; W.Input.Arrow_down, W.Input.mods_none ])
+      (List.tl nodes);
+    check "Query and file code editors send no navigation keys" (!keys = []));
+  print_endline "native code navigation ownership: OK")
+
+let () = with_test_entry (fun () ->
+  Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+  let block uuid title = Model.empty_block ~uuid ~title ~is_page:false in
+  let blocks = [ block "above" "h\xc3\xa9llo"; block "code" ""; block "below" "abcdef" ] in
+  let scope = "code-column" in
+  let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> blocks) in
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "code-column" });
+  Fun.protect ~finally:(fun () -> Runtime.read_model := previous_model; unregister ()) (fun () ->
+    let caret_after name =
+      Editor_state.set (fun st ->
+        { st with Editor_state.editing = None; selection_scope = scope });
+      Code_mirror.on_native_event "code" ~name ~value:None ~key:(Some "cd");
+      Host.drain ();
+      Option.map (fun edit -> edit.Editor_state.uuid, edit.model.caret)
+        (Editor_state.editing ()) in
+    check "Leaving a code block upwards keeps the code editor's column"
+      (caret_after "navigate-up" = Some ("above", 3));
+    check "Leaving a code block downwards keeps the code editor's column"
+      (caret_after "navigate-down" = Some ("below", 2)));
+  print_endline "native code navigation column: OK")
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
@@ -19595,9 +20491,9 @@ let () = with_test_entry (fun () ->
       List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some "card-practice-again") (Lui_store.preorder store) in
     check "Empty decks have no retry action" (find () = None);
-    Signal.set cards.all_cards [1];
+    Signal.set cards.has_cards true;
     List.iter (fun finished ->
-      if finished then begin Signal.set cards.cards [1]; Signal.set cards.pos 1 end;
+      if finished then begin Signal.set cards.cards [|1|]; Signal.set cards.pos 1 end;
       let again = Option.get (find ()) in
       check "Practice again uses neutral outline styling"
         (Lui_store.string_prop store again "variant" = Some "outline"

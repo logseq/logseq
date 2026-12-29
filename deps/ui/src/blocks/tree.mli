@@ -6,8 +6,7 @@ type row_extras = {
 type row_setup =
   Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
 val reference_button :
-  ?accessibility_identifier:string -> uuid:string -> count:int -> expanded:bool Signal.state ->
-  open_in_sidebar:(string -> unit) -> unit -> Lui_elements.t
+  ?accessibility_identifier:string -> uuid:string -> count:int -> expanded:bool Signal.state ->  unit -> Lui_elements.t
 val reference_panel :
   uuid:string -> expanded:bool Signal.state -> Lui_elements.t -> Lui_elements.t
 val block_key : Model.block -> string
@@ -32,6 +31,7 @@ val tag_chip :
   key:string ->
   owner_uuid:string ->
   tag:string -> tuuid:string -> ident:string -> dbid:int -> Lui_elements.t
+val tags_el : string -> Model.block -> Lui_elements.t
 val guide_line_left : width:int -> float -> float
 (** Left inset of a guide line centered on the given offset. *)
 val property_guide : ?fold_width:int -> library:bool -> flat:bool -> Model.block -> Lui_elements.t

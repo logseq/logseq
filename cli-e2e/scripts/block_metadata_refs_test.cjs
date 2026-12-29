@@ -99,10 +99,9 @@ test('CLI metadata writes preserve named links, backlinks and recurring journal 
     for (const temporal of ['scheduled', 'deadline']) {
       const property = ':logseq.property/' + temporal;
       const task = (await command('upsert', 'block', '--target-page', 'Home', '--content', temporal + ' [[Alpha]] and [[Namespace/Child]]')).result[0];
-      await command('upsert', 'task', '--id', String(task), '--status', 'todo');
-      const stamp = new Date(2026, 10, 8, 12).getTime();
-      await command('upsert', 'block', '--id', String(task), '--update-properties',
-        `{${property} ${stamp} :logseq.property.repeat/repeated? true :logseq.property.repeat/recur-frequency 1 :logseq.property.repeat/recur-unit :logseq.property.repeat/recur-unit.week :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.plus :logseq.property.repeat/temporal-property ${property}}`);
+      const initial = new Date(2026, 10, 8, 12).toISOString();
+      await command('upsert', 'task', '--id', String(task), '--status', 'todo',
+        '--' + temporal, initial, '--repeat', '+1w');
       for (const day of [20261115, 20261122]) {
         await command('upsert', 'task', '--id', String(task), '--status', 'done');
         const actual = await query(`[:find [?day ...] :where [${task} :block/refs ?j] [?j :block/journal-day ?day]]`);

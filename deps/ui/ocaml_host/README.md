@@ -146,7 +146,10 @@ For an uninstalled local SDK, use
 It builds the SDK into its isolated Dune install tree without repinning the
 active opam switch. Build metadata records the application revision and whether its checkout is dirty,
 plus the SDK revision and checkout state when a local SDK is supplied. Generated packages live in `deps/ui/_build/native-experimental`.
-The macOS builder embeds SDL3 directly in `Contents/Frameworks`, checks that
+The macOS builder links the main and Quick Add launchers to a single
+`Contents/Frameworks/libLogseqNative.dylib`. Both load fonts from
+`Contents/Resources/fonts`. Only standalone builds embed the font payload.
+The builder embeds SDL3 directly in `Contents/Frameworks`, checks that
 no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain and the
 Windows Credential Manager. Linux loads libsecret at runtime and uses the Secret Service
@@ -162,15 +165,15 @@ from an ad hoc signature may require granting the signed app Keychain access.
 
 Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
-Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
-and WebP runtimes and uses `patchelf` to locate them relative to the executable.
+Little CMS, libwebp-dev, libffi, and GMP. The bundle includes libjpeg-turbo,
+Little CMS and WebP and uses `patchelf` to locate them relative to the executable.
 For Wayland window controls, install `libdecor-0-dev` before building SDL3
 and `libdecor-0-plugin-1-cairo` before packaging. Rebuild cached SDL3
 if it was compiled without libdecor support.
 Linux packaging also requires `libgtk-3-common` and `libglib2.0-bin` to
 compile the GTK 3 file chooser schema for systems that lack it.
-For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
-corresponding license notice.
+For a custom build, set `LIBJPEG_LICENSE_FILE`, `LCMS2_LICENSE_FILE` or
+`LIBWEBP_LICENSE_FILE` to the corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
@@ -344,8 +347,8 @@ carries `"v":1` and `"op"`. Replies are
 
 | Operation | Request fields | Result |
 | --- | --- | --- |
-| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
-| `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `transition`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
+| `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
 | `navigate` | `path` such as `#/graphs` | `frame` at enqueue. This test-only navigation shortcut updates the same in-memory hash route used by product navigation. |
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
 | `type` | `text` with committed UTF-8 text | `frame` at enqueue. |

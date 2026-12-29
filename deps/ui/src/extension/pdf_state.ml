@@ -27,6 +27,8 @@ let ref_hl : Model.hl option ref = ref None
 let same_pdf (opened : Model.pdf_asset) (requested : Model.pdf_asset) =
   opened.pdf_key = requested.pdf_key
   && opened.pdf_block_uuid = requested.pdf_block_uuid
+  && (Option.is_some requested.pdf_block_uuid
+      || opened.pdf_original_path = requested.pdf_original_path)
   && (requested.pdf_block_db_id = None
       || opened.pdf_block_db_id = requested.pdf_block_db_id)
 
@@ -144,3 +146,5 @@ let set_stored_scale ~repo uuid s =
 (* interact.js handles live on hls-region elements inside removed
    layers — collected so teardown can unset them *)
 let hls_interactables : Js.Json.t list ref = ref []
+
+let open_tab : (string -> unit) ref = ref (fun _ -> invalid_arg "Missing PDF workspace handler")

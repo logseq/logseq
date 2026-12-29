@@ -45,6 +45,15 @@ type task_opts = {
   no_priority : bool;
   no_scheduled : bool;
   no_deadline : bool;
+  repeat : string option;
+  repeat_when : string option;
+  no_repeat : bool;
+  assignees : string Rrbvec.t;
+  no_assignee : bool;
+  update_tags_edn : string option;
+  update_properties_edn : string option;
+  remove_tags_edn : string option;
+  remove_properties_edn : string option;
 }
 
 type asset_opts = {
@@ -63,6 +72,8 @@ type tag_opts = {
   name : string option;
   add_properties_edn : string option;
   remove_properties_edn : string option;
+  extends_edn : string option;
+  remove_extends_edn : string option;
 }
 
 type property_opts = {
@@ -70,6 +81,8 @@ type property_opts = {
   name : string option;
   kind : Property.kind option;
   cardinality : Property.cardinality option;
+  classes_edn : string option;
+  ui_position : Property.ui_position option;
   hide : bool option;
   public : bool option;
 }
@@ -100,7 +113,7 @@ type block_create = {
   tags : Selector.tag Rrbvec.t;
   properties : Property.assignment Rrbvec.t;
   blocks : Block.t Rrbvec.t;
-  markdown_blocks : bool;
+  markdown_blocks : string option;
   update_plan : Property.update_plan;
   dry_run : bool;
 }
@@ -143,10 +156,13 @@ type action =
       id : Cli_primitive.db_id option;
       uuid : Cli_primitive.uuid option;
       page : string option;
-      content : string option;
+      create_action : block_create option;
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
+      repeat_when : string option;
+      assignees : string Rrbvec.t;
+      plan : Property.update_plan;
     }
   | Upsert_asset of {
       repo : Cli_primitive.repo;
@@ -166,6 +182,8 @@ type action =
       name : string option;
       add_properties : Property.key Rrbvec.t;
       remove_properties : Property.key Rrbvec.t;
+      extends : Selector.tag Rrbvec.t;
+      remove_extends : Selector.tag Rrbvec.t;
     }
   | Upsert_property of {
       repo : Cli_primitive.repo;
@@ -174,6 +192,7 @@ type action =
       id : Cli_primitive.db_id option;
       name : string option;
       schema : Property.schema;
+      classes : Selector.tag Rrbvec.t option;
     }
 
 val update_mode : block_opts -> bool

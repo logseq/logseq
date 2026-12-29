@@ -972,18 +972,66 @@ let add_uuid_to_page_map (m : BM.t)
       (uuidv (get_page_uuid page_names_to_uuids n [ "block", mv_of_bm m ]))
   | None -> m
 
-(* content-without-tags-ignore-case *)
-let content_without_tags_ignore_case (content : string) (tags : string list) :
+let fence_line_re = Regexp.compile "^```.*$"
+
+(* A title consisting solely of one $$ formula is math content, not inline
+   Markdown text. Keep this predicate aligned with handle-math below. *)
+let whole_block_math_content (title : string) : string option =
+  let trimmed = String.trim title in
+  let n = String.length trimmed in
+  if n > 4 && String.sub trimmed 0 2 = "$$"
+     && String.sub trimmed (n - 2) 2 = "$$"
+     && not
+          (Common_util.str_includes
+             (String.sub trimmed 2 (n - 4))
+             "$$")
+  then Some (String.trim (String.sub trimmed 2 (n - 4)))
+  else None
+
+(* Rewrite each contiguous section of prose once. A shorter backtick
+   run inside a longer fence is literal code, not a closing delimiter. *)
+let map_text_outside_fenced_content (title : string) ~(f : string -> string) :
     string =
+  if whole_block_math_content title <> None then Unicode.trim title
+  else
+    let flush prose out =
+      match prose with
+      | [] -> out
+      | _ -> f (String.concat "\n" (List.rev prose)) :: out
+    in
+    let rec loop fence prose out = function
+      | [] -> flush prose out |> List.rev |> String.concat "\n" |> Unicode.trim
+      | line :: rest ->
+          let trimmed = Unicode.trim line in
+          let len = String.length trimmed in
+          let rec backticks i =
+            if i < len && trimmed.[i] = '`' then backticks (i + 1) else i
+          in
+          let width = backticks 0 in
+          if fence > 0 then
+            let next = if width >= fence && width = len then 0 else fence in
+            loop next [] (line :: out) rest
+          else if width >= 3 then
+            loop width [] (line :: flush prose out) rest
+          else loop 0 (line :: prose) out rest
+    in
+    loop 0 [] [] (String.split_on_char '\n' title)
+
+(* content-without-tags-ignore-case *)
+let content_without_tags_ignore_case_no_trim (content : string)
+    (tags : string list) : string =
   let sorted = List.sort (fun a b -> compare b a) tags in
   List.fold_left
     (fun content tag -> Db_content.replace_inline_tag content tag "")
     content sorted
-  |> Unicode.trim
+
+let content_without_tags_ignore_case (content : string) (tags : string list) :
+    string =
+  Unicode.trim (content_without_tags_ignore_case_no_trim content tags)
 
 (* replace-namespaced-tags-with-id-refs — tags are ref-map values *)
-let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
-    : string =
+let replace_namespaced_tags_with_id_refs_no_trim (content : string)
+    (tags : value list) : string =
   let sorted =
     List.sort
       (fun a b ->
@@ -1001,7 +1049,10 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
         Db_content.replace_inline_tag content name ("#" ^ id_ref)
       | _ -> content)
     content sorted
-  |> Unicode.trim
+
+let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
+    : string =
+  Unicode.trim (replace_namespaced_tags_with_id_refs_no_trim content tags)
 
 let imported_original_tags tags =
   List.filter
@@ -1038,7 +1089,9 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
-             (String (content_without_tags_ignore_case title tag_names))
+             (String
+                (map_text_outside_fenced_content title
+                   ~f:(fun text -> content_without_tags_ignore_case_no_trim text tag_names)))
          | None -> block)
       else
         let namespaced =
@@ -1047,7 +1100,10 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
-             (String (replace_namespaced_tags_with_id_refs title namespaced))
+             (String
+                (map_text_outside_fenced_content title
+                   ~f:(fun text ->
+                     replace_namespaced_tags_with_id_refs_no_trim text namespaced)))
          | None -> block)
     in
     let block =
@@ -1067,8 +1123,10 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         in
         BM.put block "block/title"
           (String
-             (Db_content.replace_tags_with_id_refs title
-                (List.map bm_of_value (List.map Option.some refs))))
+             (map_text_outside_fenced_content title
+                ~f:(fun text ->
+                  Db_content.replace_tags_with_id_refs_no_trim text
+                    (List.map bm_of_value (List.map Option.some refs)))))
       | None -> block
     in
     BM.put block "block/tags"
@@ -2812,19 +2870,7 @@ let pdf_file (target : string option) : bool =
     && Common_path.file_ext path = "pdf"
   | None -> false
 
-(* decode-file-url-pathname — decode one UTF-8 character at a time so
-   malformed legacy percent escapes remain literal. *)
-let file_url_encoded_char_re =
-  Regexp.compile ~caseless:true
-    "%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}"
-
-let decode_file_url_pathname (pathname : string) : string =
-  Regexp.replace_all file_url_encoded_char_re
-    ~f:(fun ~match_:encoded ~groups:_ ~offset:_ ~input:_ ->
-      match Common_util.decode_uri_component encoded with
-      | Some decoded -> decoded
-      | None -> encoded)
-    pathname
+let decode_file_url_pathname = Common_util.decode_url_escapes
 
 (* js/encodeURI (not encodeURIComponent): path separators and URL reserved
    punctuation stay intact; ? and # are encoded separately below. *)
@@ -2841,7 +2887,7 @@ let encode_uri (s : string) : string =
     (fun c ->
       if unescaped c then Buffer.add_char buf c
       else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
+    (Unicode.encode_utf8 s);
   Buffer.contents buf
 
 type file_url_resolution = { fu_path : string; fu_link : string }
@@ -3216,8 +3262,8 @@ let handle_block_properties (block : BM.t) (db : db)
   in
   (block''', properties_tx @ pvalues_tx)
 
-(* Apply a title rewrite outside inline code and literal blocks. *)
-let map_outside_code format title transform =
+(* Imports preserve inline code. Editor input can resolve page links in it. *)
+let map_outside_code ?(inline_code = Fun.id) format title transform =
   let fields = Gp_mldoc.default_config_map format in
   let config =
     Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
@@ -3225,9 +3271,9 @@ let map_outside_code format title transform =
   let source = Gp_utf8.encode title in
   let output = Buffer.create (String.length title) in
   let cursor = ref 0 in
-  let preserve start stop =
+  let emit rewrite start stop =
     Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
-    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
+    Buffer.add_string output (rewrite (Gp_utf8.slice source start ~end_:stop ()));
     cursor := stop
   in
   let iter_nodes raw f =
@@ -3241,12 +3287,12 @@ let map_outside_code format title transform =
   in
   iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
     match node with
-    | String ("Src" | "Example") :: _ -> preserve start stop
+    | String ("Src" | "Example") :: _ -> emit Fun.id start stop
     | _ ->
       let text = Gp_utf8.slice source start ~end_:stop () in
       iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
         match inline with
-        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
+        | String ("Code" | "Verbatim") :: _ -> emit inline_code (start + lo) (start + hi)
         | _ -> ()));
   Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
   Buffer.contents output
@@ -4292,26 +4338,16 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
    becomes a #Math-block *)
 let handle_math (block : BM.t) : BM.t =
   match get_string block "block/title" with
-  | Some raw ->
-    let title = String.trim raw in
-    let n = String.length title in
-    if n > 4 && String.sub title 0 2 = "$$"
-       && String.sub title (n - 2) 2 = "$$"
-       && not
-            (Common_util.str_includes
-               (String.sub title 2 (n - 4))
-               "$$")
-    then
-      let math_content = String.trim (String.sub title 2 (n - 4)) in
-      BM.merge block
-        [ "block/title", String math_content
-        ; "logseq.property.node/display-type", kw "math"
-        ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
-    else block
+  | Some raw -> (
+      match whole_block_math_content raw with
+      | Some math_content ->
+        BM.merge block
+          [ "block/title", String math_content
+          ; "logseq.property.node/display-type", kw "math"
+          ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
+      | None -> block)
   | None -> block
 
-
-let fence_line_re = Regexp.compile "^```.*$"
 
 type code_seg = { cs_text : string; cs_lang : string option }
 
@@ -4375,6 +4411,7 @@ let build_code_snippet_child_blocks (parent_block : BM.t)
 type embed_span = { es_start : int; es_end : int; es_node : value }
 
 let embed_macro_spans title format =
+  let source = Gp_utf8.encode title in
   let config = Gp_mldoc.default_config_map format
     |> fun fields -> Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields)) in
   let parse raw = Common_util.json_clj_of_wire (Json.parse raw) |> coll_items in
@@ -4385,16 +4422,16 @@ let embed_macro_spans title format =
         let positions = bm_of_value (Some positions) in
         let start = Option.get (get_int positions "start_pos") in
         let stop = Option.get (get_int positions "end_pos") in
-        let source = Gp_utf8.substring title start ~end_:stop () in
-        parse (Gp_mldoc.inline_parse_json ~text:source ~config)
+        let text = Gp_utf8.slice source start ~end_:stop () in
+        parse (Gp_mldoc.inline_parse_json ~text ~config)
         |> List.filter_map (fun inline ->
           match coll_items inline with
           | [node; positions] ->
               (match coll_items node with
                | String "Macro" :: data :: _ when Clj_value.map_get_str data "name" = Some "embed" ->
                    let positions = bm_of_value (Some positions) in
-                   Some {es_start = start + Option.get (get_int positions "start_pos");
-                         es_end = start + Option.get (get_int positions "end_pos"); es_node = node}
+                   let offset key = source.offset (start + Option.get (get_int positions key)) in
+                   Some {es_start = offset "start_pos"; es_end = offset "end_pos"; es_node = node}
                | _ -> None)
           | _ -> None)
     | _ -> [])

@@ -139,8 +139,8 @@ let dispatch kind payload =
   | "db-worker/account-ui-request-ended" ->
       Option.iter Dialogs_state.expire_ui_request (Wire.as_string payload)
   | "asset-file-write-finish" -> (
-      (* worker finished writing a downloaded asset to pfs — set src on
-         any mounted img that requested the download *)
+      (* worker finished writing a downloaded asset to pfs — refresh any
+         mounted media that requested the download *)
       match
         ( Wire.map_get_string payload "repo"
         , Wire.map_get_string payload "asset-id" )
@@ -252,7 +252,10 @@ let init () =
                    | _ -> Outliner_ops.fetch_page_blocks repo p
                  in
                  let* p' =
-                   Outliner_ops.resolve_page_tags repo
+                   let refresh_title = match !Runtime.current_route with
+                     | Some (Model.Block_zoom _) -> false
+                     | _ -> true in
+                   Outliner_ops.resolve_page_tags ~refresh_title repo
                      { p with
                        Model.page_blocks =
                          Model.merge_blocks p.Model.page_blocks blocks
@@ -271,28 +274,38 @@ let init () =
        | [ Wire.String repo; payload ] -> on_index_progress repo payload
        | _ -> ());
       Js.Promise.resolve Wire.Nil);
-  Runtime.on_navigate := (fun () ->
-      Editor_actions.flush_edit ();
-      Editor_actions.structure_owner := None;
-      Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
+  Runtime.on_navigate := (fun destination ->
       Subs.clear_pending_deltas ();
-      (* a route change abandons the old page's selection/editor state —
-         leaving `selected` behind keeps the selection action bar visible
-         on the freshly loaded page *)
-      Editor_actions.cancel_pending_focus ();
-      if Editor_state.ready () then Editor_actions.clear_selection ~scope:"main" ());
+      if not (Option.exists Layout_state.owns_editor destination) then begin
+        Editor_actions.flush_edit ();
+        Editor_actions.structure_owner := None;
+        Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
+        Editor_actions.cancel_pending_focus ();
+        if Editor_state.ready () && not (Option.exists Layout_state.owns_selection destination) then
+          Editor_actions.clear_selection ~scope:"main" ()
+      end);
   List.iter (fun event ->
     Ui_services.dom_on_document_event ~capture:true event
       (fun _ -> Editor_state.note_ui_input ()))
     ["pointerdown"; "keydown"; "wheel"; "scroll"];
-  (* A hidden browser tab can suspend the debounce timer. Send the
+  (* A hidden or unloading document can suspend the debounce timer. Send the
      pending edit while the worker is still reachable. *)
-  Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
-    if not (Ui_services.dom_document_visible ()) && not (Editor_state.structure_pending ()) then
+  let flush_pending_if_safe () =
+    if not (Editor_state.structure_pending ()) then
       match !Outliner_ops.pending_save with
       | Some save when not (!Outliner_ops.autocomplete_owns_save_block save.uuid) ->
           ignore (Outliner_ops.flush_pending_save ())
-      | _ -> ());
+      | _ -> ()
+  in
+  Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
+    if not (Ui_services.dom_document_visible ()) then flush_pending_if_safe ());
+  let flush_pending_for_unload () =
+    if not (Editor_state.structure_pending ()) then
+      ignore (Outliner_ops.flush_pending_save_for_unload ())
+  in
+  List.iter
+    (fun event -> Ui_services.dom_on_window_event event (fun _ -> flush_pending_for_unload ()))
+    [ "pagehide"; "beforeunload" ];
   Ui_services.dom_on_document_event "ls:toast" (fun ev ->
       let text =
         Option.value (ev.Ui_services.detail "msg") ~default:""

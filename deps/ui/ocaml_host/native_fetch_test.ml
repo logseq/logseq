@@ -29,6 +29,8 @@ let test_native_graph_downloads () =
     Out_channel.with_open_bin source
       (fun out -> output_string out "live database");
     Graph_assets.restore (Asset_store.asset_dir graph) asset payload;
+    let retained = "deleted.png" in
+    Graph_assets.restore (Asset_store.asset_dir graph) retained "undo-only";
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
     Fun.protect ~finally:(fun () ->
       Runtime.worker := previous_worker;
@@ -37,10 +39,16 @@ let test_native_graph_downloads () =
       let snapshots = ref [] and fail = ref false in
       let invoke_fn name args =
         match name, args with
-        | "thread-api/backup-db-sqlite", [Wire.String repo; Wire.String path] when repo = graph ->
+        | "thread-api/backup-db-sqlite", Wire.String repo :: Wire.String path :: options when repo = graph ->
+            let fields = match options with
+              | [] -> []
+              | [opts] when Wire.get opts "asset-exclusions?" = Some (Wire.Bool true) ->
+                  [Wire.kw "excluded-assets", Wire.Array [Wire.String retained]]
+              | _ -> failwith "Invalid backup options"
+            in
             snapshots := path :: !snapshots;
             Out_channel.with_open_bin path (fun out -> output_string out data);
-            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map [Wire.kw "path", Wire.String path])
+            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map ((Wire.kw "path", Wire.String path) :: fields))
         | _ -> failwith ("Unexpected export request: " ^ name) in
       Runtime.worker := Some { Worker_client.invoke_fn; on_message = (fun _ _ -> ());
         dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
@@ -54,7 +62,7 @@ let test_native_graph_downloads () =
       let read path = In_channel.with_open_bin path In_channel.input_all in
       check "SQLite replaces the destination with the worker snapshot"
         (download Exporter.export_binary (Some db) = Ok () && read db = data);
-      check "Streamed ZIP matches the shared writer across chunks and nested UTF-8 names"
+      check "Streamed ZIP skips undo-only files and preserves chunked nested UTF-8 files"
         (download Exporter.export_zip (Some zip) = Ok ()
          && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]);
       let sqlite () = Graph_download.save ~graph ~filename:"test.sqlite" `Sqlite in
@@ -889,6 +897,8 @@ let test_all_graphs_follows_auth_session () =
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
             match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String "logseq_db_Local"]])
             | "thread-api/db-sync-list-remote-graphs" ->
                 Js.Promise.resolve (Wire.Array
                   [Wire.Map [Wire.kw "graph-name", Wire.String !name;
@@ -975,11 +985,8 @@ let test_all_graphs_refresh_button () =
             let sidebar : Sidebar_state.t =
               { favorites = state []; home_page = state None; favorite_drop = state None;
                 recents = state []; nav_checked = state []; nav_tag_uuids = state [];
-                items = state []; block_sources = Hashtbl.create 8;
                 open_menu = state "repos"; groups_collapsed = state [];
-                left_width = state 246.; right_fraction = state 0.3; viewport_w = state 1440.;
-                restored_repo = ref None; restoring = ref true; history_repo = ref None;
-                history_state = ref None } in
+                left_width = state 246.; viewport_w = state 1440.} in
             Lui_elements.column
               [ Graphs_view.view models
               ; Lui_elements.if_ ~test:switcher_open
@@ -1058,9 +1065,11 @@ let test_all_graphs_upload_availability () =
       Runtime.read_model := (fun () -> model);
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
-            if endpoint = "thread-api/db-sync-list-remote-graphs" then
-              Js.Promise.resolve (Wire.Array [])
-            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+            match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String repo]])
+            | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve (Wire.Array [])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
         ; on_message = (fun _ _ -> ())
         ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
       let store = Lui_store.create () in
@@ -1309,6 +1318,75 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         check "Quit removes the native slider and highlights"
           (slider () = None && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks))))
 
+let test_invitation_dialog ~manager ~count =
+  let role = if manager then "manager" else "member" in
+  let token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciJ9.fixture" in
+  let manager_index = if manager then 0 else 1 in
+  let members = List.init count (fun i ->
+    let id = if i = 0 then "fixture-member" else "person-" ^ string_of_int i in
+    let member_role = if i = manager_index then "manager" else "member" in
+    Printf.sprintf {|{"user-id":"%s","username":"%s","role":"%s","email":"%s@example.org"}|} id id member_role id) in
+  let respond _ _ _ =
+    200, "Content-Type: application/json\r\n", {|{"members":[|} ^ String.concat "," members ^ "]}" in
+  ignore (with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let tokens = !Platform.auth_tokens and worker = !Runtime.worker
+      and read_model = !Runtime.read_model and app_flush = !Runtime.app_flush
+      and session = !Rtc_flows.graph_session_state
+      and server = Ui_services.storage_get "sync-server-url" in
+      let model = {Model.initial with repo = Some "logseq_db_Shared"; phase = Model.Ready} in
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := tokens;
+        Runtime.worker := worker;
+        Runtime.read_model := read_model;
+        Runtime.app_flush := app_flush;
+        Rtc_flows.graph_session_state := session;
+        match server with
+        | None -> Ui_services.storage_remove "sync-server-url"
+        | Some url -> Ui_services.storage_set "sync-server-url" url) (fun () ->
+        Platform.auth_tokens := ["id-token", token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> model);
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve (Wire.Map [Wire.kw "id-token", Wire.String token])
+              | "thread-api/get-rtc-graph-uuid" ->
+                  Js.Promise.resolve (Wire.Uuid "10000000-0000-4000-8000-000000000001")
+              | _ -> failwith ("Unexpected worker endpoint: " ^ name))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        let app = Lui_app.create backend model (fun old () -> old)
+            (fun _ models _ -> Dialogs_view.dialog_view "rtc-collaborators" models) in
+        Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+          let flush () = ignore (Lui_app.flush app) in
+          Runtime.app_flush := flush;
+          ignore (Lui_app.start app);
+          let find prop value = List.find_opt (fun id ->
+            Lui_store.string_prop store id prop = Some value) (Lui_store.preorder store) in
+          let deadline = Unix.gettimeofday () +. 2. in
+          while find "text" "fixture-member" = None && Unix.gettimeofday () < deadline do
+            Host.drain (); flush (); Thread.delay 0.001
+          done;
+          check "Dialog loads the current member" (find "text" "fixture-member" <> None);
+          let layout = Lui_layout.create () in
+          Lui_layout.sync ~width:900. ~height:460. layout store;
+          let visible id =
+            match Lui_layout.rect layout id with
+            | Some rect ->
+                rect.h >= 30. && rect.y >= 0. && rect.y +. rect.h <= 460.
+            | None -> false in
+          List.iter (fun (prop, key) ->
+            let node = find prop (I18n.t key) in
+            check (role ^ " visibility of " ^ key)
+              (if manager then Option.fold ~none:false ~some:visible node else node = None))
+            ["placeholder", "collaboration/email-address"; "text", "collaboration/invite"])))))
+
 let test_collaborator_toolbar () =
   Native_embed.with_entry_lock (fun () ->
     let tokens = !Platform.auth_tokens
@@ -1384,6 +1462,7 @@ let test_collaborator_toolbar () =
           (avatar_shows_email "a****@*******.**g"))))
 
 let () =
+  Installed_plugins.install ();
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
   let released=Atomic.make false and responded_early=Atomic.make false in
@@ -1447,13 +1526,13 @@ let () =
   check "Connection failures reject instead of resolving status zero"
     (Result.is_error (await (Fetch.fetch ("http://127.0.0.1:" ^ string_of_int port ^ "/"))));
   if Array.mem "--handbook" Sys.argv then begin
-    match await ~timeout:35. (Fetch.fetch "https://handbooks.pages.dev/handbooks.edn") with
+    match await ~timeout:35. (Fetch.fetch (Handbook_data.asset_url "handbooks.edn")) with
     | Ok response ->
         check "Public Handbook HTTPS returns actual content"
           (response.Fetch.Response.status=200 && String.length response.body>10_000);
         check "Public Handbook content contains the real EDN catalog"
           (match Edn.parse response.body with
-           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "Logseq Handbook")
+           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "logseq Handbook")
            | _ -> false);
         Printf.printf "native Handbook HTTPS status=%d bytes=%d\n%!"
           response.status (String.length response.body)
@@ -1463,6 +1542,14 @@ let () =
     Platform.install_ui_services ~paints_caret:false
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
+  let reload_zoom () =
+    Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+    Platform_native.content_zoom () in
+  check "Fresh desktop preferences use actual size" (reload_zoom () = 1.);
+  List.iter (fun zoom ->
+    Platform_native.save_content_zoom zoom;
+    check "Desktop zoom survives reloading preferences" (reload_zoom () = zoom))
+    [1.1 *. 1.1; 0.5; 3.; 1.];
   test_graph_delete_requests_use_worker_token_without_local_graph ();
   test_graph_access_token_management_with_expired_login ();
   test_encrypted_cloud_creation_waits_for_keys ();
@@ -1477,6 +1564,9 @@ let () =
   test_all_graphs_refresh_button ();
   test_all_graphs_upload_availability ();
   test_collaborator_toolbar ();
+  test_invitation_dialog ~manager:true ~count:5;
+  test_invitation_dialog ~manager:true ~count:24;
+  test_invitation_dialog ~manager:false ~count:5;
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();

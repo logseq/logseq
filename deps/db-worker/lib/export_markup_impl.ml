@@ -1008,11 +1008,6 @@ let rec pretty_html (b : Buffer.t) (depth : int) (node : html_node) : unit =
         Buffer.add_char b '>'
       end
 
-let compact_nodes_to_string (nodes : html_node list) : string =
-  let b = Buffer.create 256 in
-  List.iter (compact_html b) nodes;
-  Buffer.contents b
-
 let inline_html_tag = function
   | "a" | "b" | "br" | "code" | "del" | "i" | "img" | "ins" | "mark"
   | "span" | "sub" | "sup" ->
@@ -1032,16 +1027,20 @@ let rec render_html_item (out : Buffer.t) (depth : int) (item : html_item) : uni
   if body = [] then Buffer.add_string out "<li/>\n"
   else if has_direct_text body || List.for_all compact_only body then begin
     Buffer.add_string out "<li>";
-    Buffer.add_string out (compact_nodes_to_string body);
+    List.iter (compact_html out) body;
     Buffer.add_string out "</li>\n"
   end
   else begin
     Buffer.add_string out "<li>\n";
-    List.iteri
-      (fun i node ->
-        pretty_html out (depth + 1) node;
-        if i + 1 < List.length body then Buffer.add_char out '\n')
-      body;
+    let rec render_body = function
+      | [] -> ()
+      | [ node ] -> pretty_html out (depth + 1) node
+      | node :: rest ->
+          pretty_html out (depth + 1) node;
+          Buffer.add_char out '\n';
+          render_body rest
+    in
+    render_body body;
     Buffer.add_char out '\n';
     Buffer.add_string out (String.make (2 * depth) ' ');
     Buffer.add_string out "</li>\n"

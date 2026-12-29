@@ -51,20 +51,7 @@ val item_row : Svs.t -> S.t -> S.item Signal.signal -> Lui_elements.t
 val gid_label : Svs.t -> S.group_id -> string
 val group_header : Svs.t -> S.t -> S.group -> Lui_elements.t
 val hints : Svs.t -> S.t -> Lui_elements.t
-type sidebar_instance = {
-  owner : string;
-  state : S.t;
-  title_query : string Signal.state;
-  mutable committed_query : string;
-}
-val sidebar_title_query : sidebar_instance -> string Signal.signal
-val sidebar :
-  commit_query:(string -> unit) -> sidebar_instance -> Lui_elements.t
 val handle_keydown : S.t -> Svs.key_ev -> Svs.key_answer
-val make_sidebar :
-  services:(string -> S.Svs.t) ->
-  query:string Signal.signal ->
-  is_collapsed:(unit -> bool) -> Lui_ui.ui_context -> sidebar_instance
 val handle_click : S.t -> Svs.click_ev -> unit
 val modal_shell : Svs.t -> S.t -> Lui_elements.t
 val render : services:Svs.t -> 'a Signal.signal -> Lui_elements.t

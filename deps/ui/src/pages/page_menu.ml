@@ -9,8 +9,8 @@ open Promise_ext
 
 
 (* cljs dropdown-menu-item renders its :icon before the title *)
-let icon_item ?(data_attrs = []) ?disabled key label icon_name on_click =
-  Menu_item.el ~key ~label ~data_attrs ?disabled
+let icon_item ?(data_attrs = []) ?disabled ?(destructive = false) key label icon_name on_click =
+  Menu_item.el ~key ~label ~data_attrs ?disabled ~destructive
     ~icon:(Icons.name_ref icon_name)
     ~on_click ()
   |> Ui_components.with_props [Ui_components.Prop.disabled_opacity 0.5]
@@ -45,7 +45,7 @@ let page_items (p : Model.page) =
     if p.page_built_in || String.lowercase_ascii p.page_title = "contents"
        || Ui_services.env_publishing () then []
     else
-      [ icon_item "del" (I18n.t "page/delete") "trash" (fun () ->
+      [ icon_item ~destructive:true "del" (I18n.t "page/delete") "trash" (fun () ->
             match p.page_uuid with
             | Some u ->
                 (* cljs: permanent wording for class/property entities
@@ -73,16 +73,16 @@ let page_items (p : Model.page) =
             | None -> ()) ]
   in
   let fav =
-    match !Sidebar_state.st_ref, p.page_uuid with
-    | Some st, Some uuid ->
+    match Plugin_slots.favorites (), p.page_uuid with
+    | Some favorites, Some uuid ->
         [ Menu_item.el ~key:"fav" ~icon:(Icons.name_ref "star")
             ~label:(reactive (fun favorites ->
                 if List.exists (fun (page : Model.page) -> page.page_uuid=Some uuid) favorites
                 then (I18n.t "page/unfavorite") else (I18n.t "page/add-to-favorites"))
-              (Signal.value st.Sidebar_state.favorites))
+              favorites.Plugin_slots.pages)
             ~on_click:(fun () ->
               Runtime.send (Action.Page_menu_set None);
-              Sidebar_state.toggle_favorite_uuid st uuid) () ]
+              favorites.toggle uuid) () ]
     | _ -> []
   in
   let export_page =
@@ -97,7 +97,7 @@ let page_items (p : Model.page) =
                       top-level-uuids is always non-empty, hiding the PNG tab *)
                    Export_state.arm u p.page_db_id ~has_top_level:true
                | None -> ());
-              Sidebar_state.open_dialog "export-page") ]
+              Ui_services.dom_open_dialog "export-page") ]
   in
   let publish_page = match Ui_services.env_publishing (), p.page_uuid with
     | false, Some uuid ->
@@ -199,7 +199,7 @@ let page_items (p : Model.page) =
             Page_ops.open_recycle ()) ]
   else if zoomed_block then fav @ publish_page
   else
-    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    fav @ rename @ copy_url @ export_page @ publish_page @ public @ del @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)
@@ -209,18 +209,19 @@ let mask_email email =
     | `Bytes -> Edit_model.Bytes | `U16 -> Edit_model.U16 in
   let sep i = email.[i] = '@' || email.[i] = '.' in
   let first = ref (-1) and last = ref (-1) in
+  let next_off = Edit_model.next_off units email in
   let offset = ref 0 in
   while !offset < n do
     if not (sep !offset) then begin
       if !first < 0 then first := !offset;
       last := !offset
     end;
-    offset := Edit_model.next_off units email !offset
+    offset := next_off !offset
   done;
   let masked = Buffer.create n in
   offset := 0;
   while !offset < n do
-    let next = Edit_model.next_off units email !offset in
+    let next = next_off !offset in
     if sep !offset || !offset = !first || !offset = !last then
       Buffer.add_substring masked email !offset (next - !offset)
     else Buffer.add_char masked '*';
@@ -303,12 +304,12 @@ let global_items () =
   let close () = Runtime.send (Action.Page_menu_set None) in
   [ icon_item "settings" (I18n.t "nav/settings") "settings" (fun () ->
         close ();
-        Sidebar_state.open_dialog "settings")
+        Ui_services.dom_open_dialog "settings")
   ]
   @ (if Settings_state.plugin_system () then
        [ icon_item ~disabled:true "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
              close ();
-             Sidebar_state.open_dialog "plugins") ]
+             Ui_services.dom_open_dialog "plugins") ]
      else [])
   @ [ icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
         Runtime.send (Action.Appearance_set true))
@@ -317,7 +318,10 @@ let global_items () =
         Page_ops.open_recycle ())
   ; icon_item "export" (I18n.t "export/graph") "database-export" (fun () ->
         close ();
-        Sidebar_state.open_dialog "export-graph")
+        Ui_services.dom_open_dialog "export-graph")
+  ; icon_item "help" (I18n.t "nav/help") "help" (fun () ->
+        close ();
+        Handbook.open_help ())
   ; icon_item "import" (I18n.t "import/title") "file-upload" (fun () ->
         close ();
         Ui_services.nav_set_hash "#/import")
@@ -345,7 +349,7 @@ let global_items () =
     [ icon_item ~data_attrs:[ ("data-menu-tail", "") ] "login" (I18n.t "ui/login")
         "user" (fun () ->
           close ();
-          Sidebar_state.open_dialog "login") ]
+          Ui_services.dom_open_dialog "login") ]
 
 let view (ax, atop, abot, with_app_items) (p : Model.page option) =
   let inner_width = Ui_services.dom_viewport_width () in
@@ -359,7 +363,7 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
   in
   (* More owns its trigger on both hosts; pointer menus keep a frozen
      target rectangle. Typed anchors handle centering and upward placement. *)
-  Ui_components.menu_surface (popover ~key:"page-menu"
+  let surface = Ui_components.menu_surface (popover ~key:"page-menu"
     ~target:(Anchor {side = (if flip then `above else `below); source;
       align = (if with_app_items then `end_ else `center); offset = 0.;
       align_offset = (if with_app_items then -33. else 0.)})
@@ -388,7 +392,21 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
      | Some p, true ->
          page_items p @ [ separator "pg-app" ] @ global_items ()
      | Some p, false -> page_items p
-     | None, _ -> global_items ()))
+     | None, _ -> global_items ())) in
+  (* Keep the menu below its live anchor even when the new row would
+     otherwise push it to the side of a short window. *)
+  match source with
+  | Parent | Rect _ -> surface
+  | Target id ->
+      Lui_elements.scoped (fun ctx ->
+        match Ui_services.dom_by_id id with
+        | None -> surface
+        | Some trigger ->
+            let height = Ui_services.viewport_height_signal ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+            let available viewport =
+              let _, y, _, h = trigger.Ui_services.rect () in
+              max 0 (int_of_float (viewport -. y -. h -. 5.)) in
+            Ui_parts.int_prop Lui_protocol.MaxHeight ~value:(reactive available height) surface)
 
 (* Context menus have an explicit target. Only journal views can use
    today's journal as an implicit toolbar target. *)

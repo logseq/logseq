@@ -7,6 +7,7 @@ module Editor_ime :
   end
 val windows_window_shortcut :
   Lui_window.Input.mods -> repeat:bool -> string -> [ `Restart | `New_window ] option
+val code_block_leave_chord : Lui_window.Input.key -> Lui_window.Input.mods -> bool
 val text_entry : string -> bool
 val read_copy_allowed : target:string -> focused:string -> bool
 val handle_key_or_default :
@@ -23,14 +24,29 @@ val navigation_offset :
   height:float ->
   scale:float ->
   [< `End | `Line of float | `Page of float | `Start ] -> float
+val outliner_vertical_key_first :
+  menu_open:bool ->
+  overlay_open:bool ->
+  selection_bar_chrome:bool ->
+  selection_active:bool ->
+  initial_selection_available:bool ->
+  focused_in_main:bool ->
+  bool
 val logical_scroll_offset :
   current_scale:float -> pending_rescale:float option -> float -> float
+val in_active_pane : Lui_store.t -> int -> bool
 val navigation_pane :
   Lui_store.t ->
   overlay:int ->
   modal:int option ->
   focused_pane:int -> main:(unit -> int) -> scrollable:(int -> bool) -> int
 val context_anchor : Lui_store.t -> int -> 'a -> 'a option
+val property_menu_trigger : Lui_store.t -> int -> bool
+val property_menu_paint_state :
+  Lui_store.t -> keyboard:bool -> hovered:int -> int -> Lui_paint.state -> Lui_paint.state
+val hover_submenu : Lui_window.Ui.t -> Lui_store.t -> int list -> unit
+val handle_menu_pointer :
+  Lui_window.Ui.t -> Lui_store.t -> int list -> Lui_window.Input.t -> (unit -> 'a) -> 'a
 val native_menu_position :
   Lui_store.t ->
   int ->
@@ -204,6 +220,9 @@ type geometry_nodes = {
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
+  mutable pdf_nodes : Node_ids.t;
+  mutable canvas_wheel_nodes : Node_ids.t;
+  mutable fit_containers : Node_ids.t;
   viewport : viewport_markers;
 }
 val geometry_nodes : unit -> geometry_nodes

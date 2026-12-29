@@ -31,8 +31,9 @@ depends: [
   "melange-webapi"
   "rrbvec"
   "sqlite3" {>= "5.4.2"}
-  "uunf"
-  "re"
+  "moji"
+  "moji-melange"
+  "codemirror-ml"
   "yojson"
   "digestif" {>= "1.4.2"}
   "decompress"
@@ -41,7 +42,6 @@ depends: [
   "mirage-crypto-pk"
   "kdf"
   "x509"
-  "uucp"
   "eio" {>= "1.7"}
   "eio_posix" {os != "win32"}
   "eio_windows" {os = "win32"}

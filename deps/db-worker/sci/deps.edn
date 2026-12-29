@@ -1,0 +1,4 @@
+{:paths ["src"]
+ :deps {org.clojure/clojurescript {:mvn/version "1.12.145"}
+        org.babashka/sci {:mvn/version "0.15.60"}
+        com.cognitect/transit-cljs {:mvn/version "0.8.280"}}}

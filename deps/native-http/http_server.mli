@@ -29,3 +29,8 @@ val header_lookup : (string * string) list -> string -> string option
 val write_head : res -> status:int -> headers:(string * string) list -> unit
 val write : res -> string -> unit
 val res_end : res -> unit
+
+(** Run a synchronous upgraded protocol on the connection thread. The server
+    owns and closes the descriptor when the callback returns. Clients must
+    wait for the 101 response before sending protocol data. *)
+val upgrade : res -> headers:(string * string) list -> (Unix.file_descr -> unit) -> unit

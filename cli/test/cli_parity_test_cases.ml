@@ -384,6 +384,15 @@ let resolve_config ?(env = [||]) globals =
 let mode_text (Output.Mode.Packed mode) = Output.Mode.to_string mode
 
 let () =
+  test "large reference lists resolve in order across pending reads" (fun () ->
+      let gate, resume = Cli_effect.wait () in
+      let values = Vec.init 10000 Fun.id in
+      let result = Cli_effect.map_s
+          (fun i -> if i = 5000 then gate else Cli_effect.pure i) values in
+      Cli_effect.wakeup resume 5000;
+      let actual = effect_result "reference traversal" result in
+      expect_bool "reference order" true (Vec.to_array actual = Vec.to_array values));
+
   test "CLI parity output modes parse and mark structured modes" (fun () ->
       let mode_name = function
         | Output.Mode.Packed mode -> Output.Mode.to_string mode
@@ -1365,6 +1374,9 @@ let () =
       in
       expect_int "ascii width" 5 (Display_width.width "Hello");
       expect_int "cjk width" 2 (Display_width.width cjk);
+      expect_equal "keep joined emoji in two columns"
+        ({js|👩‍💻|js} ^ Cli_platform.Symbols.ellipsis)
+        (Display_width.truncate {js|👩‍💻xy|js} 3);
       expect_int "combining width" 1
         (Display_width.width ("e" ^ combining_acute));
       expect_int "latin-1 code point width" 1 (Display_width.width o_umlaut);
@@ -1972,6 +1984,9 @@ let () =
             status = Some "todo";
             priority = Some "bad";
             content = None;
+            tags = Vec.empty;
+            scheduled_from = None; scheduled_to = None;
+            deadline_from = None; deadline_to = None;
           }
       in
       expect_error_code "task bad priority" "invalid-options"
@@ -2273,7 +2288,7 @@ let () =
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            if method_ = "thread-api/q" then (
+            if method_ = "thread-api/cli-search" then (
               calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
               "[[\"^ \
@@ -2334,87 +2349,7 @@ let () =
               expect_equal "sorted titles" "Alpha,beta"
                 (Vec.string_concat "," (item_titles result)))
             (Vec.of_array [| block; page; property; tag |]);
-          expect_int "q calls" 4 (Vec.length !calls);
-          expect_named_contains "block query pulls deleted-at"
-            (Vec.nth !calls 3) "logseq.property/deleted-at";
-          expect_named_contains "page query uses block name" (Vec.nth !calls 2)
-            "block/name";
-          expect_named_contains "property query class" (Vec.nth !calls 1)
-            "logseq.class/Property";
-          expect_named_contains "tag query class" (Vec.nth !calls 0)
-            "logseq.class/Tag";
-          Js.Promise.resolve pass));
-
-  test_promise "CLI parity search execute filters recycled pages and blocks"
-    (fun () ->
-      let block_results =
-        "[[\"^ \",\"~:db/id\",1,\"~:block/title\",\"alpha \
-         live\",\"~:block/parent\",[\"^ \",\"^0\",51,\"^1\",\"Live \
-         Page\"]],[\"^ \",\"^0\",2,\"^1\",\"alpha orphan\",\"^2\",[\"^ \
-         \",\"^0\",10,\"^1\",\"intermediate\",\"^2\",[\"^ \
-         \",\"^0\",50,\"^1\",\"Old \
-         Page\",\"~:logseq.property/deleted-at\",1712000000000,\"^2\",[\"^ \
-         \",\"^0\",999,\"^1\",\"Recycle\"]]]],[\"^ \",\"^0\",3,\"^1\",\"alpha \
-         tombstone\",\"^2\",[\"^ \",\"^0\",50,\"^1\",\"Old \
-         Page\",\"^3\",1712000000000]]]"
-      in
-      let page_results =
-        "[[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Home\"],[\"^ \
-         \",\"^0\",2,\"^1\",\"Recycled \
-         Home\",\"~:logseq.property/deleted-at\",1712000000000],[\"^ \
-         \",\"^0\",3,\"^1\",\"Homework\"]]"
-      in
-      let call_count = ref 0 in
-      let server =
-        invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then (
-              incr call_count;
-              if !call_count = 1 then block_results else page_results)
-            else "null")
-      in
-      with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
-          let cfg =
-            {
-              (config ~repo:"demo" ()) with
-              Cli_config.base_url = Some base_url;
-            }
-          in
-          let run scope command query =
-            execute_with_output Search.execute
-              {
-                Search.scope;
-                command;
-                repo;
-                graph = Cli_config.repo_to_graph repo;
-                query;
-                include_hidden = false;
-              }
-              cfg Output.Mode.Human
-          in
-          let titles result =
-            let data =
-              expect_some "search data" (Cli_result.data_value result)
-            in
-            let items =
-              expect_some "items"
-                (Option.bind (Edn_util.get data "items") Edn_util.as_seq)
-            in
-            Vec.map
-              (fun item ->
-                expect_some "title" (Edn_util.get_string item "block/title"))
-              items
-          in
-          let* block =
-            effect_to_promise (run Search.Block Command_id.Search_block "alpha")
-          in
-          expect_equal "live block only" "alpha live"
-            (Vec.string_concat "," (titles block));
-          let* page =
-            effect_to_promise (run Search.Page Command_id.Search_page "home")
-          in
-          expect_equal "live pages only" "Home,Homework"
-            (Vec.string_concat "," (titles page));
+          expect_int "search calls" 4 (Vec.length !calls);
           Js.Promise.resolve pass));
 
   test_promise "CLI parity search execute replaces uuid refs in block titles"
@@ -2425,7 +2360,7 @@ let () =
         invoke_server (fun method_ body ->
             calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/cli-search" then
               "[[\"^ \",\"~:db/id\",7,\"~:block/title\",\"foo \
                [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]\"]]"
             else if method_ = "thread-api/pull" then
@@ -2798,6 +2733,90 @@ let () =
             "00000000-0000-4000-8000-000000000190";
           Js.Promise.resolve pass));
 
+  test "remove asset requires a single positive id or UUID" (fun () ->
+      let build id_raw uuid =
+        Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.Parsed_asset { id_raw; uuid })
+      in
+      expect_error_code "no selector" "missing-asset-selector" (build None None);
+      expect_error_code "invalid uuid" "invalid-options" (build None (Some "x"));
+      List.iter
+        (fun id -> expect_error_code id "invalid-options" (build (Some id) None))
+        [ "0"; "[1,2]"; "abc" ];
+      expect_parse_error_code "conflicting selectors" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--uuid";
+           "00000000-0000-4000-8000-000000000042" |];
+      expect_parse_error_code "missing value" "invalid-options"
+        [| "remove"; "asset"; "--uuid"; "--id"; "42" |];
+      expect_parse_error_code "duplicate ids" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--id"; "43" |]);
+
+  test_promise "remove asset deletes only resolved asset blocks" (fun () ->
+      let uuid = "00000000-0000-4000-8000-000000000042" in
+      let block = "\"~:db/id\",42,\"~:block/uuid\",\"~u" ^ uuid ^ "\"" in
+      let asset =
+        block ^ ",\"~:block/tags\",[[\"^ \",\"~:db/ident\",\"~:logseq.class/Asset\"]]"
+      in
+      let run flag value fields error =
+        let deleted = ref false in
+        let server =
+          invoke_server (fun method_ body ->
+              match method_ with
+              | "thread-api/pull" ->
+                  expect_named_contains "lookup" body value;
+                  expect_named_contains "containing page" body "block/page";
+                  "[\"^ \"," ^ fields ^ "]"
+              | "thread-api/apply-outliner-ops" ->
+                  expect_named_contains "delete asset" body "delete-blocks";
+                  expect_named_contains "resolved UUID" body uuid;
+                  deleted := true;
+                  "[\"^ \",\"~:result\",true]"
+              | _ -> "null")
+        in
+        with_server server (fun base_url ->
+            let cfg =
+              { (config ~repo:"demo" ()) with base_url = Some base_url }
+            in
+            let request =
+              expect_parse_ok "remove asset" [| "remove"; "asset"; flag; value |]
+            in
+            let action =
+              match request.command with
+              | Cli_request.Remove parsed ->
+                  expect_ok "asset target" (Remove.build cfg request.globals parsed)
+              | _ -> failwith "expected remove asset"
+            in
+            let* result =
+              effect_to_promise
+                (execute_with_output Remove.execute action cfg Output.Mode.Json)
+            in
+            expect_bool "delete called only for assets" (Option.is_none error)
+              !deleted;
+            (match (error, result.Cli_result.error) with
+            | None, None -> ()
+            | Some code, Some err ->
+                expect_equal "asset error" code (Error.code_to_string err.Error.code)
+            | _ -> fail_test "unexpected remove asset result");
+            Js.Promise.resolve pass)
+      in
+      let on_page fields =
+        asset ^ ",\"~:block/page\",[\"^ \",\"~:db/id\",21" ^ fields ^ "]"
+      in
+      let recycled = on_page ",\"~:logseq.property/deleted-at\",123" in
+      let* _ = run "--id" "42" recycled (Some "recycled-page") in
+      let* _ = run "--uuid" uuid recycled (Some "recycled-page") in
+      let* _ = run "--id" "42" (on_page "") None in
+      let* _ = run "--uuid" uuid (on_page "") None in
+      let* _ = run "--id" "42" block (Some "not-asset") in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:block/name\",\"home\"") (Some "not-asset")
+      in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:logseq.property/deleted-at\",123")
+          (Some "asset-not-found")
+      in
+      run "--id" "42" "\"~:db/id\",42" (Some "asset-not-found"));
+
   test "CLI parity show target resolves stdin ids vectors ids uuid and pages"
     (fun () ->
       expect_equal "stdin trim" "42"
@@ -3019,6 +3038,15 @@ let () =
                    no_priority = false;
                    no_scheduled = false;
                    no_deadline = false;
+                   repeat = None;
+                   repeat_when = None;
+                   no_repeat = false;
+                   assignees = Vec.empty;
+                   no_assignee = false;
+                   update_tags_edn = None;
+                   update_properties_edn = None;
+                   remove_tags_edn = None;
+                   remove_properties_edn = None;
                  }))));
 
   test "CLI parity upsert page parses restore option" (fun () ->
@@ -3045,7 +3073,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3145,9 +3173,11 @@ let () =
       let apply_calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+            else if method_ = "thread-api/pull" then
+              {|["^ ","~:db/id",75,"~:db/ident","~:user.property/status","~:logseq.property/type","~:default"]|}
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3197,11 +3227,11 @@ let () =
               (execute_with_output Upsert.execute action cfg Output.Mode.Human)
           in
           expect_bool "upsert restore ok" false (Cli_result.is_error result);
-          expect_int "restore then update calls" 2 (Vec.length !apply_calls);
+          expect_int "restore and update atomically" 1 (Vec.length !apply_calls);
           expect_named_contains "first op restores recycled page"
             (Vec.nth !apply_calls 0) "restore-recycled";
           expect_named_contains "second op updates restored page"
-            (Vec.nth !apply_calls 1) "batch-set-property";
+            (Vec.nth !apply_calls 0) "batch-set-property";
           Js.Promise.resolve pass));
 
   test_promise
@@ -3210,7 +3240,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3313,7 +3343,7 @@ let () =
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
-            if method_ = "thread-api/q" then
+            if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
@@ -3343,7 +3373,7 @@ let () =
                    tags = Vec.empty;
                    properties = Vec.empty;
                    blocks = Vec.singleton (Block.make ~title:"Child" ());
-                   markdown_blocks = false;
+                   markdown_blocks = None;
                    update_plan = Property.empty_update_plan;
                    dry_run = false;
                  })
@@ -3474,9 +3504,16 @@ let () =
                (Vec.peek_front update.update_properties).Property.key)
       | _ -> fail_test "expected Upsert_block update action");
 
-  test "CLI parity upsert tag parses schema property vectors" (fun () ->
+  test "upsert property rejects invalid or missing display positions" (fun () ->
+      expect_parse_error_code "unknown position" "invalid-options"
+        [| "upsert"; "property"; "--name"; "Score"; "--ui-position"; "left" |];
+      expect_parse_error_code "missing position" "invalid-options"
+        [| "upsert"; "property"; "--id"; "42"; "--ui-position" |]);
+
+  test "CLI parity upsert tag parses schema property and extends vectors"
+    (fun () ->
       let action =
-        expect_ok "valid tag schema properties"
+        expect_ok "valid tag schema properties and extends"
           (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
              (Upsert.Parsed_tag
                 {
@@ -3484,16 +3521,31 @@ let () =
                   name = Some "Project";
                   add_properties_edn = Some "[\"status\" :user.property/owner]";
                   remove_properties_edn = Some "[123]";
+                  extends_edn = Some "[\"Work\" :user.class/base]";
+                  remove_extends_edn = Some "[\"Legacy\"]";
                 }))
       in
       (match action with
       | Upsert.Upsert_tag
-          { mode = Upsert.Create; add_properties; remove_properties; _ } ->
+          {
+            mode = Upsert.Create;
+            add_properties;
+            remove_properties;
+            extends;
+            remove_extends;
+            _;
+          } ->
           expect_int "add property count" 2 (Vec.length add_properties);
           expect_equal "add property by name" "status"
             (property_key_text (Vec.peek_front add_properties));
           expect_equal "remove property by id" "123"
-            (property_key_text (Vec.peek_front remove_properties))
+            (property_key_text (Vec.peek_front remove_properties));
+          expect_int "extends count" 2 (Vec.length extends);
+          expect_bool "extends by name" true
+            (Vec.peek_front extends = Selector.Tag_name "Work");
+          expect_int "remove extends count" 1 (Vec.length remove_extends);
+          expect_bool "remove extends by name" true
+            (Vec.peek_front remove_extends = Selector.Tag_name "Legacy")
       | _ -> fail_test "expected Upsert_tag create action");
       expect_error_code "add-properties map" "invalid-options"
         (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
@@ -3503,7 +3555,159 @@ let () =
                 name = Some "Project";
                 add_properties_edn = Some "{\"status\" true}";
                 remove_properties_edn = None;
-              })));
+                extends_edn = None;
+                remove_extends_edn = None;
+              }));
+      expect_error_code "extends map" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_tag
+              {
+                id = None;
+                name = Some "Project";
+                add_properties_edn = None;
+                remove_properties_edn = None;
+                extends_edn = Some "{\"parent\" true}";
+                remove_extends_edn = None;
+              }));
+      let property_action =
+        expect_ok "valid property classes"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = None;
+                  name = Some "owner";
+                  kind = Some Property.Node;
+                  cardinality = Some Property.Many;
+                  classes_edn = Some "[\"Person\" :user.class/team]";
+                  hide = None;
+                  ui_position = None;
+                  public = None;
+                }))
+      in
+      (match property_action with
+      | Upsert.Upsert_property { mode = Upsert.Create; classes = Some classes; _ }
+        ->
+          expect_int "classes count" 2 (Vec.length classes);
+          expect_bool "classes by name" true
+            (Vec.peek_front classes = Selector.Tag_name "Person")
+      | _ -> fail_test "expected Upsert_property create action with classes");
+      expect_error_code "classes map" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "owner";
+                kind = Some Property.Node;
+                cardinality = None;
+                classes_edn = Some "{\"Person\" true}";
+                hide = None;
+                ui_position = None;
+                public = None;
+              }));
+      let implicit_node_property =
+        expect_ok "property classes without explicit type"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = None;
+                  name = Some "rel";
+                  kind = None;
+                  cardinality = None;
+                  classes_edn = Some "[\"Person\"]";
+                  hide = None;
+                  ui_position = None;
+                  public = None;
+                }))
+      in
+      (match implicit_node_property with
+      | Upsert.Upsert_property
+          { mode = Upsert.Create; schema = { kind = None; _ }; classes = Some _; _ }
+        ->
+          ()
+      | _ -> fail_test "expected Upsert_property create action with implicit type");
+      expect_error_code "classes with explicit number type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some Property.Number;
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                ui_position = None;
+                public = None;
+              }));
+      expect_error_code "classes with explicit default type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some Property.Default;
+                cardinality = None;
+                classes_edn = Some "[]";
+                hide = None;
+                ui_position = None;
+                public = None;
+              }));
+      expect_error_code "classes with explicit datetime type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some (Property.Other (Edn_util.keyword_t "datetime"));
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                ui_position = None;
+                public = None;
+              }));
+      expect_error_code "update by id classes with explicit non-node type"
+        "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = Some 42L;
+                name = None;
+                kind = Some Property.Number;
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                ui_position = None;
+                public = None;
+              }));
+      let update_classes_action =
+        expect_ok "update by id classes without type"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = Some 42L;
+                  name = None;
+                  kind = None;
+                  cardinality = None;
+                  classes_edn = Some "[\"Person\"]";
+                  hide = None;
+                  ui_position = None;
+                  public = None;
+                }))
+      in
+      match update_classes_action with
+      | Upsert.Upsert_property
+          { mode = Upsert.Update; id = Some 42L; classes = Some _; _ } ->
+          ()
+      | _ -> fail_test "expected Upsert_property update action with classes");
+
+  test "upsert task requires an argument for every metadata option" (fun () ->
+      Array.iter
+        (fun flag ->
+          expect_parse_error_code flag "invalid-options"
+            [| "upsert"; "task"; "--content"; "Review"; flag |];
+          expect_parse_error_code flag "invalid-options"
+            [| "upsert"; "task"; "--id"; "42"; flag; "--status"; "todo" |])
+        [| "--update-tags"; "--remove-tags"; "--update-properties";
+           "--remove-properties" |]);
 
   test
     "CLI parity upsert task build preserves create update and clear semantics"
@@ -3526,6 +3730,15 @@ let () =
           no_priority = false;
           no_scheduled = false;
           no_deadline = false;
+          repeat = None;
+          repeat_when = None;
+          no_repeat = false;
+          assignees = Vec.empty;
+          no_assignee = false;
+          update_tags_edn = None;
+          update_properties_edn = None;
+          remove_tags_edn = None;
+          remove_properties_edn = None;
         }
       in
       let build_task name opts =
@@ -3564,8 +3777,12 @@ let () =
           expect_bool "create mode" true (task.mode = Upsert.Create);
           expect_equal "create repo" "logseq_db_demo" (repo_text task.repo);
           expect_equal "create graph" "demo" (graph_text task.graph);
+          let create = expect_some "task creation" task.create_action in
           expect_equal "create content" "Task from CLI"
-            (expect_some "content" task.content);
+            (expect_some "content" (Vec.nth create.blocks 0).Block.title);
+          (match create.target with
+          | Upsert.Target_page page when page <> "" -> ()
+          | _ -> fail_test "expected default journal target");
           expect_equal "status input" "todo"
             (expect_some "status input" task.status_input);
           let property_keys =
@@ -3580,6 +3797,36 @@ let () =
           expect_bool "deadline update" true
             (Vec.mem "logseq.property/deadline" property_keys)
       | _ -> fail_test "expected Upsert_task create action");
+      let create_opts = { base_task_opts with content = Some "Child" } in
+      let check_target opts target pos =
+        match build_task "task placement" opts with
+        | Upsert.Upsert_task
+            { mode = Upsert.Create; create_action = Some action; _ } ->
+            expect_bool "task target" true (action.target = target);
+            expect_bool "task position" true (action.pos = pos)
+        | _ -> fail_test "expected a task creation"
+      in
+      check_target { create_opts with target_id = Some 42L }
+        (Upsert.Target_id 42L) Block.Last_child;
+      let uuid = "11111111-1111-4111-8111-111111111111" in
+      check_target
+        { create_opts with target_uuid = Some uuid; pos = Some Block.Sibling }
+        (Upsert.Target_uuid uuid) Block.Sibling;
+      check_target
+        { create_opts with target_page = Some "Home"; pos = Some Block.First_child }
+        (Upsert.Target_page "Home") Block.First_child;
+      Vec.iter
+        (fun opts ->
+          expect_error_code "invalid task placement" "invalid-options"
+            (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+               (Upsert.Parsed_task opts)))
+        (Vec.of_array
+           [|
+             { create_opts with target_id = Some 42L; target_uuid = Some uuid };
+             { create_opts with pos = Some Block.First_child };
+             { create_opts with target_page = Some "Home"; pos = Some Block.Sibling };
+             { base_task_opts with id = Some 42L; target_id = Some 43L };
+           |]);
       let updated =
         build_task "update task"
           {
@@ -3772,171 +4019,6 @@ let () =
       expect_bool "serialized child vector" true
         (Option.is_some (Edn_util.get serialized "block/children")));
 
-  test "CLI parity add block markdown parsing produces a block tree"
-    (fun () ->
-      let parsed =
-        expect_ok "parse blocks"
-          (Markdown_blocks.of_markdown "- Root\n  - Child\n- Loose")
-      in
-      expect_int "parsed block count" 2 (Vec.length parsed);
-      let root = Vec.nth parsed 0 in
-      expect_equal "root title" "Root" (expect_some "root title" root.title);
-      expect_int "root children" 1 (Vec.length root.children);
-      expect_equal "child title" "Child"
-        (expect_some "child title" (Vec.peek_front root.children).title);
-      expect_equal "loose title" "Loose"
-        (expect_some "loose title" (Vec.nth parsed 1).title);
-      expect_error_code "no headings" "invalid-blocks"
-        (Markdown_blocks.of_markdown "plain text without list items"));
-
-  test "CLI parity add block markdown keeps multibyte titles intact"
-    (fun () ->
-      let parsed =
-        expect_ok "parse multibyte"
-          (Markdown_blocks.of_markdown "- CJK 测试 🎉 tail")
-      in
-      expect_equal "multibyte title" "CJK 测试 🎉 tail"
-        (expect_some "multibyte title" (Vec.nth parsed 0).title));
-
-  test "CLI parity add block markdown heading marker becomes a property"
-    (fun () ->
-      let parsed =
-        expect_ok "parse heading"
-          (Markdown_blocks.of_markdown "- ## Section")
-      in
-      let block = Vec.nth parsed 0 in
-      expect_equal "stripped title" "Section"
-        (expect_some "stripped title" block.title);
-      expect_int "one property" 1 (Vec.length block.properties);
-      let assignment = Vec.nth block.properties 0 in
-      (match assignment.Property.key with
-      | Property.Key_ident _ -> ()
-      | _ -> fail_test "expected logseq.property/heading ident");
-      expect_bool "heading level 2" true
-        (Edn_util.as_int64 assignment.value = Some (Int64.of_int 2)));
-
-  test "CLI parity add block markdown drawer becomes properties" (fun () ->
-      let parsed =
-        expect_ok "parse drawer"
-          (Markdown_blocks.of_markdown "- Note\n  status:: todo")
-      in
-      let block = Vec.nth parsed 0 in
-      expect_int "one property" 1 (Vec.length block.properties);
-      let assignment = Vec.nth block.properties 0 in
-      (match assignment.Property.key with
-      | Property.Key_name "status" -> ()
-      | _ -> fail_test "expected status property key");
-      expect_bool "todo value" true
-        (Edn_util.as_string_like assignment.value = Some "todo"));
-
-  test "CLI parity add block markdown folds irregular indents" (fun () ->
-      let parsed =
-        expect_ok "parse indents"
-          (Markdown_blocks.of_markdown "- a\n    - deep\n  - mid")
-      in
-      expect_int "one root" 1 (Vec.length parsed);
-      let root = Vec.nth parsed 0 in
-      expect_int "root children" 2 (Vec.length root.children);
-      expect_equal "deep title" "deep"
-        (expect_some "deep title" (Vec.nth root.children 0).title);
-      expect_equal "mid title" "mid"
-        (expect_some "mid title" (Vec.nth root.children 1).title));
-
-  test "CLI parity add block markdown rejects leading non-block content"
-    (fun () ->
-      expect_error_code "leading paragraph" "invalid-blocks"
-        (Markdown_blocks.of_markdown "intro paragraph\n- b");
-      expect_error_code "leading ordered list" "invalid-blocks"
-        (Markdown_blocks.of_markdown "1. ordered\n- b");
-      expect_error_code "mid-outline ordered list" "invalid-blocks"
-        (Markdown_blocks.of_markdown "- a\n1. ordered\n- b");
-      expect_error_code "leading drawer" "invalid-blocks"
-        (Markdown_blocks.of_markdown "status:: todo\n- b"));
-
-  test "CLI parity add block markdown keeps fenced code in titles" (fun () ->
-      let parsed =
-        expect_ok "fenced code body"
-          (Markdown_blocks.of_markdown
-             "- Example\n  ```clojure\n  (+ 1 2)\n  ```\n- b")
-      in
-      expect_int "two blocks" 2 (Vec.length parsed);
-      let title =
-        expect_some "first title" (Vec.nth parsed 0).Block.title
-      in
-      if not (String.contains title '`') then
-        fail_test ("fenced code missing from title: " ^ title));
-
-  test "CLI parity add block markdown normalizes ((uuid)) titles"
-    (fun () ->
-      let parsed =
-        expect_ok "block ref rewrite"
-          (Markdown_blocks.of_markdown
-             "- see ((aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa)) done")
-      in
-      expect_equal "normalized ref"
-        "see [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]] done"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "code span kept"
-          (Markdown_blocks.of_markdown
-             "- real ((bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)) code `((cccccccc-cccc-4ccc-8ccc-cccccccccccc))`")
-      in
-      expect_equal "code verbatim"
-        "real [[bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb]] code `((cccccccc-cccc-4ccc-8ccc-cccccccccccc))`"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "real ref beside code"
-          (Markdown_blocks.of_markdown
-             "- real ((dddddddd-dddd-4ddd-8ddd-dddddddddddd)) code `((dddddddd-dddd-4ddd-8ddd-dddddddddddd))`")
-      in
-      expect_equal "only real ref normalized"
-        "real [[dddddddd-dddd-4ddd-8ddd-dddddddddddd]] code `((dddddddd-dddd-4ddd-8ddd-dddddddddddd))`"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "escaped backtick"
-          (Markdown_blocks.of_markdown
-             "- lit \\` then ((eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee))")
-      in
-      expect_equal "escaped backtick ref"
-        "lit \\` then [[eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "backslash inside code"
-          (Markdown_blocks.of_markdown
-             "- text `code\\` then ((ffffffff-ffff-4fff-8fff-ffffffffffff))")
-      in
-      expect_equal "ref after code backslash"
-        "text `code\\` then [[ffffffff-ffff-4fff-8fff-ffffffffffff]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "crlf fence"
-          (Markdown_blocks.of_markdown
-             "- ex\r\n  ```\r\n  code\r\n  ```\r\n  see ((ffffffff-ffff-4fff-8fff-ffffffffffff))")
-      in
-      expect_equal "ref after crlf fence"
-        "ex\r\n```\r\ncode\r\n```\r\nsee [[ffffffff-ffff-4fff-8fff-ffffffffffff]]"
-        (expect_some "block title" (Vec.nth parsed 0).Block.title));
-
-  test "CLI parity add block markdown preserves code beside repeated references"
-    (fun () ->
-      let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
-      let parsed =
-        expect_ok "repeated refs"
-          (Markdown_blocks.of_markdown
-             ("- **((" ^ uuid ^ "))** and ((" ^ uuid
-              ^ ")) code `((" ^ uuid ^ "))`"))
-      in
-      expect_equal "real references including emphasis are normalized"
-        ("**[[" ^ uuid ^ "]]** and [[" ^ uuid ^ "]] code `((" ^ uuid ^ "))`")
-        (expect_some "block title" (Vec.nth parsed 0).Block.title);
-      let parsed =
-        expect_ok "code only"
-          (Markdown_blocks.of_markdown ("- `((" ^ uuid ^ "))`"))
-      in
-      expect_equal "code-only reference stays literal"
-        ("`((" ^ uuid ^ "))`")
-        (expect_some "block title" (Vec.nth parsed 0).Block.title));
-
   test "CLI parity add collect created block uuids depth-first and unique"
     (fun () ->
       let child =
@@ -4010,7 +4092,7 @@ let () =
                            (Vec.singleton
                               (Block.make ~uuid:child_uuid ~title:"Child" ()))
                          ());
-                  markdown_blocks = false;
+                  markdown_blocks = None;
                 }
               in
               let* result =
@@ -4278,13 +4360,6 @@ let () =
       expect_int "update properties include status" 2
         (Vec.length action.update_properties);
       expect_int "remove properties" 1 (Vec.length action.remove_properties));
-
-  test "CLI parity update tag query uses datascript find syntax" (fun () ->
-      let query =
-        Melange_edn_melange.to_edn_string (Update.tag_query Update.tag_selector)
-      in
-      expect_named_contains "find" query ":find";
-      expect_named_contains "tag class" query "logseq.class/Tag");
 
   test "CLI parity sync config key parser accepts ws-url and http-base only"
     (fun () ->
@@ -5826,9 +5901,12 @@ let () =
     (fun () ->
       let run_validate response_transit assert_result =
         let server =
-          invoke_server (fun method_ _body ->
-              if method_ = "thread-api/validate-db" then
-                response_transit
+          invoke_server (fun method_ body ->
+              if method_ = "thread-api/validate-db" then (
+                let args = expect_some "validation args" (Edn_util.as_seq (invoke_args body)) in
+                expect_bool "CLI validation stays in the calling terminal" true
+                  (Edn_util.get_bool (Vec.nth args 1) "notify-clients?" = Some false);
+                response_transit)
               else "null")
         in
         with_server server (fun base_url ->
@@ -6126,6 +6204,12 @@ let () =
           expect_equal "backup method" "thread-api/backup-db-sqlite" method_;
           expect_equal "backup method repo" "logseq_db_demo"
             (invoke_arg_string body 0);
+          (* master graph_backup_test.cljs create-backup-snapshots-to-temp-file-before-publishing *)
+          let snapshot_path = invoke_arg_string body 1 in
+          expect_equal "snapshot temp file lives in the backup dir" backup_dir
+            (Filename.dirname snapshot_path);
+          expect_bool "snapshot temp file differs from the published db" true
+            (snapshot_path <> db_path);
           expect_equal "final sqlite payload" "sqlite-copy" (read_file db_path);
           let data =
             expect_some "backup create data" (Cli_result.data_value result)
@@ -6230,7 +6314,7 @@ let () =
       let server =
         invoke_server (fun method_ body ->
             calls := Vec.push_front !calls (method_, body);
-            if method_ = "thread-api/import-db-binary"
+            if method_ = "thread-api/import-db-file"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -6298,7 +6382,7 @@ let () =
           expect_bool "restore ok" false (Cli_result.is_error restore_result);
           expect_bool "restore invokes import" true
             (Vec.exists
-               (fun (method_, _) -> method_ = "thread-api/import-db-binary")
+               (fun (method_, _) -> method_ = "thread-api/import-db-file")
                !calls);
           let* missing_remove =
             effect_to_promise
@@ -6321,6 +6405,187 @@ let () =
             (Node.Fs.existsSync (Filename.dirname demo_backup));
           remove_tree root;
           Js.Promise.resolve pass));
+
+  test "CLI parity backup names keep the cli shape and sanitize labels" (fun () ->
+      (* Covers master graph_backup_test.cljs build-backup-name-preserves-cli-shape.
+         LUI sanitizes path-hostile label characters into the generated backup name
+         instead of directory-encoding the backup name at the path layer. *)
+      let selected = config ~graph:"demo" () in
+      let build_name name =
+        match
+          Graph.build selected (Global_opts.create ())
+            (Graph.Parsed_backup_create { name })
+        with
+        | Ok (Graph.Graph_backup_create { backup_name = Some backup_name; _ }) ->
+            backup_name
+        | _ ->
+            fail_test "expected backup create action";
+            ""
+      in
+      let plain = build_name None in
+      expect_equal "unlabeled backup prefix" "demo" (String.sub plain 0 4);
+      let timestamp =
+        String.sub plain 5 (String.length plain - String.length "demo-")
+      in
+      expect_int "timestamp shape length" 16 (String.length timestamp);
+      expect_equal "timestamp shape suffix" "Z" (String.sub timestamp 15 1);
+      expect_equal "unlabeled backup has no label segment" "demo-"
+        (String.sub plain 0 5);
+      let labeled = build_name (Some " nightly ") in
+      expect_named_contains "labeled backup shape" labeled "demo-nightly-";
+      let sanitized = build_name (Some "a/b\\c:d") in
+      expect_named_contains "label path separators sanitized" sanitized
+        "demo-a-b-c-d-");
+
+  test "CLI parity backup restore and remove reject traversal names" (fun () ->
+      (* Covers master graph_backup_test.cljs backup-paths-reject-directory-traversal-names.
+         Backup names are direct children of the graph backup directory, never paths. *)
+      let selected = config ~graph:"demo" () in
+      let rejects parsed =
+        match Graph.build selected (Global_opts.create ()) parsed with
+        | Error err -> err.Error.code = Error.Invalid_options
+        | Ok _ -> false
+      in
+      List.iter
+        (fun src ->
+          expect_bool ("restore rejects " ^ src) true
+            (rejects
+               (Graph.Parsed_backup_restore
+                  { src; dst = Cli_primitive.create_graph "restored" }));
+          expect_bool ("remove rejects " ^ src) true
+            (rejects (Graph.Parsed_backup_remove { src })))
+        [ "../outside"; "nested/backup"; "nested\\backup"; "."; ".."; "/tmp/backup" ]);
+
+  test_promise
+    "CLI parity graph backup create suffixes collisions and ignores recent \
+     automatic backups"
+    (fun () ->
+      (* Covers master graph_backup_test.cljs next-backup-target-appends-numeric-suffix
+         and cli-backups-do-not-use-desktop-automatic-throttling. LUI CLI backups
+         never throttle; throttling only exists in the native desktop automatic
+         backup. *)
+      let root = temp_dir "logseq-cli-backup-suffix-" in
+      let base_name = "demo-nightly-20260101T000000Z" in
+      let backup_root = Node.Path.join [| root; "graphs"; "demo"; "backup" |] in
+      let existing_dir = Node.Path.join [| backup_root; base_name |] in
+      mkdir_p existing_dir;
+      let existing_db = Node.Path.join [| existing_dir; "db.sqlite" |] in
+      write_file existing_db "old";
+      write_file
+        (Node.Path.join [| existing_dir; "metadata.edn" |])
+        (Printf.sprintf
+           "{:schema-version 1 :name \"%s\" :repo \"logseq_db_demo\" :source \
+            :native-auto :created-at-ms 4770000000000 :db-path \"%s\"}"
+           base_name existing_db);
+      let server =
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/backup-db-sqlite"
+            then (
+              let tmp_path = invoke_arg_string body 1 in
+              mkdir_p (Filename.dirname tmp_path);
+              write_file tmp_path "sqlite-copy";
+              "[\"^ \",\"~:ok\",true]")
+            else "null")
+      in
+      with_server server (fun base_url ->
+          let cfg =
+            {
+              (config ~repo:"demo" ~root_dir:root ()) with
+              Cli_config.base_url = Some base_url;
+            }
+          in
+          let* result =
+            effect_to_promise
+              (execute_with_output Graph.execute
+                 (Graph.Graph_backup_create
+                    {
+                      graph = Cli_primitive.create_graph "demo";
+                      repo = Cli_primitive.create_repo "demo";
+                      name = None;
+                      backup_name = Some base_name;
+                    })
+                 cfg Output.Mode.Edn)
+          in
+          expect_bool "backup create ok despite recent automatic backup" false
+            (Cli_result.is_error result);
+          let data =
+            expect_some "backup create data" (Cli_result.data_value result)
+          in
+          let suffixed = base_name ^ "-1" in
+          expect_equal "collision appends numeric suffix" suffixed
+            (expect_some "backup-name" (Edn_util.get_string data "backup-name"));
+          expect_equal "suffixed backup payload" "sqlite-copy"
+            (read_file (Node.Path.join [| backup_root; suffixed; "db.sqlite" |]));
+          expect_equal "original backup preserved" "old" (read_file existing_db);
+          remove_tree root;
+          Js.Promise.resolve pass));
+
+  test_promise
+    "CLI parity graph backup list filters incomplete entries and reads \
+     metadata source"
+    (fun () ->
+      (* Covers master graph_backup_test.cljs list-backups-only-returns-directories-with-sqlite-files
+         and list-backups-includes-source-when-metadata-exists. *)
+      let root = temp_dir "logseq-cli-backup-list-filter-" in
+      let backup_root = Node.Path.join [| root; "graphs"; "demo"; "backup" |] in
+      let write_backup name source =
+        let dir = Node.Path.join [| backup_root; name |] in
+        mkdir_p dir;
+        let db_path = Node.Path.join [| dir; "db.sqlite" |] in
+        write_file db_path "sqlite";
+        match source with
+        | Some source ->
+            write_file
+              (Node.Path.join [| dir; "metadata.edn" |])
+              (Printf.sprintf
+                 "{:schema-version 1 :name \"%s\" :repo \"logseq_db_demo\" \
+                  :source :%s :created-at-ms 1770000000000 :db-path \"%s\"}"
+                 name source db_path)
+        | None -> ()
+      in
+      write_backup "demo-auto" (Some "native-auto");
+      write_backup "demo-cli" (Some "cli");
+      write_backup "demo-legacy" None;
+      mkdir_p (Node.Path.join [| backup_root; "demo-incomplete" |]);
+      write_file
+        (Node.Path.join [| backup_root; "not-a-directory" |])
+        "ignored";
+      let cfg = config ~repo:"demo" ~root_dir:root () in
+      let* list_result =
+        effect_to_promise
+          (execute_with_output Graph.execute
+             (Graph.Graph_backup_list
+                {
+                  graph = Cli_primitive.create_graph "demo";
+                  repo = Cli_primitive.create_repo "demo";
+                })
+             cfg Output.Mode.Edn)
+      in
+      expect_bool "backup list ok" false (Cli_result.is_error list_result);
+      let backups =
+        expect_some "backups"
+          (Option.bind
+             (Option.bind (Cli_result.data_value list_result) (fun data ->
+                  Edn_util.get data "backups"))
+             Edn_util.as_seq)
+      in
+      expect_int "only complete backup directories listed" 3
+        (Vec.length backups);
+      let entry index = Vec.nth backups index in
+      expect_equal "first backup name" "demo-auto"
+        (expect_some "name" (Edn_util.get_string (entry 0) "name"));
+      expect_equal "automatic backup source" "native-auto"
+        (expect_some "source" (Edn_util.get_string (entry 0) "source"));
+      expect_equal "second backup name" "demo-cli"
+        (expect_some "name" (Edn_util.get_string (entry 1) "name"));
+      expect_equal "cli backup source" "cli"
+        (expect_some "source" (Edn_util.get_string (entry 1) "source"));
+      expect_equal "legacy backup name" "demo-legacy"
+        (expect_some "name" (Edn_util.get_string (entry 2) "name"));
+      expect_none "legacy backup has no source"
+        (Edn_util.get (entry 2) "source");
+      remove_tree root;
+      Js.Promise.resolve pass);
 
   test_promise
     "CLI parity graph export and import execute through transport and files"
@@ -6346,6 +6611,8 @@ let () =
                 expect_some "export args" (Edn_util.as_seq (invoke_args body))
               in
               let options = Vec.nth args 1 in
+              expect_bool "CLI export stays in the calling terminal" true
+                (Edn_util.get_bool options "notify-clients?" = Some false);
               let export_type =
                 expect_some "export type"
                   (Option.bind
@@ -6410,7 +6677,7 @@ let () =
             else if method_ = "thread-api/import-edn" then
               "[\"^ \",\"~:ok\",true]"
             else if
-              method_ = "thread-api/import-db-binary"
+              method_ = "thread-api/import-db-file"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -6549,7 +6816,7 @@ let () =
           expect_named_contains "import edn invoked" joined
             "thread-api/import-edn";
           expect_named_contains "import sqlite invoked" joined
-            "thread-api/import-db-binary";
+            "thread-api/import-db-file";
           remove_tree root;
           Js.Promise.resolve pass));
 
@@ -6560,25 +6827,29 @@ let () =
       let sqlite_path = Node.Path.join [| root; "input.sqlite" |] in
       mkdir_p graph_dir;
       write_file sqlite_path "sqlite";
-      let output =
-        run_cli_lifecycle
-          [|
-            "--root-dir";
-            root;
-            "--graph";
-            "demo";
-            "graph";
-            "import";
-            "--type";
-            "sqlite";
-            "--input";
-            sqlite_path;
-          |]
+      let check_existing graph =
+        let output =
+          run_cli_lifecycle
+            [|
+              "--root-dir";
+              root;
+              "--graph";
+              graph;
+              "graph";
+              "import";
+              "--type";
+              "sqlite";
+              "--input";
+              sqlite_path;
+            |]
+        in
+        expect_int "existing sqlite import exit" 1 output.exit_code;
+        expect_named_contains "existing sqlite import code"
+          (stdout_text "existing sqlite import stdout" output)
+          "graph-exists"
       in
-      expect_int "existing sqlite import exit" 1 output.exit_code;
-      expect_named_contains "existing sqlite import code"
-        (stdout_text "existing sqlite import stdout" output)
-        "graph-exists";
+      check_existing "demo";
+      check_existing "logseq_db_demo";
       remove_tree root);
 
   test "CLI parity errors are printed to stdout with non-zero exit" (fun () ->
@@ -7126,9 +7397,30 @@ let () =
         (Vec.exists
            (fun (option : Command_registry.option_meta) ->
              Vec.to_array option.names = [| "--type" |]
-             && Vec.mem "default" option.choices
-             && Vec.mem "checkbox" option.choices)
+             && Vec.to_array option.choices
+                = [|
+                    "default";
+                    "number";
+                    "date";
+                    "datetime";
+                    "checkbox";
+                    "url";
+                    "node";
+                    "asset";
+                  |])
            property.options);
+      expect_bool "property classes option" true
+        (Option.is_some (option_by_name "--classes" property.options));
+      let tag =
+        expect_some "upsert tag"
+          (Command_registry.find_by_path
+             (Vec.of_array [| "upsert"; "tag" |])
+             registry)
+      in
+      expect_bool "tag extends option" true
+        (Option.is_some (option_by_name "--extends" tag.options));
+      expect_bool "tag remove-extends option" true
+        (Option.is_some (option_by_name "--remove-extends" tag.options));
       let query =
         expect_some "query command"
           (Command_registry.find_by_path (Vec.singleton "query") registry)
@@ -7424,9 +7716,11 @@ let () =
             "--name";
             "status";
             "--type";
-            "default";
+            "node";
             "--cardinality";
             "many";
+            "--classes";
+            "[\"Person\"]";
             "--hide";
             "false";
             "--public";
@@ -7436,9 +7730,11 @@ let () =
       (match property.command with
       | Cli_request.Upsert (Upsert.Parsed_property opts) ->
           expect_equal "property name" "status" (expect_some "name" opts.name);
-          expect_bool "property kind" true (opts.kind = Some Property.Default);
+          expect_bool "property kind" true (opts.kind = Some Property.Node);
           expect_bool "property cardinality" true
             (opts.cardinality = Some Property.Many);
+          expect_equal "property classes" "[\"Person\"]"
+            (expect_some "classes" opts.classes_edn);
           expect_bool "hide false" false (expect_some "hide" opts.hide);
           expect_bool "public true" true (expect_some "public" opts.public)
       | _ -> fail_test "expected upsert property");
@@ -7453,6 +7749,10 @@ let () =
             "[\"status\"]";
             "--remove-properties";
             "[:user.property/owner]";
+            "--extends";
+            "[\"Parent\"]";
+            "--remove-extends";
+            "[\"OldParent\"]";
           |]
       in
       (match tag.command with
@@ -7461,7 +7761,11 @@ let () =
           expect_equal "add properties" "[\"status\"]"
             (expect_some "add-properties" opts.add_properties_edn);
           expect_equal "remove properties" "[:user.property/owner]"
-            (expect_some "remove-properties" opts.remove_properties_edn)
+            (expect_some "remove-properties" opts.remove_properties_edn);
+          expect_equal "extends" "[\"Parent\"]"
+            (expect_some "extends" opts.extends_edn);
+          expect_equal "remove extends" "[\"OldParent\"]"
+            (expect_some "remove-extends" opts.remove_extends_edn)
       | _ -> fail_test "expected upsert tag");
       let sync_download =
         expect_parse_ok "sync download"
@@ -7529,8 +7833,8 @@ let () =
       let edn_bytes_path = Node.Path.join [| root; "bytes.edn" |] in
       let sqlite_path = Node.Path.join [| root; "graph.sqlite" |] in
       let db_path = Node.Path.join [| root; "graph.db" |] in
-      let title = unicode_text [| 0x4e2d; 0x6587; 0x6807; 0x9898 |] in
-      let imported_title = unicode_text [| 0x5bfc; 0x5165; 0x4e2d; 0x6587 |] in
+      let title = {js|Â£中|js} in
+      let imported_title = {js|Â£中é😀x|js} in
       try
         ignore
           (expect_ok "write edn"
@@ -7540,7 +7844,7 @@ let () =
                    ~data:
                      (Edn_util.map
                         [
-                          (Edn_util.keyword "title", Edn_util.string "中文标题");
+                          (Edn_util.keyword "title", Edn_util.string title);
                           (Edn_util.keyword "count", Edn_util.int 2);
                         ]))));
         expect_named_contains "edn file preserves utf8" (read_file edn_path)
@@ -7553,7 +7857,8 @@ let () =
         in
         expect_equal "edn title" title
           (expect_some "title" (Edn_util.get_string edn_value "title"));
-        write_file edn_utf8_path ("{:title \"" ^ imported_title ^ "\"}");
+        write_file edn_utf8_path
+          ("{:title \"" ^ {js|Â£中|js} ^ {|\u00e9\ud83d\ude00x"}|});
         let edn_utf8_value =
           expect_ok "read utf8 edn"
             (effect_result "read utf8 edn"

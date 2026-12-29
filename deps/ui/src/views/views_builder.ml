@@ -300,7 +300,7 @@ let rec property_idents = function
   | COp (_, children) -> List.concat_map property_idents children
   | CText _ | CInvalid _ -> []
 
-let same_choice a b = a = b || Fuzzy.lowercase a = Fuzzy.lowercase b
+let same_choice a b = a = b || Fuzzy.lowercase_host a = Fuzzy.lowercase_host b
 
 let choice properties ident title =
   let matches = if List.exists (fun (_, id) -> id = ident) closed_filters
@@ -328,7 +328,7 @@ let icon_color = function
       | "search" -> Some "var(--rx-cyan-11)"
       | "calendar" -> Some "var(--rx-crimson-11)"
       | "dice" -> Some "var(--rx-plum-11)"
-      | _ -> Option.map snd (Icons.status_colors id))
+      | _ -> Option.map snd (Icons.choice_colors id))
   | _ -> None
 
 (* Journal ranges include both endpoints. Keep presets relative in the source. *)
@@ -852,11 +852,20 @@ let quick_filter inst ~tree ~loc f =
         ?foreground:(icon_color (`app (filter_icon f))) []
     ; text ~value:label [] ]
 
+let display_clause inst = function
+  | CText raw when String.contains raw '[' ->
+      let refs, _, _ = Title_refs.scan_title raw in
+      let titles = List.filter_map (fun uuid ->
+          Option.map (fun title -> uuid, title) (inst.ref_title uuid)) refs in
+      CText (Title_refs.rewrite_page_refs raw titles)
+  | clause -> clause
+
 let filter_el inst ~tree ~loc c =
   let id = control_id inst loc "qbc" in
   let more = id ^ "-more" in
-  let label = clause_label inst c in
-  let icon, value = match c with
+  let display = display_clause inst c in
+  let label = clause_label inst display in
+  let icon, value = match display with
     | CText s when s <> "" -> "search", s
     | CItem (("task" | "priority") as f, [arg]) ->
         let glyph = Option.bind (inst.choice (List.assoc f closed_filters) arg.a_disp)

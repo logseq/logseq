@@ -88,14 +88,33 @@ let run_invoke t name args =
         p
   end
 
-let pending_calls : (int, Wire.t Js.Promise.t) Hashtbl.t = Hashtbl.create 16
+let pending_calls : (int, string * (unit, exn) result Js.Promise.t) Hashtbl.t =
+  Hashtbl.create 16
 let next_call = ref 0
+
+(* Unknown methods may write user data. Only ignore failed reads on close. *)
+let confirmed_read_method name =
+  let name = method_name name in
+  if String.starts_with ~prefix:"get-" name || String.starts_with ~prefix:"query-" name
+  then true
+  else
+    match name with
+    | "api-get-page-data" | "api-list-pages" | "api-list-properties"
+    | "api-list-tags" | "datoms" | "entity" | "favorited-page?"
+    | "list-db" | "list-graphs" | "page-exists?" | "pull" | "pull-many"
+    | "q" | "resolve-query-inputs" | "search-blocks" | "search-navigation"
+    | "task-spent-time" | "db-sync-list-remote-graphs" | "parse-content-ast" -> true
+    | _ -> false
 
 let invoke t name args =
   let id = !next_call in
   incr next_call;
   let p = run_invoke t name args in
-  Hashtbl.add pending_calls id p;
+  let settled =
+    Js.Promise.then_ (fun _ -> Js.Promise.resolve (Ok ())) p
+    |> Js.Promise.catch (fun error -> Js.Promise.resolve (Error error))
+  in
+  Hashtbl.add pending_calls id (name, settled);
   ignore
     (Js.Promise.then_
        (fun _ -> Hashtbl.remove pending_calls id; Js.Promise.resolve ()) p
@@ -105,12 +124,31 @@ let invoke t name args =
   p
 
 let rec await_idle () =
-  let pending = Hashtbl.fold (fun _ p ps -> p :: ps) pending_calls [] in
+  let pending = Hashtbl.fold (fun id item ps -> (id, item) :: ps) pending_calls [] in
   match pending with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* _ = Js.Promise.all (Array.of_list pending) in
-      await_idle ()
+      let pending_array = Array.of_list pending in
+      let* results =
+        Js.Promise.all
+          (Array.map (fun (_, (_, settled)) -> settled) pending_array)
+      in
+      (* Native promise continuations run synchronously. Remove the settled
+         snapshot before recursing; otherwise this continuation can resample
+         the same entries ahead of their ordinary cleanup and recurse forever. *)
+      Array.iter (fun (id, _) -> Hashtbl.remove pending_calls id) pending_array;
+      let close_failure = ref None in
+      Array.iteri
+        (fun i result ->
+          let _, (name, _) = pending_array.(i) in
+          match result, !close_failure with
+          | Error error, None when not (confirmed_read_method name) ->
+              close_failure := Some error
+          | _ -> ())
+        results;
+      (match !close_failure with
+       | Some error -> Js.Promise.reject error
+       | None -> await_idle ())
 
 let invoke1 t name a = invoke t name [ a ]
 let invoke2 t name a b = invoke t name [ a; b ]

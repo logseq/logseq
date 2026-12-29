@@ -11,6 +11,7 @@ external published_state : string option = "logseq_state"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 val publishing : unit -> bool
 val desktop : bool
+val supports_chats : unit -> bool
 val global_config_contents : unit -> 'a option Js.Promise.t
 val text_width :
   font_family:string -> font_size:string -> string list -> float option
@@ -51,6 +52,7 @@ external error_obj : Js.Promise.error -> Js.Json.t = "%identity"
 type url_search_params
 val query_param : string -> string option
 val hash_query_param : string -> string option
+val parses_url : string -> bool
 val is_file_url : string -> bool
 val open_url : string -> unit
 val on_hash_change : (unit -> unit) -> unit
@@ -78,11 +80,16 @@ external clipboard_blob : string array -> string Js.Dict.t -> Webapi.Blob.t
 val has_clipboard_item : unit -> bool
 val supports_logseq_clipboard : unit -> bool
 val clipboard_write_blocks :
-  Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
+  cut:bool -> Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
 val clipboard_read_blocks : unit -> string option Js.Promise.t
 val copy_to_clipboard : string -> unit
 external decode_uri : string -> string = "decodeURIComponent"
-val discoverable_graph_name : 'a -> bool
+type invalid_graph_name_reason =
+  | Name_too_long
+  | Db_version_prefix
+  | Reserved_name
+
+val validate_graph_name : string -> invalid_graph_name_reason option
 val decode_graph_dir_name : string -> string option
 external encode_uri_component : string -> string = "encodeURIComponent"
 val media_url : string -> string
@@ -117,9 +124,8 @@ external random_uuid : unit -> string = "randomUUID"
   [@@mel.scope "crypto"]
 type pfs
 val pfs_handle : unit -> pfs option
-external pfs_write_file :
-  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
-  "writeFile" [@@mel.send]
+val pfs_write_file :
+  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 type subtle
 external crypto_subtle : subtle = "subtle" [@@mel.scope "crypto"]
 external crypto_digest :

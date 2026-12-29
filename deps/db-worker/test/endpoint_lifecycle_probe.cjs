@@ -64,6 +64,28 @@ const baseline = [Sqlite, Listener, get("lib/worker_db_fix.js"), get("lib/db_mig
 const scenarios = [];
 const test = (name, run) => scenarios.push({name, run});
 
+test('overlong OPFS names cannot allocate a new pool but an existing graph still opens', async () => {
+  const repo = 'logseq_db_' + '中'.repeat(81);
+  const active = 'logseq_db_active';
+  await open(active);
+  const current = State.datascript_conn(active);
+  let exists = false;
+  let preparations = 0;
+  replace(Sqlite, 'pooled_runtime', () => true);
+  replace(Sqlite, 'db_exists', () => E.pure(exists));
+  replace(Sqlite, 'prepare_pool', () => {
+    preparations++;
+    return E.error(new Error('injected-prepare'));
+  });
+  assert.match(await outcome(() => open(repo)), /Graph name is too long/);
+  assert.match(await outcome(() => invoke('import-graph', [repo, opts(kw('debug-transit-raw'), 'bad')])), /Graph name is too long/);
+  assert.equal(preparations, 0);
+  assert.equal(State.datascript_conn(active), current);
+  exists = true;
+  failed(await outcome(() => open(repo)));
+  assert.equal(preparations, 1);
+});
+
 test('invalid import fails repeatedly, cleans up, then retry fully initializes and persists', async () => {
   const repo = 'logseq_db_invalid-import';
   let reports = 0;

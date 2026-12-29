@@ -50,8 +50,7 @@ val value_empty_p : W.t -> bool
 val text_value_blocks : W.t -> (string * W.t) list
 val display_props :
   ?page_title:bool ->
-  ?tag_dialog:bool ->
-  ?sidebar:bool -> show_hidden:bool -> W.t -> Wire.t Js.Promise.t
+  ?tag_dialog:bool -> show_hidden:bool -> W.t -> Wire.t Js.Promise.t
 val positioned_rows : W.t -> string -> W.t list
 val split_display : W.t -> W.t list * W.t list
 val bidirectional : int -> Wire.t Js.Promise.t

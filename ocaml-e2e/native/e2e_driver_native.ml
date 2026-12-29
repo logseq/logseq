@@ -104,10 +104,15 @@ let key_chord chord =
       key, modifiers
   | _ -> invalid_arg ("Invalid native key chord: " ^ chord)
 
-let click_send fixture target_fields =
-  let* _ = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
-  let* _ = Native_fixture.request fixture "wait" (obj []) in
+let wait_input_frame fixture result =
+  let frame = int result "frame" in
+  let* _ = Native_fixture.request fixture "wait"
+    (obj ["afterFrame", Json.number (float_of_int frame)]) in
   Js.Promise.resolve ()
+
+let click_send fixture target_fields =
+  let* result = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
+  wait_input_frame fixture result
 
 (* A click needs a visible retained layout rect at the instant the host
    processes it. Layout can lag behind model readiness at boot, and
@@ -191,8 +196,8 @@ let of_fixture fixture =
     Js.Promise.resolve ()
   in
   let send op fields =
-    let* _ = request op fields in
-    wait ()
+    let* result = request op fields in
+    wait_input_frame fixture result
   in
   let tree ?(visible = true) target =
     let* result = request "tree" ["target", obj target; "visible", Json.boolean visible] in
@@ -439,16 +444,6 @@ let of_fixture fixture =
     let* () = click_target ["kind", Json.string "button"; "text", Json.string "Import"] in
     wait_for_text "Import successful!"
   in
-  let search_open_in_right_sidebar title =
-    let* () = search title in
-    let* _ = find_search_result ~nodes_only:true title in
-    press_key "Alt+Enter"
-  in
-  let wait_for_right_sidebar_block ~block_text =
-    let* _ = find_scoped_node ("right sidebar block " ^ block_text)
-      (has_text block_text) (identifier_starts_with "sidebar-panel-content-") in
-    Js.Promise.resolve ()
-  in
   let new_page () =
     let* () =
       if !booted then Js.Promise.resolve ()
@@ -592,6 +587,8 @@ let of_fixture fixture =
   ; new_blocks
   ; input_text
   ; press_key
+  ; indent = (fun () -> press_key "Tab")
+  ; outdent = (fun () -> press_key "Shift+Tab")
   ; exit_edit
   ; editing_text = (fun () ->
       let* snapshot = state () in
@@ -605,13 +602,6 @@ let of_fixture fixture =
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
   ; search_open
-  ; toggle_right_sidebar =
-      (fun () -> click "identifier" (Json.string "rs-toggle"))
-  ; search_open_in_right_sidebar
-  ; wait_for_right_sidebar_block
-  ; right_sidebar_open = (fun () ->
-      let* snapshot = state () in
-      Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
   ; clipboard_write = Native_fixture.write_clipboard fixture
   ; clipboard_write_png = (fun ~base64 -> Native_fixture.write_clipboard_png fixture base64)
   ; wait_for_image_asset

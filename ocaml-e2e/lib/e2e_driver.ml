@@ -46,6 +46,8 @@ type t =
   ; new_blocks : string list -> unit Js.Promise.t
   ; input_text : string -> unit Js.Promise.t
   ; press_key : string -> unit Js.Promise.t
+  ; indent : unit -> unit Js.Promise.t
+  ; outdent : unit -> unit Js.Promise.t
   ; exit_edit : unit -> unit Js.Promise.t
   ; editing_text : unit -> string option Js.Promise.t
   ; blocks_tree : unit -> block_node list Js.Promise.t
@@ -55,10 +57,6 @@ type t =
   ; undo : unit -> unit Js.Promise.t
   ; redo : unit -> unit Js.Promise.t
   ; search_open : string -> unit Js.Promise.t
-  ; search_open_in_right_sidebar : string -> unit Js.Promise.t
-  ; wait_for_right_sidebar_block : block_text:string -> unit Js.Promise.t
-  ; toggle_right_sidebar : unit -> unit Js.Promise.t
-  ; right_sidebar_open : unit -> bool Js.Promise.t
   ; clipboard_write : string -> unit Js.Promise.t
   ; clipboard_write_png : base64:string -> unit Js.Promise.t
   ; wait_for_image_asset : unit -> string Js.Promise.t

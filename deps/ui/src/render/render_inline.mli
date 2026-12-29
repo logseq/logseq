@@ -7,7 +7,7 @@ val title_span :
   style_class:string -> Lui_elements.t list -> Lui_elements.t
 val reference_hover : Ui_components.Prop.t list
 val page_ref_gesture_press :
-  (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref
+  (ctrl:bool -> shift:bool -> meta:bool -> string -> unit) ref
 type ref_label = Ref_label_plain of string | Ref_label_rich of Lui_elements.t
 val page_link :
   tag:bool ->
@@ -24,8 +24,12 @@ type ref_meta = {
 val ref_meta_properties : Wire.t list
 val plain_ref_meta : string -> bool -> bool -> ref_meta
 val is_inline_media : string -> bool
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
+val nested_asset_context : asset_reference -> asset_reference
+val image_reference : asset_reference -> title:string -> Lui_elements.t -> Lui_elements.t
 val inline_asset_renderer :
-  (string -> Model.block -> Lui_elements.t) option ref
+  (asset_reference -> string -> Model.block -> Lui_elements.t) option ref
+val render_asset : asset_reference -> string -> Model.block -> Lui_elements.t
 type pull_cache = {
   c_name_uuid : (string, string) Hashtbl.t;
   c_uuid_meta : (string, ref_meta) Hashtbl.t;
@@ -100,9 +104,11 @@ val name_uuid_state : Lui_ui.ui_context -> string -> string Signal.state
 val external_link :
   ?label:string -> string -> Lui_elements.t list -> Lui_elements.t
 val pdf_link_press : (src:string -> unit) ref
+val pdf_link_new_window_press : (src:string -> unit) option ref
 val zotero_pdf_press : (path:string -> unit) ref
 val read_source_start_attr : string
 val read_source_atomic_end_attr : string
+val formatted_line_attr : string
 val read_source_row_end_attr : string
 val read_source_deltas_attr : string
 val katex_el :
@@ -175,9 +181,11 @@ val parse :
   ?display_math_row:[> `Inline | `Text_width ] ->
   ?hard_breaks:bool ->
   ?source_offsets:bool ->
+  ?asset_context:asset_reference ->
   ?highlight:string -> Js.String.t -> Lui_elements.t list
 val page_ref :
   ?tag:bool ->
+  ?asset_reference:asset_reference ->
   ?label:ref_label ->
   refs:string list ->
   self:string -> ?table:bool -> Js.String.t -> Lui_elements.t
@@ -194,7 +202,7 @@ val plain_text :
   ?refs:string list ->
   ?self:string -> ?allow_newlines:bool -> Js.String.t -> Js.String.t option
 val heading_lines :
-  self:string ->
+  asset_context:asset_reference -> self:string ->
   ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) ->
   ?highlight:string ->
   Js.String.t -> Lui_elements.t list * Lui_elements.t list option

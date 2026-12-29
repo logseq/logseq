@@ -17,7 +17,7 @@ let online_response : unit -> Js.Json.t =
 let escape_target : string -> Js.Json.t =
   [%mel.raw "function(id){
     const panel=document.createElement('div'),input=document.createElement('input');
-    panel.setAttribute('class','cp__handbooks-popup');input.setAttribute('id',id);
+    panel.setAttribute('id','handbook-panel');input.setAttribute('id',id);
     panel.appendChild(input);document.body.appendChild(panel);
     return input;
   }"]
@@ -37,6 +37,11 @@ let escape id =
     Stub_dom.fire_on ~fields:["key",Js.Json.string "Escape";"keyCode",Js.Json.number 27.] target "keydown")
 
 let run ~finish =
+  check "Practice imports are limited to bundled example keys"
+    (List.for_all (fun name -> Option.is_some (Importer.practice_graph ("examples/" ^ name)))
+       ["personal";"writer";"student";"engineer";"researcher"] &&
+     Importer.practice_graph "examples/../personal"=None &&
+     Importer.practice_graph "https://example.org/graph.sqlite"=None);
   let initial_dialogs=(Dialogs_state.value ()).dialogs in
   let previous_send= !Runtime.app_send and previous_flush= !Runtime.app_flush and previous_read= !Runtime.read_model in
   let previous_sidebar= !Sidebar_state.st_ref and previous_ms= !Sidebar_state.model_signal
@@ -55,9 +60,9 @@ let run ~finish =
   Logseq_el.register registry;Logseq_editor.register registry;Logseq_codemirror.register registry;
   Logseq_emoji.register registry;Logseq_katex.register registry;Logseq_virt.register registry;
   let app=S.mount ~registry ~profile:Logseq_el.web_profile
-    ~initial:{Model.initial with phase=Model.Ready;repo=Some "logseq_db_handbook";route=Model.Journals;right_sidebar_open=false}
-    ~reducer:Update.update ~view:(fun _ ms _ -> Ui_components.overlay_typography
-      (Lui_elements.column [Chrome.help_area ms;Right_sidebar_view.render ms])) () in
+    ~initial:{Model.initial with phase=Model.Ready;repo=Some "logseq_db_handbook";route=Model.Journals}
+    ~reducer:Update.update ~view:(fun _ _ _ -> Ui_components.overlay_typography
+      (Lui_elements.column [Handbook.host ~controls:(fun _ _ -> Logseq_el.nothing) ()])) () in
   Runtime.read_model:=(fun () -> Lui_app.model app.S.app);
   Runtime.app_flush:=(fun () -> S.flush app);
   Runtime.app_send:=(fun action -> let changed=Lui_app.send app.S.app action in S.flush app;changed);
@@ -79,14 +84,13 @@ let run ~finish =
   let input value=match find "handbook-search" with None -> check "Handbook search remains available" false
     | Some node -> S.text_changed app node.M.id value in
   let later f=ignore (Ui_services.timers_timeout (fun () -> S.flush app;f ()) 0) in
-  let open_ ()=press_label "help/toggle-menu";press_label "help/handbook" in
+  let open_ ()=Handbook.open_link "" in
   open_ ();
-  check "Real Help Handbook entry opens its shared panel" (has "handbook-panel");
-  check "Handbook entry closes Help before opening its panel" (not (Lui_app.model app.S.app).Model.help_open);
+  check "Handbook opens its standalone panel without a workspace" (has "handbook-panel");
   check "Handbook starts with a translated loading state" (text (I18n.t "ui/loading"));
   if not (has "handbook-panel") then cleanup () else later (fun () ->
     check "Handbook reads its actual content endpoint once"
-      (List.map fst !requests=["https://handbooks.pages.dev/handbooks.edn"]);
+      (List.map fst !requests=["https://docs.logseq.com/db/handbooks.edn"]);
     match !requests with
     | [] -> cleanup ()
     | (_,resolve)::_ ->
@@ -174,7 +178,7 @@ let run ~finish =
                     let _,load=List.nth !requests 3 in
                     load (response true 200 Handbook_scenarios.fixture);later (fun () ->
                       press "handbook-shortcuts";
-                      check "Handbook shortcut action opens the actual sidebar and closes its panel"
-                        ((Lui_app.model app.S.app).Model.right_sidebar_open && not (has "handbook-panel") &&
-                         List.exists (fun node -> M.string_prop node "style-class"=Some "cp__shortcut-page") (nodes ()));
+                      check "Handbook shortcut action opens the shortcuts dialog and closes its panel"
+                        (Dialogs_state.is_open "shortcuts" && not (has "handbook-panel"));
+                      Dialogs_state.close_named "shortcuts";
                       cleanup ())))))))))

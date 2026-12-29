@@ -92,46 +92,79 @@ let hit_row ?(slop = 0.) ~x ~y rows =
   |> Option.map fst
 
 module Preview = struct
-  type preview_frame = { label : string; x : float; y : float; visible : bool }
+  type preview_frame = { label : string; width : int; x : float; y : float; visible : bool }
 
-  let layer : (preview_frame Signal.state * (unit -> unit)) option ref = ref None
+  let padding = 10
+  let font_size = "1rem"
 
-  let show ~label ~x ~y =
-    Option.iter (fun (state, flush) ->
-      let x = Float.max 0. (Float.min (x +. 14.)
-          (Ui_services.dom_viewport_width () -. 212.)) in
+  (* Match single-line whitespace in the measured and displayed label. *)
+  let single_line label =
+    let replace s c =
+      if String.contains s c then String.concat " " (String.split_on_char c s) else s in
+    List.fold_left replace label ['\n'; '\r'; '\t']
+    |> String.split_on_char ' ' |> List.filter ((<>) "") |> String.concat " "
+
+  let bounds ~viewport ~measured ~pointer =
+    let available = max 0 (int_of_float viewport - 12) in
+    let width = match measured with
+      | Some w -> min available (int_of_float (Float.ceil w) + 2 * (padding + 1))
+      | None -> min available 200 in
+    width, Float.max 0. (Float.min (pointer +. 14.) (float (available - width)))
+
+  let layer : (preview_frame Signal.state * (unit -> unit) * (string -> string * float option)) option ref =
+    ref None
+
+  let show ~label:source ~x ~y =
+    Option.iter (fun (state, flush, prepare) ->
+      let label, measured = prepare source in
+      let width, x = bounds ~viewport:(Ui_services.dom_viewport_width ())
+        ~measured ~pointer:x in
       let y = Float.max 0. (Float.min (y +. 12.)
           (Ui_services.dom_viewport_height () -. 40.)) in
-      Signal.set state { label; x; y; visible = true };
+      Signal.set state { label; width; x; y; visible = true };
       flush ()) !layer
 
   let hide () =
-    Option.iter (fun (state, flush) ->
+    Option.iter (fun (state, flush, _) ->
       let frame = Signal.get (Signal.value state) in
       if frame.visible then begin
         Signal.set state { frame with visible = false };
         flush ()
       end) !layer
 
-  let view ~flush : Lui_elements.t =
+  let view ~flush ~font_family ~text_width : Lui_elements.t =
     let open Lui_elements in
     scoped (fun context ->
       let state = Signal.state context.Lui_ui.ui_scheduler
-          { label = ""; x = 0.; y = 0.; visible = false } in
-      layer := Some (state, flush);
+          { label = ""; width = 0; x = 0.; y = 0.; visible = false } in
+      (* Pointer motion reuses one measurement for the current drag. *)
+      let cache = ref None in
+      let prepare source =
+        match !cache with
+        | Some (previous, result) when previous = source && (Signal.get (Signal.value state)).visible ->
+            result
+        | _ ->
+            let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
+            let label = single_line source in
+            let result = label, text_width ~font_family:(font_family ~apple ()) ~font_size [label] in
+            cache := Some (source, result);
+            result
+      in
+      layer := Some (state, flush, prepare);
       Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
         match !layer with
-        | Some (current, _) when state == current -> layer := None
+        | Some (current, _, _) when state == current -> layer := None
         | _ -> ());
       let frame = Signal.value state in
       let content =
-        row ~max_width:200 ~padding_horizontal:10
+        row ~min_width:0 ~padding_horizontal:padding
           ~height:30 ~cross:`center ~corner_radius:6
           ~border_width:1 ~border_color:"var(--lx-gray-06)"
           ~background:"var(--lx-gray-02)" ~foreground:"var(--ls-primary-text-color)"
           ~opacity:(reactive (fun frame -> if frame.visible then 0.96 else 0.) frame)
           ~transition:"opacity 90ms ease-out"
           [ text ~value:(reactive (fun frame -> frame.label) frame)
+              ~font_size ~grow:1. ~min_width:0 ~overflow:`hidden
               ~text_overflow:`ellipsis ~white_space:`nowrap [] ]
         |> Ui_parts.hit_transparent in
       let preview =
@@ -139,8 +172,10 @@ module Preview = struct
           ~value:(reactive (fun (frame : preview_frame) -> frame.x) frame)
           (Ui_parts.float_prop Lui_protocol.InsetTop
             ~value:(reactive (fun (frame : preview_frame) -> frame.y) frame)
-            (box ~key:"drag-preview" ~accessibility_identifier:"drag-preview"
-               ~width:200 ~height:30 ~inert:true [content]))
+            (Ui_parts.int_prop Lui_protocol.WidthValue
+               ~value:(reactive (fun (frame : preview_frame) -> frame.width) frame)
+               (box ~key:"drag-preview" ~accessibility_identifier:"drag-preview"
+                  ~height:30 ~inert:true [content])))
         |> Ui_parts.hit_transparent in
       custom (fun context parent ->
         let node = mount context ?parent preview in

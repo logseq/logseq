@@ -240,9 +240,15 @@ let transpose_chars (m : Edit_model.t) =
   if Edit_model.has_selection m then m
   else
     let src = m.Edit_model.source in
-    let prev = Edit_model.prev_off m.Edit_model.units src in
-    let next = Edit_model.next_off m.Edit_model.units src in
-    match Lui_text_editing.transpose_edit src ~caret:m.Edit_model.caret ~prev ~next with
+    let rec step move off =
+      let stop = move off in
+      if Edit_model.snap_ref m stop ~forward:false = stop then stop
+      else step move stop
+    in
+    let prev = step (Edit_model.prev_off m.units src) in
+    let next = step (Edit_model.next_off m.units src) in
+    let caret = if m.caret = 0 then 0 else next (prev m.caret) in
+    match Lui_text_editing.transpose_edit src ~caret ~prev ~next with
     | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
     | None -> m
 
@@ -500,6 +506,9 @@ let nav r =
     | Model.Bug_report -> "#/bug-report"
     | Model.Bug_report_clipboard -> "#/bug-report-tool/clipboard-data-inspector"
     | Model.Page t -> "#/page/" ^ encode_uri_component t
+    | Model.Page_block (page, block_route_name) ->
+        "#/page/" ^ encode_uri_component page
+        ^ "/block/" ^ encode_uri_component block_route_name
     | Model.Block_zoom u -> "#/page/" ^ u
     | Model.File p -> "#/file/" ^ encode_uri_component p
     | Model.Plugin_page id -> "#/plugin/" ^ encode_uri_component id
@@ -555,7 +564,15 @@ let link_at_caret buf pos =
         else None)
   in
   match between "[[" "]]" with
-  | Some t when t <> "" -> Some (`Page t)
+  | Some t when t <> "" ->
+      (match String.index_opt t ']' with
+       | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
+           let target = String.sub t 0 close in
+           if Str_util.starts_with_ci target "http://"
+              || Str_util.starts_with_ci target "https://"
+           then Some (`Url target)
+           else Some (`Page t)
+       | _ -> Some (`Page t))
   | _ -> (
       let md =
         match rindex "[" pos with
@@ -586,19 +603,17 @@ let link_at_caret buf pos =
             && (String.sub tok 0 7 = "http://"
                || String.sub tok 0 8 = "https://")
           then Some (`Url tok)
+          else if String.length tok > 1 && tok.[0] = '#' then
+            let tag = String.sub tok 1 (String.length tok - 1) in
+            if Str_util.starts_with_ci tag "[[" && Str_util.ends_with tag "]]"
+            then Some (`Page (String.sub tag 2 (String.length tag - 4)))
+            else Some (`Page tag)
           else None))
 
-let follow_link (m : Edit_model.t) ~sidebar =
+let follow_link (m : Edit_model.t) =
   match link_at_caret m.Edit_model.source m.Edit_model.caret with
   | Some (`Page t) ->
-      (* cljs open-link-in-sidebar! resolves [[title]] / [[uuid]] via
-         thread-api/pull then sidebar-add-block!; open_ref covers both
-         page-name and uuid page refs. *)
-      if sidebar then (
-        match !Sidebar_state.st_ref with
-        | Some sst -> Sidebar_state.open_ref sst t
-        | None -> ())
-      else ignore (nav (Model.Page t))
+      ignore (nav (Model.Page t))
   | Some (`Url u) -> Ui_services.env_open_url u
   | None -> ()
 
@@ -906,9 +921,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | ";" when primary && not shift ->
             A.toggle_children_collapse ();
             m
-        | "," when primary && not shift ->
-            A.zoom_out ();
-            m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
             A.copy_embed uuid;
@@ -928,8 +940,8 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "a" when meta ->
             A.select_parent ();
             m
-        | "o" when primary ->
-            follow_link m ~sidebar:shift;
+        | "o" when primary && not shift ->
+            follow_link m;
             m
         | "l" when meta && not shift ->
             insert_link_model m
@@ -950,7 +962,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    the bound command id. Commands fall into cljs categories:
 
    - editor-global / global-prevent-default: fire in editing AND
-     non-editing contexts (search, undo, sidebar/clear, ...)
+     non-editing contexts (search, undo, ...)
    - global-non-editing-only: fire only when the target is not an
      editable element (the g/t/p/c letter chords live here)
 
@@ -1268,15 +1280,22 @@ let cocoa_editing_key ev =
       | Some _ -> true
       | None -> false)
 
+(* Overlay listeners and the active pane get navigation first. Do not
+   interpret the same key again against the last document selection. *)
+let local_navigation ev =
+  match ev_key ev with
+  | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+  | "Home" | "End" | "PageUp" | "PageDown" ->
+      Popups_state.any_open ()
+      || closest "[role='dialog'], [role='menu'], dialog, popover, context-menu" ev.target <> None
+      || (not (mods ev || ev.alt) && S.editing () = None &&
+          Option.exists (fun scope -> Option.is_none (S.outliner_blocks_in_scope scope))
+            (!S.focused_pane_scope ()))
+  | _ -> false
+
 let on_global_key ev =
   if page_menu_key ev then ()
-  else if not ev.Ui_services.default_prevented
-     && (Runtime.model ()).Model.help_open && ev_key ev = "Escape"
-     && (closest "#help-menu" ev.Ui_services.target <> None
-         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then (
-    ev.Ui_services.prevent_default ();
-    ev.Ui_services.stop_immediate ())
-  else if ev.Ui_services.default_prevented || input_composing ev
+  else if ev.Ui_services.default_prevented || input_composing ev || local_navigation ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
      || typing_text ev
@@ -1498,14 +1517,6 @@ let on_normal_key ev =
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
       Editor_cmds.cycle_todos (A.selected_uuids ())
-  | "Enter" when shift && selected () ->
-      (* cljs shift+enter = open-selected-blocks-in-sidebar *)
-      ev.Ui_services.prevent_default ();
-      List.iter
-        (fun u ->
-          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-            (Json.Object [ "uuid", Json.String u ]))
-        (A.selected_uuids ())
   | "Enter" when not shift -> (
       match closest ".block-add-button" (ev.Ui_services.target) with
       | Some _ -> ()
@@ -1514,11 +1525,10 @@ let on_normal_key ev =
               ev.Ui_services.prevent_default ();
               A.open_selected_block ~at_end:true ())))
   | "Escape" when not (mods ev) && not alt && not shift ->
-      (* cljs: first Escape closes the action-bar popover, the next one
-         clears the selection. Modified Escape is a distinct chord (or a
-         corrupted host report for one), not the unmodified binding. *)
-      if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
-      else A.clear_selection ()
+      (* One Escape clears the selection together with its action bar.
+         Modified Escape is a distinct chord (or a corrupted host report
+         for one), not the unmodified binding. *)
+      A.clear_selection ()
   | "?" | "/" when shift ->
       (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
          the help menu popup. Native hosts keep `key` unshifted and
@@ -1534,7 +1544,7 @@ let on_normal_key ev =
       in
       if default_enabled then begin
         ev.Ui_services.prevent_default ();
-        Runtime.send Action.Help_toggle
+        Handbook.open_help ()
       end
   | _ -> (
       match shortcut_key ev with
@@ -1549,15 +1559,6 @@ let on_normal_key ev =
       | ";" when mods ev && not shift ->
           ev.Ui_services.prevent_default ();
           A.toggle_children_collapse ()
-      | "," when mods ev && not shift ->
-          (* the keymap gives mod+, to ui/toggle-settings outside editing
-             (editor/zoom-out's mod+, is block-editing-only) — toggles the
-             settings dialog like the cmdk dispatch *)
-          ev.Ui_services.prevent_default ();
-          if not (Settings_state.consume_menu_open_shortcut ()) then
-            if Dialogs_state.is_open "settings" then
-              Dialogs_state.close_named "settings"
-            else Dialogs_state.open_ "settings"
       | "z" when mods ev ->
           ev.Ui_services.prevent_default ();
           if shift then A.redo () else A.undo ()
@@ -1615,7 +1616,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | _ -> None in
   if Edit_model.composing model then None
   else match inserted with
-    | "> " when lo = 0 && hi = 0 -> display `Quote 0
+    | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
     | "$$" when lo = 0 && hi = 0 -> display `Math 0
     | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
@@ -2000,6 +2001,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let prefix = match ev, before with
     | Edit_input.Insert text, Some e when e.S.uuid = uuid && not (S.is_draft e) ->
         block_prefix uuid e.S.model text
+    | (Edit_input.Key ({key="Backspace"; ctrl=false; meta=false; alt=false; shift=false; _}, _)
+       | Edit_input.Delete Edit_input.Del_backward), Some e
+      when e.S.uuid = uuid && e.S.model.pending_closer = `Quote_space ->
+        Some (0, ">", `Undo_quote)
     | _ -> None in
   let local = S.structure_pending () && Option.is_none prefix && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
@@ -2159,6 +2164,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
+        | _ when prefix = Some (0, ">", `Undo_quote) -> Edit_model.insert_text m0 ">"
         | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
             (* A measured line edge can resolve without moving the caret. *)
@@ -2175,7 +2181,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               (if text = {js|【|js} then "[" else "(")
         | Edit_input.Insert text ->
             (match prefix with
+             | Some (0, "", `Quote) when text = ">" ->
+                 { m0 with pending_closer = `Quote_space }
              | Some (stop, replacement, _) -> Edit_model.splice m0 0 stop replacement
+             | None when m0.pending_closer = `Quote_space && text = " " ->
+                 { m0 with pending_closer = `None }
              | None -> insert_autopair m0 text)
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
@@ -2401,8 +2411,8 @@ let dispatch_command cid =
       apply_input ?frame:!S.active_frame editing.S.uuid
         (Edit_input.Key (Edit_model.key_ev key, false))
   | Some _, "editor/insert-link" -> update insert_link_model
-  | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
-      follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")
+  | Some editing, "editor/follow-link" ->
+      follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
   | _, "editor/zoom-out" ->
       if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
@@ -2705,7 +2715,7 @@ let on_keydown ev =
     then
       (if Lazy.force perf_keys then
          Printf.eprintf "PERF kdown-ate popup_key key=%s\n%!" (ev_key ev))
-    else if control then ()
+    else if control || local_navigation ev then ()
     else
       let target = ev.Ui_services.target in
       (* CodeMirror surfaces (fenced-code editor, query source editor)
@@ -2982,13 +2992,9 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
-                          Sidebar_state.open_ref_in_tab u
-                        else if ev.Ui_services.shift then
-                          (* cljs bullet-on-click shiftKey: opens the
-                             block in the right sidebar *)
-                          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                            (Json.Object [ "uuid", Json.String u ])
+                        if Page_navigation.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Page_navigation.open_ref_in_tab u
+                        else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())
                 | None -> (

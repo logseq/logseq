@@ -1,6 +1,10 @@
 (** Stateful Streamable HTTP transport for the native MCP server. *)
 
 type t
+type requests
+val requests : unit -> requests
+val cancellation : requests -> unit -> bool
+val scoped : requests:requests -> server:Mcp_kit.Server.t -> host:string -> port:int -> t
 
 type response_body =
   | Empty

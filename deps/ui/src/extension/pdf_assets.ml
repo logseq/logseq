@@ -20,7 +20,7 @@ let string_hash s =
   !h
 
 external decode_uri_component : string -> string = "decodeURIComponent"
-  [@@mel.scope "window"]
+  [@@mel.scope "globalThis"]
 
 (* sanitize-filename npm port (cljs safe-sanitize-file-name): strip
    / ? % * : | and < > chars, drop trailing dots/spaces, cap at 255
@@ -37,9 +37,9 @@ let safe_sanitize_file_name s =
             ()
         | _ -> Buffer.add_char b c)
     s;
-  let s = Buffer.contents b in
-  let n = min (String.length s) 255 in
-  let s = String.sub s 0 n |> String.trim in
+  let max_bytes = Moji.length_of_int Bytes 255 |> Result.get_ok in
+  let s = Buffer.contents b |> Ui_text.of_string_lossy
+          |> Moji.truncate ~max_bytes |> Ui_text.to_string |> String.trim in
   let rec strip i = if i > 0 && s.[i - 1] = '.' then strip (i - 1) else i in
   String.sub s 0 (strip (String.length s))
 
@@ -70,9 +70,23 @@ let local_protocol_asset s =
 
 (* cljs get-in-repo-assets-full-filename — keep tail after "/assets/" *)
 let in_repo_assets_full_filename url =
-  match Str_util.index_of "/assets/" url with
+  match Str_util.index_of url "/assets/" with
   | Some i -> String.sub url (i + 8) (String.length url - i - 8)
   | None -> url
+
+let inline_asset_name src =
+  (* Relative Markdown destinations are literal archive paths. Only a URL
+     identifies an encoded component. Preserve interior assets directories. *)
+  let name =
+    if protocol_link src then decode_uri_component (in_repo_assets_full_filename src)
+    else
+      match String.split_on_char '/' src |> List.filter (( <> ) ".") with
+      | ("" | "..") :: "assets" :: parts
+      | "assets" :: parts
+      | parts -> String.concat "/" parts
+  in
+  if not (Str_util.valid_relative_path name) then invalid_arg "Invalid PDF asset path";
+  name
 
 (* cljs pdf-assets/inflate-asset *)
 let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
@@ -113,12 +127,19 @@ let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
       else filekey
     in
     let n = String.length key in
+    let first = max 0 (n - 15) in
+    let suffix = String.sub key first (n - first) in
+    let identity =
+      (* The key is valid text, so only the initial unit can be partial. *)
+      match Moji.Utf16.of_js_string suffix with
+      | Ok _ -> suffix
+      | Error _ -> String.sub suffix 1 (String.length suffix - 1) in
     Some
       { Model.pdf_key = key
       ; pdf_block_uuid = block_uuid
       ; pdf_block_db_id = block_db_id
       ; pdf_block_external_url = block_external_url
-      ; pdf_identity = String.sub key (max 0 (n - 15)) (min 15 n)
+      ; pdf_identity = identity
       ; pdf_filename = filename
       ; pdf_url = Platform.media_url url
       ; pdf_original_path = original_path
@@ -450,11 +471,9 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
         (Runtime.nav_hash ("#/page/" ^ u ^ anchor))
   | None -> ()
 
-let open_block_ref_in_new_window = None
-
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)
-let open_block_ref (b : Model.block) =
+let open_annotation ~new_window (b : Model.block) =
   match b.Model.block_asset_ref, b.block_hl with
   | Some asset_dbid, Some hl ->
       ignore
@@ -487,7 +506,11 @@ let open_block_ref (b : Model.block) =
                        ~name:(u ^ ".pdf") ~mime:"application/pdf"
                  | None -> Js.Promise.resolve file_path)
            in
-           (match
+           (if new_window then (
+              if web_link href || String.starts_with ~prefix:"blob:" href then
+                let url = List.hd (String.split_on_char '#' href) in
+                Ui_services.env_open_url (url ^ "#page=" ^ string_of_int hl.Model.hl_page))
+            else match
               inflate_asset ~original_path:file_path ~href
                 ~block_uuid:asset_uuid ~block_db_id:(Some asset_dbid)
                 ~block_external_url:external_url
@@ -497,6 +520,9 @@ let open_block_ref (b : Model.block) =
                 Ui_services.log_error ("pdf inflate failed", file_path));
            Js.Promise.resolve ())
   | _ -> ()
+
+let open_block_ref = open_annotation ~new_window:false
+let open_block_ref_in_new_window = Some (open_annotation ~new_window:true)
 
 (* cljs area-display helpers — resolve the hl-image asset block *)
 

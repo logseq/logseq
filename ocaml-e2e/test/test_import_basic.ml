@@ -10,7 +10,7 @@ external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
   "setViewportSize" [@@mel.send]
 
 let submit_import env =
-  Pw.click_l (Pw.get_by_role env ~name:"Import" "button")
+  Pw.click env {|.ls-dialog-prompt button:has(:text-is("Import"))|}
 
 let open_import env =
   let* () = Util.double_esc env in
@@ -22,11 +22,27 @@ let open_import env =
   in
   Pw.wait_for env "#import-options"
 
-let choose_file env id path =
+let open_picker env id =
   let chooser = Playwright.wait_for_event (Env.page env) "filechooser" in
   let* () = Pw.click env (Printf.sprintf "#%s" id) in
-  let* chooser = chooser in
+  chooser
+
+let choose_file env id path =
+  let* chooser = open_picker env id in
   Playwright.file_chooser_set_files chooser [| path |]
+
+let () =
+  Fest.Promise.test "late-file-selection-preserves-current-import-name" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = open_import env in
+    let* older = open_picker env "import-db-edn" in
+    let* () = choose_file env "import-db-edn" "resources/invalid-db-export.edn" in
+    let* () = Pw.fill env ".form-input" "Research notes" in
+    let* () = Playwright.file_chooser_set_files older [| "resources/invalid-db-export.edn" |] in
+    let* name = Pw.input_value env ".form-input" in
+    Fest.equal name "Research notes" Fest.expect;
+    Util.double_esc env)
 
 let () =
   Fest.Promise.test
@@ -115,7 +131,7 @@ let () =
     let name = "og-favorites-" ^ Js.String.make (Js.Date.now ()) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
-    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished in " false) in
     let* () = imported_favorites env in
     let* _ = Util.refresh_until_graph_loaded env in
     imported_favorites env)
@@ -407,6 +423,14 @@ let () =
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let repo = "logseq_db_" ^ name in
+    let* (metadata_recorded : bool) =
+      Pw.eval_js env
+        (Printf.sprintf
+           "localStorage.getItem('ls-graphs-metadata')?.includes('%s') === true"
+           repo)
+    in
+    Fest.equal metadata_recorded true Fest.expect;
     let rec wait_for_graph attempts =
       let* current = graph () in
       if Api.get_string current "name" = Some ("logseq_db_" ^ name) then Js.Promise.resolve ()

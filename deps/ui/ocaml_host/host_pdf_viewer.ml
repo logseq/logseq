@@ -2281,7 +2281,7 @@ let rec focus_in_panel store id =
 let current_viewer store f =
   Hashtbl.fold
     (fun id _ found ->
-      if found = None && Lui_store.mem store id then
+      if found = None && Lui_store.mem store id && Host_interaction.in_active_pane store id then
         Option.bind (attrs_of store id) (fun attrs -> f id attrs)
       else found)
     states None
@@ -2386,6 +2386,10 @@ let scroll_document id attrs state geom ~dx vertical =
   if state.anchor_page <> anchor_page
      || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
     report_viewport_page id state current_attrs geom.content pages
+
+let owns_scroll_keys store =
+  Option.is_some (current_viewer store (fun id _ ->
+    (Hashtbl.find states id).keyboard_scroll_focus))
 
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in

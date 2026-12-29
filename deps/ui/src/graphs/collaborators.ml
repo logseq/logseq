@@ -343,27 +343,34 @@ let members_view ms ~in_settings ~repo ~session : t =
       | None -> fragment []
       | Some (uuid, members) ->
           let manager = is_manager members in
-          column ~gap:4
-            (List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members
-             @ if manager then
-                 [ row ~key:"collab-form" ~orientation:(if in_settings then `horizontal else `vertical)
-                     ~gap:(if in_settings then 8 else 16) ~margin_top:16 ~cross:(if in_settings then `center else `stretch)
-                     [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
-                         ?grow:(if in_settings then Some 1. else None) ~min_width:0
-                         ?height:(if in_settings then Some Settings_controls.field_height else None)
-                         ~text_signal:(Signal.value email_st)
-                         ~disabled_signal:(Signal.value inviting_st)
-                         ~placeholder:(T.t "collaboration/email-address")
-                         ~on_input:(Runtime.signal_set email_st)
-                         ~on_submit:(fun _ -> submit uuid) []
-                     ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
-                         ?size:(if in_settings then Some `sm else None)
-                         ~text:(T.t "collaboration/invite")
-                         ~disabled_signal:invite_disabled
-                         ~on_press:(fun _ -> submit uuid) []
-                     ]
-                 ]
-               else [])
+          let rows = List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members in
+          let children =
+            if not manager then rows
+            else
+              let form =
+                row ~key:"collab-form" ~orientation:(if in_settings then `horizontal else `vertical)
+                  ~gap:(if in_settings then 8 else 16)
+                  ~margin_top:(if in_settings then 16 else 0)
+                  ~margin_bottom:(if in_settings then 0 else 16)
+                  ~cross:(if in_settings then `center else `stretch)
+                  [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
+                      ?grow:(if in_settings then Some 1. else None) ~min_width:0
+                      ~height:(if in_settings then Settings_controls.field_height else 40)
+                      ~text_signal:(Signal.value email_st)
+                      ~disabled_signal:(Signal.value inviting_st)
+                      ~placeholder:(T.t "collaboration/email-address")
+                      ~on_input:(Runtime.signal_set email_st)
+                      ~on_submit:(fun _ -> submit uuid) []
+                  ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
+                      ?size:(if in_settings then Some `sm else None)
+                      ~text:(T.t "collaboration/invite")
+                      ~disabled_signal:invite_disabled
+                      ~on_press:(fun _ -> submit uuid) []
+                  ]
+              in
+              if in_settings then rows @ [form] else form :: rows
+          in
+          column ~gap:4 children
     in
     let status_section = function
       | `Idle -> fragment []

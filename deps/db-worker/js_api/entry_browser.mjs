@@ -18,6 +18,11 @@ import MagicPortal from "../../../resources/js/magic_portal.js";
 
 const fs = new LightningFS("logseq");
 const pfs = fs.promises;
+// MagicPortal exposes only own enumerable methods. LightningFS keeps
+// flush() on the PromisifiedFS prototype, but asset writers on the UI
+// thread must await it to make file metadata durable before reporting
+// success.
+pfs.flush = pfs.flush.bind(pfs);
 
 self.fs = fs;
 self.pfs = pfs;

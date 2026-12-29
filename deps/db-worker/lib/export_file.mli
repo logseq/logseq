@@ -7,6 +7,7 @@ type context =
   ; export_node_property_values_as_page_refs : bool
   ; export_default_property_values_as_blocks : bool
   ; preserve_block_refs : bool
+  ; asset_base_url : string option
   ; date_formatter : string option
   ; encode_highlight_as_mark : bool
   }
@@ -20,6 +21,7 @@ type tree_opts =
   ; open_blocks_only : bool
   ; heading_to_list : bool
   ; include_properties : bool
+  ; include_fenced_tags : bool
   }
 
 val default_tree_opts : tree_opts

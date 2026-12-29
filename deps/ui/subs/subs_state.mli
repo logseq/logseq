@@ -42,7 +42,7 @@ val sync_hash_graph_id : unit -> unit
 val nav_user_initiated : bool ref
 val mark_nav : unit -> unit
 val take_nav_mark : unit -> bool
-val on_navigate : (unit -> unit) ref
+val on_navigate : (Model.route option -> unit) ref
 type app_hooks = {
   mutable on_graph_opened : string -> unit;
   mutable rtc_graph_ready : string -> unit;

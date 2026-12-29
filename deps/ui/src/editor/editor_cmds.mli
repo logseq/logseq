@@ -3,8 +3,8 @@ module S = String
 type 'a capability = Supported of 'a | Unavailable
 type host = {
   clipboard_write : string -> unit;
-  open_right_sidebar : string -> unit;
   pick_files : unit -> unit;
+  show_file_in_folder : (string -> unit) capability;
   exec_plugin_ctx :
     (uuid:string -> plugin:string -> key:string -> unit) capability;
   report_error : string -> string -> unit;

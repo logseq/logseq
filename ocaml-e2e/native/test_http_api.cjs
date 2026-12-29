@@ -6,8 +6,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { basename, dirname, join } = require('node:path');
-const { mkdirSync, readdirSync, writeFileSync } = require('node:fs');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { request, waitFor, withHost, readClipboard } = require('./native_runtime.cjs');
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -15,17 +15,18 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function withApi(run) {
+async function withApi(run, { mcp = false, setup } = {}) {
   const server = createServer();
   const port = await listen(server);
   server.close();
   await once(server, 'close');
   const token = randomUUID();
   const called = new Set();
-  function prepare(dir) {
+  async function prepare(dir) {
+    await setup?.(dir);
     const config = join(dir, 'configs.edn');
     writeFileSync(config, `{:server/host "127.0.0.1" :server/port ${port}
-      :server/tokens [{:name "test" :value "${token}"}] :server/autostart true}`, { mode: 0o600 });
+      :server/tokens [{:name "test" :value "${token}"}] :server/mcp-enabled? ${mcp} :server/autostart true}`, { mode: 0o600 });
     writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
       'http-server-enabled': 'true', 'system-theme?': 'false', theme: '"light"',
     }));
@@ -49,7 +50,7 @@ async function withApi(run) {
   await withHost(async fixture => {
     const state = () => request(fixture, 'state', {});
     await waitFor('the new graph', 30_000, async () => (await state()).journals?.length);
-    await run({ fixture, api, post, state, called });
+    await run({ fixture, api, post, state, called, port });
   }, { prepare });
 }
 
@@ -285,15 +286,6 @@ async function appUi(api, state, fixture, page) {
     await api('App.setLeftSidebarVisible', open);
     await waitFor('left sidebar', 5000, async () => (await state()).leftSidebarOpen === open);
   }
-  await api('App.setRightSidebarVisible', true);
-  await waitFor('right sidebar', 5000, async () => (await state()).rightSidebarOpen);
-  await api('App.clearRightSidebarBlocks', { close: true });
-  await waitFor('closed sidebar', 5000, async () => !(await state()).rightSidebarOpen);
-  await api('Editor.openInRightSidebar', page.uuid);
-  await waitFor('sidebar page', 5000, async () =>
-    (await state()).rightSidebarOpen && await visible({ text: page.title }));
-  await api('App.clearRightSidebarBlocks', { close: true });
-
   const text = 'Native HTTP notification';
   assert.equal(await api('App.showMsg', text, 'success', { key: 'saved' }), 'saved');
   await waitFor('notification', 5000, () => visible({ text }));
@@ -337,11 +329,135 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   await recycle(api);
   await transfers(api, dirname(fixture.socketPath));
   await appUi(api, state, fixture, page);
-  // getInfo and closeMsg extend the 101 methods shared with the original SDK.
+  // getInfo and closeMsg extend the 98 methods shared with the original SDK.
   called.delete('App.getInfo');
   called.delete('UI.closeMsg');
-  assert.equal(called.size, 101);
+  assert.equal(called.size, 98);
 }));
+
+test('native error notifications can be copied and survive dismissal in the log', () =>
+  withApi(async ({ fixture, api }) => {
+    const message = 'Could not open example page\nDetails with  two spaces';
+    const log = () => readFileSync(join(dirname(fixture.socketPath), 'host.log'), 'utf8');
+    const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+    await api('App.showMsg', message, 'error', { key: 'example' });
+    const copy = await waitFor('notification copy action', 5000, async () =>
+      (await nodes()).find(n => n.kind === 'button' && n.label === 'Copy to clipboard'));
+    if (process.platform === 'linux') {
+      await request(fixture, 'click', { target: { id: copy.id } });
+      await waitFor('full error on clipboard', 5000, async () => (await readClipboard()) === message);
+    }
+    await api('UI.closeMsg', 'example');
+    await waitFor('notification dismissal', 5000, async () => !(await nodes()).some(n => n.id === copy.id));
+    assert.equal(log().split(message).length - 1, 1);
+  }));
+
+test('split search previews multiline blocks without a loading row', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const click = identifier => send('click', { target: { identifier } });
+    const page = await api('Editor.createPage', 'Review notes', {}, { redirect: false });
+    const title = 'Flashcardpractice\n\n  Review 中文 📚\nNext session';
+    const block = await api('Editor.appendBlockInPage', page.uuid, title);
+    await click('split-add');
+    await waitFor('split search', 5000, async () =>
+      (await tree()).some(n => n.identifier?.startsWith('split-search-') && n.focused));
+    await send('type', { text: 'flashcardpractice' });
+    assert.ok(!(await tree()).some(n => n.text === 'Loading...'));
+    const result = await waitFor('block preview', 5000, async () =>
+      (await tree()).find(n => n.identifier?.startsWith('split-result-') && n.text?.startsWith('Flashcardpractice')));
+    assert.equal(result.text, 'Flashcardpractice Review 中文 📚 Next session');
+    await click(result.identifier);
+    await waitFor('original page', 5000, async () => (await state()).page?.uuid === page.uuid);
+    assert.equal((await api('Editor.getBlock', block.uuid)).title, title);
+  }));
+
+async function reviewCard(api) {
+  const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
+  const [tag] = await api('Editor.getTagsByName', 'Card');
+  const { blocks: [card] } = await api('cli.insertBlockTree', {
+    targetId: page.uuid, blocks: [{ title: 'Question', children: [{ title: 'Answer' }] }],
+  });
+  await api('Editor.addBlockTag', card.uuid, tag.uuid);
+  return card;
+}
+
+async function openReview(fixture) {
+  const send = (op, fields) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const click = async identifier => {
+    const node = await waitFor(identifier, 5000, async () => (await visible()).find(n => n.identifier === identifier));
+    await send('click', { target: { id: node.id } });
+  };
+  await click('split-add');
+  await waitFor('split search', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-search-') && n.focused));
+  await send('type', { text: 'Flashcards' });
+  await waitFor('Flashcards result', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-result-') && n.text === 'Flashcards'));
+  await send('key', { key: 'Return' });
+  await click('card-answers');
+  return { visible, click };
+}
+
+test('Flashcards panes grade a shared card once and allow deliberate practice', () =>
+  withApi(async ({ api, fixture }) => {
+    const card = await reviewCard(api);
+    const { visible, click } = await openReview(fixture);
+    await openReview(fixture);
+    const buttons = async name => (await visible()).filter(n => n.identifier === name);
+    await waitFor('two revealed cards', 5000, async () => (await buttons('card-good')).length === 2);
+    const reps = async () => {
+      const props = await api('Editor.getBlockProperties', card.uuid);
+      return props[':logseq.property.fsrs/state']?.reps;
+    };
+    await click('card-good');
+    await waitFor('both queues finished', 5000, async () => (await buttons('card-practice-again')).length === 2);
+    assert.equal(await reps(), 1);
+    await click('card-practice-again');
+    await click('card-answers');
+    await click('card-good');
+    await waitFor('practice grade', 5000, async () => (await reps()) === 2);
+  }));
+
+async function reviewIntervals({ api, fixture }, custom) {
+  await reviewCard(api);
+  const { visible, click } = await openReview(fixture);
+  const ratings = async single => {
+    const rows = await waitFor('revealed card in ' + (single ? 'single pane' : 'split'), 5000, async () => {
+      const tree = await visible();
+      return tree.some(n => n.identifier === 'single-pane') === single &&
+        tree.some(n => n.identifier === 'card-good') && tree;
+    });
+    const x = rating => rows.find(n => n.identifier === 'card-' + rating).rect.x;
+    assert.equal(x('good') < x('again'), custom, 'native rating order');
+    return rows.filter(n => /^\d+ (minute|day)s?$/.test(n.text)).length;
+  };
+  if (custom) {
+    const nodes = await visible();
+    const tab = nodes.find(n => n.identifier === 'ws-1');
+    assert.ok(tab && nodes.some(n => n.text === '1' && n.rect.x >= tab.rect.x &&
+      n.rect.x < tab.rect.x + tab.rect.width && n.rect.y < tab.rect.y + tab.rect.height), 'tab badge');
+  }
+  await click('pane-2-minimize');
+  assert.equal(await ratings(true), 4);
+  await click('pane-thumb-2');
+  assert.equal(await ratings(false), 0);
+  await click('pane-2-close');
+  assert.equal(await ratings(true), 4);
+  await click('card-good');
+}
+
+test('Flashcards only shows review intervals when the pane is alone', () =>
+  withApi(ctx => reviewIntervals(ctx, false)));
+
+test('SDK tab badge and answer footer preserve native review intervals', () => withApi(async ctx => {
+  await reviewIntervals(ctx, true);
+}, { setup: dir => require('./plugin_preview.cjs').install(dir,
+  join(__dirname, '../../libs/examples/workspace-controls/index.ts'), {
+    id: 'controls', version: '1.0.0', name: 'Controls', main: 'main.mjs', capabilities: ['editor-command'],
+  }) }));
 
 test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {
   const initial = (await state()).route;
@@ -458,7 +574,8 @@ test('exitEditingMode preserves unsaved edits to an existing comment', () => wit
 test('macOS logseq links capture text and open graph destinations', { skip: process.platform !== 'darwin' }, () =>
   withApi(async ({ fixture, api, state }) => {
     // Address only the disposable host, even if another app owns logseq://.
-    const open = url => execFileSync('swift', ['-e', `
+    const sender = join(dirname(fixture.socketPath), 'open-link');
+    execFileSync('swiftc', ['-o', sender, '-'], { input: `
       import Carbon
       import Foundation
       let target = NSAppleEventDescriptor(processIdentifier: Int32(CommandLine.arguments[1])!)
@@ -467,7 +584,8 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
       event.setParam(NSAppleEventDescriptor(string: CommandLine.arguments[2]), forKeyword: keyDirectObject)
       try event.sendEvent(options: .waitForReply, timeout: 5)
-    `, String(fixture.hostPid), url]);
+    ` });
+    const open = url => execFileSync(sender, [String(fixture.hostPid), url]);
     const capture = args => open('logseq://x-callback-url/quickCapture?' + new URLSearchParams(args));
     const today = await api('Editor.getTodayPage');
     const blocks = page => api('Editor.getPageBlocksTree', page.uuid);
@@ -510,7 +628,11 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     await waitFor('blank row reuse', 5000, async () =>
       (await api('Editor.getBlock', empty.uuid)).title === 'reuse blank');
     assert.equal((await blocks(page)).length, 3);
-    await waitFor('editing the capture', 5000, async () => (await state()).editing?.uuid === empty.uuid);
+    await waitFor('caret at the end of the reused capture', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === empty.uuid && editing.text === 'reuse blank' &&
+        editing.caret === editing.text.length && (editing.anchor === null || editing.anchor === editing.caret);
+    });
     capture({ content: 'at', title: 'cursor', page: 'TODAY' });
     await waitFor('cursor precedes page without append', 5000, async () =>
       (await state()).editing?.text === 'reuse blank\nat cursor');
@@ -578,3 +700,164 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         }));
     assert.equal((await state()).route, original);
   }));
+
+test('scoped MCP reads, approval, replay, conflict and revocation', {
+  skip: process.platform !== 'linux' && 'Uses the isolated X11 clipboard',
+}, () => withApi(async ({ fixture, api, port }) => {
+  const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+  const button = prefix => waitFor(prefix, 6000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith(prefix)));
+  const click = async prefix => {
+    const { identifier } = await button(prefix);
+    await request(fixture, 'click', { target: { identifier } });
+  };
+  const page = await api('Editor.createPage', 'Study notes', {}, { redirect: false });
+  const insert = title => api('cli.insertBlockTree', { targetId: page.uuid, blocks: [{ title }] });
+  const { blocks: [note] } = await insert('Active recall');
+  await request(fixture, 'navigate', { path: '#/settings' });
+  await click('developer');
+  for (const key of ['source-', 'read', 'graph', 'whole', 'write', 'once', 'issue']) {
+    await click('agent-' + key);
+  }
+  await button('agent-revoke-');
+  let token = await readClipboard();
+  assert.ok(token.startsWith('logseq_agent_'));
+  let session, seq = 0;
+  const rpc = async (method, params = {}) => {
+    const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json' };
+    if (session) headers['Mcp-Session-Id'] = session;
+    const id = method.startsWith('notifications/') ? undefined : ++seq;
+    const res = await fetch('http://127.0.0.1:' + port + '/mcp', {
+      method: 'POST', headers, signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    if (res.status !== 200) return res.status;
+    session ??= res.headers.get('mcp-session-id');
+    const line = (await res.text()).split('\n').find(line => line.startsWith('data:'));
+    return JSON.parse(line.slice(5)).result;
+  };
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'study', version: '1' } });
+  await rpc('notifications/initialized');
+  const names = (await rpc('tools/list')).tools.map(t => t.name);
+  assert.ok(names.includes('insertBlockTree') && !names.includes('openPage'));
+  const tool = async (name, args) => {
+    const result = await rpc('tools/call', { name, arguments: args });
+    const parsed = JSON.parse(result.content[0].text);
+    if (!result.isError) assert.deepEqual(result.structuredContent, parsed);
+    return parsed;
+  };
+  const context = async () => (await tool('getAppContext', {})).context;
+  const read = async () => (await tool('getPage', { context: await context(), uuid: page.uuid }))
+    .items.map(item => item.title);
+  const edit = { context: await context(), targetId: note.uuid, key: 'study-1',
+    blocks: [{ title: 'Study plan', depth: 0 }, { title: 'Review tomorrow', depth: 1 }] };
+  const decide = async (name, args, decision, intervene) => {
+    const result = tool(name, args);
+    await button('agent-' + decision + '-');
+    await waitFor('preview', 3000, async () => (await nodes()).some(n => n.text === 'Review tomorrow' ||
+      n.text?.includes('Study plan') || n.text?.includes('Practice')));
+    if (intervene) await intervene();
+    await click('agent-' + decision + '-');
+    return result;
+  };
+  const cancelled = tool('insertBlockTree', { ...edit, key: 'cancel' });
+  await button('agent-approve-');
+  assert.equal(await rpc('notifications/cancelled', { requestId: seq }), 202);
+  assert.equal((await cancelled).error.code, 'cancelled');
+  assert.equal((await decide('insertBlockTree', edit, 'deny')).error.code, 'denied');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall']);
+  const result = await decide('insertBlockTree', edit, 'approve');
+  assert.equal(result.changed.length, 2);
+  assert.deepEqual(await tool('insertBlockTree', edit), result);
+  assert.equal((await tool('insertBlockTree', { ...edit, targetId: page.uuid })).error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Review tomorrow']);
+  const overlap = await tool('moveBlocks', {
+    context: await context(), key: 'overlap', targetId: page.uuid, blockIds: result.changed,
+  });
+  assert.equal(overlap.error.code, 'denied');
+  const uuid = result.changed[1];
+  await decide('upsertNodes', { context: await context(), key: 'update', nodes: [{ uuid, title: 'Practice' }] }, 'approve');
+  await decide('moveBlocks', { context: await context(), key: 'move', targetId: page.uuid, blockIds: [uuid] }, 'approve');
+  const block = await tool('getBlock', { context: await context(), uuid: result.changed[0] });
+  assert.deepEqual(block.items.map(b => b.title), ['Study plan']);
+  const stale = await decide('insertBlockTree', { ...edit, key: 'study-2', context: await context() },
+    'approve', () => insert('Another edit'));
+  assert.equal(stale.error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Practice', 'Another edit']);
+  const created = await decide('upsertNodes', { context: await context(), key: 'page',
+    nodes: [{ uuid: null, title: 'Practice notes' }] }, 'approve');
+  const wide = { uuid: created.changed[0] };
+  const createdPage = await tool('getPage', { context: await context(), uuid: wide.uuid });
+  assert.equal(createdPage.items[0].title, 'Practice notes');
+  const matches = await tool('searchBlocks', { context: await context(), query: 'Practice' });
+  assert.deepEqual(matches.items.map(item => item.uuid), [uuid]);
+  const practice = await tool('getBlock', { context: await context(), uuid: matches.items[0].uuid });
+  assert.equal(practice.items[0].title, 'Practice');
+  await api('cli.insertBlockTree', { targetId: wide.uuid,
+    blocks: Array.from({ length: 120 }, (_, n) => ({ title: 'Vocabulary ' + n })) });
+  const large = await tool('searchBlocks', { context: await context(), query: 'Vocabulary' });
+  assert.equal(large.items.length, 100);
+  assert.equal(large.truncated, 'rows');
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) < 65536);
+  await waitFor('preview dismissal', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+  await click('agent-revoke-');
+  await waitFor('revocation', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+  assert.equal(await rpc('tools/list'), 401);
+
+  await click('agent-issue');
+  await button('agent-revoke-');
+  token = await readClipboard();
+  session = undefined;
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'switch', version: '1' } });
+  await rpc('notifications/initialized');
+  assert.ok((await rpc('tools/list')).tools.length);
+  const clickText = async text => {
+    const { id } = await waitFor(text, 8000, async () => (await nodes()).find(n => n.text === text));
+    await request(fixture, 'click', { target: { id } });
+  };
+  await request(fixture, 'navigate', { path: '#/graphs' });
+  await clickText('Create a new graph');
+  await request(fixture, 'wait', {});
+  await request(fixture, 'type', { text: 'SecondGraph' });
+  await clickText('Submit');
+  await waitFor('second graph', 15000, async () => (await request(fixture, 'state', {})).repo === 'logseq_db_SecondGraph');
+  assert.equal(await rpc('tools/list'), 401);
+}, { mcp: true }));
+
+test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state }) => {
+  const page = await api('Editor.createPage', 'Reference target');
+  const journal = await api('Editor.getTodayPage');
+  const titles = ['12/11', 'First ancestor ' + 'long title '.repeat(30),
+    'Second ancestor ' + 'long title '.repeat(30)];
+  const blocks = titles.reduceRight((children, title) => [{ title, children }],
+    [{ title: 'See [[Reference target]]' }]);
+  const { blocks: [root] } = await api('cli.insertBlockTree', { targetId: journal.uuid, blocks });
+  const first = root.children[0];
+  const second = first.children[0];
+  await api('App.pushState', 'page', { name: journal.uuid });
+  for (const [index, target] of [[1, first], [2, second]]) {
+    await api('App.pushState', 'page', { name: page.uuid });
+    const { nodes, backingScale } = await waitFor('linked reference path', 5000, async () => {
+      if ((await state()).page?.uuid !== page.uuid) return false;
+      const tree = await request(fixture, 'tree', { visible: true });
+      return titles.every(title => tree.nodes.some(n => n.text === title)) && tree;
+    });
+    const crumbs = titles.map(title => nodes.find(n => n.text === title));
+    for (const [i, { rect }] of crumbs.entries()) {
+      assert.ok(rect.width > 0 && rect.width <= 224 * backingScale);
+      assert.ok(rect.height > 0 && rect.height <= 24 * backingScale);
+      if (i === 0) continue;
+      const previous = crumbs[i - 1].rect;
+      assert.ok(previous.x + previous.width < rect.x, 'adjacent labels leave room for their separator');
+      assert.ok(Math.abs(rect.y - previous.y) <= backingScale, 'the path stays on one line');
+    }
+    await request(fixture, 'click', { target: { id: crumbs[index].id } });
+    await waitFor('clicked ancestor opens', 5000, async () => {
+      const { route, page: opened } = await state();
+      return route === '/page/' + target.uuid && opened?.uuid === target.uuid;
+    });
+  }
+}));

@@ -26,6 +26,8 @@ jobs:
         with:
           ref: master
 
+      - uses: ./.github/actions/setup-query-sci
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:

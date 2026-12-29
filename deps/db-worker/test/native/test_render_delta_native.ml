@@ -22,6 +22,11 @@
      deleted block UUID" guard is unreachable through the typed API;
      sub-assertion dropped.
 
+   Current-master inherited recycle visibility is ported: membership
+   visibility uses the recycled ancestor chain and structural entity
+   expansion includes descendants of roots whose inherited visibility
+   flipped.
+
    Known lib/engine bugs hit by these tests (no workarounds — left red):
      - none at translation time.
 *)
@@ -315,6 +320,82 @@ let test_direct_child_visibility () =
     ; "closed property value", ":block/closed-value-property", "3"
     ; "text property value", ":logseq.property/created-from-property", "3" ]
 
+(* (deftest inherited-recycle-visibility-updates-children-membership-test) *)
+let test_inherited_recycle_visibility () =
+  let uuids = Array.init 7 (fun _ -> u ()) in
+  let uuid id = uuids.(id) in
+  let db =
+    db_with_blocks
+      (Printf.sprintf
+         "[{:db/id 1 :block/uuid #uuid \"%s\" :block/tx-id 10}
+           {:db/id 2 :block/uuid #uuid \"%s\" :block/tx-id 10 :logseq.property/deleted-at 1000}
+           {:db/id 3 :block/uuid #uuid \"%s\" :block/tx-id 10 :block/parent 1 :block/order \"a0\"}
+           {:db/id 4 :block/uuid #uuid \"%s\" :block/tx-id 10 :block/parent 3 :block/order \"a0\"}
+           {:db/id 5 :block/uuid #uuid \"%s\" :block/tx-id 10 :block/parent 4 :block/order \"a0\"}
+           {:db/id 6 :block/uuid #uuid \"%s\" :block/tx-id 10}]"
+         (uuid 1) (uuid 2) (uuid 3) (uuid 4) (uuid 5) (uuid 6))
+  in
+  let op child_id = Wire.Array [ Wire.Uuid (uuid child_id); Wire.String "a0" ] in
+  let patch children parent_id =
+    match children with
+    | Wire.Map kvs -> List.assoc_opt (Wire.Uuid (uuid parent_id)) kvs
+    | _ -> None
+  in
+  let ops patch key =
+    match patch with
+    | Some (Wire.Map fields) ->
+        (match List.assoc_opt (kw key) fields with
+         | Some (Wire.Array xs) -> xs
+         | _ -> [])
+    | _ -> []
+  in
+  List.iter
+    (fun (label, setup, tx_data, expected) ->
+      let db_before = if setup = "[]" then db else db_with_string setup db in
+      let report = tx_report db_before tx_data in
+      let operations =
+        membership_ops
+          (Option.value
+             (get "children" (build_delta report))
+             ~default:(Wire.Map []))
+      in
+      let expected_count = List.length expected in
+      let actual_count =
+        match operations with Wire.Map kvs -> List.length kvs | _ -> -1
+      in
+      check (label ^ " patch count") (actual_count = expected_count);
+      List.iter
+        (fun (parent_id, remove_ids, upsert_ids) ->
+          let p = patch operations parent_id in
+          check
+            (Printf.sprintf "%s parent %d remove" label parent_id)
+            (ops p "remove" = List.map op remove_ids);
+          check
+            (Printf.sprintf "%s parent %d upsert" label parent_id)
+            (ops p "upsert" = List.map op upsert_ids))
+        expected)
+    [ ( "recycle ancestor", "[]"
+      , "[[:db/add 1 :logseq.property/deleted-at 1000]]"
+      , [ 1, [ 3 ], []; 3, [ 4 ], []; 4, [ 5 ], [] ] )
+    ; ( "restore ancestor"
+      , "[[:db/add 1 :logseq.property/deleted-at 1000]]"
+      , "[[:db/retract 1 :logseq.property/deleted-at 1000]]"
+      , [ 1, [], [ 3 ]; 3, [], [ 4 ]; 4, [], [ 5 ] ] )
+    ; ( "independently recycled descendant"
+      , "[[:db/add 1 :logseq.property/deleted-at 1000] [:db/add 4 :logseq.property/deleted-at 1000]]"
+      , "[[:db/retract 1 :logseq.property/deleted-at 1000]]"
+      , [ 1, [], [ 3 ] ] )
+    ; ( "move into recycled ancestor", "[]"
+      , "[[:db/add 3 :block/parent 2]]"
+      , [ 1, [ 3 ], []; 3, [ 4 ], []; 4, [ 5 ], [] ] )
+    ; ( "move out of recycled ancestor"
+      , "[[:db/add 3 :block/parent 2]]"
+      , "[[:db/add 3 :block/parent 1]]"
+      , [ 1, [], [ 3 ]; 3, [], [ 4 ]; 4, [], [ 5 ] ] )
+    ; ( "move between live parents", "[]"
+      , "[[:db/add 3 :block/parent 6]]"
+      , [ 1, [ 3 ], []; 6, [], [ 3 ] ] ) ]
+
 (* (deftest insert-builds-a-minimal-child-upsert-test) *)
 let test_insert_minimal_upsert () =
   let pu = u () and cu = u () in
@@ -565,6 +646,9 @@ let cases =
   ; Alcotest.test_case
       "direct-child-visibility-builds-remove-and-upsert-patches-test"
       `Quick test_direct_child_visibility
+  ; Alcotest.test_case
+      "inherited-recycle-visibility-updates-children-membership-test"
+      `Quick test_inherited_recycle_visibility
   ; Alcotest.test_case "insert-builds-a-minimal-child-upsert-test" `Quick
       test_insert_minimal_upsert
   ; Alcotest.test_case

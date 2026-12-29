@@ -20,10 +20,10 @@ type 'a capability =
 type host =
   { (* write text to the system clipboard *)
     clipboard_write : string -> unit
-  ; (* dispatch ls:open-right-sidebar with {uuid} *)
-    open_right_sidebar : string -> unit
   ; (* open the host file picker for asset upload *)
     pick_files : unit -> unit
+  ; (* reveal a local asset file in the host file manager *)
+    show_file_in_folder : (string -> unit) capability
   ; (* run "plugin-ctx:<plugin-id>/<command-key>" — absent where no
        plugin runtime exists *)
     exec_plugin_ctx :
@@ -205,9 +205,6 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
       | Some uuid -> (
           let targets = target_uuids ~scope uuid in
           match command with
-          | "open-in-sidebar" ->
-              h.open_right_sidebar uuid;
-              Handled
           | "copy-ref" ->
               h.clipboard_write
                 (String.concat "\n"
@@ -216,6 +213,14 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
           | "copy-block-url" ->
               Page_ops.copy_url ~block:true (Some uuid);
               Handled
+          | "show-file-in-folder" -> (
+              match h.show_file_in_folder with
+              | Supported show ->
+                  show uuid;
+                  Handled
+              | Unavailable ->
+                  h.report_error "editor command unavailable on this host" command;
+                  Unavailable_command command)
           | "copy" ->
               let title =
                 match Editor_state.find uuid with
@@ -379,7 +384,7 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
                 else targets
               in
               Export_state.arm_blocks uuids;
-              Sidebar_state.open_dialog "export-page";
+              Ui_services.dom_open_dialog "export-page";
               Handled
           | "cycle-todo" ->
               cycle_todos targets;

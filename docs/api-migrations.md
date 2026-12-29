@@ -1,5 +1,27 @@
 # Plugin API Migrations
 
+## Right sidebar removal
+
+The right sidebar no longer exists. Pages and blocks open beside each other
+in split panes instead. These APIs are removed without a replacement layer:
+
+- `logseq.App.setRightSidebarVisible`, `logseq.App.clearRightSidebarBlocks` and
+  `logseq.Editor.openInRightSidebar`.
+- `logseq.Experiments.registerSidebarRenderer`.
+- `logseq.App.openInSidebar`, `logseq.UI.panel` and `logseq.UI.registerPanel` in
+  QuickJS plugins. Host operation 42 is retired. Surface descriptors must have
+  `kind: "popup"`.
+- The external commands `logseq.sidebar/clear`, `logseq.sidebar/open-today-page`,
+  `logseq.ui/toggle-contents` and `logseq.ui/toggle-right-sidebar`.
+- The `:sidebar` field of `:default-home` in `config.edn`.
+
+`logseq.App.onSidebarVisibleChanged` now reports only the left sidebar. A plugin
+that rendered a panel can register a popup:
+
+```js
+await logseq.UI.popup({ key: 'main', title: 'Outline' }, view)
+```
+
 ## Selection placement identity in editor history cursors
 
 Selection-only entries in `editor-cursors` can now include an optional
@@ -1198,16 +1220,6 @@ controls. For example:
 `logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
 Older hosts reject descriptors containing `chrome` as unknown fields.
 
-## Unified QuickJS panel registration
-
-`logseq.UI.panel`, `logseq.UI.popup` and `logseq.UI.registerPanel` share one
-descriptor vocabulary (`key`, `title`, and optional `width`, `height`,
-`chrome`) and the same registration lifecycle. `registerPanel` accepts an
-optional view function: when present it joins the reactive panel bindings
-exactly like `panel`, and when omitted it keeps the explicit `UI.setTree`
-flow. Hosts still require an activation-time registering session for any
-surface registration.
-
 ## Plugin surface SVG export and asynchronous raster export
 
 QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`
@@ -1345,12 +1357,6 @@ inputs continue to receive ordinary focused input without that subscription.
 Plugins that only render inputs need no migration. Plugins that implement
 global popup shortcuts must subscribe to the portable key event.
 
-Persisted right-sidebar snapshots restore only core document chrome kinds
-(`page`, `block`, `block-ref`, `contents`, and `search`). Plugin-owned or
-otherwise non-core overlay entries are runtime surfaces and are not restored
-or re-persisted; a crashed session therefore cannot resurrect an orphaned
-plugin surface before plugin activation. Core sidebar entries are unchanged.
-
 ## Coalesced plugin stream chunks
 
 Progressive `logseq.Network.fetchStream` chunk events remain limited to
@@ -1475,3 +1481,27 @@ color validation as container backgrounds. It represents host-rendered inline
 highlighting (for example a matched search term) rather than a general HTML
 style channel. Older hosts reject runs containing `background`; omit the field
 when targeting them.
+
+## Native test RTC control reports asynchronous completion
+
+The Linux/macOS native test-control `rtc` operation now waits for the underlying
+`db-sync-start` or `db-sync-stop` invocation instead of returning after only
+queueing it. A successful start still resolves with the normal empty control
+result once the worker accepts the request. Missing authentication, a closed
+graph, an unavailable graph state, worker error transits, and asynchronous
+exceptions are reported as control errors rather than indistinguishable success.
+The operation is still test-only and does not change end-user RTC behavior;
+automation that relied on fire-and-forget `rtc` replies should expect the call
+to remain pending briefly while sync starts, and should treat `rtc_failed` or
+`rtc_unavailable` as actionable synchronization setup failures.
+
+## Linux native selection menus no longer block the host event loop
+
+The Linux native text-selection menu now runs as host-polled GTK state instead
+of a synchronous nested GTK event loop. Menu appearance and actions are
+unchanged, but the SDL host continues to paint, process sync callbacks, and
+serve native test-control clients while the menu is open. Input delivered to the SDL scene dismisses the menu before it
+mutates the underlying selection or editor. Automation must no longer assume
+that opening a selection menu suspends the host; it should either activate a
+menu item through real desktop input or send the next SDL-scene action and
+treat that action as the dismissal path.

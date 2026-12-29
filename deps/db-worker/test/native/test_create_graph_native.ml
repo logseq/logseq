@@ -82,6 +82,18 @@ let () =
          | None -> false))
     [ "logseq.kv/schema-version"; "logseq.kv/graph-initial-schema-version" ]
 
+(* Built-in attribute entities must not contradict the static schema that
+   datoms use for cardinality/ref semantics. *)
+let () =
+  let db = Datascript.db (create_conn ()) in
+  let cardinality =
+    match Datascript.entity db (Ident "block/closed-value-property") with
+    | Some e -> Ldb.value e "db/cardinality"
+    | None -> None
+  in
+  check "new graph seeds closed-value-property as cardinality many"
+    (cardinality = Some (Keyword "db.cardinality/many"))
+
 (* cljs [:find [?b ...] :where [?b :db/ident]] *)
 let ident_entities (db : db) : entity list =
   List.of_seq (datoms db Aevt ~a:"db/ident" ())

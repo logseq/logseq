@@ -1,7 +1,23 @@
+type active = {
+  session_id : string;
+  caller : string option;
+  request_id : Yojson.Safe.t;
+  cancelled : bool Atomic.t;
+}
+type requests = active option Atomic.t
+
+let requests () = Atomic.make None
+
+let cancellation requests =
+  match Atomic.get requests with
+  | Some request -> (fun () -> Atomic.get request.cancelled)
+  | None -> (fun () -> true)
+
 type t =
   { server : Mcp_kit.Server.t
   ; allowed_host : string
-  ; sessions : (string, Mcp_kit.Server.session) Hashtbl.t
+  ; sessions : (string, string option * Mcp_kit.Server.session) Hashtbl.t
+  ; scoped : requests option
   ; lock : Mutex.t
   }
 
@@ -60,20 +76,8 @@ let open_sse_response () =
   ; body = Open_sse_stream
   }
 
-let random_lock = Mutex.create ()
-let random_state = lazy (Random.self_init (); Random.get_state ())
-
-let random_hex nbytes =
-  let state = Lazy.force random_state in
-  Mutex.lock random_lock;
-  let out = Buffer.create (nbytes * 2) in
-  for _ = 1 to nbytes do
-    Buffer.add_string out (Printf.sprintf "%02x" (Random.State.int state 256))
-  done;
-  Mutex.unlock random_lock;
-  Buffer.contents out
-
-let new_session_id () = random_hex 16
+let new_session_id () =
+  Native_server_config.random_hex 16
 
 let authority_host host =
   if String.contains host ':' && not (String.starts_with ~prefix:"[" host)
@@ -84,8 +88,12 @@ let create ~server ~host ~port =
   { server
   ; allowed_host = authority_host host ^ ":" ^ string_of_int port
   ; sessions = Hashtbl.create 8
+  ; scoped = None
   ; lock = Mutex.create ()
   }
+
+let scoped ~requests ~server ~host ~port =
+  { (create ~server ~host ~port) with scoped=Some requests }
 
 let header_value headers name =
   let wanted = String.lowercase_ascii name in
@@ -138,10 +146,17 @@ let dispatch_json session json =
   in
   List.map Yojson.Safe.to_string frames
 
+let credential headers =
+  Native_server_config.bearer_token (header_value headers "authorization")
+  |> Option.map Digestif.SHA256.(fun token -> digest_string token |> to_raw_string)
+
 let find_session t headers =
   match header_value headers "mcp-session-id" with
   | None -> None
-  | Some id -> Hashtbl.find_opt t.sessions id
+  | Some id ->
+      match Hashtbl.find_opt t.sessions id with
+      | Some (owner, session) when owner = credential headers -> Some session
+      | _ -> None
 
 let content_type_is_json headers =
   match header_value headers "content-type" with
@@ -177,6 +192,35 @@ let check_post_headers headers =
 
 let session_id_response_header id = ("Mcp-Session-Id", id)
 
+(* Dispatch is serialized per grant. Cancellation must get through while
+   the handler is waiting for a decision on the UI thread. *)
+let cancel_request t headers json =
+  match t.scoped, json with
+  | Some requests, `Assoc fields when
+      List.assoc_opt "method" fields = Some (`String "notifications/cancelled") &&
+      List.assoc_opt "jsonrpc" fields = Some (`String "2.0") &&
+      not (List.mem_assoc "id" fields) && valid_protocol_version headers ->
+      (match Atomic.get requests, List.assoc_opt "params" fields with
+       | Some active, Some (`Assoc params)
+         when Some active.session_id = header_value headers "mcp-session-id" &&
+              active.caller = credential headers &&
+              Some active.request_id = List.assoc_opt "requestId" params ->
+           Atomic.set active.cancelled true;
+           true
+       | _ -> false)
+  | _ -> false
+
+let dispatch t headers session_id session json =
+  match t.scoped, json with
+  | None, _ -> dispatch_json session json
+  | Some requests, `Assoc fields ->
+      let active = { session_id; caller=credential headers;
+        request_id=Yojson.Safe.Util.member "id" (`Assoc fields); cancelled=Atomic.make false } in
+      Atomic.set requests (Some active);
+      Fun.protect ~finally:(fun () -> Atomic.set requests None)
+        (fun () -> dispatch_json session json)
+  | Some _, _ -> dispatch_json session json
+
 let handle_post t ~headers ~body =
   if not (valid_host t headers) then json_error ~status:403 ~code:(-32000) "Forbidden: invalid host"
   else
@@ -189,6 +233,9 @@ let handle_post t ~headers ~body =
         match parsed with
         | Error message ->
             json_error ~status:400 ~code:(-32700) ("Parse error: " ^ message)
+        | Ok parsed when cancel_request t headers parsed -> empty_response 202
+        | Ok (`List _) when Option.is_some t.scoped ->
+            json_error ~status:400 ~code:(-32600) "Send one request per scoped MCP message"
         | Ok parsed ->
             let initialize = is_initialize_json parsed in
             Mutex.lock t.lock;
@@ -209,7 +256,7 @@ let handle_post t ~headers ~body =
                         let session = Mcp_kit.Server.create_session t.server in
                         let id = new_session_id () in
                         let frames = dispatch_json session parsed in
-                        Hashtbl.replace t.sessions id session;
+                        Hashtbl.replace t.sessions id (credential headers, session);
                         if frames = [] then empty_response 202
                         else sse_response ~headers:[ session_id_response_header id ] frames
                       end
@@ -221,10 +268,10 @@ let handle_post t ~headers ~body =
                         "Bad Request: Mcp-Session-Id header is required"
                   | Some _, None ->
                       json_error ~status:404 ~code:(-32001) "Session not found"
-                  | Some _, Some session ->
+                  | Some id, Some session ->
                       if not (valid_protocol_version headers) then unsupported_protocol_version_response headers
                       else
-                        let frames = dispatch_json session parsed in
+                        let frames = dispatch t headers id session parsed in
                         if frames = [] then empty_response 202
                         else sse_response frames)
 
@@ -255,7 +302,7 @@ let handle_delete t ~headers =
         match header_value headers "mcp-session-id" with
         | None -> text_error 400 "Invalid or missing session ID"
         | Some id -> (
-            match Hashtbl.find_opt t.sessions id with
+            match find_session t headers with
             | None -> json_error ~status:404 ~code:(-32001) "Session not found"
             | Some _ ->
                 if not (valid_protocol_version headers) then unsupported_protocol_version_response headers

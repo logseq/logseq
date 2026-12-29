@@ -30,6 +30,7 @@ let typography size weight el =
 let secondary = "var(--ls-secondary-text-color)"
 let primary = "var(--ls-primary-text-color)"
 let surface = "var(--ls-primary-background-color)"
+let thread_radius = 8
 let divider = "var(--lx-gray-04-alpha, var(--rx-gray-04-alpha))"
 let accent = "var(--ls-link-text-color)"
 
@@ -613,7 +614,8 @@ let add_box ~scope area_uuid : t =
   let opened = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope reply_open_slot None in
   let open_reply () = if Runtime.signal_get opened = None then
     Runtime.signal_set opened (Some (Ui_services.env_random_uuid ())) in
-  (column ~style_class:"ls-comment-add" ~padding:8 ~min_width:0 ~background:surface
+  (column ~style_class:"ls-comment-add" ~padding:8 ~min_width:0
+    ~corner_radius:(thread_radius - 1) ~background:surface
     [ reactive (function
         | Some activation ->
           editor_box ~area_uuid ~scope ~asset_target:area_uuid
@@ -696,7 +698,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
       ~on_appear:(fun _ -> Comments_ops.reveal_if_requested uuid)
       ~min_width:0 ~grow:1.
       ~border_width:1 ~border_color:divider
-      ~corner_radius:8 ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
+      ~corner_radius:thread_radius ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
       [ reactive (fun (block : Model.block) -> load_targets st block.block_comment_target_ids) blocks
       ; reactive (fun (block : Model.block) (collapse : Editor_state.collapse_view) ->
           if Editor_state.effective_collapsed_in_view ~scope uuid block.block_default_collapsed collapse then

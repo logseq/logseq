@@ -101,9 +101,31 @@ module Shell = struct
     with_chooser (Lui_shell_linux.open_dialog ?dirs ?files ?multi ?filters
                     ~should_cancel:close_pending)
 
+  let open_dialog_async ?dirs ?files ?multi ?filters callback =
+    has_chooser_schema ()
+    && Lui_shell_linux.open_dialog_async ?dirs ?files ?multi ?filters callback
+
   let save_dialog ?default_name () =
     with_chooser (Lui_shell_linux.save_dialog ?default_name ~should_cancel:close_pending)
 end
+
+type selection_menu_start =
+  | Selection_menu_unavailable
+  | Selection_menu_started
+  | Selection_menu_chosen of int
+
+external gtk_selection_menu_open : (int * string) list -> bool = "logseq_gtk_selection_menu_open"
+external gtk_selection_menu_poll : unit -> int = "logseq_gtk_selection_menu_poll"
+external gtk_selection_menu_cancel : unit -> bool = "logseq_gtk_selection_menu_cancel"
+
+let start_selection_menu ~appkit:_ items =
+  (* GTK cannot anchor a Wayland popup on SDL's separate display connection. *)
+  if Native_window.is_wayland () || not (Shell.gui_available ()) then Selection_menu_unavailable
+  else if gtk_selection_menu_open items then Selection_menu_started
+  else Selection_menu_unavailable
+
+let poll_selection_menu = gtk_selection_menu_poll
+let cancel_selection_menu = gtk_selection_menu_cancel
 
 module Accessibility = struct
   type t = Lui_ax_linux.t option

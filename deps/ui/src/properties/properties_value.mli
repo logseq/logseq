@@ -61,6 +61,8 @@ val node_view :
   ?surface:[ `Default | `Table | `Tag_cell ] ->
   ?bottom_pill:bool ->
   ?bottom_expanded:bool -> ctx -> D.W.t -> Lui_elements.t
+val recycled_tag_cell :
+  (ctx * D.W.t) Signal.signal -> Lui_elements.t
 val node_items_source :
   block_uuid:string ->
   prop:D.W.t ->
@@ -95,6 +97,7 @@ val commit_or_cancel : ctx -> D.W.t -> string -> bool
 val parse_date : string -> int option
 val ms_of_value : D.W.t -> float option
 val ymd_of_datetime_value : D.W.t -> (int * int * int) option
+val choice_selected : D.W.t -> D.W.t -> bool
 val choice_visible : D.W.t -> int list -> int list -> bool
 val closed_value_icon_id : D.W.t -> string option
 val date_view : ?panel_active:bool Signal.signal -> ?register_control:bool -> ?table_view:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t

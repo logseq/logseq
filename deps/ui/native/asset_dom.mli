@@ -15,6 +15,7 @@ val install_upload_file_opener : (string -> Unix.file_descr option) -> unit
 val upload_files :
   ?upload:Editor_actions.asset_upload -> Js.Json.t array -> unit
 val pick_files : unit -> unit
+val show_asset_in_folder : string -> unit
 val pick_property_files : multiple:bool -> Editor_actions.asset_upload -> unit
 type pending_asset = { file : string; listeners : (unit -> unit) list; }
 val on_asset_write_finish : repo':string -> asset_id:string -> unit
@@ -68,6 +69,7 @@ val open_image_lightbox :
   numbering:[< `Document_order | `From_clicked ] ->
   selector:string ->
   clicked:int option -> source:string -> alt:string -> unit
+val open_table_file : uuid:string -> ext:string -> label:string -> shift:bool -> new_window:bool -> W.t -> unit
 val gallery_cover :
   ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val image_png : (int -> (unit -> string) option) ref
@@ -87,9 +89,12 @@ val on_native_media_mute : (webkit:bool -> int -> string -> [ `Read | `Toggle ] 
 val on_native_video_rate : (int -> string -> [ `Read | `Set of float ] -> float option) ref
 val on_native_video_volume : (int -> string -> video_volume_action -> (float * bool) option) ref
 val local_media_failed : (int -> string -> bool) ref
+val display_clipboard_path : string -> string
 val confirm_clipboard_paths : upload:Editor_actions.asset_upload -> prepare:(repo:string -> string -> prepared_asset option Js.Promise.t) -> string list -> unit
 val lightbox_scroll_id : string
 val lightbox_zoomed_image_id : string
 val lightbox_image_id : string
 val close_video_fullscreen : unit -> unit
 val media_playback_source : string -> string
+
+val upload_png : upload:Editor_actions.asset_upload -> string -> unit

@@ -9,6 +9,8 @@
 
 module E = Db_worker_effect
 
+external malloc_trim : unit -> bool = "caml_logseq_malloc_trim"
+
 let invoke_mu = Mutex.create ()
 let invoke_available = Condition.create ()
 let invoke_busy = ref false
@@ -38,11 +40,12 @@ let finish_invocation () =
   Condition.broadcast invoke_available;
   Mutex.unlock invoke_mu
 
-(* OCaml 5 keeps swept pools mapped until compaction, even when the
-   live graph is small. Return that burst capacity after five idle
-   seconds and at least 32 MiB of major allocations since the last
-   release. Check inactivity under the invoke mutex, then release it
-   before compacting so signal handlers can still close the graph. *)
+(* OCaml 5 keeps swept pools mapped until compaction, while glibc keeps
+   free memory in per-thread arenas after native allocation bursts. Return
+   both kinds of burst capacity after five idle seconds and at least 32 MiB
+   of major allocations since the last release. Check inactivity under the
+   invoke mutex, then release it before compacting so signal handlers can
+   still close the graph. *)
 let release_idle_heap () =
   let candidate =
     if Mutex.try_lock invoke_mu then
@@ -58,11 +61,13 @@ let release_idle_heap () =
   | Some stats ->
       let started = Time.monotonic_now () in
       Gc.compact ();
+      let malloc_trimmed = malloc_trim () in
       let after = Gc.quick_stat () in
       released_major_words := stats.major_words;
       Worker_log.debug "native/idle-heap-release"
         [ "heap-words-before", string_of_int stats.heap_words
         ; "heap-words-after", string_of_int after.heap_words
+        ; "malloc-trimmed", string_of_bool malloc_trimmed
         ; "duration-ms", string_of_float
             (Time.diff_monotonic_ms started (Time.monotonic_now ())) ]
 
@@ -237,6 +242,9 @@ let watch_parent stop =
         stop ()) ())
 
 let () =
+  Common_version.set_defaults
+    ~build_time:Build_metadata.build_time
+    ~revision:Build_metadata.revision;
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
        run_create_graph_mode root_dir graphs_dir repo
@@ -247,6 +255,10 @@ let () =
   (* Bursty graph reads allocate temporary index and wire data. Keep the
      major heap closer to its live size while the worker is busy. *)
   Gc.set { (Gc.get ()) with space_overhead = 20 };
+  Ds_wire.set_serializable_db_writer
+    (Wire_transit.write_serializable_db
+       ~transit_of_schema:Ds_wire.transit_of_schema
+       ~transit_of_datom:Ds_wire.transit_of_datom);
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)

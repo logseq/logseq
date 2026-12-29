@@ -763,6 +763,33 @@ let paste_embed env source host =
 
 let () =
   if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "split-block-keeps-sibling-embed-identity" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* parent = append_parent env "Project notes" in
+    let* source = add_child env parent "Agenda" in
+    let* first = add_child env parent "" in
+    let* second = add_child env parent "" in
+    let* () = paste_embed env source first in
+    let* () = paste_embed env source second in
+    let* () = Assert.have_count env ".ls-block[data-embed]" 2 in
+    let* { Panes.side; _ } = Panes.open_beside env parent in
+    let rows = side ^ ".ls-block[data-blockid='" ^ source ^ "']" in
+    let* () = Assert.have_count env rows 3 in
+    let* () = Pw.eval_js_arg env {|
+      async selector => {
+        const embeds = document.querySelectorAll(selector + '[data-embed]');
+        embeds[1].setAttribute('data-test-survivor', 'true');
+        await logseq.api.remove_block(embeds[0].dataset.originalblockid);
+      }
+    |} rows in
+    let* () = Assert.have_count env rows 2 in
+    let* () = Assert.have_count env (rows ^ "[data-embed][data-test-survivor]") 1 in
+    let* () = Panes.close_all env in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "quick-add-keeps-selected-embed" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

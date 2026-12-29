@@ -157,7 +157,7 @@ let sanitize_hashtag_name (s : string) : string =
 let convert_page_if_journal (original_page_name : string)
     (date_formatter : string option) : string * string * int option =
   let page_name = page_name_sanity_lc original_page_name in
-  let formatters = Date_time_util.journal_title_formatters date_formatter in
+  let formatters = Date_time_util.safe_journal_title_formatters date_formatter in
   match Date_time_util.journal_title_to_int ~formatters page_name with
   | Some day ->
       let fmt = Option.value date_formatter ~default:default_journal_title_formatter in
@@ -530,6 +530,11 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
             let last_part = rest = [] in
             let existing =
               match acc with
+              | [] when rest <> [] && Ldb.is_uuid_string part ->
+                  (match Ldb.ent_of_ref db (Lookup_ref ("block/uuid", Uuid part)) with
+                   | Some parent when Ldb.is_page parent && not (Ldb.recycled parent) ->
+                       Some parent
+                   | _ -> get_root_page db part create_class)
               | [] -> get_root_page db part create_class
               | Existing parent :: _ ->
                   get_page_by_parent db parent part create_class

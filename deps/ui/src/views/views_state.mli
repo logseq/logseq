@@ -134,6 +134,7 @@ type vstate = {
   sorting : sort_item list;
   filters_or : bool;
   filters : filter_clause list;
+  filters_open : bool option;
   input : string;
   search_open : bool;
   new_row_title : string option;
@@ -218,6 +219,7 @@ type inst = {
   watch_entities : (string, unit) Hashtbl.t;
   gallery_display_request : Ui_effect.request;
   gallery_asset_request : Ui_effect.request;
+  header_widths : (string, int) Hashtbl.t;
   gallery_width : int Signal.state;
 }
 val empty_vstate : unit -> vstate
@@ -237,6 +239,7 @@ val set_catalog_watch : inst -> W.t list -> bool -> unit
 val clear_resource_watch : inst -> unit
 val set_resource_watch : inst -> W.t list -> bool -> unit
 val watch_entity : inst -> string -> unit
+val data_watch_hit : inst -> W.t list -> bool
 val resource_watch_hit : inst -> W.t list -> bool
 val get : inst -> vstate
 val windowed_objects : inst -> bool
@@ -273,6 +276,8 @@ val effective_hidden : vstate -> Sset.t
 val write_sorting :
   ?current:(unit -> bool) -> vstate -> (unit -> unit) -> unit
 val persist_sorting : inst -> unit
+val filters_collapsible : inst -> bool
+val filters_shown : inst -> vstate -> bool
 val persist_filters : inst -> unit
 val owner_uuid : inst -> string option
 val persist_group_by :
@@ -306,7 +311,7 @@ type ops = {
   o_refresh_src : inst -> string -> unit;
   o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit;
   o_move_view : inst -> string -> int -> unit;
-  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t;
+  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t * (unit -> bool);
   o_export : inst -> unit;
   o_add_object : ?title:string -> inst -> unit;
   o_title_of_uuid : inst -> string -> string;
