@@ -2527,6 +2527,65 @@
                 (is (nil? (block conn changed)))
                 (is (= "after restart" (:block/title (block conn sibling))))))))))))
 
+(defn- exercise-property-clear! [batch? kind interrupted? {:keys [server db a b block leaf root sibling restart!]}]
+  (let [conn (:conn @a)
+        property (:db/ident (ensure-property! conn sim-default-property-title sim-default-property-schema))
+        value (random-uuid)
+        other (random-uuid)
+        note (random-uuid)
+        conflict? (contains? #{:edit :insert} kind)
+        owners (if batch? [[leaf value] [root other]] [[leaf value]])
+        linked #(-> (block %1 %2) (get property) :block/uuid)]
+    (doseq [[owner id] owners]
+      (apply-ops! conn [[:create-property-text-block [owner property "text value" {:new-block-id id}]]] {}))
+    (when (= :existing-child kind)
+      (create-block! conn (block conn value) "old note" note))
+    (sync-loop! server [@a b])
+    (doseq [[owner id] owners]
+      (is (= id (linked db owner))))
+    (if batch?
+      (apply-ops! conn [[:batch-remove-property [[leaf root] property]]] {:outliner-op :batch-remove-property})
+      (apply-ops! conn [[:remove-block-property [leaf property]]] {:outliner-op :remove-block-property}))
+    (doseq [[owner _] owners]
+      (is (nil? (linked conn owner))))
+    (when interrupted?
+      (update-title! (:conn b) sibling "first pull")
+      (sync-loop! server [b])
+      (pull-before-disconnect! server @a))
+    (restart!)
+    (case kind
+      :edit (update-title! (:conn b) value "peer edit")
+      :insert (create-block! (:conn b) (block (:conn b) value) "peer note" note)
+      (update-title! (:conn b) sibling "unrelated"))
+    (sync-loop! server [b])
+    (when conflict?
+      (is (= (if (= :edit kind) "peer edit" "peer note")
+             (:block/title (block db (if (= :edit kind) value note))))))
+    (sync-loop! server [@a b])
+    (restart!)
+    (update-title! (:conn @a) sibling "after restart")
+    (sync-loop! server [@a b])
+    (is (= (if conflict? 1 0) (client-op/get-failed-local-tx-count repo-a)))
+    (is (empty? (sync-apply/pending-txs repo-a)))
+    (doseq [replica [db (:conn @a) (:conn b)]]
+      (is (= "after restart" (:block/title (block replica sibling))))
+      (doseq [[owner id] owners]
+        (is (= (when conflict? id) (linked replica owner)))
+        (if (or conflict? (and (= id value) (= :existing-child kind)))
+          (is (= (if (and (= id value) (= :edit kind)) "peer edit" "text value")
+                 (:block/title (block replica id))))
+          (is (nil? (block replica id)))))
+      (when (#{:insert :existing-child} kind)
+        (is (= (if (= :insert kind) "peer note" "old note") (:block/title (block replica note))))
+        (is (= value (:block/uuid (:block/parent (block replica note)))))))))
+
+(deftest offline-property-clear-preserves-remote-work-test
+  (doseq [batch? [false true]
+          kind [:edit :insert :unrelated :existing-child]
+          interrupted? [false true]]
+    (testing (str "batch=" batch? " " kind " interrupted=" interrupted?)
+      (with-delete-clients (partial exercise-property-clear! batch? kind interrupted?)))))
+
 (deftest independent-clients-faults-test
   (let [seed (or (env-seed) default-seed)]
     (fault-log! "fault seed" seed)

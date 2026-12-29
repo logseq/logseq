@@ -1735,11 +1735,18 @@
   ;; earlier offline edits. Keep only the restored rows, not every database.
   (into {}
         (keep (fn [[tx {:keys [db-after tx-data]}]]
-                (when (some #(= :delete-blocks (first %)) (:forward-outliner-ops tx))
-                  [(:tx-id tx)
-                   (into {} (for [{:keys [e a v added]} tx-data
-                                  :when (and added (= :block/uuid a))]
-                              [v (block-delete-state db-after e)]))])))
+                ;; Clearing a property can retract its value block through a
+                ;; raw transaction. Its reversal restores the value's owner
+                ;; attribute even when there is no semantic delete operation.
+                (let [restored (for [{:keys [e a v added]} tx-data
+                                     :when (and added (= :block/uuid a))]
+                                 [e v])]
+                  (when (or (some #(= :delete-blocks (first %)) (:forward-outliner-ops tx))
+                            (some (fn [[e]] (:logseq.property/created-from-property (d/entity db-after e)))
+                                  restored))
+                    [(:tx-id tx)
+                     (into {} (for [[e uuid] restored]
+                                [uuid (block-delete-state db-after e)]))]))))
         (map vector (reverse local-txs) reversals)))
 
 (defn- check-replayed-deletes!
