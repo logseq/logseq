@@ -1650,6 +1650,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       {phase: 'invalid math fallback', html: rendered.innerHTML.slice(0, 500)});
     assert(rendered.textContent === source,
       {phase: 'invalid math raw source', text: rendered.textContent, source});
+    const blockEl = document.querySelector('.ls-block[data-blockid="' + block.uuid + '"]');
+    const bulletRect = blockEl.querySelector('.bullet-link-wrap').getBoundingClientRect();
+    const firstLine = document.createRange();
+    firstLine.setStart(rendered.firstChild, 0);
+    firstLine.setEnd(rendered.firstChild, Math.min(2, rendered.firstChild.textContent.length));
+    const firstLineRect = firstLine.getBoundingClientRect();
+    const bulletCenter = bulletRect.y + bulletRect.height / 2;
+    assert(bulletCenter >= firstLineRect.y && bulletCenter <= firstLineRect.y + firstLineRect.height,
+      {phase: 'invalid math bullet alignment', bulletCenter, firstLine: {y: firstLineRect.y, height: firstLineRect.height}});
     assert((await logseq.api.get_block(block.uuid)).content === source, {phase: 'exit'});
   });
   await test('Review follow-up: search input owns copy and cut with block selection', async () => {

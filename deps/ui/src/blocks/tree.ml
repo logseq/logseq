@@ -194,9 +194,11 @@ let collapsed_sig ~scope (b : Model.block) =
 (* #..###### markdown prefix on the raw title is the heading too — the
    model only carries block_heading when the property normalized (e.g.
    fixtures that store the literal "# " prefix keep block_heading=None)
-   so fall back to Render.heading_level like the title renderer does *)
+   so fall back to Render.heading_level like the title renderer does.
+   Source blocks never use Markdown block chrome for their literal text. *)
 let block_heading_lvl (b : Model.block) =
-  snd (Render.heading_content ?heading:(Model.heading_level b) b.block_title)
+  if Outliner_ops.is_source_block b then None
+  else snd (Render.heading_content ?heading:(Model.heading_level b) b.block_title)
 
 let block_heading_tag b = Option.map (fun level -> "h" ^ string_of_int level) (block_heading_lvl b)
 
