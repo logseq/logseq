@@ -1189,57 +1189,119 @@ let invalidate_search_db args : Wire.t E.t =
    normal user-visible transaction, so they use this transaction-scoped
    listener like ordinary edits. *)
 
+module Search_listener_map = Map.Make (String)
+
+let search_listener_states = Atomic.make Search_listener_map.empty
+
+let update_search_listener_states f =
+  let rec loop () =
+    let current = Atomic.get search_listener_states in
+    match f current with
+    | `No_update result -> result
+    | `Update (updated, result) ->
+        if Atomic.compare_and_set search_listener_states current updated then
+          result
+        else loop ()
+  in
+  loop ()
+
+let enqueue_search_listener repo (r : tx_report) =
+  update_search_listener_states (fun current ->
+      match Search_listener_map.find_opt repo current with
+      | None ->
+          `Update (Search_listener_map.add repo [ r ] current, true)
+      | Some pending_rev ->
+          `Update
+            (Search_listener_map.add repo (r :: pending_rev) current, false))
+
+type search_listener_batch =
+  | Search_listener_reports of tx_report list
+  | Search_listener_empty
+
+let take_search_listener_batch repo =
+  update_search_listener_states (fun current ->
+      match Search_listener_map.find_opt repo current with
+      | None -> `No_update Search_listener_empty
+      | Some [] ->
+          `Update
+            (Search_listener_map.remove repo current, Search_listener_empty)
+      | Some pending_rev ->
+          `Update
+            ( Search_listener_map.add repo [] current
+            , Search_listener_reports (List.rev pending_rev) ))
+
+let run_search_listener_report repo (r : tx_report) : unit E.t =
+  try
+    let meta k =
+      match List.assoc_opt k r.tx_meta with
+      | Some (Bool b) -> b
+      | _ -> false
+    in
+    if meta "from-disk?"
+       || meta "logseq.graph-parser.exporter/imported-data?"
+    then Db_worker_effect.pure ()
+    else
+      let include_vector_title =
+        Option.is_some (Worker_state.vector_index repo)
+      in
+      match Search_index.sync_search_indice ~include_vector_title r with
+      | None -> Db_worker_effect.pure ()
+      | Some { Search_index.blocks_to_remove; blocks_to_add } ->
+          let dirty_ids =
+            List.sort_uniq compare
+              (blocks_to_remove
+              @ List.map
+                  (fun (item : Search_index.index_item) -> item.item_id)
+                  blocks_to_add)
+          in
+          ignore (mark_search_dirty repo dirty_ids);
+          Db_worker_effect.catch
+            (Db_worker_effect.bind
+               (search_delete_blocks
+                  [ Wire.String repo
+                  ; Wire.Array
+                      (List.map (fun s -> Wire.String s) blocks_to_remove) ])
+               (fun _ ->
+                 (* The listener already has names from the transaction
+                    snapshot. Only external wire input needs enrichment. *)
+                 match get_search_db repo with
+                 | None -> E.pure ()
+                 | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
+            (fun e ->
+              Worker_log.error "search/sync-search-indice-failed"
+                [ ("repo", repo); ("error", Printexc.to_string e) ];
+              Db_worker_effect.pure ())
+  with e ->
+    Worker_log.error "search/search-listener-failed"
+      [ ("repo", repo); ("error", Printexc.to_string e) ];
+    Db_worker_effect.pure ()
+
+let rec schedule_search_listener_drain repo =
+  ignore (Timers.set_timeout 0 (fun () -> drain_search_listener repo))
+
+and drain_search_listener repo =
+  match take_search_listener_batch repo with
+  | Search_listener_empty -> ()
+  | Search_listener_reports reports ->
+      let rec process reports =
+        match reports with
+        | [] -> schedule_search_listener_drain repo
+        | report :: rest ->
+            let task = run_search_listener_report repo report in
+            if E.is_pending task then
+              E.on_any task
+                (fun () -> process rest)
+                (fun _ -> process rest)
+            else process rest
+      in
+      process reports
+
 let search_listener repo (r : tx_report) : unit =
   (* cljs wraps the whole handler in p/do! — the index update is deferred
-     so it does not block the commit's broadcast to the main thread.
-     Db_worker_effect.async runs its thunk eagerly, so the body is moved
-     behind a zero-delay sleep to keep the sync work off the commit path. *)
-  Db_worker_effect.async (fun () ->
-      Db_worker_effect.bind (Db_worker_effect.sleep 0.) (fun () ->
-      try
-        let meta k =
-          match List.assoc_opt k r.tx_meta with
-          | Some (Bool b) -> b
-          | _ -> false
-        in
-        if meta "from-disk?"
-           || meta "logseq.graph-parser.exporter/imported-data?"
-        then Db_worker_effect.pure ()
-        else
-          let include_vector_title =
-            Option.is_some (Worker_state.vector_index repo)
-          in
-          match Search_index.sync_search_indice ~include_vector_title r with
-          | None -> Db_worker_effect.pure ()
-          | Some { Search_index.blocks_to_remove; blocks_to_add } ->
-              let dirty_ids =
-                List.sort_uniq compare
-                  (blocks_to_remove
-                  @ List.map
-                      (fun (item : Search_index.index_item) -> item.item_id)
-                      blocks_to_add)
-              in
-              ignore (mark_search_dirty repo dirty_ids);
-              Db_worker_effect.catch
-                (Db_worker_effect.bind
-                   (search_delete_blocks
-                      [ Wire.String repo
-                      ; Wire.Array
-                          (List.map (fun s -> Wire.String s) blocks_to_remove) ])
-                   (fun _ ->
-                     (* The listener already has names from the transaction
-                        snapshot. Only external wire input needs enrichment. *)
-                     match get_search_db repo with
-                     | None -> E.pure ()
-                     | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
-                (fun e ->
-                  Worker_log.error "search/sync-search-indice-failed"
-                    [ ("repo", repo); ("error", Printexc.to_string e) ];
-                  Db_worker_effect.pure ())
-      with e ->
-        Worker_log.error "search/search-listener-failed"
-          [ ("repo", repo); ("error", Printexc.to_string e) ];
-        Db_worker_effect.pure ()))
+     so it does not block the commit's broadcast to the main thread. Native
+     timer callbacks run on separate threads, so the per-graph queue also
+     keeps transaction index updates ordered and non-overlapping. *)
+  if enqueue_search_listener repo r then schedule_search_listener_drain repo
 
 (* ---- init wiring ---- *)
 

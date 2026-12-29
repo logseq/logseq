@@ -6153,11 +6153,24 @@ let test_batch_import_edn_updates_search_index () =
         | Some db -> db
         | None -> Alcotest.fail "search db missing"
       in
-      let titles =
+      let titles () =
         Sqlite.query search_db ~sql:"select title from blocks order by title" ~bind:[||]
         |> List.filter_map (fun row ->
                match row.(0) with Sqlite.Text title -> Some title | _ -> None)
       in
+      let rec wait_titles remaining =
+        let current = titles () in
+        if (List.mem "zzalpha manual sentence" current
+            && List.mem "zzalpha imported sentence" current
+            && List.mem "R22ImportOnly" current)
+           || remaining <= 0
+        then current
+        else begin
+          Unix.sleepf 0.01;
+          wait_titles (remaining - 1)
+        end
+      in
+      let titles = wait_titles 200 in
       check "manual control is indexed"
         (List.mem "zzalpha manual sentence" titles);
       check "imported block is indexed"
