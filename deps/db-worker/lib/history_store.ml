@@ -219,15 +219,9 @@ let clear repo =
 
 let prune_if_due repo =
   let conn = db repo in
-  let now = Time.epoch_ms_to_int64 (Time.now ()) in
-  let due =
-    match Sync_client_op.get_meta conn "history-last-prune-at" with
-    | Some value -> (
-        try Int64.sub now (Int64.of_string value) >= 86_400_000L
-        with _ -> true)
-    | None -> true
-  in
-  if due then begin
-    prune_before repo ~created_before:(Int64.sub now History.retention_ms);
-    Sync_client_op.set_meta conn "history-last-prune-at" (Int64.to_string now)
-  end
+  let created_before = Int64.sub (Time.epoch_ms_to_int64 (Time.now ())) History.retention_ms in
+  (* An indexed seek keeps the common edit path cheap without a day of grace. *)
+  match Sync_client_op.row conn "select 1 from history_tx where created_at < ? limit 1"
+          [ Sqlite.Integer created_before ] with
+  | None -> ()
+  | Some _ -> prune_before repo ~created_before

@@ -741,14 +741,17 @@
               (with-redefs [common/now-ms (fn [] @now-ms)]
                 (d/transact! conn [{:db/id -1 :block/uuid page-uuid :block/name "pg" :block/title "PG"}]
                              {:db-sync/skip-tx-log? true})
-                (d/transact! conn [{:block/uuid b1 :block/title "one" :block/order "a0"
+                (d/transact! conn [{:block/uuid b1 :block/title (.repeat "汉" 1100) :block/order "a0"
                                     :block/page [:block/uuid page-uuid] :block/parent [:block/uuid page-uuid]}])
                 (swap! now-ms + step)
-                (d/transact! conn [{:block/uuid b2 :block/title "two" :block/order "a1"
+                (d/transact! conn [{:block/uuid b2 :block/title (.repeat "汉" 400) :block/order "a1"
                                     :block/page [:block/uuid page-uuid] :block/parent [:block/uuid page-uuid]}])
                 (swap! now-ms + step)
                 (d/transact! conn [{:block/uuid b3 :block/title "three" :block/order "a2"
                                     :block/page [:block/uuid page-uuid] :block/parent [:block/uuid page-uuid]}]))
+              (let [page (storage/fetch-page-projection-page sql (str page-uuid) 0 3 {:max-bytes 4096})]
+                (is (:has-more page))
+                (is (= [1] (mapv :version (:rows page)))))
               (p/with-redefs [common/<d1-all (fn [_ _ & _] (p/resolved #js [#js {:graph_ready_for_use 1 :graph_e2ee 0}]))]
                 (p/let [r1 (sync-handler/handle-http
                             self (js/Request. (str "http://localhost/sync/graph-1/history/page-projection?page=" page-uuid "&after=0&limit=2")))

@@ -3300,8 +3300,10 @@ let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
      && not !Sync_state.pending_replay
   then begin
     enqueue_local_tx ~after_commit repo tx_report;
-    if not (graph_remote tx_report.db_after) then
+    if not (graph_remote tx_report.db_after) then begin
       History_temporal.record_local_tx_report repo tx_report;
+      after_commit (fun () -> History_store.prune_if_due repo)
+    end;
     Sync_asset_db_listener.generate_asset_ops repo ~db_after:tx_report.db_after
       ~tx_data:tx_report.tx_data;
     after_commit (fun () ->

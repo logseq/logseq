@@ -749,9 +749,8 @@
        "where e.parent_uuid = f.uuid"))
 
 (defn- row-wire-bytes [row]
-  (+ 128
-     (if-let [s (:title row)] (.-length s) 0)
-     (if-let [s (:payload row)] (.-length s) 0)))
+  ;; Count escaped UTF-8 JSON plus the row separator, not UTF-16 code units.
+  (inc (.-byteLength (.encode text-encoder (js/JSON.stringify (bean/->js row))))))
 
 (defn- fetch-carry-in-rows [sql page-uuid after-version upper-version]
   (if (not (pos? after-version))
@@ -798,6 +797,8 @@
 
 (def ^:private default-projection-page-limit 512)
 (def ^:private default-projection-page-max-bytes (* 1536 1024))
+;; Response keys, page UUID, boolean and four numeric cursors.
+(def ^:private projection-envelope-bytes 256)
 
 (defn fetch-page-projection-page
   "Fetch bounded page-projection rows after `after-version`, stopping only at version
@@ -819,9 +820,11 @@
                           page-uuid page-uuid page-uuid min-version (inc limit))))
          overflowed-count? (> (count raw-rows) limit)
          candidates (if overflowed-count? (subvec raw-rows 0 limit) raw-rows)
+         upper (if overflowed-count? (:version (peek candidates)) head-version)
+         carry-in (fetch-carry-in-rows sql page-uuid after-version upper)
          {:keys [kept truncated?]}
          (loop [idx 0
-                byte-count 0
+                byte-count (transduce (map row-wire-bytes) + projection-envelope-bytes carry-in)
                 acc []]
            (if (>= idx (count candidates))
              {:kept acc :truncated? overflowed-count?}
@@ -882,8 +885,11 @@
              {:page-rows full-rows
               :has-more more?
               :next-after (if more? target-ver head-version)}))
-         carry-in (fetch-carry-in-rows sql page-uuid after-version (if has-more next-after head-version))]
-     {:rows (into carry-in page-rows)
+         ;; A shorter page must not import entities that move in on a later page.
+         carried (if (= next-after upper)
+                   carry-in
+                   (fetch-carry-in-rows sql page-uuid after-version next-after))]
+     {:rows (into carried page-rows)
       :has-more has-more
       :next-after next-after})))
 

@@ -3549,7 +3549,21 @@ let test_temporal_projection_lazy_baseline_compact_and_prune () =
         (remaining_versions = [ v1; v2; v3 ]);
       check "post-prune v1 still resolves v1" (titles_at v1 = [ "v1" ]);
       check "post-prune v2 still resolves v2" (titles_at v2 = [ "v2" ]);
-      check "post-prune v3 still resolves v3" (titles_at v3 = [ "v3" ]))
+      check "post-prune v3 still resolves v3" (titles_at v3 = [ "v3" ]);
+      let day = 86_400_000L in
+      let now = Time.epoch_ms_to_int64 (Time.now ()) in
+      List.iter (fun (version, age) ->
+          Sync_client_op.run client_db
+            "update history_tx set created_at = ? where source = 'local' and version = ?"
+            [ Sqlite.Integer (Int64.sub now (Int64.mul age day)); Sync_client_op.int version ])
+        [ v1, 367L; v2, 366L; v3, 364L ];
+      Sync_apply.handle_local_tx test_repo
+        (Datascript.transact_conn conn [ Add (Entity_id block_eid, "block/title", String "today") ]);
+      check "a local edit expires old checkpoints without opening history"
+        (History_store.page_versions test_repo ~source:History_store.source_local
+           ~page_uuid ~before:v3 ~limit:10
+         |> List.map (fun (v : History_store.version_info) -> v.version)
+         = [ v3 ]))
 
 let test_temporal_projection_first_edit_exposes_baseline () =
   preserve_state (fun () ->
@@ -3884,10 +3898,10 @@ let test_temporal_projection_paginated_hydration_and_reset () =
           {|{"version":%d,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"%s","block-order":"%s","outline-excluded":false,"payload":null}|}
           version eid uuid page_uuid page_uuid title order
       in
-      let page ?(head = 3) ?(cutoff = 0) more next rows =
+      let page ?(uuid = page_uuid) ?(head = 3) ?(cutoff = 0) more next rows =
         response (Printf.sprintf
           {|{"page-uuid":"%s","head-version":%d,"open-version":3,"retention-before":%d,"has-more":%b,"next-after":%d,"rows":[%s]}|}
-          page_uuid head cutoff more next (String.concat "," rows))
+          uuid head cutoff more next (String.concat "," rows))
       in
       let first_ref = fresh_uuid () in
       let baseline title = row 0 block_eid block_uuid title "a0" in
@@ -3997,6 +4011,23 @@ let test_temporal_projection_paginated_hydration_and_reset () =
           page ~head:4 false 4 [ row 3 block_eid block_uuid "changed" "a0" ])
         (fun () -> await_unit (History_sync.ensure_page_projection test_repo ~page_uuid ~head:4));
       check "latest edit replaces the open checkpoint" (titles_at 3 = [ "changed" ]);
+      Sync_client_op.reset_local_tx test_repo;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      let sibling = row 2 (block_eid + 101) (fresh_uuid ()) "sibling" "a1" in
+      with_pages (fun _ -> page false 3 [ step_one; sibling ]) (fun () -> await_unit (load ()));
+      Sync_client_op.set_meta client_db "local-tx" "4";
+      let other_page = fresh_uuid () in
+      with_pages ~head:4 ~cutoff:1
+        (fun _ -> page ~uuid:other_page ~head:4 ~cutoff:1 false 4 [])
+        (fun () -> await_unit (History_sync.ensure_page_projection test_repo
+                                 ~page_uuid:other_page ~head:4));
+      with_pages ~head:4 ~cutoff:1
+        (fun req ->
+          let rows = if String.ends_with ~suffix:"after=0" req.url then [ step_one; sibling ] else [] in
+          page ~head:4 ~cutoff:1 false 4 (rows @ [ row 4 block_eid block_uuid "new" "a0" ]))
+        (fun () -> await_unit (History_sync.ensure_page_projection test_repo ~page_uuid ~head:4));
+      check "another page's retention pass cannot lose the old state of a later edit"
+        (titles_at 2 = [ "step-1"; "sibling" ]);
       Sync_client_op.reset_local_tx test_repo;
       Sync_client_op.set_meta client_db "local-tx" "3";
       let other = row 2 (block_eid + 101) (fresh_uuid ()) "second" "a1" in

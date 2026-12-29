@@ -412,7 +412,19 @@ let prepare_rows repo guard key rows =
   guard () >>= fun () ->
   rehydrate_large_titles_in_projection_rows repo rows aes_key
 
-let hydrate repo ~page_uuid ~head =
+let prune_server_cache db cutoff =
+  let key = "history-server-retention-before" in
+  if cutoff > int_meta db key then begin
+    (* The cache is partial: an unseen later edit may need an evicted baseline.
+       Only the page being published has complete coverage at this cutoff. *)
+    History_store.prune_entity_versions_through_txn db ~source:History_store.source_server
+      ~version:cutoff;
+    Sync_client_op.run db
+      "delete from sync_meta where key glob 'history-page-resume/*' or key glob 'history-page-projection/*'" [];
+    Sync_client_op.set_meta db key (string_of_int cutoff)
+  end
+
+let rec hydrate repo ~page_uuid ~head =
   let db = History_store.db repo in
   let guard = request_guard repo in
   let refs_key = projection_refs_meta_key page_uuid in
@@ -467,7 +479,9 @@ let hydrate repo ~page_uuid ~head =
   expand page_batches [after, known; 0, fresh] >>= fun batches ->
   guard () >>= fun () ->
   let resume = if boundary.open_version = 0 then head else boundary.open_version - 1 in
-  Sqlite.transaction db (fun () ->
+  let publish () =
+    if after <> int_meta db (resume_key page_uuid) then false
+    else begin
       (* Eleven bindings per state row. Keep each statement under 999 variables. *)
       List.iter
         (fun batch ->
@@ -477,14 +491,20 @@ let hydrate repo ~page_uuid ~head =
                 (List.map History_temporal.server_row chunk))
             (chunks_of 80 batch))
         (List.rev batches);
+      prune_server_cache db boundary.retention_before;
       write_uuid_set db refs_key (List.of_seq (Hashtbl.to_seq_keys seen));
       Sync_client_op.set_meta db (resume_key page_uuid) (string_of_int resume);
       Sync_client_op.set_meta db (projection_meta_key page_uuid) (string_of_int head);
-      History_store.prune_entity_versions_through_txn db ~source:History_store.source_server
-        ~version:boundary.retention_before);
-  (* Projection edges changed, but the immutable live DB used for reference discovery did not. *)
-  History_temporal.invalidate_candidates ();
-  Db_worker_effect.pure ()
+      true
+    end
+  in
+  if Sqlite.transaction db publish then begin
+    (* Projection edges changed, but the live DB used for reference discovery did not. *)
+    History_temporal.invalidate_candidates ();
+    Db_worker_effect.pure ()
+  end else
+    (* Another page pruned the cache while this incremental fetch was in flight. *)
+    hydrate repo ~page_uuid ~head
 
 let projection_inflight = Hashtbl.create 8
 
