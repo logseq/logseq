@@ -8744,12 +8744,15 @@ let () =
           let node, anchor = match target with
             | `Row row -> row, `Row (engine_rect row).Lui_scene.y
             | `End list -> list, `End (Ui.scroll_offset ui id) in
-          outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
+          (* A background pane also measures rows during this pass. *)
+          if vertical_scroll_ancestor node = id then
+            outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))
-        ~reveal:(fun id ->
-          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions) ());
+        ~reveal:(fun target ->
+          let actions = Host_requests.scroll_into_view ~rect_of:shifted_rect ui store target in
+          reveal_actions := List.rev_append actions !reveal_actions) ());
     apply_actions (List.rev !reveal_actions);
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
