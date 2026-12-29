@@ -129,6 +129,33 @@ let invoke2 t name a b = invoke t name [ a; b ]
 (* Browser editors already commit on blur and leave navigation to the browser. *)
 let recover_validation_error _ promise = promise
 
+(* Comlink serializes a worker validation exception as a JavaScript Error
+   whose only surviving discriminator is the OCaml constructor text. The
+   worker has already broadcast the notification payload before rejecting,
+   so a fire-and-forget UI write must consume that expected rejection.
+   Unexpected failures are re-raised into the returned promise unchanged in
+   control-flow terms: callers that ignore the write still see them as
+   unhandled instead of silently losing programmer or transaction errors. *)
+external promise_error_name : Js.Promise.error -> string = "name" [@@mel.get]
+external promise_error_message : Js.Promise.error -> string = "message" [@@mel.get]
+
+let validation_notification_rejection error =
+  promise_error_name error = "MelangeError"
+  && promise_error_message error = "Outliner_validate.Notification/1"
+
+(* [Js.Promise.reject] only accepts OCaml exceptions, but a promise rejection
+   crossing Comlink is the opaque original JavaScript value. Rejecting with
+   that value preserves unrelated failures exactly instead of wrapping them. *)
+external reject_error : Js.Promise.error -> 'a Js.Promise.t = "reject"
+[@@mel.scope "Promise"]
+
+let recover_notification_rejection promise =
+  Js.Promise.catch
+    (fun error ->
+      if validation_notification_rejection error then Js.Promise.resolve ()
+      else reject_error error)
+    promise
+
 let set_worker_fs worker =
   let portal = Comlink.new_portal worker in
   let install name =
