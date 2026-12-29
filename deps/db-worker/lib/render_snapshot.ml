@@ -795,13 +795,10 @@ let block_refs_count ~(cache : batch_cache) (db : db)
   in
   if property_entity ~cache db tag_ids then Some 0
   else if class_entity ~cache db tag_ids then Some 0
-  else if
-    Seq.is_empty (lookup_reverse "block/refs" block_id)
-    && alias_ids = []
-    && Seq.is_empty (lookup_reverse "block/alias" block_id)
-  then Some 0
   else
-    (* is_class=false: class entities already returned Some 0 above *)
+    (* Sampling below already handles empty reverse-reference slices. The
+       adaptive small-batch path made the old is_empty preflight redundant:
+       it repeated the same storage seeks before counting. *)
     block_refs_count_bounded ~cache db ~lookup_reverse ~is_class:false ~entity_ident
       ~forward_aliases:alias_ids block_id
       block_refs_count_scan_limit
