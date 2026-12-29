@@ -246,7 +246,7 @@
                     existing (test-helper/find-page-by-title "Existing Ref Page")
                     _ (cli-api/insert-block-tree
                        (clj->js {:targetId (uuid-str page)
-                                 :blocks [{:title "see [[Existing Ref Page]] and [[Brand New Page]] #plain"
+                                 :blocks [{:title "see [[Existing Ref Page]] and [[Brand New Page]] #plain `[[Code Only Page]]`"
                                            :children [{:title "again [[ Brand New Page ]][[Brand New Page]][[Brand New Page]] #[[Brand New Page]]"}]}]})
                        nil)
                     db (conn/get-db)
@@ -259,9 +259,10 @@
               (is (= #{(:db/id new-page)} (set (map :db/id (:block/refs child)))))
               (is (= (str "again " (apply str (repeat 3 (str "[[" (:block/uuid new-page) "]]"))) " #[[Brand New Page]]")
                      (:block/raw-title child)))
-              (is (= (str "see [[" (:block/uuid existing) "]] and [[" (:block/uuid new-page) "]] #plain")
+              (is (= (str "see [[" (:block/uuid existing) "]] and [[" (:block/uuid new-page) "]] #plain `[[Code Only Page]]`")
                      (:block/raw-title block)))
-              (is (nil? (ldb/get-page db "plain")) "#tags stay text, as in upsertNodes"))))
+              (is (nil? (ldb/get-page db "plain")) "#tags stay text, as in upsertNodes")
+              (is (nil? (ldb/get-page db "Code Only Page")) "a ref in code stays text"))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))
