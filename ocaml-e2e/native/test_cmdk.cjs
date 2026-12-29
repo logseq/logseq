@@ -172,6 +172,57 @@ test('native-workspace-number', () => withHost(async fixture => {
   }), { mode: 0o600 });
 } }));
 
+function outlineFixture(send, repo) {
+  const kw = kw => ({ kw });
+  const op = kw('insert-blocks');
+  const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+  const block = (uuid, title) => ({ map: [['block/uuid', uuid], ['block/title', title]] });
+  const insert = (parent, blocks) => send('invoke', {
+    name: 'thread-api/apply-outliner-ops', args: [repo, [[op, [blocks, parent, opts]]], opts],
+  });
+  return { block, insert };
+}
+
+test('focused block navigation keeps the journal fold when reusing a pane', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const { block, insert } = outlineFixture(send, repo);
+  const root = { uuid: randomUUID() };
+  const folded = block(root, 'Planning retreat');
+  folded.map.push(['block/collapsed?', true]);
+  await insert({ uuid: journal.uuid }, [folded]);
+  await insert(root, [block({ uuid: randomUUID() }, 'Arrange catering')]);
+  const click = identifier => send('click', { target: { identifier } });
+  const find = text => waitFor(text, 5000, async () => (await nodes()).find(n => n.text === text));
+  const split = async () => {
+    await click('split-add');
+    await splitInput(send);
+    await waitFor('root in left pane', 5000, async () =>
+      (await nodes()).some(n => n.identifier === 'pane-2-ls-block-' + root.uuid));
+  };
+
+  await send('navigate', { path: '#/page/' + root.uuid });
+  await find('Arrange catering');
+  await split();
+  await find(journal.title);
+  await find('Arrange catering');
+  await click('pane-3-close');
+  await waitFor('single pane', 5000, async () => !(await nodes()).some(n => n.identifier === 'pane-2-close'));
+  await send('click', { target: { id: (await find(journal.title)).id } });
+  await waitFor('journal page', 5000, async () => (await send('state')).page?.uuid === journal.uuid);
+  await find('Planning retreat');
+  const foldedInJournal = async () => !(await nodes()).some(n => n.text === 'Arrange catering');
+  assert.ok(await foldedInJournal());
+  await split();
+  assert.ok(await foldedInJournal(), 'Zooming must not unfold the original block in the journal pane');
+  await click('control-' + root.uuid);
+  await find('Arrange catering');
+}));
+
 for (const [surface, tiled, selection] of [
   ['main editor', false, false],
   ['pane editor', true, false],
@@ -184,13 +235,7 @@ for (const [surface, tiled, selection] of [
       const state = await send('state');
       return state.journals.length && state;
     });
-    const kw = kw => ({ kw });
-    const op = kw('insert-blocks');
-    const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
-    const block = (uuid, title) => ({ map: [['block/uuid', uuid], ['block/title', title]] });
-    const insert = (parent, blocks) => send('invoke', {
-      name: 'thread-api/apply-outliner-ops', args: [repo, [[op, [blocks, parent, opts]]], opts],
-    });
+    const { block, insert } = outlineFixture(send, repo);
     const parent = { uuid: randomUUID() }, root = { uuid: randomUUID() };
     await insert({ uuid: journals[0].uuid }, [block(parent, 'Research notes')]);
     await insert(parent, [block(root, 'Working outline')]);
