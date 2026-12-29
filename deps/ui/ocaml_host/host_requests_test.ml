@@ -12476,7 +12476,7 @@ let () = with_test_entry (fun () ->
             [Lui_elements.box ~height:96 [];Views_table.action_bar inst;
              Properties_area.new_property_btn
                {Properties_value.owner_key="property-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("property-fixture");block_uuid="row-a";block_id=Some 123;refresh=(fun () -> ());
-                is_page=true;class_schema=false} ~for_class:false ~owner_title:"Page fixture";
+                is_page=true;class_schema=false;read_only=false} ~for_class:false ~owner_title:"Page fixture";
              Properties_dialog.view]) in
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
       Fun.protect ~finally:(fun () -> Properties_dialog.close ();ignore (Lui_app.dispose app)) (fun () ->
@@ -14817,7 +14817,7 @@ let () = with_test_entry (fun () ->
       let backend={backend_profile=profile MacOS GenericHost;
         apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
       let ctx : Properties_value.ctx = {owner_key="date-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("date-fixture");block_uuid="date-owner";block_id=Some 100;
-        refresh=(fun () -> ());is_page=false;class_schema=false} in
+        refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
       let refresh_cell = ref (fun () -> ()) in
       let app=Lui_app.create backend () (fun () () -> ()) (fun context _ _ ->
         let revision=Signal.state context.Lui_ui.ui_scheduler 0 in
@@ -15028,7 +15028,7 @@ let () = with_test_entry (fun () ->
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
     Runtime.read_model:=previous_model;Runtime.app_flush:=previous_flush) (fun () ->
     let ctx : Properties_value.ctx={owner_key="repeat-fixture";navigation_owner=Property_navigation.owner ~scope:"main" ~container:("repeat-fixture");block_uuid="repeat-owner";
-      block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false} in
+      block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
     let loaded=ref None in
     Properties_value.fetch_repeat ctx ~ident:"logseq.property/deadline" ~is_datetime:true
       (fun value -> loaded:=Some value);
@@ -17345,7 +17345,7 @@ let () = with_test_entry (fun () ->
                 "value",value] in
               let cell = Properties_value.view ~hover:None
                 {owner_key="empty-property-panel";navigation_owner=Property_navigation.owner ~scope:"main" ~container:"empty-property-panel";block_uuid="empty-property-owner";
-                 block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false} row in
+                 block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} row in
               if value <> low || display <> configured then cell
               else Lui_elements.column [cell;
                 Properties_menu.menu_view ~owner_uuid:"empty-property-owner" ~owner_id:(Some 100)

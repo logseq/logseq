@@ -3425,6 +3425,350 @@ let test_sanitize_tx_derives_property_value_retracts () =
              | _ -> false)
            result))
 
+let history_tree_titles wire =
+  match wire with
+  | Wire.Array nodes ->
+      List.filter_map
+        (fun node ->
+          match Wire.get "block/title" node with
+          | Some (Wire.String s) -> Some s
+          | _ -> None)
+        nodes
+  | _ -> []
+
+let history_preview_titles wire =
+  match wire with
+  | Wire.Array nodes ->
+      List.filter_map
+        (fun node ->
+          match Wire.get "title" node with
+          | Some (Wire.String s) -> Some s
+          | _ -> None)
+        nodes
+  | _ -> []
+
+let test_temporal_projection_lazy_baseline_compact_and_prune () =
+  preserve_state (fun () ->
+      let page_uuid = fresh_uuid () in
+      let block_uuid = fresh_uuid () in
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "History Page"
+                  ; pg_uuid = Some page_uuid }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_title = Some "v0"
+                    ; b_uuid = Some block_uuid } ] } ]
+          ()
+      in
+      let client_db = new_client_ops_db () in
+      Worker_state.set_datascript_conn test_repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns test_repo client_db;
+      let block_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_uuid)))).id
+      in
+      let page_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid page_uuid)))).id
+      in
+      let step = 360_000L in
+      let base_ts = Int64.sub (Time.epoch_ms_to_int64 (Time.now ())) (Int64.mul 5L step) in
+      let edit title idx =
+        let report =
+          Datascript.transact_conn conn
+            [ Add (Entity_id block_eid, "block/title", String title) ]
+        in
+        let ts = Int64.add base_ts (Int64.mul (Int64.of_int idx) step) in
+        History_temporal.record_local_tx_report ~created_at:ts test_repo report;
+        report.db_after.max_tx
+      in
+      let v1 = edit "v1" 0 in
+      let v2 = edit "v2" 1 in
+      let v3 = edit "v3" 2 in
+      (* Compact storage: plain text block has stripped payload = NULL, single version=0 baseline,
+         and deduplicated edge tables (1 row each despite 3 edits). *)
+      let null_payload_count =
+        Sync_client_op.row client_db
+          "select count(*) from history_entity_version where source = 'local' and uuid = ? and payload is null"
+          [ Sqlite.Text block_uuid ]
+        |> Option.map (fun r -> Sync_client_op.col_int r 0)
+        |> Option.value ~default:0
+      in
+      check "plain block rows strip payload to NULL" (null_payload_count = 4);
+      let baseline_count =
+        Sync_client_op.row client_db
+          "select count(*) from history_entity_version where source = 'local' and uuid = ? and version = 0"
+          [ Sqlite.Text block_uuid ]
+        |> Option.map (fun r -> Sync_client_op.col_int r 0)
+        |> Option.value ~default:0
+      in
+      check "single version=0 baseline row" (baseline_count = 1);
+      let page_edge_count =
+        Sync_client_op.row client_db
+          "select count(*) from history_page_entity where source = 'local' and page_uuid = ? and uuid = ?"
+          [ Sqlite.Text page_uuid; Sqlite.Text block_uuid ]
+        |> Option.map (fun r -> Sync_client_op.col_int r 0)
+        |> Option.value ~default:0
+      in
+      check "page edge table deduplicates edits" (page_edge_count = 1);
+      let db = Conn.db conn in
+      let titles_at v =
+        let tree, _ =
+          History_temporal.page_tree_wire test_repo ~db
+            ~source:History_store.source_local ~page_eid ~page_uuid
+            ~cache_epoch:db.max_tx ~version:v
+        in
+        history_tree_titles tree
+      in
+      let preview_at v =
+        let rows, _ =
+          History_temporal.page_preview_wire test_repo ~db
+            ~source:History_store.source_local ~page_eid ~page_uuid
+            ~cache_epoch:db.max_tx ~version:v
+        in
+        history_preview_titles rows
+      in
+      check "version 0 resolves pre-history baseline" (titles_at 0 = [ "v0" ]);
+      check "version v1 resolves v1" (titles_at v1 = [ "v1" ]);
+      check "version v2 resolves v2" (titles_at v2 = [ "v2" ]);
+      check "version v3 resolves v3" (titles_at v3 = [ "v3" ]);
+      check "preview resolves v1 without decoding payload" (preview_at v1 = [ "v1" ]);
+      (* Single-DELETE prune through v1 drops version=0, retains v1 as baseline for v2/v3. *)
+      History_store.prune_entity_versions_through test_repo
+        ~source:History_store.source_local ~version:v1;
+      History_temporal.invalidate_caches ();
+      let remaining_versions =
+        Sync_client_op.rows client_db
+          "select version from history_entity_version where source = 'local' and uuid = ? order by version asc"
+          [ Sqlite.Text block_uuid ]
+        |> List.map (fun r -> Sync_client_op.col_int r 0)
+      in
+      check "prune keeps v1 as new baseline and drops v0"
+        (remaining_versions = [ v1; v2; v3 ]);
+      check "post-prune v1 still resolves v1" (titles_at v1 = [ "v1" ]);
+      check "post-prune v2 still resolves v2" (titles_at v2 = [ "v2" ]);
+      check "post-prune v3 still resolves v3" (titles_at v3 = [ "v3" ]))
+
+let test_temporal_projection_five_minute_coalescing () =
+  preserve_state (fun () ->
+      let page_uuid = fresh_uuid () in
+      let block_uuid = fresh_uuid () in
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Coalesce Page"
+                  ; pg_uuid = Some page_uuid }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_title = Some "initial"
+                    ; b_uuid = Some block_uuid } ] } ]
+          ()
+      in
+      let client_db = new_client_ops_db () in
+      Worker_state.set_datascript_conn test_repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns test_repo client_db;
+      let block_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_uuid)))).id
+      in
+      let page_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid page_uuid)))).id
+      in
+      let t0 = Int64.sub (Time.epoch_ms_to_int64 (Time.now ())) 600_000L in
+      let edit title offset_ms =
+        let report =
+          Datascript.transact_conn conn
+            [ Add (Entity_id block_eid, "block/title", String title) ]
+        in
+        History_temporal.record_local_tx_report
+          ~created_at:(Int64.add t0 offset_ms) test_repo report;
+        report.db_after.max_tx
+      in
+      let _v1 = edit "edit-1" 0L in
+      let _v2 = edit "edit-2" 60_000L in
+      let v3 = edit "edit-3" 240_000L in
+      let v4 = edit "edit-4" 360_000L in
+      let versions =
+        History_store.page_versions test_repo ~source:History_store.source_local
+          ~page_uuid ~before:Int.max_int ~limit:20
+        |> List.map (fun (v : History_store.version_info) -> v.version)
+      in
+      check "3 edits inside 5 min coalesce into 1 checkpoint + 1 after 5 min"
+        (versions = [ v4; v3 ]);
+      let db = Conn.db conn in
+      let titles_at v =
+        let tree, _ =
+          History_temporal.page_tree_wire test_repo ~db
+            ~source:History_store.source_local ~page_eid ~page_uuid
+            ~cache_epoch:db.max_tx ~version:v
+        in
+        history_tree_titles tree
+      in
+      check "coalescing preserves version=0 baseline" (titles_at 0 = [ "initial" ]);
+      check "first coalesced checkpoint holds final edit of window" (titles_at v3 = [ "edit-3" ]);
+      check "second checkpoint holds edit after 5 min" (titles_at v4 = [ "edit-4" ]))
+
+let test_temporal_projection_tx_page_isolation_and_move () =
+  preserve_state (fun () ->
+      let page_a_uuid = fresh_uuid () in
+      let page_b_uuid = fresh_uuid () in
+      let block_uuid = fresh_uuid () in
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Page A"
+                  ; pg_uuid = Some page_a_uuid }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_title = Some "hello"
+                    ; b_uuid = Some block_uuid } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Page B"
+                  ; pg_uuid = Some page_b_uuid }
+              ; blocks = [] } ]
+          ()
+      in
+      let client_db = new_client_ops_db () in
+      Worker_state.set_datascript_conn test_repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns test_repo client_db;
+      let page_a_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid page_a_uuid)))).id
+      in
+      let page_b_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid page_b_uuid)))).id
+      in
+      let block_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_uuid)))).id
+      in
+      let step = 360_000L in
+      let t0 = Int64.sub (Time.epoch_ms_to_int64 (Time.now ())) (Int64.mul 4L step) in
+      (* Referencing Page B from Page A must NOT add Page B to tx_page_uuids. *)
+      let ref_report =
+        Datascript.transact_conn conn
+          [ Add (Entity_id block_eid, "block/title", String ("refs [[" ^ page_b_uuid ^ "]]"))
+          ; Add (Entity_id block_eid, "block/refs", Ref page_b_eid) ]
+      in
+      let ref_pages =
+        History.tx_page_uuids ~db_before:ref_report.db_before
+          ~db_after:ref_report.db_after ~tx_data:ref_report.tx_data
+      in
+      check "block/refs does not pollute referenced page timeline"
+        (ref_pages = [ page_a_uuid ]);
+      History_temporal.record_local_tx_report ~created_at:t0 test_repo ref_report;
+      let v_ref = ref_report.db_after.max_tx in
+      (* Move block from Page A to Page B. *)
+      let move_report =
+        Datascript.transact_conn conn
+          [ Add (Entity_id block_eid, "block/page", Ref page_b_eid)
+          ; Add (Entity_id block_eid, "block/parent", Ref page_b_eid) ]
+      in
+      History_temporal.record_local_tx_report
+        ~created_at:(Int64.add t0 step) test_repo move_report;
+      let v_move = move_report.db_after.max_tx in
+      let db = Conn.db conn in
+      let titles page_eid page_uuid v =
+        let tree, _ =
+          History_temporal.page_tree_wire test_repo ~db
+            ~source:History_store.source_local ~page_eid ~page_uuid
+            ~cache_epoch:db.max_tx ~version:v
+        in
+        history_tree_titles tree
+      in
+      check "before move: block on Page A"
+        (List.length (titles page_a_eid page_a_uuid v_ref) = 1);
+      check "before move: Page B empty"
+        (titles page_b_eid page_b_uuid v_ref = []);
+      check "after move: Page A empty"
+        (titles page_a_eid page_a_uuid v_move = []);
+      check "after move: block on Page B"
+        (List.length (titles page_b_eid page_b_uuid v_move) = 1))
+
+let test_temporal_projection_paginated_hydration_and_reset () =
+  preserve_state (fun () ->
+      let page_uuid = fresh_uuid () in
+      let block_uuid = fresh_uuid () in
+      let graph_id = fresh_uuid () in
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with
+                    pg_title = Some "Remote Page"
+                  ; pg_uuid = Some page_uuid }
+              ; blocks =
+                  [ { Db_test_util.default_block with
+                      b_title = Some "final"
+                    ; b_uuid = Some block_uuid } ] } ]
+          ()
+      in
+      let client_db = new_client_ops_db () in
+      Worker_state.set_datascript_conn test_repo conn;
+      Sync_state.set_server_conn test_repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns test_repo client_db;
+      Sync_client_op.set_meta client_db "graph-uuid" graph_id;
+      Sync_client_op.set_meta client_db "local-tx" "3";
+      Sync_util.auth_token_fn := (fun () -> Some "test-token");
+      Worker_state.set_db_sync_config
+        (Wire.Map [ Wire.keyword "http-base", Wire.String "https://sync.example.test" ]);
+      let page_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid page_uuid)))).id
+      in
+      let block_eid =
+        (Option.get (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_uuid)))).id
+      in
+      let page_calls = ref 0 in
+      with_http_send
+        (fun req ->
+          incr page_calls;
+          let json =
+            if String.contains req.url '=' && String.ends_with ~suffix:"after=0" req.url then
+              Printf.sprintf
+                {|{"ok":true,"page-uuid":"%s","head-version":3,"retention-before":0,"has-more":true,"next-after":1,"rows":[{"version":0,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"before-all","block-order":"a0","outline-excluded":false,"payload":null},{"version":1,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"step-1","block-order":"a0","outline-excluded":false,"payload":null}]}|}
+                page_uuid block_eid block_uuid page_uuid page_uuid block_eid block_uuid page_uuid page_uuid
+            else
+              Printf.sprintf
+                {|{"ok":true,"page-uuid":"%s","head-version":3,"retention-before":0,"has-more":false,"next-after":3,"rows":[{"version":3,"eid":%d,"uuid":"%s","deleted":false,"page-uuid":"%s","parent-uuid":"%s","title":"final","block-order":"a0","outline-excluded":false,"payload":null}]}|}
+                page_uuid block_eid block_uuid page_uuid page_uuid
+          in
+          Db_worker_effect.pure
+            { Native_test_hooks.status = 200
+            ; headers = [ "content-type", "application/json" ]
+            ; body = json })
+        (fun () ->
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:3));
+      check "paginated hydration fetched both pages" (!page_calls = 2);
+      let db = Conn.db conn in
+      let titles_at v =
+        let tree, _ =
+          History_temporal.page_tree_wire test_repo ~db
+            ~source:History_store.source_server ~page_eid ~page_uuid
+            ~cache_epoch:3 ~version:v
+        in
+        history_tree_titles tree
+      in
+      check "hydrated version 0 resolves before-all" (titles_at 0 = [ "before-all" ]);
+      check "hydrated version 1 resolves step-1" (titles_at 1 = [ "step-1" ]);
+      check "hydrated version 3 resolves final" (titles_at 3 = [ "final" ]);
+      (* Resetting local tx state must clear history tables and watermarks. *)
+      Sync_client_op.reset_local_tx test_repo;
+      let count_rows table =
+        Sync_client_op.row client_db ("select count(*) from " ^ table) []
+        |> Option.map (fun r -> Sync_client_op.col_int r 0)
+        |> Option.value ~default:(-1)
+      in
+      check "reset clears history_entity_version" (count_rows "history_entity_version" = 0);
+      check "reset clears history_page_entity" (count_rows "history_page_entity" = 0);
+      check "reset clears history_parent_child" (count_rows "history_parent_child" = 0);
+      check "reset clears history-* meta watermarks"
+        (Sync_client_op.get_meta client_db ("history-page-projection/" ^ page_uuid) = None))
+
 (* cljs redefs of flush-pending! + enqueue-asset-sync! shared by the
    hello tests *)
 let with_hello_redefs (f : unit -> 'a) : 'a =
@@ -23768,6 +24112,18 @@ let () =
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts
+        ; Alcotest.test_case
+            "temporal-projection-lazy-baseline-compact-and-prune" `Quick
+            test_temporal_projection_lazy_baseline_compact_and_prune
+        ; Alcotest.test_case
+            "temporal-projection-five-minute-coalescing" `Quick
+            test_temporal_projection_five_minute_coalescing
+        ; Alcotest.test_case
+            "temporal-projection-tx-page-isolation-and-move" `Quick
+            test_temporal_projection_tx_page_isolation_and_move
+        ; Alcotest.test_case
+            "temporal-projection-paginated-hydration-and-reset" `Quick
+            test_temporal_projection_paginated_hydration_and_reset
         ] )
     ; ( "db-sync-upload"
       , Test_db_sync_upload_native.cases ) ]

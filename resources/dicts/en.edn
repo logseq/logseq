@@ -1466,6 +1466,16 @@
  :page.delete/total "Total: {1}"
  :page.delete/warning "These pages had their content deleted but were unable to be deleted: {1}. See javascript console for more details."
 
+ :page.history/empty-version "This version has no blocks."
+ :page.history/latest "Latest"
+ :page.history/load-error "Unable to load page history."
+ :page.history/no-versions "No history versions yet."
+ :page.history/oldest "Oldest"
+ :page.history/time-machine "Time Machine"
+ :page.history/today "Today"
+ :page.history/version "Version {1}"
+ :page.history/yesterday "Yesterday"
+
  :page.validation/alias-batch-multiple-owners "Aliases can't be batch-set on multiple pages."
  :page.validation/alias-duplicate-owner "This page is already an alias of another page."
  :page.validation/alias-owns-aliases "A page that has aliases can't be used as an alias."

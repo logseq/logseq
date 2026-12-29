@@ -29,13 +29,17 @@ val preview_marker :
 val query_owner : Model.block -> string option
 val tag_chip :
   key:string ->
+  editable:bool ->
   owner_uuid:string ->
   tag:string -> tuuid:string -> ident:string -> dbid:int -> Lui_elements.t
-val tags_el : string -> Model.block -> Lui_elements.t
+val tags_el : ?editable:bool -> string -> Model.block -> Lui_elements.t
 val guide_line_left : width:int -> float -> float
 (** Left inset of a guide line centered on the given offset. *)
 val property_guide : ?fold_width:int -> library:bool -> flat:bool -> Model.block -> Lui_elements.t
 val positioned_line :
+  ?static_area_data:Properties_state.area_data ->
+  ?include_live_data:bool ->
+  ?editable:bool ->
   Lui_ui.ui_context ->
   scope:string ->
   uuid:Properties_area.S.String_set.elt ->
@@ -56,6 +60,9 @@ val block_row_sig :
   ?virtualize:bool ->
   ?depth_signal:int Signal.signal ->
   ?flat:bool ->
+  ?on_toggle:(unit -> unit) ->
+  ?static_area_data:Properties_state.area_data ->
+  ?include_live_data:bool ->
   ?page_title:string ->
   ?setup:row_setup ->
   ?inherited_query:string option Signal.signal ->

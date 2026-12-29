@@ -39,12 +39,13 @@
                      (js-rows []))
 
                    (string/includes? sql "insert into tx_log")
-                   (let [[t tx created-at outliner-op tx-id] args]
+                   (let [[t tx created-at outliner-op tx-id username] args]
                      (swap! state update :tx-log assoc t {:t t
                                                           :tx tx
                                                           :created-at created-at
                                                           :outliner-op outliner-op
-                                                          :tx-id tx-id})
+                                                          :tx-id tx-id
+                                                          :username username})
                      nil)
 
                    (string/includes? sql "select t, tx, outliner_op, tx_id from tx_log")

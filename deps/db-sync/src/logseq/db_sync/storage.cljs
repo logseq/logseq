@@ -1,7 +1,9 @@
 (ns logseq.db-sync.storage
   (:require
+   ["node:zlib" :as zlib]
    [cljs-bean.core :as bean]
    [clojure.string :as string]
+   [clojure.walk :as walk]
    [datascript.core :as d]
    [datascript.storage :refer [IStorage]]
    [logseq.db-sync.checksum :as sync-checksum]
@@ -9,6 +11,29 @@
    [logseq.db.common.normalize :as db-normalize]
    [logseq.db.common.sqlite :as common-sqlite]
    [logseq.db.frontend.schema :as db-schema]))
+
+(def ^:private text-encoder (js/TextEncoder.))
+(def ^:private text-decoder (js/TextDecoder.))
+(def ^:private compress-min-chars 256)
+
+(defn- compress-text [value]
+  (if (and (string? value) (>= (.-length value) compress-min-chars))
+    (let [raw (.encode text-encoder value)
+          deflated (zlib/deflateRawSync raw)]
+      (if (< (.-byteLength deflated) (.-byteLength raw))
+        (js/Uint8Array. (.-buffer deflated) (.-byteOffset deflated) (.-byteLength deflated))
+        value))
+    value))
+
+(defn- decompress-text [value]
+  (cond
+    (or (nil? value) (string? value)) value
+    (instance? js/ArrayBuffer value)
+    (.decode text-decoder (zlib/inflateRawSync (js/Uint8Array. value)))
+    (js/ArrayBuffer.isView value)
+    (.decode text-decoder
+             (zlib/inflateRawSync (js/Uint8Array. (.-buffer value) (.-byteOffset value) (.-byteLength value))))
+    :else value))
 
 (defn- duplicate-column-error?
   [error column-name]
@@ -25,6 +50,33 @@
       (when-not (duplicate-column-error? error column-name)
         (throw error)))))
 
+(defn- table-column? [sql table-name column-name]
+  (boolean
+   (seq (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select name from pragma_table_info('" table-name "') where name = ?")
+                          column-name)))))
+
+(defn- table-exists? [sql table-name]
+  (boolean
+   (seq (common/get-sql-rows
+         (common/sql-exec sql
+                          "select 1 from sqlite_master where type = 'table' and name = ? limit 1"
+                          table-name)))))
+
+(defn clear-history-tables! [sql]
+  (common/sql-exec sql "delete from tx_page")
+  (common/sql-exec sql "delete from history_entity_version")
+  (common/sql-exec sql "delete from history_page_entity")
+  (common/sql-exec sql "delete from history_parent_child")
+  (common/sql-exec sql "delete from sync_meta where key in ('history-window-version', 'history-window-start-at')"))
+
+(defn drop-history-tables! [sql]
+  (common/sql-exec sql "drop table if exists tx_page")
+  (common/sql-exec sql "drop table if exists history_entity_version")
+  (common/sql-exec sql "drop table if exists history_page_entity")
+  (common/sql-exec sql "drop table if exists history_parent_child"))
+
 (defn init-schema! [sql]
   (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
   (common/sql-exec sql
@@ -35,6 +87,50 @@
                         ");"))
   (ensure-tx-log-column! sql "outliner_op")
   (ensure-tx-log-column! sql "tx_id")
+  (ensure-tx-log-column! sql "username")
+  (common/sql-exec sql
+                   (str "create table if not exists tx_page ("
+                        "t INTEGER not null,"
+                        "page_uuid TEXT not null,"
+                        "primary key (t, page_uuid)"
+                        ");"))
+  (common/sql-exec sql "create index if not exists tx_page_page_t on tx_page(page_uuid, t desc)")
+  (common/sql-exec sql "create index if not exists tx_log_created_at on tx_log(created_at)")
+  (when (and (table-exists? sql "history_entity_version")
+             (or (not (table-column? sql "history_entity_version" "deleted"))
+                 (table-column? sql "history_entity_version" "baseline_payload")))
+    (common/sql-exec sql "drop table if exists history_entity_version")
+    (common/sql-exec sql "drop table if exists history_page_entity")
+    (common/sql-exec sql "drop table if exists history_parent_child"))
+  (common/sql-exec sql
+                   (str "create table if not exists history_entity_version ("
+                        "version INTEGER not null,"
+                        "eid INTEGER not null,"
+                        "uuid TEXT not null,"
+                        "deleted INTEGER not null default 0,"
+                        "page_uuid TEXT,"
+                        "parent_uuid TEXT,"
+                        "title BLOB,"
+                        "block_order TEXT,"
+                        "outline_excluded INTEGER not null default 0,"
+                        "payload BLOB,"
+                        "primary key (version, uuid)"
+                        ");"))
+  (common/sql-exec sql "create index if not exists history_entity_asof on history_entity_version(uuid, version desc)")
+  (common/sql-exec sql
+                   (str "create table if not exists history_page_entity ("
+                        "page_uuid TEXT not null,"
+                        "uuid TEXT not null,"
+                        "first_version INTEGER not null,"
+                        "primary key (page_uuid, uuid)"
+                        ") without rowid;"))
+  (common/sql-exec sql
+                   (str "create table if not exists history_parent_child ("
+                        "parent_uuid TEXT not null,"
+                        "child_uuid TEXT not null,"
+                        "first_version INTEGER not null,"
+                        "primary key (parent_uuid, child_uuid)"
+                        ") without rowid;"))
   (common/sql-exec sql
                    (str "create table if not exists sync_meta ("
                         "key TEXT primary key,"
@@ -218,15 +314,266 @@
   (when (string? value)
     (keyword value)))
 
-(defn append-tx! [sql t tx-str created-at outliner-op tx-id]
-  (common/sql-exec sql
-                   (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id) values (?, ?, ?, ?, ?)"
-                        " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id")
-                   t
-                   tx-str
-                   created-at
-                   (outliner-op->sql outliner-op)
-                   (when tx-id (str tx-id))))
+(defn append-tx!
+  ([sql t tx-str created-at outliner-op tx-id]
+   (append-tx! sql t tx-str created-at outliner-op tx-id [] nil))
+  ([sql t tx-str created-at outliner-op tx-id page-uuids]
+   (append-tx! sql t tx-str created-at outliner-op tx-id page-uuids nil))
+  ([sql t tx-str created-at outliner-op tx-id page-uuids username]
+   (common/sql-exec sql
+                    (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?)"
+                         " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
+                    t
+                    tx-str
+                    created-at
+                    (outliner-op->sql outliner-op)
+                    (when tx-id (str tx-id))
+                    (when (string? username) username))
+   (common/sql-exec sql "delete from tx_page where t = ?" t)
+   (doseq [page-uuid (distinct page-uuids)]
+     (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" t page-uuid))))
+
+(defn- ref-entity-id [value]
+  (cond
+    (integer? value) value
+    (and (map? value) (integer? (:db/id value))) (:db/id value)
+    :else nil))
+
+(defn- ref-entity-uuid [value]
+  (some-> value :block/uuid str))
+
+(defn- has-tag? [entity tag-ident]
+  (some (fn [tag]
+          (or (= (:db/ident tag) tag-ident)
+              (= tag tag-ident)))
+        (:block/tags entity)))
+
+(defn- page-entity? [entity]
+  (or (some? (:block/name entity))
+      (some? (:db/ident entity))
+      (has-tag? entity :logseq.class/Page)
+      (has-tag? entity :logseq.class/Journal)
+      (has-tag? entity :logseq.class/Tag)
+      (has-tag? entity :logseq.class/Property)))
+
+(defn- containing-page-ids [db entity-id]
+  (let [entity (d/entity db entity-id)
+        direct-page-id (some-> entity :block/page ref-entity-id)]
+    (loop [current-id entity-id
+           seen #{}
+           depth 0
+           pages (if (integer? direct-page-id) #{direct-page-id} #{})]
+      (if (and (integer? current-id)
+               (not (contains? seen current-id))
+               (< depth 64))
+        (if-let [entity (d/entity db current-id)]
+          (let [parent-id (ref-entity-id (:block/parent entity))
+                pages (if (page-entity? entity) (conj pages current-id) pages)]
+            (recur parent-id (conj seen current-id) (inc depth) pages))
+          pages)
+        pages))))
+
+(def ^:private ownership-ref-attrs #{:block/page :block/parent})
+
+(defn- tx-page-uuids
+  "User-page ownership touched by a raw tx report, in either direction.
+
+  Follows entity ownership (:e and :block/page/:block/parent targets) rather than
+  arbitrary references (:block/refs, :block/tags) so mentioning another page or
+  tag does not pollute that referenced page's timeline with phantom versions."
+  [db-before db-after tx-data]
+  (let [touched (reduce
+                 (fn [ids datom]
+                   (let [ids (conj ids (:e datom))]
+                     (if (and (integer? (:v datom))
+                              (contains? ownership-ref-attrs (:a datom)))
+                       (conj ids (:v datom))
+                       ids)))
+                 #{}
+                 tx-data)
+        page-ids (reduce
+                  (fn [pages entity-id]
+                    (reduce
+                     (fn [pages db]
+                       (into pages (containing-page-ids db entity-id)))
+                     pages
+                     [db-before db-after]))
+                  #{}
+                  touched)]
+    (into []
+          (keep (fn [page-id]
+                  (let [before-page (d/entity db-before page-id)
+                        after-page (d/entity db-after page-id)
+                        page-uuid (or (:block/uuid after-page) (:block/uuid before-page))]
+                    (when page-uuid (str page-uuid)))))
+          page-ids)))
+
+(defn- outline-excluded-entity? [entity]
+  (boolean
+   (and entity
+        (or (some? (:logseq.property/created-from-property entity))
+            (some? (:block/closed-value-property entity))))))
+
+(defn- enrich-ref-identities
+  [db pulled]
+  (walk/postwalk
+   (fn [x]
+     (if (and (map? x) (= 1 (count x)) (some? (:db/id x)))
+       (let [entity (d/entity db (:db/id x))]
+         (cond-> x
+           (:block/uuid entity) (assoc :block/uuid (:block/uuid entity))
+           (:db/ident entity) (assoc :db/ident (:db/ident entity))))
+       x))
+   pulled))
+
+(defn- temporal-property-key? [k]
+  (and (keyword? k)
+       (let [s (str k)]
+         (or (string/starts-with? s ":logseq.property/")
+             (string/starts-with? s ":user.property/")
+             (string/starts-with? s ":user.property.")
+             (string/starts-with? s ":plugin.property/")
+             (string/starts-with? s ":plugin.property.")))))
+
+(defn- add-property-ref-metadata
+  [db pulled]
+  (if (map? pulled)
+    (let [refs (into []
+                     (keep (fn [[k _]]
+                             (when (temporal-property-key? k)
+                               (when-let [uuid (:block/uuid (d/entity db [:db/ident k]))]
+                                 {:db/ident k :block/uuid uuid}))))
+                     pulled)]
+      (cond-> pulled
+        (seq refs) (assoc :logseq.temporal/property-refs refs)))
+    pulled))
+
+(defn- compact-temporal-payload
+  "Strip attributes already stored in dedicated columns or transient timestamps.
+   Returns nil when no extra attributes remain (plain text blocks)."
+  [db eid page-uuid parent-uuid title block-order]
+  (let [pulled (d/pull db '[*] eid)
+        stripped (cond-> (dissoc pulled :db/id :block/uuid :block/created-at :block/updated-at)
+                   (and (string? title) (= title (:block/title pulled)))
+                   (dissoc :block/title)
+                   (and (string? block-order) (= block-order (:block/order pulled)))
+                   (dissoc :block/order)
+                   (and (string? page-uuid)
+                        (= page-uuid (some-> (:block/page pulled) :db/id (->> (d/entity db)) :block/uuid str)))
+                   (dissoc :block/page)
+                   (and (string? parent-uuid)
+                        (= parent-uuid (some-> (:block/parent pulled) :db/id (->> (d/entity db)) :block/uuid str)))
+                   (dissoc :block/parent))]
+    (when (seq stripped)
+      (common/write-transit
+       (add-property-ref-metadata db (enrich-ref-identities db stripped))))))
+
+(defn- entity-snapshot [db eid]
+  (when-let [entity (when eid (d/entity db eid))]
+    (when (:block/uuid entity)
+      (let [page-uuid (some-> entity :block/page ref-entity-uuid)
+            parent-uuid (some-> entity :block/parent ref-entity-uuid)
+            title (let [t (:block/title entity)] (when (string? t) t))
+            block-order (let [o (:block/order entity)] (when (string? o) o))]
+        {:deleted false
+         :page-uuid page-uuid
+         :parent-uuid parent-uuid
+         :title title
+         :block-order block-order
+         :outline-excluded (outline-excluded-entity? entity)
+         :payload (compact-temporal-payload db eid page-uuid parent-uuid title block-order)}))))
+
+(def ^:private deleted-snapshot
+  {:deleted true
+   :page-uuid nil
+   :parent-uuid nil
+   :title nil
+   :block-order nil
+   :outline-excluded false
+   :payload nil})
+
+(defn- has-entity-history? [sql entity-uuid]
+  (boolean
+   (select-one sql "select 1 from history_entity_version where uuid = ? limit 1" entity-uuid)))
+
+(defn- snapshot->row [version eid entity-uuid snap]
+  {:version version
+   :eid eid
+   :uuid entity-uuid
+   :deleted (:deleted snap)
+   :page-uuid (:page-uuid snap)
+   :parent-uuid (:parent-uuid snap)
+   :title (:title snap)
+   :block-order (:block-order snap)
+   :outline-excluded (:outline-excluded snap)
+   :payload (:payload snap)})
+
+(defn- entity-version-rows
+  "Changed entity states at one transaction boundary, coalesced per UUID.
+
+  Pre-existing entities emit a single lazy baseline row at version = 0 on their
+  first observed change; subsequent changes only store the new state."
+  [sql version db-before db-after tx-data]
+  (let [by-uuid
+        (reduce
+         (fn [acc eid]
+           (let [after-ent (d/entity db-after eid)
+                 before-ent (d/entity db-before eid)
+                 after-uuid (some-> after-ent :block/uuid str)
+                 before-uuid (some-> before-ent :block/uuid str)
+                 entity-uuid (or after-uuid before-uuid)]
+             (if-not entity-uuid
+               acc
+               (update acc entity-uuid
+                       (fn [{:keys [before-eid after-eid]}]
+                         {:before-eid (if before-uuid (max (or before-eid -1) eid) before-eid)
+                          :after-eid (if after-uuid (max (or after-eid -1) eid) after-eid)})))))
+         {}
+         (distinct (map :e tx-data)))]
+    (reduce
+     (fn [acc [entity-uuid {:keys [before-eid after-eid]}]]
+       (let [after-snap (or (entity-snapshot db-after after-eid) deleted-snapshot)
+             before-snap (entity-snapshot db-before before-eid)
+             effective-before (or before-snap deleted-snapshot)]
+         (if (= after-snap effective-before)
+           acc
+           (let [need-baseline? (and (some? before-snap)
+                                     (not (has-entity-history? sql entity-uuid)))
+                 after-row (assoc (snapshot->row version (or after-eid before-eid) entity-uuid after-snap)
+                                  :edge-page-uuids (into [] (keep identity) [(:page-uuid after-snap) (:page-uuid before-snap)])
+                                  :edge-parent-uuids (into [] (keep identity) [(:parent-uuid after-snap) (:parent-uuid before-snap)])
+                                  :edge-version version)]
+             (cond-> acc
+               need-baseline? (conj (snapshot->row 0 before-eid entity-uuid before-snap))
+               true (conj after-row))))))
+     []
+     by-uuid)))
+
+(defn- insert-history-entity-versions! [sql rows]
+  (doseq [{:keys [version eid uuid deleted page-uuid parent-uuid title block-order
+                  outline-excluded payload edge-page-uuids edge-parent-uuids edge-version]} rows]
+    (common/sql-exec sql
+                     (str "insert into history_entity_version "
+                          "(version, eid, uuid, deleted, page_uuid, parent_uuid, title, block_order, "
+                          "outline_excluded, payload) "
+                          "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                          "on conflict(version, uuid) do update set "
+                          "eid = excluded.eid, deleted = excluded.deleted, "
+                          "page_uuid = excluded.page_uuid, parent_uuid = excluded.parent_uuid, "
+                          "title = excluded.title, block_order = excluded.block_order, "
+                          "outline_excluded = excluded.outline_excluded, payload = excluded.payload")
+                     version eid uuid (if deleted 1 0) page-uuid parent-uuid
+                     (compress-text title) block-order
+                     (if outline-excluded 1 0) (compress-text payload))
+    (let [ev (or edge-version version)]
+      (doseq [p-uuid (distinct edge-page-uuids)]
+        (common/sql-exec sql
+                         "insert or ignore into history_page_entity (page_uuid, uuid, first_version) values (?, ?, ?)"
+                         p-uuid uuid ev))
+      (doseq [par-uuid (distinct edge-parent-uuids)]
+        (common/sql-exec sql
+                         "insert or ignore into history_parent_child (parent_uuid, child_uuid, first_version) values (?, ?, ?)"
+                         par-uuid uuid ev)))))
 
 (defn- tx-log-entry [row]
   (cond-> {:t (aget row "t")
@@ -240,6 +587,302 @@
          (common/sql-exec sql
                           "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
                           since-t))))
+
+(defn history-retention-before [sql created-before]
+  (or (some-> (select-one sql "select max(t) as version from tx_log where created_at < ?" created-before)
+              (aget "version"))
+      0))
+
+(defn prune-history-versions-through!
+  "Expire rows <= cutoff while keeping the single latest <= cutoff row for
+   entities that still have a surviving row > cutoff (their new baseline)."
+  [sql cutoff-version]
+  (when (and (number? cutoff-version) (pos? cutoff-version))
+    (common/sql-exec
+     sql
+     (str "delete from history_entity_version"
+          " where version <= ?"
+          " and not exists ("
+          "   select 1 from ("
+          "     select uuid, max(version) as keep_version"
+          "     from history_entity_version"
+          "     where version <= ?"
+          "       and uuid in (select distinct uuid from history_entity_version where version > ?)"
+          "     group by uuid"
+          "   ) keep"
+          "   where keep.uuid = history_entity_version.uuid"
+          "     and keep.keep_version = history_entity_version.version"
+          " )")
+     cutoff-version cutoff-version cutoff-version)
+    (common/sql-exec sql "delete from tx_page where t <= ?" cutoff-version)
+    (common/sql-exec sql
+                     "delete from history_page_entity where not exists (select 1 from history_entity_version h where h.uuid = history_page_entity.uuid)")
+    (common/sql-exec sql
+                     "delete from history_parent_child where not exists (select 1 from history_entity_version h where h.uuid = history_parent_child.child_uuid)")))
+
+(defn prune-history-before!
+  "Expire Time Machine data without deleting the forward sync journal."
+  [sql created-before]
+  (with-sql-transaction!
+   sql
+   (fn []
+     (when (table-column? sql "tx_log" "reverse_tx")
+       (common/sql-exec sql
+                        "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
+                        created-before))
+     (let [cutoff-version (history-retention-before sql created-before)]
+       (prune-history-versions-through! sql cutoff-version)))))
+
+(def history-retention-ms (* 365 24 60 60 1000))
+(def ^:private history-prune-interval-ms (* 24 60 60 1000))
+
+(defn prune-history-if-due!
+  [sql retention-ms now-ms]
+  (let [last-prune (some-> (get-meta sql :history-last-prune-at) (js/parseInt 10))]
+    (when (or (not (js/Number.isFinite last-prune))
+              (>= (- now-ms last-prune) history-prune-interval-ms))
+      (prune-history-before! sql (- now-ms retention-ms))
+      (set-meta! sql :history-last-prune-at now-ms))))
+
+(defn fetch-page-history-versions [sql page-uuid before-t min-created-at limit]
+  (mapv (fn [row]
+          (cond-> {:t (aget row "t")
+                   :created-at (aget row "created_at")
+                   :outliner-op (sql->outliner-op (aget row "outliner_op"))}
+            (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
+            (some? (aget row "username")) (assoc :username (aget row "username"))))
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
+                               " from tx_page join tx_log on tx_log.t = tx_page.t"
+                               " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
+                               " and tx_page.t >= coalesce((select min(version) from history_entity_version where version > 0), 9223372036854775807)"
+                               " order by tx_page.t desc limit ?")
+                          page-uuid before-t min-created-at limit))))
+
+(defn fetch-page-baseline-version
+  "Return the previous checkpoint version (or retention-before) when the page
+   already existed prior to its oldest visible version."
+  [sql page-uuid oldest-t retention-before]
+  (when (and (number? oldest-t) (pos? oldest-t) (> oldest-t retention-before))
+    (let [row (select-one sql
+                          "select version, deleted from history_entity_version where uuid = ? order by version asc limit 1"
+                          page-uuid)]
+      (when (or (nil? row)
+                (and (< (aget row "version") oldest-t)
+                     (= 0 (aget row "deleted"))))
+        (or (some-> (select-one sql "select max(t) as prev_t from tx_page where t < ?" oldest-t)
+                    (aget "prev_t"))
+            retention-before)))))
+
+(def ^:private projection-columns
+  "version, eid, uuid, deleted, page_uuid, parent_uuid, title, block_order, outline_excluded, payload")
+
+(def ^:private projection-columns-h
+  "h.version, h.eid, h.uuid, h.deleted, h.page_uuid, h.parent_uuid, h.title, h.block_order, h.outline_excluded, h.payload")
+
+(defn- projection-row-wire [row]
+  {:version (aget row "version")
+   :eid (aget row "eid")
+   :uuid (aget row "uuid")
+   :deleted (not= 0 (aget row "deleted"))
+   :page-uuid (aget row "page_uuid")
+   :parent-uuid (aget row "parent_uuid")
+   :title (decompress-text (aget row "title"))
+   :block-order (aget row "block_order")
+   :outline-excluded (aget row "outline_excluded")
+   :payload (decompress-text (aget row "payload"))})
+
+(def ^:private frontier-cte-sql
+  (str "select ? "
+       "union "
+       "select uuid from history_page_entity where page_uuid = ? "
+       "union "
+       "select child_uuid from history_parent_child where parent_uuid = ? "
+       "union "
+       "select e.child_uuid from frontier f cross join history_parent_child e "
+       "where e.parent_uuid = f.uuid"))
+
+(defn- row-wire-bytes [row]
+  (+ 128
+     (if-let [s (:title row)] (.-length s) 0)
+     (if-let [s (:payload row)] (.-length s) 0)))
+
+(defn- fetch-carry-in-rows [sql page-uuid after-version upper-version]
+  (if (not (pos? after-version))
+    []
+    (mapv projection-row-wire
+          (common/get-sql-rows
+           (common/sql-exec
+            sql
+            (str "with recursive "
+                 "old_frontier(uuid) as ("
+                 "  select ? "
+                 "  union "
+                 "  select uuid from history_page_entity where page_uuid = ? and first_version <= ? "
+                 "  union "
+                 "  select child_uuid from history_parent_child where parent_uuid = ? and first_version <= ? "
+                 "  union "
+                 "  select e.child_uuid from old_frontier f cross join history_parent_child e "
+                 "  where e.parent_uuid = f.uuid and e.first_version <= ?"
+                 "), "
+                 "new_frontier(uuid) as ("
+                 "  select ? "
+                 "  union "
+                 "  select uuid from history_page_entity where page_uuid = ? and first_version <= ? "
+                 "  union "
+                 "  select child_uuid from history_parent_child where parent_uuid = ? and first_version <= ? "
+                 "  union "
+                 "  select e.child_uuid from new_frontier f cross join history_parent_child e "
+                 "  where e.parent_uuid = f.uuid and e.first_version <= ?"
+                 "), "
+                 "joined(uuid) as (select uuid from new_frontier except select uuid from old_frontier), "
+                 "latest as ("
+                 "  select h.uuid, max(h.version) as version "
+                 "  from joined j cross join history_entity_version h "
+                 "  where h.uuid = j.uuid and h.version <= ? "
+                 "  group by h.uuid"
+                 ") "
+                 "select " projection-columns-h " from latest m "
+                 "cross join history_entity_version h "
+                 "where h.uuid = m.uuid and h.version = m.version "
+                 "order by h.version asc, h.uuid asc")
+            page-uuid page-uuid after-version page-uuid after-version after-version
+            page-uuid page-uuid upper-version page-uuid upper-version upper-version
+            after-version)))))
+
+(def ^:private default-projection-page-limit 512)
+(def ^:private default-projection-page-max-bytes (* 1536 1024))
+
+(defn fetch-page-projection-page
+  "Fetch bounded page-projection rows after `after-version`, stopping only at version
+   boundaries (>= 1) so a single transaction is never split and cursors always advance."
+  ([sql page-uuid after-version head-version]
+   (fetch-page-projection-page sql page-uuid after-version head-version {}))
+  ([sql page-uuid after-version head-version {:keys [limit max-bytes]}]
+   (let [limit (max 1 (or limit default-projection-page-limit))
+         max-bytes (max 4096 (or max-bytes default-projection-page-max-bytes))
+         min-version (if (pos? after-version) (inc after-version) 0)
+         raw-rows (mapv projection-row-wire
+                        (common/get-sql-rows
+                         (common/sql-exec
+                          sql
+                          (str "with recursive frontier(uuid) as (" frontier-cte-sql ") "
+                               "select " projection-columns " from history_entity_version "
+                               "where version >= ? and uuid in (select uuid from frontier) "
+                               "order by version asc, uuid asc limit ?")
+                          page-uuid page-uuid page-uuid min-version (inc limit))))
+         overflowed-count? (> (count raw-rows) limit)
+         candidates (if overflowed-count? (subvec raw-rows 0 limit) raw-rows)
+         {:keys [kept truncated?]}
+         (loop [idx 0
+                byte-count 0
+                acc []]
+           (if (>= idx (count candidates))
+             {:kept acc :truncated? overflowed-count?}
+             (let [row (nth candidates idx)
+                   next-bytes (+ byte-count (row-wire-bytes row))]
+               (if (and (pos? idx) (> next-bytes max-bytes))
+                 {:kept acc :truncated? true}
+                 (recur (inc idx) next-bytes (conj acc row))))))
+         last-ver (when (seq kept) (:version (peek kept)))
+         next-overflow-row (when (and truncated? (< (count kept) (count raw-rows)))
+                             (nth raw-rows (count kept)))
+         split-last-version? (and truncated?
+                                  (some? last-ver)
+                                  (some? next-overflow-row)
+                                  (= last-ver (:version next-overflow-row)))
+         ;; Never return next-after = 0; page boundaries are always at version >= 1.
+         trimmed (when (and split-last-version? (pos? last-ver))
+                   (into [] (take-while #(< (:version %) last-ver)) kept))
+         trimmed-last-ver (when (seq trimmed) (:version (peek trimmed)))
+         {:keys [page-rows has-more next-after]}
+         (cond
+           (not truncated?)
+           {:page-rows kept :has-more false :next-after head-version}
+
+           (and (not split-last-version?) (pos? last-ver))
+           {:page-rows kept :has-more true :next-after last-ver}
+
+           (and (seq trimmed) (pos? trimmed-last-ver))
+           {:page-rows trimmed :has-more true :next-after trimmed-last-ver}
+
+           :else
+           (let [target-ver (if (pos? last-ver)
+                              last-ver
+                              (or (some-> (select-one
+                                           sql
+                                           (str "with recursive frontier(uuid) as (" frontier-cte-sql ") "
+                                                "select min(version) as v from history_entity_version "
+                                                "where version > 0 and uuid in (select uuid from frontier)")
+                                           page-uuid page-uuid page-uuid)
+                                          (aget "v"))
+                                  head-version))
+                 full-rows (mapv projection-row-wire
+                                 (common/get-sql-rows
+                                  (common/sql-exec
+                                   sql
+                                   (str "with recursive frontier(uuid) as (" frontier-cte-sql ") "
+                                        "select " projection-columns " from history_entity_version "
+                                        "where version >= ? and version <= ? and uuid in (select uuid from frontier) "
+                                        "order by version asc, uuid asc")
+                                   page-uuid page-uuid page-uuid min-version target-ver)))
+                 more? (boolean
+                        (select-one
+                         sql
+                         (str "with recursive frontier(uuid) as (" frontier-cte-sql ") "
+                              "select 1 from history_entity_version "
+                              "where version > ? and uuid in (select uuid from frontier) limit 1")
+                         page-uuid page-uuid page-uuid target-ver))]
+             {:page-rows full-rows
+              :has-more more?
+              :next-after (if more? target-ver head-version)}))
+         carry-in (fetch-carry-in-rows sql page-uuid after-version (if has-more next-after head-version))]
+     {:rows (into carry-in page-rows)
+      :has-more has-more
+      :next-after next-after})))
+
+(defn fetch-page-projection-rows [sql page-uuid after-version]
+  (let [head (get-t sql)]
+    (loop [cursor after-version
+           acc []]
+      (let [{:keys [rows has-more next-after]}
+            (fetch-page-projection-page sql page-uuid cursor head)]
+        (let [acc (into acc rows)]
+          (if (and has-more (> next-after cursor))
+            (recur next-after acc)
+            acc))))))
+
+(defn fetch-entity-projection-rows [sql uuids after-version]
+  (let [uuids-json (js/JSON.stringify (clj->js uuids))]
+    (if (pos? after-version)
+      (mapv projection-row-wire
+            (common/get-sql-rows
+             (common/sql-exec
+              sql
+              (str "with req(uuid) as (select value from json_each(?)), "
+                   "carry as ("
+                   "  select h.uuid, max(h.version) as version "
+                   "  from req r cross join history_entity_version h "
+                   "  where h.uuid = r.uuid and h.version <= ? "
+                   "  group by h.uuid"
+                   ") "
+                   "select " projection-columns-h " from carry c "
+                   "cross join history_entity_version h "
+                   "where h.uuid = c.uuid and h.version = c.version "
+                   "union all "
+                   "select " projection-columns " from history_entity_version "
+                   "where version > ? and uuid in (select uuid from req) "
+                   "order by 1 asc, 3 asc")
+              uuids-json after-version after-version)))
+      (mapv projection-row-wire
+            (common/get-sql-rows
+             (common/sql-exec
+              sql
+              (str "select " projection-columns " from history_entity_version "
+                   "where uuid in (select value from json_each(?)) "
+                   "order by version asc, uuid asc")
+              uuids-json))))))
 
 (defn fetch-tx-receipts [sql through tx-ids]
   (if (zero? through)
@@ -387,20 +1030,52 @@
                          (= ext (get-meta sql key)))]
         (common/sql-exec sql "delete from sync_meta where key in (?, ?)" key at-key)))))
 
+(def history-checkpoint-interval-ms (* 5 60 1000))
+
+(defn- coalesce-history-window!
+  "Coalesce Time Machine checkpoints within a 5-minute window by advancing the
+   open checkpoint's version to new-t before writing this transaction's rows."
+  [sql new-t created-at]
+  (let [prev-v (some-> (get-meta sql :history-window-version) (js/parseInt 10))
+        win-start (some-> (get-meta sql :history-window-start-at) (js/parseInt 10))]
+    (if (and (js/Number.isFinite prev-v)
+             (pos? prev-v)
+             (< prev-v new-t)
+             (js/Number.isFinite win-start)
+             (>= created-at win-start)
+             (< (- created-at win-start) history-checkpoint-interval-ms))
+      (do
+        (common/sql-exec sql "update history_entity_version set version = ? where version = ?" new-t prev-v)
+        (common/sql-exec sql "update tx_page set t = ? where t = ?" new-t prev-v)
+        (common/sql-exec sql "update history_page_entity set first_version = ? where first_version = ?" new-t prev-v)
+        (common/sql-exec sql "update history_parent_child set first_version = ? where first_version = ?" new-t prev-v)
+        (set-meta! sql :history-window-version new-t))
+      (do
+        (set-meta! sql :history-window-version new-t)
+        (set-meta! sql :history-window-start-at created-at)))))
+
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
   (when-not (or (:db-sync/skip-tx-log? tx-meta)
                 (empty? tx-data))
     (let [created-at (common/now-ms)
+          _ (prune-history-if-due! sql history-retention-ms created-at)
           normalized-data (->> tx-data
                                (db-normalize/normalize-tx-data db-after db-before)
                                vec)
-          tx-str (common/write-transit normalized-data)]
+          tx-str (common/write-transit normalized-data)
+          page-uuids (tx-page-uuids db-before db-after tx-data)]
       (with-sql-transaction!
         sql
         (fn []
-          (let [new-t (inc (get-t sql))]
-            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
+          (let [new-t (inc (get-t sql))
+                entity-rows (entity-version-rows sql new-t db-before db-after tx-data)]
+            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) [] (:username tx-meta))
+            (when (seq entity-rows)
+              (coalesce-history-window! sql new-t created-at)
+              (doseq [page-uuid (distinct page-uuids)]
+                (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" new-t page-uuid))
+              (insert-history-entity-versions! sql entity-rows))
             (queue-asset-deletions! sql db-before tx-data)
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms
