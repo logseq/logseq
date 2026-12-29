@@ -177,7 +177,14 @@ let check_shortcuts invoke =
      && parseable global_after
      && Str_util.contains global_after "ctrl+shift+f5"
      && Str_util.contains global_after "ctrl+shift+f12");
-  model := Model.initial
+  model := Model.initial;
+  write global empty;
+  Ui_services.storage_set "ls-shortcuts" {|{:ui/toggle-left-sidebar ["f9"]}|};
+  ignore (save (fun on_saved -> Keymap_data.reassign_binding ~on_saved right shortcut));
+  Keymap_data.reload_shortcuts ();
+  check "saving a global shortcut does not import legacy UI bindings"
+    (Keymap_data.already_bound right shortcut &&
+     not (Str_util.contains (source global) left))
 
 let check_registry () =
   check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
