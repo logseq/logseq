@@ -8,6 +8,7 @@
             [frontend.state :as state]
             [frontend.test.noise :as test-noise]
             [frontend.worker.handler.page :as worker-page]
+            [frontend.worker.pipeline :as worker-pipeline]
             [frontend.worker.state :as worker-state]
             [frontend.worker.sync :as db-sync]
             [frontend.worker.sync.apply-txs :as sync-apply]
@@ -1914,6 +1915,53 @@
       (testing (str "seed=" seed " action=" action)
         (editor-case! rng action)))))
 
+(defn- with-merge-pipeline [f]
+  (let [previous @ldb/*transact-pipeline-fn]
+    (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+    (try (f) (finally (reset! ldb/*transact-pipeline-fn previous)))))
+
+(deftest merge-node-reference-test
+  (doseq [action [:editor-backspace :editor-forward-delete]
+          linked? [false true]]
+    (testing (str action " linked? " linked?)
+      (let [rng (make-rng 453124065)
+            gen #(rng-uuid rng)
+            conn (db-test/create-conn)
+            page (gen)
+            left (gen)
+            right (gen)
+            child (gen)
+            entity (fn [c id] (d/entity @c [:block/uuid id]))]
+        (with-merge-pipeline
+          (fn []
+            (ensure-base-page! conn page)
+            (create-block! conn (entity conn page) "Beta" right)
+            (create-block! conn (entity conn page) "Alpha-" left)
+            (create-block! conn (entity conn right) "note" child)
+            (let [tag (ensure-class! rng conn)
+                  property (ensure-property! conn "Related" {:logseq.property/type :node
+                                                             :db/cardinality :db.cardinality/one})]
+              (apply-ops! conn [[:batch-set-property [[right] :block/tags (:db/id tag) {}]]] {})
+              (when linked?
+                (apply-ops! conn [[:set-block-property [left (:db/ident property)
+                                                        (:db/id (entity conn right))]]] {})))))
+        (is (= linked? (contains? (set (map :block/uuid (:block/refs (entity conn left)))) right)))
+        (let [server (d/conn-from-db @conn)
+              peer (d/conn-from-db @conn)
+              from {:repo repo-a :conn conn :client (make-client repo-a)}
+              to {:repo repo-b :conn peer :client (make-client repo-b)}]
+          (with-test-repos {repo-a {:conn conn :ops-conn (new-client-ops-db)}
+                            repo-b {:conn peer :ops-conn (new-client-ops-db)}}
+            (fn []
+              (with-merge-pipeline
+                #(op-editor! action rng conn (atom {:pages #{page} :blocks #{right}}) gen))
+              (is (= "Alpha-Beta" (:block/title (entity conn left))) "local merge")
+              (sync-editor-edit! server from to)
+              (doseq [[label c] [["server" server] ["peer" peer] ["writer" conn]]]
+                (is (= "Alpha-Beta" (:block/title (entity c left))) label)
+                (is (= left (-> (entity c child) :block/parent :block/uuid)) label)
+                (is (nil? (entity c right)) label)))))))))
+
 ;; Snapshot the user's data before the server has a chance to rewrite it.
 ;; An offline burst has one writer, so no competing change can explain loss.
 (defn- user-facts [db]
@@ -1934,9 +1982,8 @@
                            (d/datoms db :eavt (:db/id entity)))])))
         (active-block-uuids db)))
 
-(deftest serial-edit-batches-property-test
-  (let [seed (or (env-seed) default-seed)
-        rng (make-rng seed)
+(defn- serial-edit-batches! [seed]
+  (let [rng (make-rng seed)
         gen #(rng-uuid rng)
         page (gen)
         server (db-test/create-conn)
@@ -1968,6 +2015,12 @@
                   (sync-editor-edit! server writer peer))
                 (doseq [conn [server (:conn peer) (:conn writer)]]
                   (is (= expected (user-facts @conn))))))))))))
+
+(deftest serial-edit-batches-property-test
+  (serial-edit-batches! (or (env-seed) default-seed)))
+
+(deftest undo-restores-sibling-order-across-sync-test
+  (serial-edit-batches! 1527630022))
 
 (deftest ^:long two-clients-online-offline-sim-test
   (testing "db-sync convergence with online/offline client and random ops"
