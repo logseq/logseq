@@ -1950,13 +1950,13 @@ let test_page_menu () =
           S.flush menu;
           check "normal page menu offers delete"
             (List.mem (I18n.t "page/delete") (menu_texts ()));
-          check "page history has a distinct menu label"
-            (List.mem (I18n.t "page/history") (menu_texts ())
-             && not (List.mem (I18n.t "page.history/time-machine") (menu_texts ())));
           check "normal page menu offers export"
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
             (List.mem (I18n.t "publish/dialog-title") (menu_texts ()));
+          check "page history has a distinct menu label"
+            (List.mem (I18n.t "page/history") (menu_texts ())
+             && not (List.mem (I18n.t "page.history/time-machine") (menu_texts ())));
           check "non-internal page has no convert-to-tag"
             (not (List.mem (I18n.t "page/convert-to-tag") (menu_texts ()))));
       (* built-in page: delete + convert hidden *)
