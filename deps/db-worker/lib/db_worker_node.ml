@@ -343,7 +343,7 @@ let rec drain_sse_write_state state =
           None
         end
         else begin
-          let type_, payload, bytes as item = Queue.pop state.sse_queue in
+          let (_, _, bytes) as item = Queue.pop state.sse_queue in
           state.sse_queued_bytes <- state.sse_queued_bytes - bytes;
           Some item
         end)
