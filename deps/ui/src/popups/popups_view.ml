@@ -872,9 +872,10 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
              [ ("data-keep-selection", "true")
              ; ("data-popup-owner", "block-context-menu") ]
            ~on_dismiss:(fun _ -> cm_close_sub st)
-           [ Icon_picker.picker_view ~del:false
-               ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
-               ~close:(fun () -> cm_close_sub st) ])
+           [ row ~min_width:0
+               [ Icon_picker.picker_view ~del:false
+                   ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
+                   ~close:(fun () -> cm_close_sub st) ] ])
 ;;
 
 (* Keep only values needed to position/apply a child so highlight changes
