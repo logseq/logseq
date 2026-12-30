@@ -1231,9 +1231,21 @@ export function clientRuntimeOptions(opts, clientIndex) {
   };
 }
 
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function ensureLocalSyncServer(opts) {
   const healthUrl = `${opts.httpBase}/health`;
-  const health = await fetchJson(healthUrl, 2500).catch((error) => ({
+  const health = await fetchJson(healthUrl, 10000).catch((error) => ({
     ok: false,
     status: "fetch-error",
     text: String(error),
@@ -1258,6 +1270,16 @@ async function ensureLocalSyncServer(opts) {
     }
   }
   if (result.code !== 0 || parsed?.status !== "ok") {
+    if (parsed?.message === "db-sync server already running" && pidAlive(parsed?.context?.pid)) {
+      logEvent(opts, {
+        event: "db-sync-server",
+        level: "warn",
+        status: "existing-slow-health",
+        pid: parsed.context.pid,
+        baseUrl: opts.httpBase,
+      });
+      return;
+    }
     throw new Error(
       [
         `Failed to start local db-sync server at ${opts.httpBase}.`,
