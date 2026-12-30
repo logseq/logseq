@@ -489,19 +489,29 @@ jobs:
             _build/default/test/native/test_search_native.exe
           ) &
           worker=$!
-          (cd deps/db-worker && _build/default/test/native/test_db_sync_sim_native.exe test "history-|^editor-|^merge-node-reference$") &
+          # Run history-interleavings separately, retaining every history-* group.
+          sync_tests() (
+            cd deps/db-worker
+            _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
+          )
+          sync_tests 'history-i' &
+          interleavings=$!
+          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
           sync_sim=$!
           cd deps/ui
           node _build/default/test/ui_test/test/test_main.js
           fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
           SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
           wait "$worker"
+          wait "$interleavings"
           wait "$sync_sim"
 
       - name: Check new Unicode operations and lint fixtures
         if: matrix.suite == 'contracts'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Compare the checked-out merge with its actual base, not the
+          # event's potentially older snapshot of the target branch.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           base=$BASE
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
