@@ -99,6 +99,27 @@ class DesktopBuildTest(unittest.TestCase):
                 main()
             self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=win-base-old\n")
 
+    def test_source_build_installs_only_lui_dependencies(self):
+        ui = Path(__file__).resolve().parents[2] / "deps/ui"
+        with tempfile.TemporaryDirectory() as tmp:
+            opam = Path(tmp, "opam")
+            opam.write_text('#!/bin/sh\necho "$@" >> "$LOG"\n')
+            opam.chmod(0o755)
+            log = Path(tmp, "commands")
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LOG=str(log))
+            for source in ("0", "1"):
+                log.write_text("")
+                subprocess.run(["sh", "scripts/install-opam-deps.sh"], cwd=ui,
+                               env=dict(env, LUI_DEPS_ONLY=source), check=True)
+                calls = [line.split() for line in log.read_text().splitlines()]
+                installs = [args for args in calls if args[0] in ("install", "reinstall")]
+                self.assertTrue(any("logseq-native-http" in args for args in installs))
+                if source == "1":
+                    self.assertEqual([args for args in installs if "lui" in args],
+                                     [["install", "-y", "--deps-only", "lui"]])
+                else:
+                    self.assertEqual([args[0] for args in installs if "lui" in args], ["install", "reinstall"])
+
     def test_tree_round_trip_and_corrupt_archive(self):
         script = Path(__file__).resolve().with_name("desktop-tree.sh")
         with tempfile.TemporaryDirectory() as tmp:

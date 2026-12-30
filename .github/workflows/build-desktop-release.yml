@@ -347,6 +347,7 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         working-directory: deps/ui
         env:
+          LUI_DEPS_ONLY: '1'
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: sh scripts/install-opam-deps.sh
       - name: Preserve completed Windows worker dependencies on UI setup failure
@@ -357,10 +358,9 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
-      - name: Validate and prune the switch
+      - name: Prune the switch
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
-          opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
       - name: Check native build SDK
         if: steps.dune.outcome == 'success'
