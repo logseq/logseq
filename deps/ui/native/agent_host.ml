@@ -311,28 +311,12 @@ let execute ~select ~read_state ~focus ~valid session name args =
 let invoke ?(valid=fun () -> true) session =
   execute ~select:Agent_graph.selection ~read_state:snapshot ~focus:focus_pane ~valid session
 
-let mcp_server ~call operations =
-  let make tool =
-    Mcp_kit.Tool.make ~title:tool.name ~description:(tool_description tool)
-      ~input_schema:(schema tool.input) ~output_schema:(schema tool.output) tool.name (fun args ->
-        let value = call tool.name args in
-        let text = J.to_string value in
-        match value with
-        | `Assoc ["error", _] -> Ok (Mcp_kit.Tool.error_text text)
-        | _ -> Ok { (Mcp_kit.Tool.text text) with structured_content=Some value }) in
-  let server = Mcp_kit.Server.create ~name:"Logseq scoped tools" ~version:(string_of_int version) () in
-  match Mcp_kit.Server.add_tools server (List.map make operations) with
-  | Ok result -> result
-  | Error _ -> invalid_arg "Duplicate agent tool declaration"
-
 let expose session =
   let g = session.access in
   if g.principal <> Mcp then reject Denied;
   let state = snapshot () in
   let view = grant_view g state in
-  let requests = Native_mcp_transport.requests () in
-  let call name args =
-    let cancelled = Native_mcp_transport.cancellation requests in
+  let call ~cancelled name args =
     let timeout = match List.find_opt (fun t -> t.name = name) tools with
       | Some {op=(Insert|Tasks|Move|Upsert); _} -> deadline_ms + approval_ms
       | _ -> deadline_ms in
@@ -344,8 +328,19 @@ let expose session =
     match Native_api_runtime.call_on_main ~timeout_seconds:(float timeout /. 1000.) run with
     | Ok value -> Native_json.yojson_of_js value
     | Error _ -> failure Failed in
-  let server = mcp_server ~call (available ~implemented view state) in
-  match Native_server_control.register_agent ~live:g.live ~requests server with
+  let scoped_tools =
+    List.map (fun tool ->
+      { Native_mcp_backend.name = tool.name
+      ; title = tool.name
+      ; description = tool_description tool
+      ; input_schema = schema tool.input
+      ; output_schema = schema tool.output })
+      (available ~implemented view state)
+  in
+  let create_transport ~host ~port =
+    Native_mcp_backend.create_scoped_transport ~version ~tools:scoped_tools ~call ~host ~port
+  in
+  match Native_server_control.register_agent ~live:g.live ~create_transport with
   | Error _ -> revoke session; reject Unsupported
   | Ok (token, unregister) ->
       let dispose = session.unregister in

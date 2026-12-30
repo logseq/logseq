@@ -6,7 +6,7 @@ type stream =
   ; owner : string option
   }
 
-type scoped = { endpoint : Native_mcp_transport.t; live : bool Atomic.t }
+type scoped = { endpoint : Native_mcp_backend.transport; live : bool Atomic.t }
 
 type endpoint = {
   path : string;
@@ -22,7 +22,7 @@ type t =
   ; lifecycle : Native_api_dispatcher.lifecycle -> unit
   ; lock : Mutex.t
   ; mutable server : Http_server.server option
-  ; mutable transport : Native_mcp_transport.t option
+  ; mutable transport : Native_mcp_backend.transport option
   ; mutable bound_port : int option
   ; mutable config : Native_server_config.config
   ; scoped : (string, scoped) Hashtbl.t
@@ -62,14 +62,14 @@ let scoped_prefix = "logseq_agent_"
 
 (* The server keeps only the fingerprint. Each grant has a separate MCP
    registry, so even tools/list and session initialization are scoped. *)
-let register_agent t ~live ~requests server =
+let register_agent t ~live ~create_transport =
   Mutex.protect t.lock (fun () ->
     match t.bound_port with
     | Some port when t.config.mcp_enabled && Atomic.get live &&
                      List.mem t.config.host ["127.0.0.1"; "::1"; "localhost"] ->
         let token = scoped_prefix ^ Native_server_config.random_hex 32 in
         let hash = fingerprint token in
-        let endpoint = Native_mcp_transport.scoped ~requests ~server ~host:t.config.host ~port in
+        let endpoint = create_transport ~host:t.config.host ~port in
         Hashtbl.add t.scoped hash { endpoint; live };
         Ok (token, (fun () -> drop_grants t ((<>) hash)))
     | _ -> Error "A running loopback MCP server is required")
@@ -119,21 +119,21 @@ let write_json ?(status = 200) ?(headers = []) res body =
 let write_json_error ?(status = 500) res message =
   write_json ~status res (Native_json.stringify_js (Native_json.error_json message))
 
-let write_transport_response res (response : Native_mcp_transport.response) =
+let write_transport_response res (response : Native_mcp_backend.response) =
   match response.body with
-  | Native_mcp_transport.Empty -> write_empty res ~status:response.status ~headers:response.headers
-  | Native_mcp_transport.Json body ->
+  | Native_mcp_backend.Empty -> write_empty res ~status:response.status ~headers:response.headers
+  | Native_mcp_backend.Json body ->
       write_final res ~status:response.status ~headers:response.headers ~body
-  | Native_mcp_transport.Text body ->
+  | Native_mcp_backend.Text body ->
       write_final res ~status:response.status ~headers:response.headers ~body
-  | Native_mcp_transport.Sse_messages messages ->
+  | Native_mcp_backend.Sse_messages messages ->
       Http_server.write_head res ~status:response.status ~headers:(finish_headers response.headers);
       List.iter
         (fun message ->
           Http_server.write res ("event: message\ndata: " ^ message ^ "\n\n"))
         messages;
       Http_server.res_end res
-  | Native_mcp_transport.Open_sse_stream ->
+  | Native_mcp_backend.Open_sse_stream ->
       Http_server.write_head res ~status:response.status ~headers:(finish_headers response.headers)
 
 let remove_stream t session_id stream_id =
@@ -255,7 +255,7 @@ let route t req res =
         match endpoint with
         | Some transport ->
             write_transport_response res
-              (Native_mcp_transport.handle_post transport
+              (transport.Native_mcp_backend.handle_post
                  ~headers:(Http_server.req_headers req)
                  ~body:(Http_server.req_body req))
         | None -> write_json_error ~status:503 res "MCP server is not running")
@@ -263,11 +263,11 @@ let route t req res =
         match endpoint with
         | Some transport ->
             let response =
-              Native_mcp_transport.handle_get transport
+              transport.Native_mcp_backend.handle_get
                 ~headers:(Http_server.req_headers req)
             in
             (match response.body, request_session_id req with
-             | Native_mcp_transport.Open_sse_stream, Some session_id when response.status = 200 ->
+             | Native_mcp_backend.Open_sse_stream, Some session_id when response.status = 200 ->
                  register_stream t req res session_id owner
              | _ -> ());
             write_transport_response res response
@@ -277,7 +277,7 @@ let route t req res =
         | Some transport ->
             let session_id = request_session_id req in
             let response =
-              Native_mcp_transport.handle_delete transport
+              transport.Native_mcp_backend.handle_delete
                 ~headers:(Http_server.req_headers req)
             in
             (match session_id with
@@ -313,11 +313,14 @@ let rec start t config =
       Http_server.close server;
       Error (Printexc.to_string exn)
   | Ok port ->
-      let mcp_server = Native_mcp_tools.create_server t.invoke in
-      let transport = Native_mcp_transport.create ~server:mcp_server ~host:config.host ~port in
+      let transport =
+        if config.mcp_enabled then
+          Some (Native_mcp_backend.create_desktop_transport ~invoke:t.invoke ~host:config.host ~port)
+        else None
+      in
       Mutex.lock t.lock;
       t.server <- Some server;
-      t.transport <- Some transport;
+      t.transport <- transport;
       t.bound_port <- Some port;
       Mutex.unlock t.lock;
       Option.iter (fun extension -> extension.announce port) endpoint;
@@ -354,5 +357,5 @@ let session_count t =
   let transport = t.transport in
   Mutex.unlock t.lock;
   match transport with
-  | Some transport -> Native_mcp_transport.session_count transport
+  | Some transport -> transport.Native_mcp_backend.session_count ()
   | None -> 0
