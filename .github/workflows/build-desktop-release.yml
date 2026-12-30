@@ -321,14 +321,12 @@ jobs:
         run: |
           opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Restore Dune compilation cache
+      - name: Restore Dune build tree
         id: dune
         uses: actions/cache/restore@v5
         with:
-          # Intel macOS and Windows keep the incremental build trees, isolated
-          # from the packaged apps. Dune rechecks sources on every build.
-          path: &dune-path ${{ runner.temp }}/${{ steps.switch.outputs.family && 'native-build' || 'desktop-dune' }}
-          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
+          path: &dune-path ${{ runner.temp }}/native-build
+          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ github.sha }}
           restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
@@ -360,22 +358,17 @@ jobs:
           fi
       - name: Build Native application and SQLite worker
         env:
-          DUNE_CACHE: ${{ steps.switch.outputs.family && 'disabled' || 'enabled' }}
-          DUNE_CACHE_STORAGE_MODE: copy
-          DUNE_CACHE_ROOT: ${{ runner.temp }}/desktop-dune
+          DUNE_CACHE: disabled
         run: |
           mkdir -p builds
-          if [[ "$DUNE_CACHE" == disabled ]]; then
-            arguments=(--build-root "$RUNNER_TEMP/native-build")
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              for target in ${WINDOWS_TERMINAL_TESTS:?}; do
-                arguments+=(--host-target "$target")
-              done
-            fi
+          arguments=(--build-root "$RUNNER_TEMP/native-build")
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            for target in ${WINDOWS_TERMINAL_TESTS:?}; do
+              arguments+=(--host-target "$target")
+            done
             python deps/ui/ocaml_host/build.py "${arguments[@]}"
           else
-            python3 deps/ui/ocaml_host/build.py
-            opam exec -- dune cache trim --size=150MB
+            python3 deps/ui/ocaml_host/build.py "${arguments[@]}"
           fi
       - name: Exercise Ghostty and ConPTY on Windows
         if: runner.os == 'Windows'
@@ -396,7 +389,7 @@ jobs:
         with:
           key: ${{ steps.switch.outputs.key }}
           family: ${{ steps.switch.outputs.family }}
-      - name: Save Dune compilation cache
+      - name: Save Dune build tree
         if: steps.dune.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
