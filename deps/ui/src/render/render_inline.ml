@@ -3509,11 +3509,17 @@ and try_block_url s i =
 and try_url s i =
   if Str_util.starts_at s i "http://" || Str_util.starts_at s i "https://" then (
     let n = String.length s in
-    let rec stop j =
-      if j >= n || List.mem s.[j] [ ' '; '\t'; '\n'; ')'; ']'; '"' ] then j
-      else stop (j + 1)
+    let rec stop j depth =
+      if j >= n then j
+      else
+        match s.[j] with
+        | ' ' | '\t' | '\n' | ']' | '"' -> j
+        | '(' -> stop (j + 1) (depth + 1)
+        | ')' when depth > 0 -> stop (j + 1) (depth - 1)
+        | ')' -> j
+        | _ -> stop (j + 1) depth
     in
-    let j = stop i in
+    let j = stop i 0 in
     let url = sub s i (j - i) in
     Some
       (external_link ~label:url url [ D.txt url ], j - i, Rs_atomic (url, "ed-url")))
