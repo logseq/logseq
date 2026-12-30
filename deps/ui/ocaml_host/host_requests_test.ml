@@ -7923,7 +7923,9 @@ let () = with_test_entry (fun () ->
       let rows = Signal.state ctx.ui_scheduler projection in
       source := Some rows;
       Lazy_children.window_rows
-        ~can_preview_page:(function P.Block {block; _} -> block.block_title <> "101" && block.block_title <> "125" | _ -> false)
+        ~can_preview_page:(function
+          | P.Block {block; _} -> not (List.mem block.block_title ["8"; "101"; "125"])
+          | _ -> false)
         ~preview_row:(fun item _ -> label "Preview " item)
         ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
         ~active_key:(Signal.constant ctx.ui_scheduler None)
@@ -7936,6 +7938,11 @@ let () = with_test_entry (fun () ->
     let root = List.hd (Lui_store.root_ids store) in
     let find text = List.find_opt (fun id -> Lui_store.string_prop store id "text" = Some text)
         (Lui_store.preorder store) in
+    check "The first large-page frame mounts leading rows and previews the rest"
+      (find "Row 0" <> None && find "Row 7" <> None && find "Row 9" = None
+       && find "Preview 9" <> None);
+    check "Rows not eligible for a preview stay interactive on the first frame"
+      (find "Row 8" <> None && find "Preview 8" = None);
     let position = ref (-3200.) in
     let update fast =
       Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun _ -> false)

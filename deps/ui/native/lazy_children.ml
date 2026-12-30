@@ -413,6 +413,8 @@ let window_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~pr
       && match projection.sections with
          | [section] -> not section.section.page.page_outline_pending
          | _ -> false in
+    let initial_large_page = initial && page_previews && projection.row_count > 128 in
+    if initial_large_page then mount_budget := 8;
     let mount_stop = ref (if initial && object_page then 0. else bounds.stop) in
     let visit id row height =
       let first = offsets.offset in
@@ -459,7 +461,7 @@ let window_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~pr
             (match previous_preview with
              | Some (Window_preview (item, _), _) -> item == row
              | Some _ -> assert false
-             | None -> bounds.motion = Steady || eligible row)
+             | None -> (not initial_large_page && bounds.motion = Steady) || eligible row)
         | None -> match can_preview_journal, row with
         | Some eligible, _ ->
             eligible row
@@ -483,7 +485,7 @@ let window_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~pr
       if preview && not leading && bounds.motion <> Fling then mount_debt := true;
       (* Keep visible previews painted until their interactive rows take
          over, even on the first visit before we have a measurement. *)
-      let show = leading || not preview || bounds.motion = Fling
+      let show = initial_large_page || leading || not preview || bounds.motion = Fling
           || (bounds.motion = Settling &&
               (Hashtbl.mem measured id || (first < bounds.visible_stop && last > bounds.visible_start))) in
       if pinned || (in_window && not defer && not above && show) then begin
