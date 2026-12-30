@@ -24,24 +24,24 @@ let check_scalars scalars =
   let text = host raw in
   let source = Gp_utf8.encode text in
   let n = String.length raw in
-  check "worker payload" (Worker_text.decode_utf8 raw = text);
-  check "wire bytes" (Worker_text.utf8_length text = n);
+  check "worker payload" (Unicode.decode_utf8 raw = text);
+  check "wire bytes" (Unicode.utf8_length text = n);
   check "exact round trip" (Moji.Utf8.encode (Ui_text.of_string_lossy text) = Bytes.of_string raw);
   let check_cut prefix budget =
     check "worker unit budget"
-      (Worker_text.truncate_utf8 ~max_bytes:max_int ~max_units:budget text = prefix);
+      (Unicode.truncate_utf8 ~max_bytes:max_int ~max_units:budget text = prefix);
     check "UI unit budget" (Ui_unicode.truncate_utf16 text (Ui_unicode.utf16_budget budget) = prefix)
   in
   let rec loop prefix start units = function
     | [] ->
         check_cut text units;
-        check "full byte budget" (Worker_text.truncate_utf8 ~max_bytes:n text = text);
+        check "full byte budget" (Unicode.truncate_utf8 ~max_bytes:n text = text);
         check "unit count" (Ui_text.utf16_length text = units && Unicode.js_length text = units)
     | (scalar, width) :: rest ->
         let stop = start + String.length scalar in
         check "Mldoc byte span" (Gp_utf8.slice source start ~end_:stop () = host scalar);
         for budget = start to stop - 1 do
-          check "worker byte budget" (Worker_text.truncate_utf8 ~max_bytes:budget text = prefix)
+          check "worker byte budget" (Unicode.truncate_utf8 ~max_bytes:budget text = prefix)
         done;
         for budget = units to units + width - 1 do check_cut prefix budget done;
         loop (prefix ^ host scalar) stop (units + width) rest
@@ -82,7 +82,7 @@ let invalid f = match f () with
 
 let () =
   let raw = "Â£中😀\000" in
-  check "decode packed bytes once" (Worker_text.decode_utf8 raw = host raw);
+  check "decode packed bytes once" (Unicode.decode_utf8 raw = host raw);
   let source = Gp_utf8.encode (host "中😀") in
   check "clamp span" (Gp_utf8.slice source (-1) ~end_:100 () = host "中😀");
   check "reversed span" (Gp_utf8.slice source 3 ~end_:0 () = "");
@@ -91,7 +91,7 @@ let () =
       check "invalid byte stop" (invalid (fun () -> Gp_utf8.slice source 0 ~end_:i ())))
     [1; 2; 4; 5; 6];
   List.iter (fun raw ->
-      check "reject malformed wire data" (invalid (fun () -> Worker_text.decode_utf8 raw)))
+      check "reject malformed wire data" (invalid (fun () -> Unicode.decode_utf8 raw)))
     ["\128"; "\192\128"; "\237\160\128"; "\240\159"; "\244\144\128\128"];
   List.iter (fun raw ->
       let buf = Buffer.create 8 in

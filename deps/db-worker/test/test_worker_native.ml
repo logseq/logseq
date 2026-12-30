@@ -961,21 +961,21 @@ let () =
 let () =
   let text = "A😀中Z" in
   check "truncation respects both UTF-8 and UTF-16 limits"
-    (Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
-     && Worker_text.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
-     && Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
-     && Worker_text.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
+    (Unicode.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
+     && Unicode.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
+     && Unicode.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
+     && Unicode.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
   check "truncated invalid input uses replacement characters"
-    (Worker_text.truncate_utf8 ~max_bytes:3 "\255x" = "�");
+    (Unicode.truncate_utf8 ~max_bytes:3 "\255x" = "�");
   let long_text = String.make 100_000 'a' in
   let before = Gc.allocated_bytes () in
-  let short = Worker_text.truncate_utf8 ~max_bytes:4 long_text in
+  let short = Unicode.truncate_utf8 ~max_bytes:4 long_text in
   let allocated = Gc.allocated_bytes () -. before in
   check "native truncation avoids allocating the full input"
     (short = "aaaa" && allocated < 4096.);
   let malformed = "\255" ^ long_text in
   let before = Gc.allocated_bytes () in
-  let short = Worker_text.truncate_utf8 ~max_bytes:3 malformed in
+  let short = Unicode.truncate_utf8 ~max_bytes:3 malformed in
   let allocated = Gc.allocated_bytes () -. before in
   check "malformed prefix does not force decoding the discarded suffix"
     (short = "�" && allocated < 4096.);

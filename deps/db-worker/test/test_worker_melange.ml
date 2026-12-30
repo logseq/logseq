@@ -172,7 +172,7 @@ let () =
     let lone_low = Js.String.fromCharCode 0xdc00 in
     List.iter
       (fun text ->
-         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+         Fest.equal (Unicode.utf8_length text) (buffer_utf8_length text) Fest.expect)
       [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
