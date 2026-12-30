@@ -737,6 +737,11 @@ function runProcess(command, args, opts, extraEnv) {
   });
 }
 
+function cliStartupHealthTimeout(parsed, result) {
+  const text = `${parsed?.error?.message || ""}\n${result?.stdout || ""}\n${result?.stderr || ""}`;
+  return text.includes("Worker request timeout") && text.includes("startup-health");
+}
+
 export async function runCli(opts, args, context = {}, { retryFetchFailure = false } = {}) {
   const cliBin =
     opts.clientIndex != null && opts.clientClis?.[opts.clientIndex]
@@ -758,18 +763,37 @@ export async function runCli(opts, args, context = {}, { retryFetchFailure = fal
       : null;
   const traceCreateTree = context.op === "create-tree";
   const invocation = opts.stressInvocations?.start(opts.clientName, "cli", context);
-  const result = await runProcess(command.command, [...command.args, ...args], opts, {
-    LOGSEQ_CLI_STRESS_CREATE_TREE_TRACE: traceCreateTree ? "1" : "",
-  }).finally(() => invocation?.finish());
-  const endMs = performance.now();
+  let result = null;
   let parsed = null;
-  if (result.stdout) {
-    try {
-      parsed = JSON.parse(result.stdout);
-    } catch {
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      result = await runProcess(command.command, [...command.args, ...args], opts, {
+        LOGSEQ_CLI_STRESS_CREATE_TREE_TRACE: traceCreateTree ? "1" : "",
+      });
       parsed = null;
+      if (result.stdout) {
+        try {
+          parsed = JSON.parse(result.stdout);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!cliStartupHealthTimeout(parsed, result) || attempt >= 3) {
+        break;
+      }
+      logEvent(opts, {
+        event: "cli-startup-health-retry",
+        level: "warn",
+        context,
+        attempt: attempt + 1,
+        elapsedMs: result.elapsedMs,
+      });
+      await delay(1000 * (attempt + 1));
     }
+  } finally {
+    invocation?.finish();
   }
+  const endMs = performance.now();
 
   const classification = classifyCliResult(result, parsed, context);
   if (retryFetchFailure && cliFetchFailed({ ...classification, parsed, result })) {
