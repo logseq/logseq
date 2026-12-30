@@ -18,6 +18,7 @@ val stroke_of : Ui_services.ev -> string option
 val page_menu_navigated : unit -> bool
 val page_menu_items : string -> Ui_services.el list
 val page_menu_key : Ui_services.ev -> bool
+val source_owns_shortcuts : Ui_services.el option -> bool
 val on_global_key : Ui_services.ev -> unit
 val on_normal_key : Ui_services.ev -> unit
 type vertical_phase =

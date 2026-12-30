@@ -1279,11 +1279,14 @@ let local_navigation ev =
             (!S.focused_pane_scope ()))
   | _ -> false
 
+let source_owns_shortcuts target =
+  source_editor target
+  || (Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus
+      && not (is_editable_target target))
+
 let on_global_key ev =
-  if source_editor ev.Ui_services.target then cancel_pending_chord ()
+  if source_owns_shortcuts ev.Ui_services.target then cancel_pending_chord ()
   else if page_menu_key ev then ()
-  else if Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus
-          && not (is_editable_target ev.target) then cancel_pending_chord ()
   else if !Runtime.editor_popup_open && (ev_key ev = "Enter" || ev_key ev = "Escape") then
     cancel_pending_chord ()
   else if ev.Ui_services.default_prevented || input_composing ev || local_navigation ev

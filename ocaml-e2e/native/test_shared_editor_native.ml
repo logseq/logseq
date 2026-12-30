@@ -61,6 +61,10 @@ let () =
       let source = "const café = 1; /" in
       let* _ = type_source source in
       let* _ = expect_source source in
+      let* () = driver.press_key "ControlOrMeta+k" in
+      let* _ = expect_source source in
+      let* () = driver.press_key "ControlOrMeta+Shift+p" in
+      let* _ = expect_source source in
       let* () = driver.press_key "ControlOrMeta+b" in
       let* () = driver.press_key "ControlOrMeta+Enter" in
       let* _ = type_source "second" in

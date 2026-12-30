@@ -162,7 +162,7 @@ try {
   };
   const sourceKeys = async () => {
     await page.keyboard.type(" /");
-    for (const key of ["b", "i", "Shift+h", "Shift+s", "Enter"])
+    for (const key of ["b", "i", "Shift+h", "Shift+s", "k", "Shift+p", "Enter"])
       await page.keyboard.press("ControlOrMeta+" + key);
     await page.keyboard.type("y");
     await page.keyboard.press("Shift+Enter");
@@ -190,6 +190,7 @@ try {
   await page.locator("a.menu-link.chosen").filter({hasText: /math block/i}).first().waitFor();
   await page.keyboard.press("Enter");
   await mathLoading;
+  await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.press("ControlOrMeta+v");
   await page.keyboard.press("ControlOrMeta+Enter");
   await page.keyboard.type("ab");
@@ -209,6 +210,12 @@ try {
   await page.locator("#block-content-" + math + " .latex").click();
   await expectSource(math, "x/\n【【 /\ny\nz");
   await page.keyboard.press("Escape");
+
+  await page.waitForSelector(".cm-content:focus", {state: "detached"});
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.waitForSelector(".cp__cmdk-search-input:focus");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".cp__cmdk-search-input:focus", {state: "detached"});
 
   const date = await createBlock("Date");
   await edit(date);

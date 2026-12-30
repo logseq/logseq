@@ -71,7 +71,8 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; breadcrumb_titles = Title_refs.breadcrumb_titles
   ; is_mac = env.is_mac
   ; matches_shortcut = (fun cid ev -> Keymap_data.matches_key cid
-        ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt)
+        ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt
+        && not (Editor_keys.source_owns_shortcuts (Ui_services.dom_active_element ())))
   ; dev_build = env.dev_build
   ; now_ms = Js.Date.now
   ; console_error = env.console_error
