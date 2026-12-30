@@ -61,7 +61,7 @@ let boolean_option = function
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
   | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat"
-  | "no-assignee" ->
+  | "no-assignee" | "dev-script" ->
       true
   | _ -> false
 
@@ -1367,7 +1367,10 @@ let parse ?stdin argv =
         make [| "doctor" |]
           (Doctor
              (Doctor.Parsed_doctor
-                { dev_script = option_present "dev-script" options }))
+                {
+                  dev_script =
+                    bool_option_value "dev-script" options = Some true;
+                }))
     | [| "login" |] ->
         if
           Vec.exists

@@ -5449,6 +5449,39 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
+  test "CLI parity doctor dev-script honors explicit boolean values" (fun () ->
+      let dev_script name argv =
+        match (expect_parse_ok name argv).command with
+        | Cli_request.Doctor (Doctor.Parsed_doctor opts) -> opts.dev_script
+        | _ ->
+            fail_test (name ^ ": expected doctor request");
+            assert false
+      in
+      List.iter
+        (fun (name, argv, expected) ->
+          expect_bool name expected (dev_script name argv))
+        [
+          ("omitted", [| "doctor" |], false);
+          ("bare", [| "doctor"; "--dev-script" |], true);
+          ("equals false", [| "doctor"; "--dev-script=false" |], false);
+          ("separate false", [| "doctor"; "--dev-script"; "false" |], false);
+        ];
+      expect_parse_error_code "dev-script maybe" ":invalid-options"
+        [| "doctor"; "--dev-script=maybe" |];
+      expect_parse_error_code "dev-script empty" ":invalid-options"
+        [| "doctor"; "--dev-script=" |];
+      let path dev_script =
+        match
+          expect_ok "doctor build"
+            (Doctor.build (config ()) (Global_opts.create ())
+               (Doctor.Parsed_doctor { dev_script }))
+        with
+        | Doctor.Doctor { script_path } -> script_path
+      in
+      expect_none "doctor default script" (path false);
+      expect_equal "doctor dev script" "static/db-worker-node.js"
+        (expect_some "doctor dev script path" (path true)));
+
   test "CLI parity command metadata keeps expected command ids and paths"
     (fun () ->
       expect_equal "graph list id" "graph-list"
