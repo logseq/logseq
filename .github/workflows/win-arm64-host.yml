@@ -206,7 +206,7 @@ jobs:
               '' \
               'Name: libffi' \
               'Description: Foreign Function Interface library' \
-              'Version: 3.5.2' \
+              'Version: 3' \
               'Libs: -L${libdir} -lffi' \
               'Cflags: -I${includedir}' \
               > "$VI/lib/pkgconfig/libffi.pc"
