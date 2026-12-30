@@ -3727,7 +3727,8 @@ let preserve_outline_refs ~html text markdown =
           | [], [] -> true
           | (i, stop) :: ps, (j, finish) :: rs ->
               ((stop - i = finish - j && equal_span rich i j stop)
-               || Title_refs.in_source literals j) && loop ps rs
+               || List.exists (fun (start, end_) -> start <= j && finish <= end_) literals)
+              && loop ps rs
           | _ -> false
         in
         loop refs (outline_refs rich)
