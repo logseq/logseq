@@ -417,6 +417,7 @@ jobs:
       - name: Build Native application and SQLite worker
         env:
           DUNE_CACHE: disabled
+          LOGSEQ_GHOSTTY_PREBUILT: ${{ runner.os != 'Linux' && '1' || '0' }}
         run: |
           mkdir -p builds
           arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
