@@ -38,8 +38,8 @@ let safe_sanitize_file_name s =
         | _ -> Buffer.add_char b c)
     s;
   let max_bytes = Moji.length_of_int Bytes 255 |> Result.get_ok in
-  let s = Buffer.contents b |> Ui_text.of_string_lossy
-          |> Moji.truncate ~max_bytes |> Ui_text.to_string |> String.trim in
+  let s = Buffer.contents b |> Ui_unicode.of_string_lossy
+          |> Moji.truncate ~max_bytes |> Ui_unicode.to_string |> String.trim in
   let rec strip i = if i > 0 && s.[i - 1] = '.' then strip (i - 1) else i in
   String.sub s 0 (strip (String.length s))
 

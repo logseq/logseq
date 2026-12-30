@@ -4,5 +4,6 @@
 (library
  (name logseq_ui_contracts_web)
  (wrapped false)
+ (private_modules ui_unicode_host)
  (modes melange)
  (libraries (re_export ocaml-signal) (re_export lui) moji-melange))

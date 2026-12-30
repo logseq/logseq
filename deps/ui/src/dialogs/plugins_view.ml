@@ -39,7 +39,7 @@ let search_marketplace search pkgs =
     in
     let query = Fuzzy.lowercase_host search in
     let descriptions =
-      if Ui_text.utf16_length query < 3 then []
+      if Ui_unicode.utf16_length query < 3 then []
       else
         pkgs
         |> List.filter (fun pkg ->
