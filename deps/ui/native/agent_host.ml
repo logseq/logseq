@@ -234,7 +234,7 @@ let mutate session s ~root guard tool args =
         let* plan = M.prepare ~repo ~root tool args in
         verify ();
         let* () = request_approval session plan (fun () ->
-          try ignore (guard ()); true with Reject _ -> false) in
+          try verify (); true with Reject _ -> false) in
         let before_commit () =
           verify ();
           (match Editor_state.editing () with
