@@ -1,9 +1,5 @@
 name: Set up query SCI compiler
 description: Install the tools used to compile the shared worker evaluator
-inputs:
-  cache-read-only:
-    description: Restore Maven dependencies without saving when Dune may reuse the compiled query bundle
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -14,8 +10,7 @@ runs:
         problem-matcher: true
         cache: maven
         cache-jdk: false
-        cache-read-only: ${{ inputs.cache-read-only }}
-        cache-dependency-path: 'deps/**/deps.edn'
+        cache-dependency-path: 'deps/db-worker/sci/deps.edn'
     - uses: DeLaGuardo/setup-clojure@13.8.0
       with:
         cli: '1.12.4.1618'
