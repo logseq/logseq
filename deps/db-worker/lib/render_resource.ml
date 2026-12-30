@@ -370,19 +370,32 @@ let render_journals db _key _runtime =
          (List.of_seq (Ldb.get_latest_journals db))) )
 
 let render_recycle_roots db _key _runtime =
-  let rows =
+  let cutoff_opt =
     if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
-      Ds_timed.q_string ~caller:__FUNCTION__ db
-        ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
-        "[:find [?e ...] :in $ ?cutoff :where
-          [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
-    else Ds_timed.q_string ~caller:__FUNCTION__ db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+      Some (Ldb.recycle_retention_cutoff (Time.now ()))
+    else None
   in
+  let seen = Hashtbl.create 16 in
+  let roots_rev = ref [] in
+  Seq.iter
+    (fun (d : datom) ->
+       let keep =
+         match cutoff_opt with
+         | None -> true
+         | Some cutoff -> (
+             match d.v with
+             | Int64 deleted_at -> Int64.compare deleted_at cutoff > 0
+             | _ -> false)
+       in
+       if keep && not (Hashtbl.mem seen d.e) then begin
+         Hashtbl.replace seen d.e ();
+         Option.iter
+           (fun e -> roots_rev := e :: !roots_rev)
+           (Ldb.ent_of_id db d.e)
+       end)
+    (datoms db Avet ~a:"logseq.property/deleted-at" ());
   let roots =
-    rows
-    |> List.filter_map (function
-           | [ Result_entity id ] -> Ldb.ent_of_id db id
-           | _ -> None)
+    !roots_rev
     |> List.sort (fun (a : entity) (b : entity) ->
            let da =
              match Ldb.value a "logseq.property/deleted-at" with
@@ -399,19 +412,24 @@ let render_recycle_roots db _key _runtime =
   let canonical =
     Render_snapshot.canonical_blocks db (List.map (fun u -> Wire.Uuid u) root_uuids)
   in
-  let blocks =
-    match canonical with
-    | Wire.Map kvs -> (
-        match Plain_value.map_get "blocks" kvs with
-        | Some (Wire.Map bm) -> bm
-        | _ -> [])
-    | _ -> []
-  in
+  let blocks_by_uuid = Hashtbl.create (List.length root_uuids) in
+  (match canonical with
+   | Wire.Map kvs -> (
+       match Plain_value.map_get "blocks" kvs with
+       | Some (Wire.Map bm) ->
+           List.iter
+             (fun (k, v) ->
+                match k with
+                | Wire.Uuid u -> Hashtbl.replace blocks_by_uuid u v
+                | _ -> ())
+             bm
+       | _ -> ())
+   | _ -> ());
   ( Watch_keys [ wkey [ Wire.keyword "recycle-roots" ] ]
   , Wire.Array
       (List.map2
          (fun root u ->
-           match List.assoc_opt (Wire.Uuid u) blocks with
+           match Hashtbl.find_opt blocks_by_uuid u with
            | Some (Wire.Map fields) ->
                let can_restore = not (Ldb.is_page root) || Outliner_recycle.can_restore_page root in
                Wire.Map ((Wire.keyword "can-restore?", Wire.Bool can_restore) :: fields)

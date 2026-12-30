@@ -166,24 +166,14 @@ let publish_render_delta (tx_meta : tx_meta) : bool =
 (* ---------- canonical-replacements ---------- *)
 
 let datom_entity_uuid (db : db) (v : value) : string option =
+  let uuid_of_id id =
+    match Seq.uncons (datoms db Eavt ~e:id ~a:"block/uuid" ()) with
+    | Some ({ v = Uuid u; _ }, _) -> Some u
+    | _ -> None
+  in
   match v with
-  | Ref id -> (
-      match entity db (Entity_id id) with
-      | Some e -> (
-          match Ldb.value e "block/uuid" with
-          | Some (Uuid u) -> Some u
-          | _ -> None)
-      | None -> None)
-  | Int64 id -> (
-      match Datascript.Util.int64_to_int id with
-      | Some id -> (
-          match entity db (Entity_id id) with
-          | Some e -> (
-              match Ldb.value e "block/uuid" with
-              | Some (Uuid u) -> Some u
-              | _ -> None)
-          | None -> None)
-      | None -> None)
+  | Ref id -> uuid_of_id id
+  | Int64 id -> Option.bind (Datascript.Util.int64_to_int id) uuid_of_id
   | _ -> None
 
 let canonical_replacements (r : tx_report) : Wire.t =
@@ -259,9 +249,12 @@ let build_render_delta (repo : string) (r : tx_report)
     | _ -> []
   in
   let deleted_block_uuids =
-    List.filter
-      (fun u -> not (List.mem u block_keys))
-      deleted_block_uuids
+    match deleted_block_uuids, block_keys with
+    | [], _ | _, [] -> deleted_block_uuids
+    | _ ->
+        let present = Hashtbl.create (List.length block_keys) in
+        List.iter (fun u -> Hashtbl.replace present u ()) block_keys;
+        List.filter (fun u -> not (Hashtbl.mem present u)) deleted_block_uuids
   in
   Render_delta.build ~graph_id:repo ~rev:r.db_after.max_tx
     ~op_id:

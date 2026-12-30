@@ -201,21 +201,24 @@ let expand_to_top_refs db top_ref_ids matched_ref_ids : IdSet.t =
 (* common-initial-data/get-block-alias — the bidirectional :alias
    rule, then distinct. *)
 let get_block_alias db (eid : entity_id) : entity_id list =
-  let rules_edn =
-    "[[(alias ?e2 ?e1) [?e2 :block/alias ?e1]] \
-      [(alias ?e2 ?e1) [?e1 :block/alias ?e2]]]"
+  let seen = Hashtbl.create 7 in
+  let acc = ref [] in
+  let add id =
+    if not (Hashtbl.mem seen id) then begin
+      Hashtbl.replace seen id ();
+      acc := id :: !acc
+    end
   in
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    "[:find [?e ...] :in $ ?eid % :where (alias ?eid ?e)]"
-    ~inputs:
-      [ Arg_scalar (Result_entity eid);
-        Arg_rules (Parser.parse_rules (Parser.read_edn rules_edn)) ]
-  |> List.filter_map
-       (fun row -> match row with [ Result_entity e ] -> Some e | _ -> None)
-  (* cljs (distinct) — keep first occurrence *)
-  |> List.fold_left
-       (fun acc x -> if List.mem x acc then acc else acc @ [ x ])
-       []
+  Seq.iter
+    (fun (d : datom) -> Option.iter add (entid d.v))
+    (datoms db Eavt ~e:eid ~a:"block/alias" ());
+  Seq.iter
+    (fun (d : datom) -> add d.e)
+    (datoms db Avet ~a:"block/alias" ~v:(Ref eid) ());
+  Seq.iter
+    (fun (d : datom) -> add d.e)
+    (datoms db Avet ~a:"block/alias" ~v:(Int64 (Int64.of_int eid)) ());
+  List.rev !acc
 
 (* db-class/get-structured-children — all classes extending eid. *)
 let structured_children db (eid : entity_id) : entity_id list =

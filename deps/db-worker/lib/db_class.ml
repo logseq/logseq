@@ -92,23 +92,26 @@ let built_in_class_property (class_ : entity) (property : entity) : bool =
         | None -> false)
    | _ -> false)
 
-(* rules.cljc :class-extends *)
-let class_extends_rules_edn =
-  "[[(class-extends ?p ?c) [?c :logseq.property.class/extends ?p]] \
-    [(class-extends ?p ?c) [?t :logseq.property.class/extends ?p] \
-     (class-extends ?t ?c)]]"
-
-(* db-class/get-structured-children — the recursive (class-extends)
-   rule query plus cljs (remove #{eid}). *)
+(* db-class/get-structured-children — transitive walk of
+   :logseq.property.class/extends reverse edges, excluding eid. *)
 let get_structured_children db (eid : entity_id) : entity_id list =
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    "[:find [?c ...] :in $ ?p % :where (class-extends ?p ?c)]"
-    ~inputs:
-      [ Arg_scalar (Result_entity eid);
-        Arg_rules (Parser.parse_rules (Parser.read_edn class_extends_rules_edn)) ]
-  |> List.filter_map
-       (fun row -> match row with [ Result_entity c ] -> Some c | _ -> None)
-  |> List.filter (fun id -> id <> eid)
+  let seen = Hashtbl.create 16 in
+  let queue = Queue.create () in
+  let out = ref [] in
+  Hashtbl.replace seen eid ();
+  Queue.add eid queue;
+  while not (Queue.is_empty queue) do
+    let parent_id = Queue.take queue in
+    Seq.iter
+      (fun (d : datom) ->
+         if not (Hashtbl.mem seen d.e) then begin
+           Hashtbl.replace seen d.e ();
+           out := d.e :: !out;
+           Queue.add d.e queue
+         end)
+      (datoms db Avet ~a:"logseq.property.class/extends" ~v:(Ref parent_id) ())
+  done;
+  List.rev !out
 
 (* db-class/get-class-extends — breadth-first walk of
    :logseq.property.class/extends, reverse of the deduped result. *)
