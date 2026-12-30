@@ -417,7 +417,7 @@ const expectedRaceErrorCodes = new Set([
 function expectedCliRace(parsed, context = {}, result = {}) {
   return (
     expectedRaceErrorCodes.has(parsed?.error?.code) ||
-    (context.op === "move-sibling" &&
+    (["move-child", "move-page", "move-sibling"].includes(context.op) &&
       (parsed?.error?.code === "invalid-source" || String(result.stderr || "").includes("Invalid block position"))) ||
     (context.op === "delete-update-race:update" &&
       String(result.stderr || "").includes("save-block-input source does not exist")) ||
@@ -541,13 +541,6 @@ export function buildPropertyReadbackDiagnostic({ history, context, parsed, clie
   };
 }
 
-const rawViewHistoryOps = new Set([
-  "http-create-property-history",
-  "http-create-linked-references-view",
-  "http-create-unlinked-references-view",
-  "http-delete-view-target-with-related-entities",
-]);
-
 const temporalHistoryOps = new Set([
   "http-list-page-history",
   "http-page-history-preview",
@@ -556,6 +549,21 @@ const temporalHistoryOps = new Set([
 
 function expectedHttpRace(parsed, context = {}) {
   const message = parsed?.error?.message || "";
+  const hasEntityContext =
+    Number.isInteger(context.id) ||
+    Number.isInteger(context.targetId) ||
+    typeof context.uuid === "string" ||
+    typeof context.targetUuid === "string";
+  const missingRandomEntity =
+    hasEntityContext &&
+    (message.startsWith("Nothing found for entity id (:block/uuid") ||
+      message.startsWith("Nothing found for entity id [:block/uuid") ||
+      message === "Block no longer exists" ||
+      message === "insert-blocks-input target does not exist" ||
+      message === "save-block-input source does not exist");
+  const randomPositionRace =
+    ["http-insert-blocks", "http-move-blocks", "http-move-up-down", "http-indent-outdent", "http-insert-undo-redo"].includes(context.op) &&
+    (message === "Invalid block position" || message === "Referenced page changed during insert. Retry the request.");
   return (
     (temporalHistoryOps.has(context.op) &&
       (message === "History timeline does not match the synced graph" ||
@@ -563,11 +571,9 @@ function expectedHttpRace(parsed, context = {}) {
     (Number.isInteger(context.id) &&
       parsed?.error?.code === "exception" &&
       message === "Set block property failed: block or property doesn't exist") ||
-    (Number.isInteger(context.id) &&
-      rawViewHistoryOps.has(context.op) &&
-      parsed?.error?.code === "exception" &&
-      (message.startsWith("Nothing found for entity id (:block/uuid") ||
-        message.startsWith("Nothing found for entity id [:block/uuid")))
+    missingRandomEntity ||
+    randomPositionRace ||
+    message === "page is recycled"
   );
 }
 

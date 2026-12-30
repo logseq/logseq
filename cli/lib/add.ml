@@ -1184,7 +1184,9 @@ let execute_add_block ~extra_ops ?(dry_run = false) action config mode =
   Cli_effect.catch
     (execute_add_block_request ~extra_ops ~dry_run action config mode)
     (function
-      | Failure message when message = "Block target does not exist" ->
+      | Failure message
+        when message = "Block target does not exist"
+             || message = "insert-blocks-input target does not exist" ->
           Cli_effect.pure
             (Cli_result.error ~command:Command_id.Upsert_block mode
                (Error.make Error.Target_not_found message))

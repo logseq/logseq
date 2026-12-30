@@ -551,11 +551,17 @@ let execute_ops ~resolve_update_ops mode invoke_config action source_uuid target
                            (Edn_util.map_vec
                               (Vec.of_array [| (kw "result", result) |]))))))
               (function
-                | Failure message when message = "Block source does not exist"
-                  ->
+                | Failure message
+                  when message = "Block source does not exist"
+                       || message = "save-block-input source does not exist" ->
                     pure
                       (Cli_result.error ~command:Command_id.Upsert_block mode
                          (Error.make Error.Source_not_found message))
+                | Failure message
+                  when message = "insert-blocks-input target does not exist" ->
+                    pure
+                      (Cli_result.error ~command:Command_id.Upsert_block mode
+                         (Error.make Error.Target_not_found message))
                 | exn -> error exn))
 
 let resolve_optional_target_uuid invoke_config action =
