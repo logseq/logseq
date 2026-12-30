@@ -1,3 +1,4 @@
+import samples from "../test/fixtures/unicode.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -30,16 +31,16 @@ try {
     assert.ok(Date.now() < deadline, "Graph boot must finish before export");
     await page.waitForTimeout(50);
   }
-  await page.evaluate(async () => {
+  await page.evaluate(async samples => {
     const api = window.logseq.api;
     await api.set_current_graph_configs({"publishing/all-pages-public?":true, "default-home":{"page":"Export home"}},null,null,null);
     await api.create_page("Export home", {}, {}, null);
     await api.insert_block("Export home", "Published from LUI", {}, null);
-    await api.insert_block("Export home", "公開 é שָׁלוֹם 👩🏽‍💻", {}, null);
+    await api.insert_block("Export home", samples.mixed, {}, null);
     await api.create_page("Private export", {"logseq.property/publishing-public?":false}, {}, null);
     await api.insert_block("Private export", "Private export sentinel", {}, null);
-    await api.insert_block("Private export", "非公開の秘密 𠮷 🇰🇷", {}, null);
-  });
+    await api.insert_block("Private export", samples.tools_page, {}, null);
+  }, samples);
   await page.keyboard.press("Meta+Shift+p");
   await page.locator(".cp__cmdk-search-input").fill("Export public graph pages as HTML");
   const download = page.waitForEvent("download");
@@ -48,8 +49,8 @@ try {
   assert.equal(result.suggestedFilename(), "index.html");
   const html = readFileSync(await result.path(), "utf8");
   assert.match(html, /Published from LUI/);
-  assert.ok(html.includes("公開 é שָׁלוֹם 👩🏽‍💻"));
-  assert.ok(!html.includes("非公開の秘密 𠮷 🇰🇷"));
+  assert.ok(html.includes(samples.mixed));
+  assert.ok(!html.includes(samples.tools_page));
   assert.ok(!html.includes("Private export sentinel"));
   assert.match(html, /type="module" src="static\/js\/main.js"/);
   assert.deepEqual(errors, []);

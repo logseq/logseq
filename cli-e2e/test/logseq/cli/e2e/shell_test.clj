@@ -1,7 +1,8 @@
 (ns logseq.cli.e2e.shell-test
   (:require [babashka.process :as process]
             [clojure.test :refer [deftest is testing]]
-            [logseq.cli.e2e.shell :as shell]))
+            [logseq.cli.e2e.shell :as shell]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (deftest preserves-the-exact-command-string
   (let [captured (atom nil)
@@ -54,6 +55,6 @@
     (is (= ["bash" "-c" "echo ok"] @captured))))
 
 (deftest unicode-shell-streams
-  (let [text "𠮷 é עברית 👩🏽‍💻 हिन्दी"
+  (let [text (:mixed samples)
         result (shell/run! {:cmd (str "printf '%s' '" text "'; printf '%s' '" text "' >&2")})]
     (is (= text (:out result) (:err result)))))

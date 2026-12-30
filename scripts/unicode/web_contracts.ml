@@ -1,10 +1,10 @@
 (* Local sorting follows Moji. Persisted lookups must follow the Node worker. *)
 let () =
-  let title = {js|École|js} in
-  assert (Moji.Utf16.to_js_string (Cli_text.title_sort_key title) = {js|école|js});
-  assert (Cli_text.lookup_name (" " ^ title ^ " ") = {js|école|js});
-  let mixed = {js|𐐀 ΑΒ 中 한글 عربى 👩🏽‍💻 é|js} in
-  let key = {js|𐐨 αβ 中 한글 عربى 👩🏽‍💻 é|js} in
+  let title = Unicode_samples.uppercase_ecole_nfd in
+  assert (Moji.Utf16.to_js_string (Cli_text.title_sort_key title) = Unicode_samples.ecole);
+  assert (Cli_text.lookup_name (" " ^ title ^ " ") = Unicode_samples.ecole);
+  let mixed = Unicode_samples.case_input in
+  let key = Unicode_samples.case_output in
   assert (Moji.Utf16.to_js_string (Cli_text.title_sort_key mixed) = key);
   assert (Cli_text.lookup_name mixed = key);
   let recent = Js.String.fromCharCode 0x1c89 in

@@ -1,3 +1,4 @@
+import samples from "../test/fixtures/unicode.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +46,7 @@ try {
   writeFileSync(join(root, "occupied"), "file");
   assert.notEqual(run(staticDir, graph, join(root, "occupied")).status, 0, "Export I/O errors must fail");
   const devOutput = join(root, "dev");
-  const style = '/* 東京 é العربية 👩🏽‍💻 */';
+  const style = `/* ${samples.mixed} */`;
   writeFileSync(join(graph, "logseq/custom.css"), style);
   const devResult = run(staticDir, graph, devOutput, "--dev");
   assert.equal(devResult.status, 0, devResult.stderr + devResult.stdout);

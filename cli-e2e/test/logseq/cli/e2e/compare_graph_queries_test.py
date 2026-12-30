@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+SAMPLES = json.loads((Path(__file__).resolve().parents[5] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
+
 
 MODULE_PATH = Path(__file__).resolve().parents[4] / "scripts" / "compare_graph_queries.py"
 spec = importlib.util.spec_from_file_location("compare_graph_queries", MODULE_PATH)
@@ -13,7 +15,7 @@ assert spec.loader is not None
 spec.loader.exec_module(compare_graph_queries)
 
 
-UNICODE_QUERY = '[:find ?x :where [?x :block/title "東京 é עברית 👩🏽‍💻"]]'
+UNICODE_QUERY = f'[:find ?x :where [?x :block/title {json.dumps(SAMPLES["mixed"], ensure_ascii=False)}]]'
 
 
 def test_parse_args_supports_repeated_queries(monkeypatch) -> None:

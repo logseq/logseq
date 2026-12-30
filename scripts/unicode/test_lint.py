@@ -1,9 +1,12 @@
 """Exercise diagnostics and diff filtering through the public lint command."""
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[2] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 LINT = Path(__file__).resolve().with_name("lint.py")
 
@@ -126,7 +129,7 @@ let prefix title = (String.sub title 0 2 [@unicode.allow "Validated ASCII header
         self.assertNotIn("sample.ml:1:", report)
         self.assertIn("sample.ml:2:", report)
         self.assertIn("new.ml:1:", report)
-        unicode_file = self.root / "診断 שלום 👩🏽‍💻.ml"
+        unicode_file = self.root / f"{SAMPLES['tools_page']}.ml"
         unicode_file.write_text("let bad tag = String.uppercase_ascii tag")
         self.assertIn(f"{unicode_file.name}:1:", self.lint(1, "--base", base))
         tracked = self.lint(1, "--base", base, "--tracked-only")

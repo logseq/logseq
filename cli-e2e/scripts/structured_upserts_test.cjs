@@ -1,3 +1,4 @@
+const samples = require('../../test/fixtures/unicode.json')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
@@ -95,7 +96,7 @@ test('named page writes protect schemas and date properties resolve to journals'
 
 test('Unicode page titles survive upsert and lookup', async t => {
   const { cli } = graph(t)
-  const title = '𠮷 École עברית 👩🏽‍💻'
+  const title = samples.tools_page
   const [id] = cli('upsert', 'page', '--page', title).result
   const lookup = name => cli('show', '--page', name).root['db/id']
   assert.equal(lookup(title), id)

@@ -1,6 +1,7 @@
 (ns logseq.cli.e2e.manifests-test
   (:require [clojure.test :refer [deftest is testing]]
-            [logseq.cli.e2e.manifests :as manifests]))
+            [logseq.cli.e2e.manifests :as manifests]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (deftest load-cases-requires-new-map-format
   (with-redefs [manifests/read-edn-file (fn [_]
@@ -24,7 +25,7 @@
                            :cmds ["cmd-a"]
                            :cleanup ["cleanup-a"]
                            :tags [:base]
-                           :vars {:nested {:left 1 :title "東京 é שלום 🇯🇵"}
+                           :vars {:nested {:left 1 :title (:mixed samples)}
                                   :only-base true}
                            :covers {:commands ["base-command"]
                                     :options {:global ["--base"]}}
@@ -79,7 +80,7 @@
         (is (= ["cleanup-a" "cleanup-b" "cleanup-case"] (:cleanup multi-parent)))
         (is (= [:base :addon :case] (:tags multi-parent))))
       (testing "deep merge keys"
-        (is (= {:nested {:left 1 :title "東京 é שלום 🇯🇵" :right 2 :leaf 3}
+        (is (= {:nested {:left 1 :title (:mixed samples) :right 2 :leaf 3}
                 :only-base true
                 :only-case true}
                (:vars multi-parent)))

@@ -1,3 +1,4 @@
+import samples from '../../test/fixtures/unicode.json' with { type: 'json' }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
@@ -98,7 +99,7 @@ test('tab headings accept up to three labeled icon actions', () => {
   const group = { ...props, headingActions: [action] }
   assert.doesNotThrow(() => ui.tabList(group))
   assert.doesNotThrow(() => ui.tabList({
-    ...props, heading: '标签 🇹🇼 é', headingActions: [{ ...action, label: 'افتح 👩🏽‍💻' }],
+    ...props, heading: samples.tools_page, headingActions: [{ ...action, label: samples.mixed }],
   }))
   assert.throws(() => ui.tabList({ ...group, heading: '' }), /headingActions/)
   assert.throws(() => ui.tabList({ ...group, headingActions: Array(4).fill(action) }), /headingActions/)

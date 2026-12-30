@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[5] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 
 MODULE_PATH = Path(__file__).resolve().parents[4] / "scripts" / "wait_sync_status.py"
@@ -14,7 +17,7 @@ assert spec.loader is not None
 spec.loader.exec_module(wait_sync_status)
 
 
-@pytest.mark.parametrize("graph", ["demo", "图谱 é हिन्दी 👩🏽‍💻"])
+@pytest.mark.parametrize("graph", ["demo", SAMPLES["mixed"]])
 def test_resolved_status_command_is_built_once_and_reused(graph) -> None:
     args = SimpleNamespace(
         cli="~/repo/static/logseq-cli.js",
@@ -34,7 +37,7 @@ def test_resolved_status_command_is_built_once_and_reused(graph) -> None:
     assert wait_sync_status.status_command(args) is command
 
 
-@pytest.mark.parametrize("graph", ["demo", "图谱 é हिन्दी 👩🏽‍💻"])
+@pytest.mark.parametrize("graph", ["demo", SAMPLES["mixed"]])
 def test_run_status_uses_precomputed_command(graph) -> None:
     command = ["node", "/abs/cli.js", "--graph", graph]
     args = SimpleNamespace(status_command=command)

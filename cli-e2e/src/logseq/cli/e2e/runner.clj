@@ -4,7 +4,8 @@
             [clojure.edn :as edn]
             [clojure.string :as string]
             [logseq.cli.e2e.paths :as paths]
-            [logseq.cli.e2e.shell :as shell]))
+            [logseq.cli.e2e.shell :as shell]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (defn shell-escape
   [value]
@@ -152,6 +153,8 @@
     (fs/create-dirs (fs/path root-dir "graphs"))
     (spit config-path "{:output-format :json}\n")
     {:unicode ""
+     :unicode-page (:tools_page samples)
+     :unicode-text (:mixed samples)
      :tmp-dir tmp-dir
      :tmp-dir-arg (shell-escape tmp-dir)
      :root-dir root-dir

@@ -1,9 +1,11 @@
 (ns logseq.cli.e2e.runner-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [cheshire.core :as json]
+            [logseq.cli.e2e.unicode :refer [samples]]
+            [clojure.test :refer [deftest is]]
             [logseq.cli.e2e.runner :as runner]))
 
 (deftest render-case-expands-template-values-recursively
-  (doseq [graph ["demo" "图谱 é מָקוֹם 👩🏽‍💻"]
+  (doseq [graph ["demo" (:mixed samples)]
           :let [quoted (str "'" graph "'")
                 rendered (runner/render-case
                           {:id "graph-create"
@@ -110,12 +112,14 @@
                  :expect {:exit 1
                           :stdout-json-paths {[:status] "error"
                                               [:error :code] "invalid-options"
-                                              [:error :message] "错误 é שגיאה 👩🏽‍💻"}}}
+                                              [:error :message] (:mixed samples)}}}
                 {:context {}
                  :run-command (fn [{:keys [cmd]}]
                                 {:cmd cmd
                                  :exit 1
-                                 :out "{\"status\":\"error\",\"error\":{\"code\":\"invalid-options\",\"message\":\"错误 é שגיאה 👩🏽‍💻\"}}"
+                                 :out (json/generate-string {:status "error"
+                                                             :error {:code "invalid-options"
+                                                                     :message (:mixed samples)}})
                                  :err ""})})]
     (is (= 1 (get-in result [:result :exit])))))
 
@@ -124,10 +128,10 @@
              {:id "graph-list-edn"
               :expect {:exit 0
                        :stdout-edn-paths {[:status] :ok
-                                          [:data :graphs] ["demo" "𠮷 é مرحبا 🇨🇳"]}}}
+                                          [:data :graphs] ["demo" (:mixed samples)]}}}
              {:cmd "node cli.js graph list"
               :exit 0
-              :out "{:status :ok, :data {:graphs [\"demo\" \"𠮷 é مرحبا 🇨🇳\"]}}"
+              :out (pr-str {:status :ok :data {:graphs ["demo" (:mixed samples)]}})
               :err ""}))))
 
 (deftest assert-result-validates-stdout-not-contains

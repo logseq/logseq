@@ -4,6 +4,7 @@ from itertools import zip_longest
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +29,10 @@ def build_sources(root, target, seeds, steps):
         sources.extend([ROOT / "cli/lib/cli_text.ml", HERE / "web_contracts.ml"])
     for source in sources:
         shutil.copyfile(source, dest / source.name)
+    fixtures = ROOT / "test/fixtures"
+    with (dest / "unicode_samples.ml").open("w", encoding="utf-8") as output:
+        subprocess.run([sys.executable, fixtures / "unicode_samples.py", fixtures / "unicode.json"],
+                       stdout=output, check=True)
     schedule = "; ".join(str(seed) for seed in seeds)
     (dest / "cases.ml").write_text(f"let seeds = [{schedule}]\nlet steps = {steps}\n")
     stanza = ("(executable (name contracts) (libraries moji))" if native else

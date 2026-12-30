@@ -1,5 +1,6 @@
 (ns logseq.tasks.db-graph.create-graph-with-large-sizes-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.tasks.unicode :refer [samples]]
+            [cljs.test :refer [deftest is testing]]
             [logseq.tasks.db-graph.create-graph-with-large-sizes :as sut]))
 
 (deftest build-page-and-blocks-batch-builds-the-requested-graph-slice
@@ -59,7 +60,7 @@
                                                 (constantly "id"))))))
 
 (deftest parse-args-keeps-the-graph-name-separate-from-cli-options
-  (let [name "資料 é क्‍ष عربى 👩🏽‍💻"]
+  (let [name (:mixed samples)]
     (is (= name (:graph-dir (sut/parse-args [name "-p" "3"])))))
   (let [{:keys [graph-dir options]} (sut/parse-args ["large-graph"
                                                      "-p" "3"

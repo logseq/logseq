@@ -1,3 +1,4 @@
+const samples = require('../../test/fixtures/unicode.json');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -57,7 +58,7 @@ test('CLI remove resumes configuration cleanup while retaining missing-graph err
 
 test('CLI removal retires a graph with a Unicode name', t => {
   const { storage, ok } = fixture(t);
-  const graph = '資料 é مرحبا 👩🏽‍💻';
+  const graph = samples.mixed;
   ok(graph, 'graph', 'create');
   ok(graph, 'graph', 'remove');
   const { deletion } = lifecycle.snapshot(storage, graph);

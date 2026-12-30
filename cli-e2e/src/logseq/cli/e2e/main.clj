@@ -7,7 +7,8 @@
             [logseq.cli.e2e.report :as report]
             [logseq.cli.e2e.runner :as runner]
             [logseq.cli.e2e.shell :as shell]
-            [logseq.cli.e2e.sync-fixture :as sync-fixture])
+            [logseq.cli.e2e.sync-fixture :as sync-fixture]
+            [logseq.cli.e2e.unicode :refer [samples]])
   (:import (java.util.concurrent Executors LinkedBlockingQueue TimeUnit)))
 
 (defn select-cases
@@ -144,8 +145,9 @@
 (defn- unicode-case
   [{:keys [graph id] :as case}]
   (-> case
-      (assoc :graph (str (or graph (str "cli-e2e-" id)) "-東京👩🏽‍💻"))
-      (assoc-in [:vars :unicode] "𠮷한글שָׁלוֹם👩🏽‍💻")))
+      (assoc :graph (str (or graph (str "cli-e2e-" id)) "-" (:tools_graph samples)))
+      (assoc-in [:vars :unicode] (:tools_suffix samples))
+      (update :expect #(merge {:exit 0} %))))
 
 (defn run!
   [{:keys [inventory cases skip-build run-command jobs]

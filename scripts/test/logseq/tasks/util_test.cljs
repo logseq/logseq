@@ -1,19 +1,20 @@
 (ns logseq.tasks.util-test
-  (:require [cljs.test :refer [deftest is]]
+  (:require [logseq.tasks.unicode :refer [samples]]
+            [cljs.test :refer [deftest is]]
             [logseq.tasks.util :as util]))
 
 (deftest display-width-handles-wide-and-combining-characters
-  (doseq [[text columns] [["𠮷😀é" 5] ["שלום" 4] ["🇨🇳" 2]]]
+  (doseq [[text columns] [[(:rare_grin_nfd samples) 5] [(:shalom samples) 4] [(:cn_flag samples) 2]]]
     (is (= columns (util/display-width text)) text))
   (is (= 5 (util/display-width "hello")))
-  (is (= 4 (util/display-width "中文")))
+  (is (= 4 (util/display-width (:chinese samples))))
   (is (= 4 (util/display-width "한국")))
-  (is (= 1 (util/display-width "e\u0301"))))
+  (is (= 1 (util/display-width (:e_nfd samples)))))
 
 (deftest render-table-right-aligns-columns-using-display-width
-  (is (re-find #"👩🏽‍💻 ❤️" (util/render-table [{:text "👩🏽‍💻 ❤️"}])))
-  (is (= "| :text |\n|-------|\n|   𠮷é |\n|  שלום |\n"
-         (util/render-table [{:text "𠮷é"} {:text "שלום"}])))
+  (is (.includes (util/render-table [{:text (:emoji_heart samples)}]) (:emoji_heart samples)))
+  (is (= (str "| :text |\n|-------|\n|   " (:rare_nfd samples) " |\n|  " (:shalom samples) " |\n")
+         (util/render-table [{:text (:rare_nfd samples)} {:text (:shalom samples)}])))
   (is (= (str "| :locale | :language |\n"
               "|---------+-----------|\n"
               "|     :en |   English |\n"

@@ -1,7 +1,8 @@
 (ns logseq.cli.e2e.cleanup-test
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
-            [logseq.cli.e2e.cleanup :as cleanup]))
+            [logseq.cli.e2e.cleanup :as cleanup]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (deftest list-cli-e2e-db-worker-pids-filters-processes
   (let [shell-fn (fn [& _]
@@ -9,7 +10,7 @@
                     :out (str " 101 node /repo/dist/db-worker-node.js --repo graph-a --root-dir /tmp/logseq-cli-e2e-graph-a-123/graphs --owner-source cli\n"
                               " 202 node /repo/dist/db-worker-node.js --repo production --root-dir /tmp/production-graphs --owner-source cli\n"
                               " 303 node /repo/static/logseq-cli.js graph list\n"
-                              " 403 node /repo/dist/db-worker-node.js --repo 資料👩🏽‍💻 --root-dir /tmp/logseq-cli-e2e-資料👩🏽‍💻-999/graphs --owner-source cli\n"
+                              " 403 node /repo/dist/db-worker-node.js --repo " (:tools_graph samples) " --root-dir /tmp/logseq-cli-e2e-" (:tools_graph samples) "-999/graphs --owner-source cli\n"
                               " 404 /usr/bin/python3 background.py\n"
                               " 505 node /repo/static/db-worker-node.js --repo graph-b --root-dir /private/tmp/logseq-cli-e2e-graph-b-999/graphs --owner-source cli\n")
                     :err ""})]

@@ -1,5 +1,6 @@
 (ns logseq.tasks.db-graph.create-graph-with-clojure-irc-history-test
-  (:require ["fs" :as fs]
+  (:require [logseq.tasks.unicode :refer [samples]]
+            ["fs" :as fs]
             ["os" :as node-os]
             ["path" :as node-path]
             [cljs.test :refer [deftest is testing]]
@@ -113,10 +114,10 @@
         (fs/rmSync tmp-root #js {:recursive true :force true})))))
 
 (deftest unicode-chat-survives-html-and-graph-import
-  (let [nick "𠮷한글👩🏽‍💻"
-        message "é & שָׁלוֹם مَرْحَبًا क्‍ष 🇨🇳"
+  (let [nick (:tools_suffix samples)
+        message (str (:mixed samples) " & " (:cli_mixed samples))
         html (str "<tr id=\"t1245A\"><td><a href=\"#t1245A\">12:45</a></td>"
-                  "<td class=\"n2\">" nick "</td><td>é &amp; שָׁלוֹם مَرْحَبًا क्‍ष 🇨🇳</td></tr>")
+                  "<td class=\"n2\">" nick "</td><td>" (:mixed samples) " &amp; " (:cli_mixed samples) "</td></tr>")
         rows (sut/extract-chat-rows html)
         uuid #uuid "11111111-1111-1111-1111-111111111111"
         users {nick uuid}

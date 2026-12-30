@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import importlib.util
 from pathlib import Path
 import sys
 
 import pytest
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[5] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 
 MODULE_PATH = Path(__file__).resolve().parents[4] / "scripts" / "random_bidirectional_block_ops.py"
@@ -15,7 +18,7 @@ sys.modules[spec.name] = random_bidirectional_block_ops
 spec.loader.exec_module(random_bidirectional_block_ops)
 
 
-@pytest.mark.parametrize("graph, page", [("demo", "Home"), ("图谱 𠮷", "עִבְרִית é 👩🏽‍💻")])
+@pytest.mark.parametrize("graph, page", [("demo", "Home"), (SAMPLES["tools_graph"], SAMPLES["mixed"])])
 def test_default_profile_is_faster_than_high_stress(monkeypatch, graph, page) -> None:
     monkeypatch.setattr(
         random_bidirectional_block_ops.sys,
@@ -73,7 +76,7 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch, graph, page) ->
     assert default_args.rounds_per_client < high_stress_args.rounds_per_client
 
 
-@pytest.mark.parametrize("graph, page", [("demo", "Home"), ("图谱 𠮷", "עִבְרִית é 👩🏽‍💻")])
+@pytest.mark.parametrize("graph, page", [("demo", "Home"), (SAMPLES["tools_graph"], SAMPLES["mixed"])])
 def test_explicit_rounds_override_profile_default(monkeypatch, graph, page) -> None:
     monkeypatch.setattr(
         random_bidirectional_block_ops.sys,

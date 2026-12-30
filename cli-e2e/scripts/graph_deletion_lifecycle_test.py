@@ -16,6 +16,8 @@ import time
 import unittest
 import urllib.request
 
+SAMPLES = json.loads((Path(__file__).resolve().parents[2] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
+
 
 PROJECT = Path(__file__).resolve().parents[2]
 CLI = PROJECT / "static/logseq-cli.js"
@@ -183,7 +185,7 @@ class GraphDeletionLifecycle(unittest.TestCase):
         self.assertTrue((saved / "db.sqlite").is_file())
 
     def test_unicode_graph_removal(self):
-        self.graph = "資料 é مَرْحَبًا 👩🏽‍💻"
+        self.graph = SAMPLES["mixed"]
         lock = self.create()
         self.ok(self.cli("graph", "remove"))
         self.assert_removed(lock["pid"])

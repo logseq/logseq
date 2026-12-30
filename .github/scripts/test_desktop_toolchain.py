@@ -1,3 +1,4 @@
+import json
 import io
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from desktop_toolchain import CI, api, main, select_toolchain
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[2] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -154,7 +157,7 @@ class ArchiveToolchainTest(unittest.TestCase):
             shutil.rmtree(path.parent)
 
     def test_save_updated_switch_after_restore(self):
-        for version in ("original", "updated", "更新 é קובץ 👩🏽‍💻"):
+        for version in ("original", "updated", SAMPLES["mixed"]):
             self.save_and_clear(version)
             self.archive("restore")
             for path in self.files:

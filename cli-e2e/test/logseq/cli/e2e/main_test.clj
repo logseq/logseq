@@ -5,7 +5,8 @@
             [logseq.cli.e2e.cleanup :as cleanup]
             [logseq.cli.e2e.main :as main]
             [logseq.cli.e2e.manifests :as manifests]
-            [logseq.cli.e2e.sync-fixture :as sync-fixture]))
+            [logseq.cli.e2e.sync-fixture :as sync-fixture]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (def sample-cases
   [{:id "global-help"
@@ -57,8 +58,9 @@
     (is (= 2 (count @selected)))
     (doseq [case @selected]
       (if (seq args)
-        (do (is (re-find #"東京" (:graph case)))
-            (is (re-find #"𠮷" (get-in case [:vars :unicode]))))
+        (do (is (= 0 (get-in case [:expect :exit])))
+            (is (string/ends-with? (:graph case) (:tools_graph samples)))
+            (is (= (:tools_suffix samples) (get-in case [:vars :unicode]))))
         (is (nil? (get-in case [:vars :unicode])))))))
 
 (deftest cli-opts-parses-jobs-as-integer

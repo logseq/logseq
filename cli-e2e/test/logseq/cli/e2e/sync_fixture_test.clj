@@ -3,7 +3,8 @@
             [clojure.java.shell :as shell]
             [clojure.string :as string]
             [clojure.test :refer [deftest is testing]]
-            [logseq.cli.e2e.sync-fixture :as sync-fixture]))
+            [logseq.cli.e2e.sync-fixture :as sync-fixture]
+            [logseq.cli.e2e.unicode :refer [samples]]))
 
 (defn- free-port []
   (with-open [socket (java.net.ServerSocket. 0)]
@@ -104,7 +105,7 @@
                   setup))))
 
 (deftest prepare-case-accepts-custom-e2ee-password
-  (doseq [password ["pass word" "密碼 é हिन्दी 👩🏽‍💻"]]
+  (doseq [password ["pass word" (:mixed samples)]]
     (let [suite-context {:sync-port "18080"
                          :sync-http-base "http://127.0.0.1:18080"
                          :sync-ws-url "ws://127.0.0.1:18080/sync/%s"

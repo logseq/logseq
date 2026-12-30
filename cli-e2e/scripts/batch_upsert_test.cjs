@@ -1,3 +1,4 @@
+const samples = require('../../test/fixtures/unicode.json')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
@@ -54,7 +55,7 @@ test('batch upserts use earlier IDs, keep literal content and preflight malforme
   assert.equal(cli('show', '--id', id).root['logseq.property/deadline'], Date.parse('2027-01-02'))
   assert.throws(() => batch([{op: 'block', id, content: {text: 'bad'}}]), /must be a string/)
   assert.equal(cli('show', '--id', id).root['block/title'], 'Task $parent')
-  const content = '𠮷 é $parent مَرْحَبًا क्‍ष 👨🏿‍🚀'
+  const content = `${samples.mixed} $parent ${samples.cn_flag}`
   const [added] = batch([{op: 'block', 'target-page': 'Imports', content}])
   assert.equal(cli('show', '--id', added.result[0]).root['block/title'], content)
   const tree = {op: 'block', 'target-page': 'Imports', blocks: '- Extra\n  - Child'}

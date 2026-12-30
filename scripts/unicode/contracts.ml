@@ -1,5 +1,7 @@
 (* Plain OCaml literals here are packed UTF-8 on both targets. Convert only at
    the host boundary, just like an embedded dictionary or imported file. *)
+module Samples = Unicode_samples.Bytes
+
 let host raw = Ui_text.of_utf8 raw |> Ui_text.to_string
 let check label condition = if not condition then failwith label
 
@@ -55,7 +57,7 @@ let () =
   let corpus =
     [ "A", 1; "中", 1; "😀", 2; "e", 1; "́", 1; "👩", 2; "‍", 1; "💻", 2;
       "🇨", 2; "🇳", 2; "ᄒ", 1; "ᅡ", 1; "ᆫ", 1; "क", 1; "ि", 1; "İ", 1;
-      "𠮷", 2; "𝄞", 2; "👍", 2; "🏽", 2; "❤", 1; "️", 1; "ก", 1; "้", 1;
+      Samples.yosh, 2; "𝄞", 2; "👍", 2; "🏽", 2; "❤", 1; "️", 1; "ก", 1; "้", 1;
       "ש", 1; "ׁ", 1; "م", 1; "َ", 1; "्", 1; "ष", 1; "𐐀", 2;
       "ß", 1; "Σ", 1; "ς", 1; "Â", 1; "£", 1; "\239\187\191", 1; "\000", 1 ]
   in
@@ -72,21 +74,21 @@ let () =
   Ui_unicode.add_json_escape b "d83d\\ude00x" pos Exit;
   check "escaped pair and following character" (!pos = 10 && Buffer.contents b = host "😀");
   check "expanded lowercase maps to source" (Unicode.lowercase_source_range (host "İx") (1, 2) = (0, 1));
-  let project = Unicode.lowercase_source_range (host "😀İx") in
+  let project = Unicode.lowercase_source_range (host Samples.grin_dotted_i_x) in
   check "partial expansion after emoji" (project (3, 4) = (2, 3));
   check "position after expansion" (project (4, 5) = (3, 4));
-  check "identifier NFC" (Unicode.nfc (host "é") = host "é");
-  check "no implicit normalization" (host "é" <> host "é")
+  check "identifier NFC" (Unicode.nfc (host Samples.e_nfd) = host Samples.e_nfc);
+  check "no implicit normalization" (host Samples.e_nfd <> host Samples.e_nfc)
 
 let invalid f = match f () with
   | exception Invalid_argument _ -> true
   | _ -> false
 
 let () =
-  let raw = "Â£中😀\000" in
+  let raw = Samples.pound_han ^ "😀\000" in
   check "decode packed bytes once" (Unicode.decode_utf8 raw = host raw);
-  let source = Gp_utf8.encode (host "中😀") in
-  check "clamp span" (Gp_utf8.slice source (-1) ~end_:100 () = host "中😀");
+  let source = Gp_utf8.encode (host Samples.han_grin) in
+  check "clamp span" (Gp_utf8.slice source (-1) ~end_:100 () = host Samples.han_grin);
   check "reversed span" (Gp_utf8.slice source 3 ~end_:0 () = "");
   List.iter (fun i ->
       check "invalid byte start" (invalid (fun () -> Gp_utf8.slice source i ()));
@@ -106,12 +108,12 @@ let () =
       let clip n = Ui_unicode.truncate_utf16 ~preserve_graphemes:true ("X" ^ cluster ^ "!") (Ui_unicode.utf16_budget n) in
       for limit = 1 to width do check "never split display cluster" (clip limit = "X") done;
       check "exact cluster fit" (clip (width + 1) = "X" ^ cluster))
-    ["😀", 2; "é", 2; "👩‍💻", 5; "🇨🇳", 4; "한", 3; "कि", 2]
+    ["😀", 2; Samples.e_nfd, 2; Samples.woman_technologist, 5; Samples.cn_flag, 4; Samples.jamo_han, 3; Samples.ki, 2]
 
 let () =
   List.iter (fun (input, expected) ->
       check "drop one leading host space" (Ui_unicode.drop_js_whitespace (host input) = host expected))
-    ["", ""; "😀", "😀"; "　😀", "😀"; "  中", " 中"; " é", "é"];
+    ["", ""; "😀", "😀"; "　😀", "😀"; "  中", " 中"; " " ^ Samples.e_nfd, Samples.e_nfd];
   check "negative display budget" (invalid (fun () -> Ui_unicode.utf16_budget (-1)))
 
 let edits seed =

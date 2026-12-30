@@ -1,6 +1,7 @@
 // Run after `pnpm watch` has compiled db-worker-node, and `dune build @bundle`.
 // LOGSEQ_QUERY_WORKER_ENTRY and LOGSEQ_QUERY_CLI_ENTRY can select other builds.
 // Only library definitions are loaded; no worker daemon or user graph is opened.
+const samples = require('../../test/fixtures/unicode.json');
 const assert = require('node:assert/strict');
 const {execFile} = require('node:child_process');
 const {once} = require('node:events');
@@ -110,7 +111,7 @@ test('CLI and Desktop advanced queries execute against the same worker database'
     ['relative offset day', '[:-7d]'],
     ['day boundary milliseconds', '[:today-start]'],
     ['page reference string', '["[[Page]]"]', '"page"'],
-    ['mixed Unicode string', '["𠮷 é עברית 👩🏽‍💻"]', '"𠮷 é עברית 👩🏽‍💻"'],
+    ['mixed Unicode string', JSON.stringify([samples.mixed]), JSON.stringify(samples.mixed)],
     ['ordinary string', '["two words"]', '"two words"'],
     ['numeric string uses Desktop parsing', '["42"]', '42'],
     ['boolean string uses Desktop parsing', '["true"]', 'true'],

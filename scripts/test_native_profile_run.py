@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import subprocess
@@ -7,6 +8,8 @@ from pathlib import Path
 import unittest
 
 from native_profile_run import clone_graph, over_limit, sample_processes
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[1] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 
 class NativeProfileRunTest(unittest.TestCase):
@@ -85,7 +88,7 @@ class NativeProfileRunTest(unittest.TestCase):
     def test_clone_copies_committed_graph_and_omits_runtime_ownership(self):
         with tempfile.TemporaryDirectory() as directory:
             source, target = Path(directory) / "source", Path(directory) / "target"
-            values = [("original",), ("東京 é مرحبا 👩🏾‍🚀 𠮷",)]
+            values = [("original",), (SAMPLES["mixed"],)]
             source.mkdir()
             (source / "last-repo").write_text("logseq_db_demo")
             (source / "server-list").write_text("1234")

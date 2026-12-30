@@ -1,4 +1,5 @@
 // Run with node --test scripts/test-graph-transfers.mjs against scripts/serve-static.mjs 3002.
+import samples from '../test/fixtures/unicode.json' with { type: 'json' }
 import { strict as assert } from 'node:assert'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ const title = 'Review 中文😀'
 const parent = 'Parent中😀'
 const child = 'Childé😀'
 const assets = { 'flat.bin': [0, 128, 255], 'a/x.txt': [1], 'b/x.txt': [2], 'b/中+😀.txt': [3],
-  'a/𠮷 é שלום 👩🏽‍💻.txt': [4] }
+  [`a/${samples.mixed}.txt`]: [4] }
 let browser, dir
 
 before(async () => {
@@ -187,7 +188,7 @@ for (const [type, file, content, message] of [
 
 for (const paths of [
   ['first/assets/a', 'second/assets/a'],
-  ['first/assets/𠮷 é 👩🏽‍💻', 'second/assets/𠮷 é 👩🏽‍💻'],
+  [`first/assets/${samples.mixed}`, `second/assets/${samples.mixed}`],
   ['assets/a', 'assets/a/b']
 ]) {
   test('reject conflicting destinations before creating a graph ' + paths.join(', '), async t => {
@@ -254,7 +255,7 @@ test('pasting an EDN graph snapshot asks for a new graph and preserves later edi
   await page.getByText('New graph name', { exact: true }).waitFor()
   const original = await page.evaluate(name => window.logseq.api.get_page_blocks_tree(name, null, null, null), title)
   assert.ok(original.some(block => block.title === 'After snapshot'))
-  const later = '追加 é हिन्दी مَرْحَبًا 👩🏽‍💻'
+  const later = samples.mixed
   await page.evaluate(([name, text]) => window.logseq.api.insert_block(name, text, {}, null), [title, later])
   const edited = await page.evaluate(name => window.logseq.api.get_page_blocks_tree(name, null, null, null), title)
   assert.ok(edited.some(block => block.title === later))

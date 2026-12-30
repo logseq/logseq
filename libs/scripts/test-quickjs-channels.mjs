@@ -1,10 +1,11 @@
+import samples from '../../test/fixtures/unicode.json' with { type: 'json' }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activate, logseq } from '../src/LSPlugin.quickjs.ts'
 
 test('process and socket events are scoped and retired, including binary frames', async () => {
   const writes = [], closed = [], events = []
-  const text = '𠮷 한국 é 🇩🇪 👨🏿‍🚀 हिन्दी שלום'
+  const text = samples.mixed
   let dispatch, socket, child, subscriptions = 0
   const host = {
     getPluginInfo: async () => ({ id: 'local', runtime: 'quickjs', grantedCapabilities: ['local_services'] }),
@@ -55,8 +56,8 @@ test('process and socket events are scoped and retired, including binary frames'
   await activate(host)
   assert.equal(subscriptions, 1)
   await dispatch({ type: 'open', channelId: 2 })
-  await dispatch({ type: 'stdout', channelId: 1, data: '中😀' })
-  assert.deepEqual(events, ['中😀'])
+  await dispatch({ type: 'stdout', channelId: 1, data: samples.han_grin })
+  assert.deepEqual(events, [samples.han_grin])
   await dispatch({ type: 'stdout', channelId: 1, data: text })
 
   await dispatch({ type: 'binary', channelId: 2, data: 'AP+AEQ==' })
@@ -66,6 +67,6 @@ test('process and socket events are scoped and retired, including binary frames'
   assert.deepEqual(writes, [[1, false, 'ping\n'], [2, true, 'AP+AEQ=='], [1, false, 'ack'],
     [1, false, 'ack'], [1, false, text], [2, false, text]])
   assert.deepEqual(closed, [2])
-  assert.deepEqual(events, ['中😀', text, [0, 255, 128, 17], 5])
+  assert.deepEqual(events, [samples.han_grin, text, [0, 255, 128, 17], 5])
   await assert.rejects(child.write('late'), { code: 'Cancelled' })
 })

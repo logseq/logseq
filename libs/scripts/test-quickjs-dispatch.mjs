@@ -1,3 +1,4 @@
+import samples from '../../test/fixtures/unicode.json' with { type: 'json' }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
@@ -84,7 +85,7 @@ test('one factory slot routes accepted actions and discards stale events', async
   assert.equal(trees.get(':5').children.length, 2)
   await open(':4')
   const action = trees.get(':4').onChange.slot
-  for (const value of ['r', 're', 'red', '汉字かな한글', 'é é', 'مَرْحَبًا שלום', 'क्‍ष 👩🏽‍💻 🇯🇵', '𠮷𝄞️']) {
+  for (const value of ['r', 're', 'red', samples.tools_graph, samples.case_input, samples.shalom, samples.mixed, samples.rare_nfd]) {
     await dispatch({ key: ':4', action, args: { value } })
     assert.equal(trees.get(':4').value, value)
   }

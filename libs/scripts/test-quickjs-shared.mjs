@@ -1,3 +1,4 @@
+import samples from '../../test/fixtures/unicode.json' with { type: 'json' }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
@@ -15,7 +16,7 @@ test('shared surfaces dispatch through one slot and preserve only live targets',
     registerSurface: async descriptor => descriptors.set(descriptor.key, descriptor),
     setUiTree: async (key, tree) => trees.set(key, tree),
   }
-  const rowLabel = '行 é 한글 عربى 👩🏽‍💻'
+  const rowLabel = samples.mixed
   const view = () => {
     const rows = logseq.state(['A', 'B', 'C'])
     const count = logseq.state(0)

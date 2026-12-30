@@ -1,3 +1,4 @@
+import samples from "../test/fixtures/unicode.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { writeFileSync, unlinkSync, readdirSync } from "node:fs";
@@ -54,9 +55,9 @@ test("translation validation fails on malformed OCaml sources", () => {
 test("translation validation accepts portable Unicode literals and ignores JavaScript payloads", () => {
   const result = validate(`
 (* Ordinary Unicode in comments: 中文 😀 *)
-let label = {js|中文 café é 😀|js}
-let mixed = {js|𠮷 한글 हिन्दी مَرْحَبًا שָׁלוֹם 👩🏽‍💻 🇰🇷|js}
-let punctuation = {js|⌘ ⇧ ⏎ · →|js}
+let label = {js|${samples.ui_label}|js}
+let mixed = {js|${samples.mixed}|js}
+let punctuation = {js|${samples.ui_punctuation}|js}
 let raw = [%mel.raw {| "中文" |}]
 let translated = I18n.t "ui/cancel"
 `);
@@ -66,10 +67,10 @@ let translated = I18n.t "ui/cancel"
 test("translation validation rejects byte-oriented Unicode UI literals", () => {
   for (const source of [
     'let label = "中文 😀"',
-    'let label = "𠮷 é שלום 👩🏽‍💻"',
+    `let label = "${samples.mixed}"`,
     String.raw`let label = "\xe2\x8c\x98"`,
     String.raw`let label = "\u{2318}"`,
-    'let label = {|café|}',
+    `let label = {|${samples.cafe_nfc}|}`,
     'let label = function "中文" -> true | _ -> false',
   ]) {
     const result = validate(source);

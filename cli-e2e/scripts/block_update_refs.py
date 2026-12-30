@@ -2,7 +2,10 @@
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[2] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 
 def main():
@@ -126,9 +129,9 @@ def main():
     run("upsert", "block", "--id", str(heading), "--content", "No page reference")
     assert query(backlinks_query) == []
     assert query(reviewed_query) is True, "Removing the last link must preserve page properties"
-    title = "資料 𠮷 שלום 👩🏽‍💻"
-    update(f"é हिन्दी [[{title}]]", [title])
-    update("مَرْحَبًا 🇵🇹", [], selector="--uuid")
+    title = SAMPLES["tools_page"]
+    update(f"{SAMPLES['mixed']} [[{title}]]", [title])
+    update(SAMPLES["emoji_heart"], [], selector="--uuid")
     print("block update page refs: passed")
 
 

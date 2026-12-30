@@ -7,7 +7,7 @@ const { root, graphsDir, repo, revision, owner = 'cli', stubborn, health = {} } 
 const directory = path.join(graphsDir, encodeURIComponent(repo).replace(/%20/g, ' ').replace(/~/g, '%7E').replace(/%/g, '~'));
 fs.mkdirSync(directory, { recursive: true });
 const lock = { repo: `logseq_db_${repo}`, pid: process.pid, 'lock-id': `lock-${process.pid}`, 'owner-source': owner };
-const stateFile = path.join(options.lifecycleDir, repo, 'state.json');
+const stateFile = path.join(options.lifecycleDir, path.basename(directory), 'state.json');
 let record;
 if (options.registered) {
   const state = JSON.parse(fs.readFileSync(stateFile));

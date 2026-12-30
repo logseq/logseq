@@ -2,7 +2,10 @@
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
+
+SAMPLES = json.loads((Path(__file__).resolve().parents[2] / "test/fixtures/unicode.json").read_text(encoding="utf-8"))
 
 
 def main():
@@ -100,7 +103,7 @@ def main():
     run("server", "restart")
     assert page_state() == before
     assert query(f"[:find (count ?b) . :where [?b :block/refs {page_id}]]") == 2
-    title = "École 𠮷 हिन्दी 👩🏽‍💻"
+    title = SAMPLES["tools_page"]
     run("upsert", "page", "--id", str(page_id), "--rename", title)
     renamed = page_state()
     assert renamed["block/title"] == title
