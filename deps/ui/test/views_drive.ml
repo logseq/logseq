@@ -31,6 +31,7 @@ let filter_ref_uuid = "dd000000-0000-4000-8000-000000000001"
 let flat_children : (string, W.t list) Hashtbl.t = Hashtbl.create 8
 let block_requests : (string * bool * bool * bool) list ref = ref []
 let collapsed_flags : (string, bool) Hashtbl.t = Hashtbl.create 8
+let missing_entity_once : string list ref = ref []
 let collapse_writes : (string * bool) list ref = ref []
 let move_writes : W.t list ref = ref []
 let fail_moves = ref false
@@ -157,9 +158,14 @@ let blocks_response = function
                          ; kw "block/order", W.String "000001" ] ]
                  | None -> []
              in
+             let missing = List.mem u !missing_entity_once in
+             if missing then
+               missing_entity_once :=
+                 List.filter (fun uuid -> uuid <> u) !missing_entity_once;
              W.Map
-               ([ kw "id", W.Uuid u; kw "block", ent_for u ]
-               @ (if children_requested then
+               ([ kw "id", W.Uuid u ]
+               @ (if missing then [] else [ kw "block", ent_for u ])
+               @ (if children_requested && not missing then
                     [ kw "children", W.Array children ]
                   else [])))
            reqs)
@@ -1413,6 +1419,23 @@ let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
             finish ())))))
 
 
+(* Regression: get-blocks legitimately returns only {:id} when a catalog
+   view is deleted between the catalog snapshot and the follow-up entity
+   fetch. The loader must retry the catalog instead of leaving the mounted
+   view in its generic error state. *)
+let transient_missing_catalog_view (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let view = Shared_scenarios_views.v1 in
+  h.set_views [ (view, "Recovered", "logseq.property.view/type.table") ];
+  h.set_rows ~view [ (Shared_scenarios_views.ru 9, "Recovered Row") ];
+  missing_entity_once := [ view ];
+  let s = h.mount_table () in
+  h.after 60 (fun () ->
+    check "A transiently missing catalog view reloads instead of failing"
+      (Shared_scenarios_views.row_titles s = [ "Recovered Row" ]);
+    missing_entity_once := List.filter (fun uuid -> uuid <> view) !missing_entity_once;
+    ignore (Lui_app.dispose s.S.app);
+    finish ())
+
 (* Regression: a mounted linked-references view whose first fetch is still
    in flight when the main route's initial context commits (the reload
    sidebar-restore ordering) must still materialize its rows. The instance
@@ -1466,5 +1489,6 @@ let run ~session ~finish =
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
-        class_objects_beyond_worker_limit h ~finish:(fun () ->
-          view_tab_order h ~finish)))))))))
+        transient_missing_catalog_view h ~finish:(fun () ->
+          class_objects_beyond_worker_limit h ~finish:(fun () ->
+            view_tab_order h ~finish))))))))))
