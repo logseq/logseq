@@ -300,7 +300,7 @@ let publish_journals request pages =
   check_journal request;
   match Runtime.send_with_publication (Action.Journals_loaded pages) with
   | None -> Runtime.Reload_failed
-      { failure_message = "Journal publication was not reduced"; failure_cause = None }
+      { failure_message = Ui_text.of_utf8 "Journal publication was not reduced"; failure_cause = None }
   | Some publication ->
       let expected =
         { request.origin with Runtime.reload_generation = request.generation } in
@@ -364,11 +364,11 @@ let load_journals_owned origin =
            else begin
              Runtime.send Action.Page_load_failed;
              Js.Promise.resolve (Runtime.Reload_failed
-               { failure_message = "Journal load failed"; failure_cause = Some e })
+               { failure_message = Ui_text.of_utf8 "Journal load failed"; failure_cause = Some e })
            end
          end)
   | _ -> Js.Promise.resolve (Runtime.Reload_failed
-      { failure_message = "Owned reload requires a journal route"; failure_cause = None })
+      { failure_message = Ui_text.of_utf8 "Owned reload requires a journal route"; failure_cause = None })
 
 let load_journals () =
   match Runtime.capture_reload_origin () with
