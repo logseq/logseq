@@ -1,11 +1,11 @@
-let utf16_units = Ui_text.utf16_units
+include Ui_unicode_host
 
 let utf16_budget limit =
   match Moji.length_of_int Units limit with
   | Ok n -> n
   | Error _ -> invalid_arg "Ui_unicode.truncate_utf16"
 
-let transform f s = Ui_text.of_string_lossy s |> f |> Ui_text.to_string
+let transform f s = of_string_lossy s |> f |> to_string
 
 let truncate_utf16 ?(preserve_graphemes = false) s max_units =
   transform (Moji.truncate ~preserve_graphemes ~max_units) s
@@ -15,11 +15,11 @@ let trim_left_js_whitespace = transform (Moji.Space.trim ~side:`Left Ecmascript)
 
 let drop_js_whitespace s =
   (* String.sub consumes the offset in the original host string. *)
-  let width = Moji.offset_to_int ((Ui_text.leading_space_end [@alert "-unicode_unit"]) s) in
+  let width = Moji.offset_to_int (leading_space_end s) in
   if width = 0 then s else String.sub s width (String.length s - width)
 
 let add_uchar buffer scalar =
-  Moji.of_scalar scalar |> Ui_text.to_string |> Buffer.add_string buffer
+  Moji.of_scalar scalar |> to_string |> Buffer.add_string buffer
 
 let add_scalar buffer codepoint = add_uchar buffer (Uchar.of_int codepoint)
 
