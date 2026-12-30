@@ -425,16 +425,30 @@ let test_editor_cmds () =
     }
 
 let test_merge_source () =
+  check "merge literal source without a tag separator"
+    (Editor_actions.merge_source ~markup:false "#!/usr/bin/" "env bash"
+     = ("#!/usr/bin/env bash", String.length "#!/usr/bin/"));
   List.iter (fun left ->
-    let merged, caret = Editor_actions.merge_source left "suffix" in
+    let merged, caret = Editor_actions.merge_source ~markup:true left "suffix" in
     check ("merge token separator " ^ left)
       (merged = left ^ " suffix" && caret = String.length left + 1)
   ) [ "[[node]]"; "#tag"; "#[[tag name]]"; "https://example.test/path"
+    ; "#A+B"; "#+"; "#!"
+    ; U.e_nfd ^ " #" ^ U.chinese; "prefix #" ^ U.hebrew
+    ; "notes,#" ^ U.chinese
     ; "[label](https://example.test)"; "**[[node]]**" ];
   List.iter (fun (left, right, expected) ->
     check ("merge literal boundary " ^ left ^ right)
-      (fst (Editor_actions.merge_source left right) = expected)
+      (fst (Editor_actions.merge_source ~markup:true left right) = expected)
   ) [ "plain", "suffix", "plainsuffix"
+    ; U.chinese, "suffix", U.chinese ^ "suffix"
+    ; "#" ^ U.hebrew, " suffix", "#" ^ U.hebrew ^ " suffix"
+    ; "#+ ", "suffix", "#+ suffix"
+    ; "#!", " suffix", "#! suffix"
+    ; "C#" ^ U.chinese, "suffix", "C#" ^ U.chinese ^ "suffix"
+    ; "#" ^ U.chinese ^ ",", "suffix", "#" ^ U.chinese ^ ",suffix"
+    ; "[[#" ^ U.chinese, "suffix]]", "[[#" ^ U.chinese ^ "suffix]]"
+    ; "`#" ^ U.chinese ^ "`", "suffix", "`#" ^ U.chinese ^ "`suffix"
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"
     ; "[[node]]", "", "[[node]]"
