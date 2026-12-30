@@ -4201,6 +4201,46 @@ let () =
         [| "--update-tags"; "--remove-tags"; "--update-properties";
            "--remove-properties" |]);
 
+  test "CLI parity upsert task clear switches ignore false and reject malformed"
+    (fun () ->
+      let task_opts name argv =
+        match (expect_parse_ok name argv).Cli_request.command with
+        | Cli_request.Upsert (Upsert.Parsed_task opts) -> opts
+        | _ ->
+            fail_test "expected upsert task";
+            assert false
+      in
+      let paired =
+        task_opts "paired clear switches"
+          [|
+            "upsert";
+            "task";
+            "--id";
+            "42";
+            "--no-status=false";
+            "--no-priority";
+            "true";
+          |]
+      in
+      expect_bool "false no-status" false paired.no_status;
+      expect_bool "true no-priority" true paired.no_priority;
+      let action =
+        expect_ok "paired clear action"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_task paired))
+      in
+      (match action with
+      | Upsert.Upsert_task task ->
+          let clear_keys = task.clear_properties |> Vec.map property_key_text in
+          expect_bool "priority clear" true
+            (Vec.mem "logseq.property/priority" clear_keys);
+          expect_bool "status not clear" false
+            (Vec.mem "logseq.property/status" clear_keys)
+      | _ -> fail_test "expected Upsert_task action");
+      expect_parse_error_code "malformed separated clear switch"
+        "invalid-options"
+        [| "upsert"; "task"; "--id"; "42"; "--no-status"; "maybe" |]);
+
   test
     "CLI parity upsert task build preserves create update and clear semantics"
     (fun () ->
