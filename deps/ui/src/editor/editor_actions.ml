@@ -2040,10 +2040,11 @@ let merge_source ~markup left right =
     match List.find_opt
       (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
       (List.rev (Edit_runs.runs left)) with
-      | Some { Edit_runs.cls; _ } ->
+      | Some { Edit_runs.cls; text; _ } ->
           let classes = String.split_on_char ' ' cls in
           if List.mem "ed-url" classes then `Bare_url
-          else if List.mem "ed-tag" classes then `Tag
+          else if List.mem "ed-tag" classes then
+            if String.ends_with ~suffix:"]]" text then `Closed_link else `Tag
           else if List.exists
             (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-link" ])
             classes
