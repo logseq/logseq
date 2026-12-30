@@ -53,29 +53,43 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ci", action="store_true")
     parser.add_argument("--compiler", action="store_true")
+    parser.add_argument("--tree", help="Exact native build snapshot key")
     args = parser.parse_args()
     source = CI if args.ci else RELEASE
     workflow, event = source
     branch = os.environ["GITHUB_REF_NAME"]
     if source == CI:
         branch = os.environ.get("GITHUB_BASE_REF") or branch
-    if args.ci or args.compiler:
+    if args.tree:
+        family = "native-tree-"
+        prefix = None
+    elif args.ci or args.compiler:
         family = "toolchain-"
         prefix = None
     else:
         family = "toolchain-" + os.environ["SWITCH_FAMILY"]
         switch_prefix = os.environ["SWITCH_PREFIX"]
         prefix = family + switch_prefix if switch_prefix else None
-    key = family + os.environ["SWITCH_KEY"]
+    key = family + (args.tree or os.environ["SWITCH_KEY"])
     runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
                event=event, per_page=100)["workflow_runs"]
 
-    def select(artifacts):
+    def select(artifacts, *, name=key, compatible=prefix):
         return select_toolchain(artifacts, runs, repo=os.environ["GITHUB_REPOSITORY"],
-                                branch=branch, prefix=prefix, key=key, source=source)
+                                branch=branch, prefix=compatible, key=name, source=source)
 
     # The repository can produce hundreds of unrelated artifacts per day.
-    match = select(api("artifacts", name=key, per_page=100)["artifacts"])
+    def exact(name):
+        artifacts = api("artifacts", name=name, per_page=100)["artifacts"]
+        return select(artifacts, name=name, compatible=None)
+
+    # A fully pinned switch can seed the source-based build on the first run.
+    base = os.environ.get("SWITCH_BASE") if not (args.tree or args.compiler or args.ci) else None
+    match = exact("toolchain-" + base) if base else None
+    if match:
+        family = "toolchain-"
+    else:
+        match = exact(key)
     if not match and prefix:
         # Reuse the compiler after a pin change. The caller reinstalls the
         # locked dependencies unless the entire key matched.
@@ -89,7 +103,10 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"run={match['workflow_run']['id']}", file=output)
             print(f"artifact={match['id']}", file=output)
-            print(f"key={match['name'].removeprefix(family)}", file=output)
+            if args.tree:
+                print(f"sha={match['workflow_run']['head_sha']}", file=output)
+            else:
+                print(f"key={match['name'].removeprefix(family)}", file=output)
 
 
 if __name__ == "__main__":
