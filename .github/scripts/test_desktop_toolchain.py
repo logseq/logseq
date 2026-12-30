@@ -1,8 +1,10 @@
 import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -54,6 +56,16 @@ class ToolchainApiTest(unittest.TestCase):
 
 
 class DesktopBuildTest(unittest.TestCase):
+    def test_windows_terminal_fixtures_emit_utf8_with_redirected_stdout(self):
+        fixtures = Path(__file__).resolve().parents[2] / "deps/ui/test/fixtures"
+        data = fixtures / "unicode.json"
+        output = subprocess.check_output([sys.executable, fixtures / "unicode_samples.py", data],
+                                         env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+        sample = json.loads(data.read_text(encoding="utf-8"))["terminal_pty"]
+        self.assertIn(f"let terminal_pty = {{js|{sample}|js}}".encode("utf-8"), output)
+        packed = "".join(f"\\{b:03d}" for b in sample.encode("utf-8"))
+        self.assertIn(f'let terminal_pty = "{packed}"'.encode("ascii"), output)
+
     def test_worker_key_tracks_worker_inputs_sdk_and_ui_pins(self):
         script = Path(__file__).resolve().with_name("desktop-worker-key.sh")
         with tempfile.TemporaryDirectory() as tmp:
