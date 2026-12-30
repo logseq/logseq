@@ -172,9 +172,8 @@ let staged_asset ~repo ~size ~checksum prepare =
     let path = Option.get !staged and target = Asset_store.asset_path repo name in
     asset_io (fun () ->
       (* A database checksum can outlive a local edit. Never replace an existing file. *)
-      try Unix.link path target; true with
-      | Unix.Unix_error (Unix.EEXIST, _, _) ->
-          matches_asset target size checksum) in
+      Graph_assets.publish_staged_repair path target
+        (fun () -> matches_asset target size checksum)) in
   {size; checksum; stage; write; repair; release}
 
 let prepare_path_asset ~repo open_input =

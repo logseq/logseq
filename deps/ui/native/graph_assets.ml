@@ -77,6 +77,42 @@ let ensure_directory dir =
   | _ -> failwith "Invalid graph asset directory"
   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Unix.mkdir dir 0o755
 
+let copy_staged_asset staged target =
+  let input = open_in_bin staged in
+  match Unix.openfile target [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL; Unix.O_CLOEXEC] 0o644 with
+  | exception error ->
+      close_in_noerr input;
+      raise error
+  | fd ->
+      let output = Unix.out_channel_of_descr fd in
+      (try
+         let buffer = Bytes.create (64 * 1024) in
+         let rec copy () =
+           let count = In_channel.input input buffer 0 (Bytes.length buffer) in
+           if count > 0 then (
+             Out_channel.output output buffer 0 count;
+             copy ())
+         in
+         copy ();
+         close_out output;
+         close_in input
+       with error ->
+         close_out_noerr output;
+         close_in_noerr input;
+         (try Sys.remove target with Sys_error _ -> ());
+         raise error)
+
+(* Some graph volumes, notably exFAT, do not support hard links. The fallback
+   creates the destination exclusively so a concurrently appearing local file
+   is still never overwritten. *)
+let publish_staged_repair staged target matches =
+  try Unix.link staged target; true with
+  | Unix.Unix_error (Unix.EEXIST, _, _) -> matches ()
+  | Unix.Unix_error (error, _, _) when error = Unix.EPERM || error = Unix.ENOSYS ->
+      match copy_staged_asset staged target with
+      | () -> true
+      | exception Unix.Unix_error (Unix.EEXIST, _, _) -> matches ()
+
 let repair dir name payload =
   (match components name with
    | [_] -> ()
@@ -90,8 +126,7 @@ let repair dir name payload =
       Fun.protect ~finally:(fun () -> close_out_noerr output; Sys.remove staged) (fun () ->
         output_string output payload;
         close_out output;
-        try Unix.link staged (Filename.concat dir name); true
-        with Unix.Unix_error (Unix.EEXIST, _, _) -> matches ())
+        publish_staged_repair staged (Filename.concat dir name) matches)
 
 let restore dir path payload =
   let rec write dir = function
