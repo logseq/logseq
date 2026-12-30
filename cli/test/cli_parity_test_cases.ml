@@ -1755,6 +1755,50 @@ let () =
       expect_parse_error_code "bad debug id" ":invalid-options"
         [| "debug"; "pull"; "--id"; "abc"; "--uuid"; "id" |]);
 
+  test "CLI parity parse honors explicit false for opt-in boolean options"
+    (fun () ->
+      let validate name argv expected =
+        match (expect_parse_ok name argv).command with
+        | Cli_request.Graph (Graph.Parsed_validate { fix }) ->
+            expect_bool name expected fix
+        | _ -> fail_test (name ^ ": expected graph validate")
+      in
+      validate "validate fix=false"
+        [| "graph"; "validate"; "--fix=false" |]
+        false;
+      validate "validate short fix false"
+        [| "graph"; "validate"; "-f"; "false" |]
+        false;
+      let create =
+        expect_parse_ok "create enable-sync=false"
+          [| "graph"; "create"; "--enable-sync=false" |]
+      in
+      (match create.command with
+      | Cli_request.Graph (Graph.Parsed_create opts) ->
+          expect_bool "create enable-sync=false" false opts.enable_sync
+      | _ -> fail_test "expected graph create");
+      let ensure_keys =
+        expect_parse_ok "ensure-keys upload-keys false"
+          [| "sync"; "ensure-keys"; "--upload-keys"; "false" |]
+      in
+      (match ensure_keys.command with
+      | Cli_request.Sync (Sync.Parsed_ensure_keys opts) ->
+          expect_bool "ensure-keys upload-keys false" false opts.upload_keys
+      | _ -> fail_test "expected sync ensure-keys");
+      let progress name argv expected =
+        match (expect_parse_ok name argv).command with
+        | Cli_request.Sync (Sync.Parsed_download opts) -> (
+            match (expected, opts.progress) with
+            | None, None -> pass
+            | Some expected, Some actual -> expect_bool name expected actual
+            | _ -> fail_test (name ^ ": unexpected progress presence"))
+        | _ -> fail_test (name ^ ": expected sync download")
+      in
+      progress "download omitted progress" [| "sync"; "download" |] None;
+      progress "download progress=false"
+        [| "sync"; "download"; "--progress=false" |]
+        (Some false));
+
   test "CLI parity parse supports list tag property task node and asset options"
     (fun () ->
       let tag =

@@ -984,7 +984,8 @@ let parse ?stdin argv =
           (Graph
              (Parsed_create
                 {
-                  enable_sync = option_present "enable-sync" options;
+                  enable_sync =
+                    bool_option_value "enable-sync" options = Some true;
                   e2ee_password = option_value "e2ee-password" options;
                 }))
     | [| "graph"; "switch" |] ->
@@ -993,7 +994,9 @@ let parse ?stdin argv =
         make [| "graph"; "remove" |] (Graph Parsed_remove)
     | [| "graph"; "validate" |] ->
         make [| "graph"; "validate" |]
-          (Graph (Parsed_validate { fix = option_present "fix" options }))
+          (Graph
+             (Parsed_validate
+                { fix = bool_option_value "fix" options = Some true }))
     | [| "graph"; "info" |] -> make [| "graph"; "info" |] (Graph Parsed_info)
     | [| "graph"; "backup"; "list" |] ->
         make [| "graph"; "backup"; "list" |] (Graph Parsed_backup_list)
@@ -1179,9 +1182,7 @@ let parse ?stdin argv =
           (Sync
              (Sync.Parsed_download
                 {
-                  progress =
-                    (if option_present "progress" options then Some true
-                     else None);
+                  progress = bool_option_value "progress" options;
                   e2ee_password = option_value "e2ee-password" options;
                 }))
     | [| "sync"; "asset"; "download" |] ->
@@ -1202,7 +1203,8 @@ let parse ?stdin argv =
              (Sync.Parsed_ensure_keys
                 {
                   e2ee_password = option_value "e2ee-password" options;
-                  upload_keys = option_present "upload-keys" options;
+                  upload_keys =
+                    bool_option_value "upload-keys" options = Some true;
                 }))
     | [| "sync"; "grant-access" |] ->
         make
