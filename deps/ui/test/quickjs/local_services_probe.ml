@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Plugin_protocol
 
 let check label value = if not value then failwith label
@@ -111,7 +113,7 @@ let () =
   check "close timer" (services.channel_close "test" timer);
   let tail = get (await (services.channel_exec "test" grant "tail" ["%1000000s😀ok"; "x"])) in
   check "complete UTF-8 suffix" (Json.get "stdout" tail = Some (Json.String "ok"));
-  let text = "A😀é中文" in
+  let text = ("A" ^ U.grin_nfd ^ "中文") in
   let result = get (await (services.channel_exec "test" grant "print" ["%s"; "target-1"])) in
   check "exec output" (Json.get "stdout" result = Some (Json.String "target-1"));
   let id, start = get (open_ grant (Command ("echo", []))) in

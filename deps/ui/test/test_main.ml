@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Pure-logic unit tests for deps/ui, compiled by Melange and run under
    node: node _build/default/test/ui_test/test/ui_test/test_main.js *)
 
@@ -90,13 +92,13 @@ let () =
   end
 
 let () =
-  let text = {js|中😀|js} in
+  let text = U.han_grin in
   let escaped = {|"\u4e2d\ud83d\ude00"|} in
   check "command history decodes escaped Unicode" (Cmdk_json.decode escaped = Cmdk_json.Str text);
   check "layout decodes escaped Unicode" (Layout_json.parse escaped = Some (`String text));
   check "layout rejects an unmatched surrogate" (Layout_json.parse {|"\ud83d\u0041"|} = None);
-  eqs "collaborator initials preserve a ZWJ sequence" {js|👩‍💻|js}
-    (Collaborators.initials {js|👩‍💻 Li|js});
+  eqs "collaborator initials preserve a ZWJ sequence" U.woman_technologist
+    (Collaborators.initials (U.woman_technologist ^ " Li"));
   eqs "collaborator colors match uniqolor for UTF-16 surrogate pairs" "#90e28350"
     (Collaborators.uuid_color text);
   let prefix = String.make 25 'a' in
@@ -108,17 +110,17 @@ let () =
   let page = "be420d00-51e9-4719-8e53-184df8ade682" in
   let block = "bf420d00-51e9-4719-8e53-184df8ade682" in
   let lookup id =
-    if id = page then Some {js|路线图😀|js}
+    if id = page then Some U.roadmap
     else if id = block then Some ("Review [[" ^ page ^ "]]")
     else None in
   eqs "tab tooltip resolves page, tag and nested block references"
-    {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
+    ("Review " ^ U.roadmap ^ {js| · #|js} ^ U.roadmap ^ {js| · |js} ^ U.roadmap)
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
   eqs "block labels use readable reference names and preserve literal code"
-    {js|See 中😀x and `[[literal]]` [[unfinished|js}
-    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
-  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    ("See " ^ U.han_grin ^ "x and `[[literal]]` [[unfinished")
+    (Layout_view.block_label ("See [[" ^ U.han_grin ^ "x]] and `[[literal]]` [[unfinished"));
+  eqs "block labels still resolve stored IDs" ("See " ^ U.roadmap)
     (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
@@ -220,10 +222,10 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
-     {js|éx@aa.ź|js},{js|é*@**.ź|js};
-     {js|👩‍💻x@a.z|js},{js|👩‍💻*@*.z|js};
-     {js|🇨🇳x@a.z|js},{js|🇨🇳*@*.z|js}]
+     U.han_grin_email,U.masked_email;
+     (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
+     (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
+     (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")]
 
 (* tests exercising model-derived readers stub the live model through
    Runtime.read_model *)
@@ -966,7 +968,7 @@ let test_edn2 () =
      && Asset_store.asset_dir "logseq_db_Field%41" = "/Field%41/assets"
      && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
   check "EDN combines escaped surrogate pairs and keeps the next character"
-    (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
+    (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String (U.han_grin ^ "x"));
   List.iter (fun source ->
     check "EDN rejects malformed escapes and unterminated strings"
       (try ignore (Edn.parse_exact source); false with Edn.Parse_error _ -> true))
@@ -1075,8 +1077,8 @@ let test_ui_strings () =
     (try ignore (I18n.replace_all "text" ~pat:"" ~rep:"x");false
      with Invalid_argument _ -> true);
   eqs "Translation replacement supports removing rich-text delimiters"
-    {js|中文 café 😀|js}
-    ({js|{{中文 café 😀}}|js}
+    U.chinese_cafe_grin
+    (("{{" ^ U.chinese_cafe_grin ^ "}}")
      |> I18n.replace_all ~pat:"{{" ~rep:""
      |> I18n.replace_all ~pat:"}}" ~rep:"");
   check "built-in property ident→key"
@@ -8364,18 +8366,18 @@ let test_pure_helpers () =
        {js|ＦＵＬＬ|js}
      = [ "full-width" ]);
   check "fuzzy accent fold nfc->nfd text"
-    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ {js|café menu|js}; "x" ]
-       {js|café|js}
-     = [ {js|café menu|js} ]);
+    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ (U.cafe_nfd ^ " menu"); "x" ]
+       U.cafe_nfc
+     = [ (U.cafe_nfd ^ " menu") ]);
   check "fuzzy accent fold nfd query"
-    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ {js|café menu|js}; "x" ]
-       {js|café|js}
-     = [ {js|café menu|js} ]);
-  eqs "fuzzy lowercase dotted-i" "i\xCC\x87" (Fuzzy.lowercase "İ");
+    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ (U.cafe_nfc ^ " menu"); "x" ]
+       U.cafe_nfd
+     = [ (U.cafe_nfc ^ " menu") ]);
+  eqs "fuzzy lowercase dotted-i" U.Bytes.dotted_i (Fuzzy.lowercase "İ");
   eqs "fuzzy lowercase sigma final" "ας" (Fuzzy.lowercase "ΑΣ");
   eqs "fuzzy clean_str unicode" "abcé" (Fuzzy.clean_str "A[B]C é");
   eqs "fuzzy search_normalize folds accent" "cafe"
-    (Fuzzy.search_normalize "café");
+    (Fuzzy.search_normalize U.Bytes.cafe_nfc);
   eqs "fuzzy search_normalize fullwidth" "ABC"
     (Fuzzy.search_normalize "ＡＢＣ");
 

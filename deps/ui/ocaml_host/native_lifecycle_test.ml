@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check message condition = if not condition then failwith message
 
 let math_layout tex =
@@ -7,10 +9,10 @@ let math_layout tex =
 
 let () =
   let single = math_layout "\\text{👩}" in
-  let joined = math_layout "\\text{👩‍💻}" in
+  let joined = math_layout ("\\text{" ^ U.woman_technologist ^ "}") in
   check "Native math should reserve one visible cell per fallback grapheme"
     (joined.width > 0. && joined.height > 0. && joined.width = single.width
-     && (math_layout "\\text{👩‍💻𠮷}").width > joined.width)
+     && (math_layout ("\\text{" ^ U.woman_technologist ^ U.yosh ^ "}")).width > joined.width)
 
 let () =
   let hit ?x_in_glyph tex glyph =

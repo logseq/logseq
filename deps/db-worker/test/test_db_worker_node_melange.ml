@@ -26,6 +26,12 @@
    - Wire.Binary is a byte string; cljs js/Uint8Array checks map to
      string length / substring checks. *)
 
+let unicode_sample =
+  let dir = Option.get [%mel.node __dirname] in
+  let path = Node.Path.resolve dir "../../../../../../../test/fixtures/unicode.json" in
+  let samples = Json.parse (Node.Fs.readFileAsUtf8Sync path) in
+  fun key -> Wire.get_exn key samples |> Wire.as_string |> Option.get
+
 external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]
 
 external mkdtemp : string -> string = "mkdtempSync" [@@mel.module "fs"]
@@ -629,7 +635,7 @@ let () =
       promise_of_task (File_sys.remove root_dir));
   Fest.Promise.test "Unicode daemon writes and reopens the UTF-8 graph directory" (fun () ->
       let root_dir = create_tmp_dir "unicode-daemon-" in
-      let repo = {js|logseq_db_中😀|js} in
+      let repo = "logseq_db_" ^ unicode_sample "han_grin" in
       let open_and_stop () =
         let* d = start_daemon ~root_dir ~repo ~create_empty_db:true () in
         stop_daemon d in
@@ -1929,8 +1935,8 @@ let () =
     let config = file "logseq/config.edn" "{}" in
     let files = Wire.Array
       [ config; file "pages/Target.md" "- target block"
-      ; file "pages/Home.md" {js|- 中😀 {{embed [[Target]]}} 尾巴|js}
-      ; file "pages/Notes.org" {js|* 文😀 {{embed [[Target]]}} 后文|js} ]
+      ; file "pages/Home.md" ("- " ^ unicode_sample "han_grin" ^ {js| {{embed [[Target]]}} 尾巴|js})
+      ; file "pages/Notes.org" ("* " ^ unicode_sample "wen_grin" ^ {js| {{embed [[Target]]}} 后文|js}) ]
     in
     let* d = start_daemon ~root_dir ~repo () in
     (let* _ = invoke d.host d.port "thread-api/create-or-open-db" [ str repo; Wire.Map [] ] in
@@ -1941,7 +1947,7 @@ let () =
           {|[:find ?title :where [?child :block/link ?target] [?target :block/name "target"]
              [?child :block/parent ?parent] [?parent :block/title ?title]]|} []) in
      let titles = wire_list rows |> List.concat_map Wire.as_seq |> List.sort compare in
-     Fest.deep_equal titles [ str {js|中😀 尾巴|js}; str {js|文😀 后文|js} ] Fest.expect;
+     Fest.deep_equal titles [ str (unicode_sample "han_grin" ^ {js| 尾巴|js}); str (unicode_sample "wen_grin" ^ {js| 后文|js}) ] Fest.expect;
      stop_daemon d)
     |> Js.Promise.catch (fun e ->
            let* () = stop_daemon d in

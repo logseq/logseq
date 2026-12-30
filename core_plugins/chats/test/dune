@@ -3,7 +3,7 @@
  (modules chats_test)
  (wrapped false)
  (modes melange)
- (libraries logseq_plugin_api_web melange.js plugin_test_support core_chats_web)
+ (libraries unicode_samples logseq_plugin_api_web melange.js plugin_test_support core_chats_web)
  (preprocess (pps melange.ppx)))
 
 (test
@@ -14,23 +14,23 @@
 (test
  (name test_responses)
  (modules test_responses)
- (libraries logseq_chats yojson))
+ (libraries unicode_samples logseq_chats yojson))
 
 (test
  (name test_oauth)
  (modules test_oauth)
- (libraries logseq_chats threads.posix unix yojson mirage-crypto-pk mirage-crypto-rng.unix base64 digestif uri))
+ (libraries unicode_samples logseq_chats threads.posix unix yojson mirage-crypto-pk mirage-crypto-rng.unix base64 digestif uri))
 
 (test
  (name test_providers)
  (modules test_providers)
- (libraries logseq_chats logseq-native-http unix yojson uri))
+ (libraries unicode_samples logseq_chats logseq-native-http unix yojson uri))
 
 (executable
  (name chats_probe)
  (modules chats_probe)
  (modes native)
- (libraries probe_support lui.store logseq_plugin_api_native core_chats_native))
+ (libraries unicode_samples probe_support lui.store logseq_plugin_api_native core_chats_native))
 
 (test
  (name test_chat_sign_in)
@@ -39,4 +39,4 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='chat-sign-in-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:test_chat_sign_in.exe}))
- (libraries logseq_plugin_api_native core_chats_native unix))
+ (libraries unicode_samples logseq_plugin_api_native core_chats_native unix))

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 module Lui_text = Host_platform.Text
 
 open Lui_protocol
@@ -2462,7 +2464,7 @@ let () =
               CreateNode (3, Button);
               InsertChild (1, 2, 0);
               InsertChild (1, 3, 1);
-              SetProp (2, TextValue, StringValue "A中😀B");
+              SetProp (2, TextValue, StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
               SetProp (2, FontSize, StringValue "14px");
               SetProp (2, LineHeight, StringValue "20px");
               SetProp (2, PaddingHorizontal, IntValue 12);
@@ -2608,21 +2610,23 @@ let () =
                      abs_float (r.x -. rect.x -. (13. *. scale)) < 0.01)
                    empty))
             [ ""; "Search" ];
-          Lui_store.apply_op store (SetProp (2, TextValue, StringValue "é👩🏽‍💻Z"));
+          let cluster = Unicode_samples.e_nfd ^ Unicode_samples.woman_technologist_medium in
+          let field = cluster ^ "Z" in
+          Lui_store.apply_op store (SetProp (2, TextValue, StringValue field));
           U.set_focused ui store 3;
           U.set_focused ui store 2;
           key I.Home;
           key I.Arrow_right;
           expect
             (name ^ "arrow splits a combining character")
-            (U.caret ui = String.length "é");
+            (U.caret ui = String.length Unicode_samples.e_nfd);
           key I.Arrow_right;
           expect
             (name ^ "arrow splits an emoji grapheme")
-            (U.caret ui = String.length "é👩🏽‍💻");
+            (U.caret ui = String.length cluster);
           let unicode = fills caret_color (paint 3.) in
           let shown =
-            if kind = SecureField then Lui_paint.secure_mask "é👩🏽‍💻Z" else "é👩🏽‍💻Z"
+            if kind = SecureField then Lui_paint.secure_mask field else field
           in
           let lay, x, y = Text_engine.text_layout engine 2 rect shown in
           let offset = if kind = SecureField then 6 else U.caret ui in
@@ -15827,7 +15831,7 @@ let () = with_test_entry (fun () ->
   let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
   let block = first (first data "pages-and-blocks") "blocks" in
   check "Native Roam JSON preserves escaped Unicode and the next character"
-    (Wire.map_get_string block "block/title" = Some "中😀x"))
+    (Wire.map_get_string block "block/title" = Some (U.han_grin ^ "x")))
 
 let () =
   let parse = Workflowy_opml.parse ~filename:"Notes.opml" in
@@ -15837,7 +15841,7 @@ let () =
   check "Native OPML uses the file stem for a missing head"
     (Wire.map_get_string (Option.get (Wire.get page "page")) "block/title" = Some "Notes");
   check "Native OPML decodes entities and Unicode"
-    (Wire.map_get_string (first page "blocks") "block/title" = Some "中😀\nA & B");
+    (Wire.map_get_string (first page "blocks") "block/title" = Some (U.han_grin ^ "\nA & B"));
   List.iter (fun xml ->
       check "Invalid OPML must fail before graph creation"
         (try ignore (parse xml); false with Invalid_argument _ -> true))
@@ -16357,7 +16361,7 @@ let () = with_test_entry (fun () ->
       (List.length paragraphs=4 && not (List.exists paragraph_ancestor paragraphs));
     check "Native Handbook media retains decoded following text"
       (List.exists (fun id -> Lui_store.string_prop store id "text"=
-        Some {js|After video [[café 中文 😀]]|js}) (Lui_store.preorder store));
+        Some ("After video [[" ^ U.cafe_chinese_grin ^ "]]")) (Lui_store.preorder store));
     let previous_scroll=find "handbook-scroll" in
     let next=List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
       Some (I18n.t "help.handbook/next-chapter")) (Lui_store.preorder store) in
@@ -16676,10 +16680,10 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
-     {js|éx@aa.ź|js},{js|é*@**.ź|js};
-     {js|👩‍💻x@a.z|js},{js|👩‍💻*@*.z|js};
-     {js|🇨🇳x@a.z|js},{js|🇨🇳*@*.z|js}];
+     U.han_grin_email,U.masked_email;
+     (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
+     (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
+     (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")];
   List.iter (fun email -> prerr_endline ("Unicode email masking failed: "^email)) (List.rev !failures);
   check "Native email masking preserves complete Unicode graphemes" (!failures=[]);
   print_endline "native Unicode email masking: OK"
@@ -17673,7 +17677,7 @@ let () =
           let store = Lui_store.create () in
           List.iter (Lui_store.apply_op store)
             [CreateNode (1,Root);CreateNode (2,TextField);InsertChild (1,2,0);
-             SetProp (2,TextValue,StringValue "A中😀B");
+             SetProp (2,TextValue,StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
              SetProp (2,FontSize,StringValue "14px");SetProp (2,LineHeight,StringValue "20px")];
           let ui = U.create () in
           let scene = Lui_scene.create
@@ -17692,7 +17696,7 @@ let () =
           ignore (U.handle ui store rects (I.Key_down (I.Arrow_right,{I.mods_none with shift=true},false)));
           let painted = try
             let ops = Text_engine.control_text_ops engine ~ui ~color_of:Theme_vars.color_of
-              2 region (Option.get (Theme_vars.color_of "foreground")) "A中😀B" in
+              2 region (Option.get (Theme_vars.color_of "foreground")) ("A" ^ Unicode_samples.han_grin ^ "B") in
             List.exists (function Lui_scene.Fill fill -> Some fill.fcolor=selection | _ -> false) ops
             with Invalid_argument _ -> false in
           expect ("Focused input selection must paint without missing-color exceptions: "^label) painted
