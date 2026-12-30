@@ -136,3 +136,18 @@ let () =
       let* _ = Pw.refresh client in
       let* _ = E2e_assert.graph_loaded client in
       Block.assert_blocks_visible client blocks)
+
+let () =
+  Fest.Promise.test "queries during failover wait for the replacement database" (fun () ->
+    let* context, browser = Fixtures.open_new_context () in
+    Fixtures.after (fun () -> Playwright.browser_close browser);
+    let* master = Fixtures.context_open_page context in
+    let* followers = Fixtures.open_pages context 2 in
+    let query page =
+      Pw.eval_js (Env.make page)
+        {|logseq.api.datascript_query('[:find ?v . :where [?e :db/ident :logseq.kv/db-type] [?e :kv/value ?v]]')|}
+    in
+    let* () = Playwright.page_close master in
+    let* results = Js.Promise.all (Array.map query (Array.of_list followers)) in
+    Array.iter (fun result -> Fest.equal result "db" Fest.expect) results;
+    Js.Promise.resolve ())
