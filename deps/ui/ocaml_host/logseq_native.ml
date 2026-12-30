@@ -1550,7 +1550,7 @@ let () =
       window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
     end in
   let windows_caption = custom_titlebar && Sys.win32 in
-  let caption_pixels = ref (0, 0) in
+  let caption_pixels = ref (0, 0, false) in
   if custom_titlebar then
     Chrome.set_window_controls (Some (if windows_caption then Native {width=0; height=0} else Drawn false));
   if Host_platform.platform_code = 4 then begin
@@ -2064,13 +2064,15 @@ let () =
                     Lui_host.render =
                       (fun s ->
                          Lui_gl.render gl s;
-                         let w, h = !caption_pixels in
+                         let w, h, dark = !caption_pixels in
                          if w > 0 then begin
                            let module Gl = Tgl3.Gl in
                            Gl.enable Gl.scissor_test;
                            Gl.scissor (s.width - w) (s.height - h) w h;
+                           if dark then Gl.color_mask false false false true;
                            Gl.clear_color 0. 0. 0. 0.;
                            Gl.clear Gl.color_buffer_bit;
+                           if dark then Gl.color_mask true true true true;
                            Gl.disable Gl.scissor_test
                          end;
                          Bytes.empty) }
@@ -3445,9 +3447,9 @@ let () =
       if !last_caption <> Some key then begin
         let size = if window_is_fullscreen () then Some (0, 0)
           else windows_caption_size (Sdl.get_window_id !win) dark in
-        Option.iter (fun ((w, h) as pixels) ->
+        Option.iter (fun (w, h) ->
           last_caption := Some key;
-          caption_pixels := pixels;
+          caption_pixels := (w, h, dark);
           let length n = int_of_float (Float.ceil (window_to_layout (float n))) in
           let width = length w and height = length h in
           Host.enqueue (fun () -> Chrome.set_window_controls (Some (Native {width; height})))) size
