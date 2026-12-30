@@ -129,6 +129,9 @@ jobs:
           opam exec --switch=arm64 -- ocamlc -version
           opam exec --switch=arm64 -- ocamlfind query sqlite3 2>&1 | head -2 || true
 
+      - name: Build sqlite3 amalgamation shim
+        run: sh .github/scripts/win-arm64-sqlite3.sh
+
       - name: Restore SDL3 cache
         id: sdl3-cache
         uses: actions/cache/restore@v4
@@ -235,5 +238,6 @@ jobs:
           name: opam-build-logs-host
           path: |
             D:\opamroot\arm64\.opam-switch\build\*\log
+            D:\opamroot\arm64\.opam-switch\build\*\_build\log
           if-no-files-found: ignore
           compression-level: 0

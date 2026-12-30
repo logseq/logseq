@@ -50,8 +50,8 @@ ls -la "$PREFIX/lib" "$PREFIX/bin"
 # datascript-ocaml's sqlite stubs include <sqlite3.h> with no include-dir
 # parameterisation (only the library dir is configurable, through
 # DATASCRIPT_SQLITE_LIB_DIR). Every OCaml C-stub compile already carries
-# -I <switch>/lib/ocaml, so drop the header there to make it resolvable.
+# -I <switch>/lib/ocaml, so drop the headers and static library there to make them resolvable.
 cp "$PREFIX/include/sqlite3.h" "$PREFIX/include/sqlite3ext.h" \
-  /cygdrive/d/opamroot/arm64/lib/ocaml/
-echo "sqlite3 headers staged into the arm64 switch ocaml include dir"
+  "$PREFIX/lib/sqlite3.lib" /cygdrive/d/opamroot/arm64/lib/ocaml/
+echo "sqlite3 artifacts staged into the arm64 switch ocaml lib dir"
 echo "sqlite3 arm64 shim installed"
