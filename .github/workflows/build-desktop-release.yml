@@ -13,6 +13,10 @@ on:
         description: Keep the release and update feeds unpublished until approved
         type: boolean
         default: true
+      cold-build:
+        description: Compile all application sources without restoring the Dune build tree
+        type: boolean
+        default: false
       only:
         description: Limit a non-release build to one native target
         type: choice
@@ -170,6 +174,7 @@ jobs:
           echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
           bash .github/scripts/desktop-build-key.sh >> "$GITHUB_OUTPUT"
       - name: Find native build artifact
+        if: ${{ !inputs.cold-build }}
         id: tree
         continue-on-error: true
         env:

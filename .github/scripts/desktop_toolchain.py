@@ -81,7 +81,21 @@ def main():
     # The repository can produce hundreds of unrelated artifacts per day.
     def exact(name):
         artifacts = api("artifacts", name=name, per_page=100)["artifacts"]
-        return select(artifacts, name=name, compatible=None)
+        match = select(artifacts, name=name, compatible=None)
+        if match or args.ci or args.tree or branch in ("master", "refactor/lui"):
+            return match
+
+        # Only unsigned desktop branches may import an exact release toolchain.
+        # Validate the producing run independently of the artifact metadata.
+        for artifact in artifacts:
+            origin = artifact["workflow_run"]
+            if not artifact["expired"] and origin and origin.get("head_branch") == "refactor/lui":
+                run = api(f"runs/{origin['id']}")
+                seed = select_toolchain([artifact], [run], repo=os.environ["GITHUB_REPOSITORY"],
+                                        branch="refactor/lui", prefix=None, key=name)
+                if seed:
+                    return seed
+        return None
 
     # A fully pinned switch can seed the source-based build on the first run.
     base = os.environ.get("SWITCH_BASE") if not (args.tree or args.compiler or args.ci) else None
