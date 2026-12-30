@@ -226,6 +226,30 @@ class CompilerToolchainTest(unittest.TestCase):
             manifest.write_text(manifest.read_text().replace(version, "8.0.0"))
             self.assertNotEqual(base, compiler())
 
+    def test_new_desktop_branch_can_seed_exact_tools_only_from_release_branch(self):
+        for compiler in (True, False):
+            key = "compiler-macos15-X64" if compiler else "desktop-base-macos15-X64"
+            argv = ["desktop_toolchain.py"] + (["--compiler"] if compiler else [])
+            for branch, origin, event, expected in [
+                    ("fix/test", "refactor/lui", "workflow_dispatch", True),
+                    ("fix/test", "other", "workflow_dispatch", False),
+                    ("fix/test", "refactor/lui", "pull_request", False),
+                    ("refactor/lui", "fix/test", "workflow_dispatch", False),
+                    ("master", "refactor/lui", "workflow_dispatch", False)]:
+                with self.subTest(compiler=compiler, branch=branch, origin=origin, event=event), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    out = Path(tmp, "output")
+                    out.touch()
+                    run = make_run(head_branch=origin, event=event)
+                    artifact = make_artifact("toolchain-" + key)
+                    artifact["workflow_run"]["head_branch"] = origin
+                    with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_OUTPUT=str(out),
+                                    GITHUB_REF_NAME=branch, SWITCH_FAMILY="", SWITCH_PREFIX="",
+                                    SWITCH_KEY=key), patch("sys.argv", argv), patch("desktop_toolchain.api") as request:
+                        request.side_effect = [{"workflow_runs": []}, {"artifacts": [artifact]}, run]
+                        main()
+                    self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if expected else "")
+
     def test_only_exact_compiler_from_trusted_workflow(self):
         key = "compiler-linux-a"
         exact = make_artifact("toolchain-" + key)
