@@ -40,7 +40,7 @@
  (name plugin_ui_test)
  (modules plugin_ui_test)
  (modes native)
- (libraries logseq_ui_contracts))
+ (libraries unicode_samples logseq_ui_contracts))
 
 (test
  (name workspace_test)
@@ -52,7 +52,7 @@
  (name local_services_probe)
  (modules local_services_probe)
  (modes native)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries unicode_samples logseq_ui_native unix threads.posix))
 
 (library
  (name workspace_bench)

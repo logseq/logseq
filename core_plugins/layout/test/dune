@@ -3,7 +3,7 @@
  (modules layout_test)
  (wrapped false)
  (modes melange)
- (libraries logseq_plugin_api_web melange.js plugin_test_support core_layout_web)
+ (libraries unicode_samples logseq_plugin_api_web melange.js plugin_test_support core_layout_web)
  (preprocess (pps melange.ppx)))
 
 (test
