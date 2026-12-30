@@ -574,7 +574,7 @@
 (defn- request-creator [request e2ee?]
   (when-let [encoded (.get (.-headers request) "x-logseq-sync-actor")]
     (let [claims (js/JSON.parse (js/decodeURIComponent encoded))]
-      {:uuid (uuid (aget claims "sub"))
+      {:uuid (common/canonical-uuid (aget claims "sub"))
        :username (if e2ee? "" (aget claims "cognito:username"))
        :email (aget claims "email")})))
 

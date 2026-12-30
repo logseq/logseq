@@ -1,6 +1,7 @@
 (ns logseq.db-sync.worker-handler-sync-test
   (:require ["better-sqlite3" :as sqlite3]
             [cljs.test :refer [async deftest is testing]]
+            [cognitect.transit :as transit]
             [clojure.string :as string]
             [datascript.core :as d]
             [logseq.db :as ldb]
@@ -1908,6 +1909,32 @@
                          (is false (str error))
                          (done)))))))))
 
+(deftest semantic-write-canonicalizes-non-uuid-actor-sub-test
+  (async done
+    (with-memory-sql-async
+      (fn [sql]
+        (storage/init-schema! sql)
+        (let [conn (sqlite-export/create-conn)
+              self #js {:sql sql :conn conn :schema-ready true}
+              sub "cli-sync-stress-user"
+              canonical-user-uuid (transit/uuid sub)
+              request (semantic-json-request "/semantic/pages?graph-id=graph-1" "POST"
+                                             {:title "Canonical actor page"})]
+          (.set (.-headers request) "x-logseq-sync-actor"
+                (js/encodeURIComponent
+                 (js/JSON.stringify #js {"sub" sub
+                                        "cognito:username" "Creator"
+                                        "email" "creator@example.com"})))
+          (-> (p/let [response (sync-handler/handle-http self request)]
+                (is (.-ok response))
+                (let [user (d/entity @conn [:block/uuid canonical-user-uuid])]
+                  (is (some? user))
+                  (is (= (str canonical-user-uuid) (str (:block/uuid user))))
+                  (is (= 1 (count (d/datoms @conn :avet :logseq.property.user/email
+                                             "creator@example.com"))))))
+              (p/then (fn [] (done)))
+              (p/catch (fn [error] (is false (str error)) (done)))))))))
+
 (deftest semantic-create-task-uses-one-transaction-test
   (async done
          (with-memory-sql-async
@@ -3112,6 +3139,43 @@
             (is (= moved-uuid (-> (d/entity @conn [:block/uuid grandchild-uuid]) :block/parent :block/uuid)))
             (is (= "tx/batch/ok" (:type (upload! :save-block [[:db/add moved-ref :block/title "edited"]]))))
             (is (= "edited" (:block/title (d/entity @conn moved-ref))))))))))
+
+(deftest tx-batch-canonicalizes-noncanonical-client-uuids-test
+  (testing "a master-client user entity upserts the canonical actor identity"
+    (let [sql (test-sql/make-sql)
+          conn (storage/open-conn sql)
+          self #js {:sql sql
+                    :conn conn
+                    :schema-ready true}
+          sub "cli-sync-stress-user"
+          client-uuid (uuid sub)
+          canonical-user-uuid (transit/uuid sub)
+          page-uuid (random-uuid)]
+      (d/transact! conn [{:block/uuid canonical-user-uuid
+                          :block/title "Creator"
+                          :block/name "Creator"
+                          :logseq.property.user/name "Creator"
+                          :logseq.property.user/email "creator@example.com"}])
+      (let [before (storage/get-t sql)
+            tx-entry {:tx (protocol/tx->transit
+                           [[:db/add -1 :block/uuid page-uuid]
+                            [:db/add -1 :block/name "canonical-client-page"]
+                            [:db/add -1 :block/title "canonical client page"]
+                            [:db/add -1 :logseq.property/created-by-ref "cli-sync-stress-user"]
+                            [:db/add "cli-sync-stress-user" :block/uuid client-uuid]
+                            [:db/add "cli-sync-stress-user" :block/title "Creator"]
+                            [:db/add "cli-sync-stress-user" :block/name "Creator"]
+                            [:db/add "cli-sync-stress-user" :logseq.property.user/name "Creator"]
+                            [:db/add "cli-sync-stress-user" :logseq.property.user/email "creator@example.com"]])
+                      :outliner-op :insert-blocks}
+            response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [tx-entry] before))]
+        (is (= "tx/batch/ok" (:type response)))
+        (is (= 1 (count (d/datoms @conn :avet :block/uuid canonical-user-uuid))))
+        (is (= 1 (count (filter (fn [datom]
+                                  (and (= :logseq.property.user/email (.-a datom))
+                                       (= "creator@example.com" (.-v datom))))
+                                (d/datoms @conn :eavt)))))))))
 
 (deftest tx-batch-keeps-created-by-ref-lookup-payload-test
   (testing "created-by lookup payload is preserved for save-block tx"
