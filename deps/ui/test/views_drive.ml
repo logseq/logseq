@@ -481,6 +481,8 @@ let failed_query_calls (h : (_, _) Shared_scenarios_views.host) ~finish =
     | (label, call, error, expected) :: rest ->
         error_of call error (fun state ->
           check ("failed query call: " ^ label) (state.V.query_error = Some expected);
+          check ("failed query call is shown: " ^ label)
+            (Views_view.query_content_key state = `Error expected);
           run rest) in
   let stopped = I18n.t "query/worker-stopped-error" in
   let detail text = I18n.tf "query/run-error" [text] in

@@ -244,7 +244,9 @@ let full_text_query = function
 let query_content_key (s : V.vstate) =
   match Views_query.parse_src_result s.V.qsrc with
   | Error message -> `Error message
-  | Ok Views_query.QBlank -> `Blank
+  | Ok Views_query.QBlank ->
+      (* The source is still empty when its first read fails. *)
+      (match s.V.query_error with Some message -> `Error message | None -> `Blank)
   | Ok source ->
       let plain_text = full_text_query source in
       match s.V.query_error, s.V.query_view with
