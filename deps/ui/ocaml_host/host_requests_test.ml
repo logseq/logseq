@@ -147,7 +147,15 @@ let () =
     ; InsertChild (2, 3, 0)
     ; SetProp (3, StyleClass, StringValue "plugin-canvas") ];
   check "Plugin surface export uses the queryable accessibility identifier"
-    (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = Some 3)
+    (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = Some 3);
+  let measured id = SetProp (id, DataAttrs,
+      StringValue (Lui_protocol.data_attrs_encode ["data-plugin-layout", "1:2"])) in
+  Lui_store.apply_op store (measured 2);
+  check "Layout outside the exported canvas does not affect its children"
+    (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = Some 3);
+  List.iter (Lui_store.apply_op store) [CreateNode (4, Box); InsertChild (3, 4, 0); measured 4];
+  check "Canvas exports reject children requiring live measured frames"
+    (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = None)
 
 let () =
   let store = Lui_store.create () in

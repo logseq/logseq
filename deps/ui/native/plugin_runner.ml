@@ -279,8 +279,12 @@ let start ~commands ~renderers ~id ~grants ~source =
              | Ok () ->
                  let providers = Plugin_broker.providers broker session
                    |> List.map (fun (kind, (key, callback)) ->
-                     Workspace_providers.install kind (id_string ^ "/" ^ key)
-                       (Quickjs_runtime.project runtime callback)) in
+                     match kind with
+                     | `Column_layout -> Plugin_layout.install callback
+                         ~project:(Quickjs_runtime.project_with_budget runtime callback)
+                     | (`Sidebar | `Layout | `Tab | `Answer_footer) as slot ->
+                         Workspace_providers.install slot (id_string ^ "/" ^ key)
+                           (Quickjs_runtime.project runtime callback)) in
                  runner.remove_providers <- List.fold_left (fun removers (descriptor, _) ->
                    if surface_kind descriptor <> Sidebar_surface then removers
                    else

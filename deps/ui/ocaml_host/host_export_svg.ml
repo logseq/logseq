@@ -312,6 +312,9 @@ let scaled_path_commands factor commands =
                      x = x *. factor; y = y *. factor })
     commands
 
+(* The declarative tree carries a provider token but no live child frames. *)
+exception Missing_layout_frames
+
 let rec render_node b x y node =
   match node with
   | Navigation nav -> render_node b x y (navigation_text nav)
@@ -407,6 +410,7 @@ let rec render_node b x y node =
       Buffer.add_string b ">";
       render_node b x y child;
       Buffer.add_string b "</g>"
+  | Column { layout = Some _; _ } -> raise Missing_layout_frames
   | Column column ->
       render_column b x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
         ~background:column.background ~border_color:column.border_color
@@ -507,7 +511,7 @@ let rec find_canvas node =
   | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
-let render ~width ~height tree =
+let render_canvas ~width ~height tree =
   match find_canvas tree with
   | None -> None
   | Some (Canvas canvas) ->
@@ -555,3 +559,6 @@ let render ~width ~height tree =
         Some (Buffer.contents b)
       end
   | Some _ -> None
+
+let render ~width ~height tree =
+  try render_canvas ~width ~height tree with Missing_layout_frames -> None

@@ -49,7 +49,15 @@ let find_plugin_surface_canvas store plugin surface_key =
     let canvas = ref 0 in
     Lui_store.iter_preorder ~root:!surface store (fun id ->
         if !canvas = 0 && node_has_class store id "plugin-canvas" then canvas := id);
-    if !canvas = 0 then None else Some !canvas
+    if !canvas = 0 then None
+    else begin
+      (* Neither the independent PNG layout nor the SVG serializer has
+         the live placement of a measured column inside this canvas. *)
+      let measured = ref false in
+      Lui_store.iter_preorder ~root:!canvas store (fun id ->
+        if Option.is_some (Lui_query.data_attr store id "data-plugin-layout") then measured := true);
+      if !measured then None else Some !canvas
+    end
   end
 
 let data_attr store id name =

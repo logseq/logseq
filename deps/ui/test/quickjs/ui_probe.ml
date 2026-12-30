@@ -321,7 +321,8 @@ let math_render_probe application scheduler =
                 ; icon = None
                 ; children =
                     [| Plugin_ui.Column
-                         { gap = 4
+                         { layout = None
+                         ; gap = 4
                          ; padding = 0
                          ; padding_horizontal = None
                          ; padding_vertical = None
@@ -556,6 +557,44 @@ let progressive_stream_probe () =
        | None -> false)
   end
 
+let check_column_layout tree =
+  let module C = Lui.Custom_layout in
+  let token = match tree with
+    | Plugin_ui.Column { layout = Some token; _ } -> token
+    | _ -> failwith "missing authorized column layout" in
+  let clock = ref 0. in
+  let tick = ref 0. in
+  let budget = Plugin_layout.create ~now:(fun () -> clock := !clock +. !tick; !clock) in
+  let algorithm = Plugin_layout.algorithm budget token in
+  let place width =
+    C.plan ~width ~children:[|C.Constrained; C.Constrained|]
+      ~natural_width:(fun _ -> failwith "constrained layout queried intrinsic width")
+      ~height_at:(fun i ~width:_ -> if i = 0 then 37. else 42.) algorithm in
+  let plan width = Plugin_layout.begin_frame budget; place width in
+  let wide = Result.get_ok (plan 400.) in
+  check "column callback allocates equal tracks" (wide.height = 42.
+    && wide.frames.(0).width = 200. && wide.frames.(1).x = 200.);
+  let narrow = Result.get_ok (plan 240.) in
+  check "column callback receives measured heights" (narrow.height = 79.
+    && narrow.frames.(1).x = 0. && narrow.frames.(1).y = 37.);
+  tick := 0.006;
+  check "two callbacks share a frame budget" (Result.is_error (plan 400.));
+  tick := 0.;
+  check "new frame renews the budget" (Result.is_ok (plan 400.));
+  tick := 0.003;
+  let invalidations = ref 0 in
+  let frame () =
+    Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+    List.map (fun width -> Result.is_ok (place width)) [420.; 440.; 460.] in
+  check "first pair spends this frame" (frame () = [true; false; false]);
+  check "second pair gets the next frame" (frame () = [true; true; false]);
+  check "last pair recovers without changing width"
+    (frame () = [true; true; true] && !invalidations = 2);
+  tick := 0.;
+  Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+  check "completed layouts need no retry" (!invalidations = 2);
+  fun () -> check "unload retires column callbacks" (Result.is_error (plan 420.))
+
 let runner_shutdown_probe () =
   let id = success (plugin_id "runner-shutdown-probe") in
   let source = {|export async function run(host) {
@@ -665,6 +704,13 @@ let run path =
       (Result.is_error (sidebar_plugin code) && custom_sidebar ()))
     [surface; surface ^ projection; projection ^ surface;
      surface ^ "await host.setUiTree('reading',{type:'bad'});"];
+  let foreign =
+    "await host.registerSurface({key:'other',title:'Other',kind:'pane'});" ^
+    "await host.setUiTree('other',{type:'column',layout:'pair',children:[]});" in
+  let duplicate = "await host.registerWorkspaceProvider('ui.layout','pair',()=>[]);" in
+  List.iter (fun code ->
+    check "column layouts require a unique local registration"
+      (Result.is_error (sidebar_plugin code))) [foreign; duplicate ^ duplicate];
   let overlay body =
     let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
       "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
@@ -749,6 +795,8 @@ let run path =
             (Plugin_host.portable_surfaces ()) with
     | Some surface -> surface
     | None -> failwith ("missing surface " ^ key) in
+  let after_unload = check_column_layout
+      (Option.get (surface_of "study").Plugin_host.surface_tree) in
   let surface_text surface =
     match surface.Plugin_host.surface_tree with
     | Some node -> find_text node
@@ -1139,6 +1187,7 @@ let run path =
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
+  after_unload ();
   check "unloading restores all built-in projections"
     ((tabs (), split (), canvas (), sections ()) = initial_workspace);
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

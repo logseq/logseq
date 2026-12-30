@@ -671,8 +671,8 @@ static int project_interrupt(JSRuntime *runtime, void *opaque) {
     return monotonic() >= *(const double *)opaque;
 }
 
-CAMLprim value logseq_quickjs_project(value handle, value slot, value input) {
-    CAMLparam3(handle, slot, input);
+CAMLprim value logseq_quickjs_project(value handle, value slot, value input, value seconds) {
+    CAMLparam4(handle, slot, input, seconds);
     CAMLlocal2(payload, option);
     Bridge *bridge = owned(handle);
     int index = Int_val(slot);
@@ -682,7 +682,7 @@ CAMLprim value logseq_quickjs_project(value handle, value slot, value input) {
     int jobs = JS_IsJobPending(bridge->runtime);
     bridge->active = 0;
     bridge->error = -1;
-    double deadline = monotonic() + 0.005;
+    double deadline = monotonic() + Double_val(seconds);
     JS_UpdateStackTop(bridge->runtime);
     JS_SetInterruptHandler(bridge->runtime, project_interrupt, &deadline);
     JSValue arg = from_json(ctx, input);
