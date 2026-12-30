@@ -2385,7 +2385,9 @@ let selection_forest () =
       (fun (p : Model.page) -> match p.page_uuid with
          | Some uuid ->
              [{ (Model.empty_block ~uuid ~title:p.page_title ~is_page:true) with
-                Model.block_db_id = p.page_db_id; block_children = p.page_blocks }]
+                Model.block_db_id = p.page_db_id
+              ; block_icon = p.page_icon
+              ; block_children = p.page_blocks }]
          | None -> p.page_blocks)
       pages
 
