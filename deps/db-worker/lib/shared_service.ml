@@ -33,9 +33,9 @@ let is_master_client () = !master_client
 
 module String_set = Set.Make (String)
 
-(* A queued Web Lock survives graph switches. Reuse it on a return visit,
-   but only wake the current service when the lock is granted. *)
-let pending_master_watches = ref String_set.empty
+(* Web Lock requests survive graph switches and failed promotions. Keep
+   one per lock name and look up the current owner when it is released. *)
+let pending_lock_watches = ref String_set.empty
 let active_election : (string * (unit -> unit)) option ref = ref None
 let common_channel : Broadcast_channel.t option ref = ref None
 let client_channel : Broadcast_channel.t option ref = ref None
@@ -184,22 +184,34 @@ let settle_status_ready (status_ready : unit E.resolver) initialize : unit E.t =
 
 (* ---- election ---- *)
 
-let watch_master_lock service_name =
-  if not (String_set.mem service_name !pending_master_watches) then begin
-    pending_master_watches := String_set.add service_name !pending_master_watches;
+let watch_lock name on_release =
+  if not (String_set.mem name !pending_lock_watches) then begin
+    pending_lock_watches := String_set.add name !pending_lock_watches;
     let remove () =
-      pending_master_watches := String_set.remove service_name !pending_master_watches
+      pending_lock_watches := String_set.remove name !pending_lock_watches
     in
     E.async (fun () ->
         E.catch
-          (Navigator_locks.request ~name:service_name ~mode:"exclusive" (fun _ ->
+          (Navigator_locks.request ~name ~mode:"exclusive" (fun _ ->
                remove ();
-               (match !active_election with
-                | Some (name, recheck) when name = service_name -> recheck ()
-                | _ -> ());
+               on_release name;
                E.pure ()))
           (fun exn -> remove (); E.error exn))
   end
+
+let watch_master_lock service_name =
+  watch_lock service_name (fun released ->
+      match !active_election with
+      | Some (name, recheck) when name = released -> recheck ()
+      | _ -> ())
+
+let close_slave_channel sid =
+  match List.assoc_opt sid !master_slave_channels with
+  | None -> ()
+  | Some ch ->
+      Worker_log.debug "shared-service/slave-has-gone" [ "slave-client-id", sid ];
+      Broadcast_channel.close ch;
+      master_slave_channels := List.remove_assoc sid !master_slave_channels
 
 let check_master_or_slave_client ~service_name ~common ~on_become_master
     ~on_master_failed ~on_become_slave () =
@@ -412,14 +424,7 @@ let on_become_master ~master_client_id ~service_name ~common_channel
                      (get_broadcast_channel_name sid service_name)
                  in
                  master_slave_channels := (sid, ch) :: !master_slave_channels;
-                 do_not_wait
-                   (Navigator_locks.request ~name:sid ~mode:"exclusive" (fun _ ->
-                        Worker_log.debug "shared-service/slave-has-gone"
-                          [ "slave-client-id", sid ];
-                        Broadcast_channel.close ch;
-                        master_slave_channels :=
-                          List.remove_assoc sid !master_slave_channels;
-                        E.pure ()));
+                 watch_lock sid close_slave_channel;
                  listen_client_channel ch (create_on_request_handler ch target);
                  acknowledge ())
         | _ -> ());
