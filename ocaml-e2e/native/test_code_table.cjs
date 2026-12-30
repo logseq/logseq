@@ -129,11 +129,21 @@ test('table text previews resolve block and page references without changing the
       'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
     }), map({ 'property-name': 'Notes' }));
     await apply('class-add-property', tag, notes);
+    const assignee = kw('user.property/assignee');
+    await apply('upsert-property', assignee, map({
+      'logseq.property/type': kw('node'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': 'Assignee' }));
+    await apply('class-add-property', tag, assignee);
     const row = { uuid: randomUUID() }, ref = { uuid: randomUUID() };
+    const person = { uuid: randomUUID() }, nested = { uuid: randomUUID() };
+    const name = 'VeryLongAssigneeNameForCheckingColumnBounds';
     await insert([
       map({ 'block/uuid': row, 'block/title': 'Outline', 'block/tags': [field('db/id')] }),
-      map({ 'block/uuid': ref, 'block/title': 'Report' }),
+      map({ 'block/uuid': ref, 'block/title': 'Report [[' + nested.uuid + ']]' }),
+      map({ 'block/uuid': nested, 'block/title': 'Summary' }),
+      map({ 'block/uuid': person, 'block/title': name }),
     ]);
+    await apply('set-block-property', row, assignee, await pull(person, 'db/id'));
     const text = 'See [[' + ref.uuid + ']] and [[' + tag.uuid + ']]';
     await apply('create-property-text-block', row, notes, text, map({ 'set-block-property?': true }));
     const value = await pull(row, 'user.property/notes');
@@ -141,7 +151,14 @@ test('table text previews resolve block and page references without changing the
     await fixture.restart();
     await send('navigate', { path: '#/page/Research' });
     const preview = await waitFor('property preview', 5000, async () =>
-      (await nodes()).find(n => n.label?.startsWith('See ')));
-    assert.match(preview.label, /Report.*Research/);
+      (await nodes()).find(n => n.label?.startsWith('See ') && n.label.includes('Summary')));
+    assert.match(preview.label, /Report.*Summary.*Research/);
+    const tree = await nodes();
+    const header = tree.find(n => n.kind === 'button' && n.label === 'Assignee');
+    const chip = tree.find(n => n.kind === 'button' && n.label === name);
+    const content = tree.find(n => n.parent === chip.id && n.text === name);
+    const right = n => n.rect.x + n.rect.width;
+    assert.ok(content.rect.x >= chip.rect.x && right(content) <= right(chip));
+    assert.ok(chip.rect.x >= header.rect.x && right(chip) <= right(header));
     assert.equal(await pull(valueId, 'block/title'), text);
   }));
