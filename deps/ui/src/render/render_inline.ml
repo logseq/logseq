@@ -927,7 +927,8 @@ let day_diff ~y ~m ~d =
     utc_of (getFullYear now) (getMonth now +. 1.0) (getDate now)
   in
   let t1 = utc_of (float y) (float m) (float d) in
-  int_of_float ((t1 -. t0) /. 86400000. +. 0.5)
+  (* Both dates are UTC midnights. Their difference is an integral day count. *)
+  int_of_float ((t1 -. t0) /. 86400000.)
 
 let date_label ?title y m d =
   match day_diff ~y ~m ~d with
