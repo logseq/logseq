@@ -82,17 +82,19 @@ type search_dirty_build =
 
 let search_dirty_builds = Atomic.make Search_dirty_map.empty
 
-let update_search_dirty_builds f =
+let update_atomic state f =
   let rec loop () =
-    let current = Atomic.get search_dirty_builds in
+    let current = Atomic.get state in
     match f current with
     | `No_update result -> result
     | `Update (updated, result) ->
-        if Atomic.compare_and_set search_dirty_builds current updated then
+        if Atomic.compare_and_set state current updated then
           result
         else loop ()
   in
   loop ()
+
+let update_search_dirty_builds f = update_atomic search_dirty_builds f
 
 let begin_search_dirty_build repo build_id =
   update_search_dirty_builds (fun current ->
@@ -624,9 +626,9 @@ let lt_embed_index_blocks repo (blocks : Search_index.index_item list) :
   else E.pure []
 
 (* schedule-vector-index-upsert! *)
-let schedule_vector_index_upsert repo (blocks : Search_index.index_item list)
+let schedule_vector_index_upsert repo vector_index (blocks : Search_index.index_item list)
     : unit =
-  match blocks, Worker_state.vector_index repo with
+  match blocks, vector_index with
   | _ :: _, Some vi ->
       let epoch = vector_index_epoch repo in
       begin_vector_index_job repo;
@@ -1065,7 +1067,7 @@ let search_navigation args =
 let upsert_search_items repo db items =
   E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
       Search_index.upsert_blocks db items;
-      schedule_vector_index_upsert repo items;
+      schedule_vector_index_upsert repo (Worker_state.vector_index repo) items;
       E.pure Wire.nil)
 
 let search_upsert_blocks args : Wire.t E.t =
@@ -1273,48 +1275,45 @@ let invalidate_search_db args : Wire.t E.t =
 
 module Search_listener_map = Map.Make (String)
 
+type search_listener_queue =
+  { owner : unit ref
+  ; pending_rev : tx_report list
+  }
+
 let search_listener_states = Atomic.make Search_listener_map.empty
 
-let update_search_listener_states f =
-  let rec loop () =
-    let current = Atomic.get search_listener_states in
-    match f current with
-    | `No_update result -> result
-    | `Update (updated, result) ->
-        if Atomic.compare_and_set search_listener_states current updated then
-          result
-        else loop ()
-  in
-  loop ()
-
-let enqueue_search_listener repo (r : tx_report) =
-  update_search_listener_states (fun current ->
+let enqueue_search_listener repo r =
+  update_atomic search_listener_states (fun current ->
       match Search_listener_map.find_opt repo current with
       | None ->
-          `Update (Search_listener_map.add repo [ r ] current, true)
-      | Some pending_rev ->
-          `Update
-            (Search_listener_map.add repo (r :: pending_rev) current, false))
+          let queue = { owner = ref (); pending_rev = [ r ] } in
+          `Update (Search_listener_map.add repo queue current, Some queue.owner)
+      | Some queue ->
+          let queue = { queue with pending_rev = r :: queue.pending_rev } in
+          `Update (Search_listener_map.add repo queue current, None))
 
-type search_listener_batch =
-  | Search_listener_reports of tx_report list
-  | Search_listener_empty
+let current_search_listener repo owner =
+  match Search_listener_map.find_opt repo (Atomic.get search_listener_states) with
+  | Some queue -> queue.owner == owner
+  | None -> false
 
-let take_search_listener_batch repo =
-  update_search_listener_states (fun current ->
+(* Only the owner may take more work or retire the queue. Close can remove
+   it and a new graph session can enqueue work under the same repo name. *)
+let take_search_listener_batch repo owner =
+  update_atomic search_listener_states (fun current ->
       match Search_listener_map.find_opt repo current with
-      | None -> `No_update Search_listener_empty
-      | Some [] ->
-          `Update
-            (Search_listener_map.remove repo current, Search_listener_empty)
-      | Some pending_rev ->
-          `Update
-            ( Search_listener_map.add repo [] current
-            , Search_listener_reports (List.rev pending_rev) ))
+      | Some queue when queue.owner == owner ->
+          (match queue.pending_rev with
+           | [] -> `Update (Search_listener_map.remove repo current, [])
+           | reports ->
+               `Update (Search_listener_map.add repo { queue with pending_rev = [] } current,
+                        reports))
+      | _ -> `No_update [])
+  |> List.rev
 
 let discard_search_listener_work repo =
   let had_work =
-    update_search_listener_states (fun current ->
+    update_atomic search_listener_states (fun current ->
         if Search_listener_map.mem repo current then
           `Update (Search_listener_map.remove repo current, true)
         else `No_update false)
@@ -1327,78 +1326,60 @@ let discard_search_listener_work repo =
     Search_index.truncate_vector_index (Worker_state.vector_index repo)
   end
 
-let run_search_listener_report repo (r : tx_report) : unit E.t =
+let run_search_listener_report repo owner (r : tx_report) : unit E.t =
   try
-    let meta k =
-      match List.assoc_opt k r.tx_meta with
-      | Some (Bool b) -> b
-      | _ -> false
-    in
-    if meta "from-disk?"
-       || meta "logseq.graph-parser.exporter/imported-data?"
-    then Db_worker_effect.pure ()
-    else
-      let include_vector_title =
-        Option.is_some (Worker_state.vector_index repo)
-      in
-      match Search_index.sync_search_indice ~include_vector_title r with
-      | None -> Db_worker_effect.pure ()
-      | Some { Search_index.blocks_to_remove; blocks_to_add } ->
-          let dirty_ids =
-            List.sort_uniq compare
-              (blocks_to_remove
-              @ List.map
-                  (fun (item : Search_index.index_item) -> item.item_id)
-                  blocks_to_add)
-          in
-          ignore (mark_search_dirty repo dirty_ids);
-          Db_worker_effect.catch
-            (Db_worker_effect.bind
-               (search_delete_blocks
-                  [ Wire.String repo
-                  ; Wire.Array
-                      (List.map (fun s -> Wire.String s) blocks_to_remove) ])
-               (fun _ ->
-                 (* The listener already has names from the transaction
-                    snapshot. Only external wire input needs enrichment. *)
-                 match get_search_db repo with
-                 | None -> E.pure ()
-                 | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
-            (fun e ->
-              Worker_log.error "search/sync-search-indice-failed"
-                [ ("repo", repo); ("error", Printexc.to_string e) ];
-              Db_worker_effect.pure ())
+    let vector_index = Worker_state.vector_index repo in
+    let include_vector_title = Option.is_some vector_index in
+    match Search_index.sync_search_indice ~include_vector_title r with
+    | None -> E.pure ()
+    | Some { Search_index.blocks_to_remove; blocks_to_add } ->
+        let dirty_ids =
+          List.sort_uniq compare
+            (blocks_to_remove
+             @ List.map (fun (item : Search_index.index_item) -> item.item_id) blocks_to_add)
+        in
+        match get_search_db repo with
+        | Some db when current_search_listener repo owner ->
+            ignore (mark_search_dirty repo dirty_ids);
+            E.catch
+              (E.map (fun () ->
+                   if current_search_listener repo owner then begin
+                     Search_index.delete_vector_blocks vector_index blocks_to_remove;
+                     Search_index.delete_blocks db blocks_to_remove;
+                     Search_index.upsert_blocks db blocks_to_add;
+                     schedule_vector_index_upsert repo vector_index blocks_to_add
+                   end)
+                 (invalidate_vector_metadata_when_unindexed repo))
+              (fun e ->
+                 Worker_log.error "search/sync-search-indice-failed"
+                   [ ("repo", repo); ("error", Printexc.to_string e) ];
+                 E.pure ())
+        | _ -> E.pure ()
   with e ->
     Worker_log.error "search/search-listener-failed"
       [ ("repo", repo); ("error", Printexc.to_string e) ];
-    Db_worker_effect.pure ()
+    E.pure ()
 
-let rec schedule_search_listener_drain repo =
-  ignore (Timers.set_timeout 0 (fun () -> drain_search_listener repo))
-
-and drain_search_listener repo =
-  match take_search_listener_batch repo with
-  | Search_listener_empty -> ()
-  | Search_listener_reports reports ->
-      let rec process reports =
-        match reports with
-        | [] -> schedule_search_listener_drain repo
-        | report :: rest ->
-            let task = run_search_listener_report repo report in
-            if E.is_pending task then
-              E.on_any task
-                (fun () -> process rest)
-                (fun _ -> process rest)
-            else process rest
-      in
-      process reports
+let schedule_search_listener_drain repo owner =
+  let rec process reports =
+    match reports with
+    | [] ->
+        (match take_search_listener_batch repo owner with
+         | [] -> ()
+         | batch -> ignore (Timers.set_timeout 0 (fun () -> process batch)))
+    | report :: rest when current_search_listener repo owner ->
+        let task = run_search_listener_report repo owner report in
+        if E.is_pending task then
+          E.on_any task (fun () -> process rest) (fun _ -> process rest)
+        else process rest
+    | _ -> ()
+  in
+  ignore (Timers.set_timeout 0 (fun () -> process (take_search_listener_batch repo owner)))
 
 let search_listener repo (r : tx_report) : unit =
-  (* cljs wraps the whole handler in p/do! — the index update is deferred
-     so it does not block the commit's broadcast to the main thread. Native
-     timer callbacks run on separate threads, so the per-graph queue also
-     keeps transaction index updates ordered and non-overlapping. *)
-  if enqueue_search_listener repo r then schedule_search_listener_drain repo
+  let flagged k = List.assoc_opt k r.tx_meta = Some (Bool true) in
+  if not (flagged "from-disk?" || flagged "logseq.graph-parser.exporter/imported-data?") then
+    Option.iter (schedule_search_listener_drain repo) (enqueue_search_listener repo r)
 
 (* ---- init wiring ---- *)
 
