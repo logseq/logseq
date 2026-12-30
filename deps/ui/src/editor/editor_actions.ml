@@ -3712,9 +3712,12 @@ let html_changes_outline_refs text markdown =
   | None -> false
   | Some _ as first ->
       markdown_blocks text && changed first (next markdown 0)
-      (* A highlighted code sample can look like an outline in plain text. *)
-      && not (String.split_on_char '\n' markdown
-              |> List.exists (fun line -> Str_util.starts_with (ltrim line) "```"))
+      (* Plain clipboard text lacks HTML code delimiters. Never promote
+         literal examples to backlinks by dropping those delimiters. *)
+      && not (String.contains markdown '`'
+              && List.exists (fun (start, _) -> markdown.[start] = '`'
+                  || Str_util.source_fence_at markdown start <> None)
+                   (Title_refs.title_ranges markdown))
 
 let paste_source_text ~text ~html =
   let text = normalize_clipboard_newlines text in
