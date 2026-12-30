@@ -451,6 +451,7 @@ let test_merge_source () =
     ; "`#" ^ U.chinese ^ "`", "suffix", "`#" ^ U.chinese ^ "`suffix"
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"
+    ; "#tag", ",after", "#tag,after"
     ; "[[node]]", "", "[[node]]"
     ; "", "suffix", "suffix"
     ; "`#tag`", "suffix", "`#tag`suffix" ]
