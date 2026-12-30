@@ -1,5 +1,6 @@
 (ns logseq.db.frontend.property.type-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.db.test.helper :as db-test]))
 
@@ -23,13 +24,13 @@
   (testing "asset-entity? accepts blocks tagged :logseq.class/Asset and rejects others"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "plain-block"}
-                            {:block/title "my-asset"
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "plain-block")}
+                            {:block/title (sample "my-asset")
                              :build/tags [:logseq.class/Asset]}]}]})
           db @conn
-          asset-block (db-test/find-block-by-content db "my-asset")
-          plain-block (db-test/find-block-by-content db "plain-block")
+          asset-block (db-test/find-block-by-content db (sample "my-asset"))
+          plain-block (db-test/find-block-by-content db (sample "plain-block"))
           ;; asset-entity? is private; reach through the registered schema
           asset-fn (last (:asset db-property-type/built-in-validation-schemas))]
       (is (some? asset-block))

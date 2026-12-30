@@ -1,5 +1,6 @@
 (ns logseq.db.common.order-test
-  (:require [cljs.test :refer [deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is]]
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
@@ -26,20 +27,20 @@
     (d/transact! conn
                  (into [{:db/id "parent"
                          :block/uuid parent-uuid
-                         :block/title "Country"
-                         :block/name "country"
+                         :block/title (sample "Country")
+                         :block/name (sample "country")
                          :block/tags :logseq.class/Page
                          :block/parent (:db/id library)
                          :block/order "a0"}]
                        (concat child-txs
                                [{:block/uuid (random-uuid)
-                                 :block/title "Overview"
+                                 :block/title (sample "Overview")
                                  :block/page "parent"
                                  :block/parent "parent"
                                  :block/order "a0"}
                                 {:block/uuid class-uuid
-                                 :block/title "Place"
-                                 :block/name "place"
+                                 :block/title (sample "Place")
+                                 :block/name (sample "place")
                                  :block/tags :logseq.class/Tag
                                  :db/ident :user.class/place
                                  :logseq.property.class/extends :logseq.class/Root

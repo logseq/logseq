@@ -1,5 +1,6 @@
 (ns logseq.db-sync.node-assets-test
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :refer [sample]]
+            ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
             [cljs.test :refer [async deftest is]]
@@ -48,7 +49,7 @@
                            (is (exists? (str raw-key ".meta.json")))
                            (reset! pending []))
                        _ (p/with-redefs [common/now-ms (fn [] (+ (.now js/Date) 2592000000 1000))]
-                           (p/let [trigger (submit! [{:block/uuid (random-uuid) :block/title "cleanup trigger"}])
+                           (p/let [trigger (submit! [{:block/uuid (random-uuid) :block/title (sample "cleanup trigger")}])
                                    _ (p/all @pending)]
                              (is (= "tx/batch/ok" (:type trigger)))
                              (is (not (exists? raw-key)))
@@ -83,7 +84,7 @@
                clock (atom (.now js/Date))
                retention 2592000000
                trigger! (fn []
-                          (submit! [{:block/uuid (random-uuid) :block/title "cleanup trigger"}])
+                          (submit! [{:block/uuid (random-uuid) :block/title (sample "cleanup trigger")}])
                           (.-assetCleanup ctx))
                delete! (.-delete bucket)]
            ;; Re-delete two restored assets while the first cleanup awaits a different object.

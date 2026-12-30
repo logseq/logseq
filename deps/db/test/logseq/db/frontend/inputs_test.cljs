@@ -1,5 +1,6 @@
 (ns logseq.db.frontend.inputs-test
-  (:require [cljs-time.core :as t]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs-time.core :as t]
             [cljs.test :refer [deftest is]]
             [datascript.core :as d]
             [logseq.common.util.date-time :as date-time-util]
@@ -21,12 +22,12 @@
         _ (d/transact! conn [{:db/ident :logseq.class/Page}])
         _ (sqlite-build/create-blocks
            conn
-           [{:page {:block/title "page1"}
-             :blocks [{:block/title "parent"
+           [{:page {:block/title (sample "page1")}
+             :blocks [{:block/title (sample "parent")
                        :build/children
-                       [{:block/title "child 1"}
-                        {:block/title "child 2"}]}]}])]
-    (is (= ["child 2" "child 1" "parent"]
+                       [{:block/title (sample "child 1")}
+                        {:block/title (sample "child 2")}]}]}])]
+    (is (= [(sample "child 2") (sample "child 1") (sample "parent")]
            (map :block/title
                 (custom-query @conn
                               {:inputs [:current-page]
@@ -34,7 +35,7 @@
                                         :in $ ?current-page
                                         :where [?b :block/page ?bp]
                                         [?bp :block/name ?current-page]]
-                               :input-options {:current-page-fn (constantly "page1")}})))
+                               :input-options {:current-page-fn (constantly (sample "page1"))}})))
         ":current-page input resolves to current page name")
 
     (is (= []
@@ -47,8 +48,8 @@
                                         [?bp :block/name ?current-page]]})))
         ":current-page input doesn't resolve when :current-page-fn not provided")
 
-    (is (= ["child 1" "child 2"]
-           (let [block-uuid (:block/uuid (db-test/find-block-by-content @conn "parent"))]
+    (is (= [(sample "child 1") (sample "child 2")]
+           (let [block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "parent")))]
              (map :block/title
                   (custom-query @conn
                                 {:inputs [:current-block]
@@ -80,8 +81,8 @@
                         :input-options {:current-block-uuid :magic}}))
         ":current-block input doesn't resolve and fails when :current-block-uuid is invalid")
 
-    (is (= ["parent"]
-           (let [block-uuid (:block/uuid (db-test/find-block-by-content @conn "child 1"))]
+    (is (= [(sample "parent")]
+           (let [block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "child 1")))]
              (map :block/title
                   (custom-query @conn
                                 {:inputs [:parent-block]
@@ -94,10 +95,10 @@
 (deftest resolve-input-for-journal-date-inputs
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:build/journal 20230101}
-                :blocks [{:block/title "b1"}]}
+                :blocks [{:block/title (sample "b1")}]}
                {:page {:build/journal 20230107}
-                :blocks [{:block/title "b2"}]}])]
-    (is (= ["b2"]
+                :blocks [{:block/title (sample "b2")}]}])]
+    (is (= [(sample "b2")]
            (with-redefs [t/today (constantly (t/date-time 2023 1 7))]
              (map :block/title
                   (custom-query @conn
@@ -107,7 +108,7 @@
                                           :where (between ?b ?start ?end)]}))))
         ":Xd-before and :today resolve to correct journal range")
 
-    (is (= ["b1"]
+    (is (= [(sample "b1")]
            (with-redefs [t/today (constantly (t/date-time 2022 12 31))]
              (map :block/title
                   (custom-query @conn
@@ -134,17 +135,17 @@
 (deftest resolve-input-for-query-page
   (let [current-date (t/date-time 2023 1 1)
         conn (db-test/create-conn-with-blocks
-              [{:page {:build/journal 20221231} :blocks [{:block/title "-1d"}]}
-               {:page {:build/journal 20230101} :blocks [{:block/title "now"}]}
+              [{:page {:build/journal 20221231} :blocks [{:block/title (sample "-1d")}]}
+               {:page {:build/journal 20230101} :blocks [{:block/title (sample "now")}]}
                {:page {:build/journal 20230102} :blocks [{:block/title "+1d"}]}])
         db @conn]
-    (is (= ["now"] (blocks-on-journal-page-from-block-with-content db :current-page "now" current-date))
+    (is (= [(sample "now")] (blocks-on-journal-page-from-block-with-content db :current-page (sample "now") current-date))
         ":current-page resolves to the stateful page when called from a block on the stateful page")
 
-    (is (= ["now"] (blocks-on-journal-page-from-block-with-content db :query-page "now" current-date))
+    (is (= [(sample "now")] (blocks-on-journal-page-from-block-with-content db :query-page (sample "now") current-date))
         ":query-page resolves to the stateful page when called from a block on the stateful page")
 
-    (is (= ["now"] (blocks-on-journal-page-from-block-with-content db :current-page "+1d" current-date))
+    (is (= [(sample "now")] (blocks-on-journal-page-from-block-with-content db :current-page "+1d" current-date))
         ":current-page resolves to the stateful page when called from a block on another page")
 
     (is (= ["+1d"] (blocks-on-journal-page-from-block-with-content db :query-page "+1d" current-date))
@@ -162,46 +163,46 @@
 
 (deftest resolve-input-for-relative-date-queries
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:build/journal 20220101} :blocks [{:block/title "-1y"}]}
-               {:page {:build/journal 20221201} :blocks [{:block/title "-1m"}]}
-               {:page {:build/journal 20221225} :blocks [{:block/title "-1w"}]}
-               {:page {:build/journal 20221231} :blocks [{:block/title "-1d"}]}
-               {:page {:build/journal 20230101} :blocks [{:block/title "now"}]}
+              [{:page {:build/journal 20220101} :blocks [{:block/title (sample "-1y")}]}
+               {:page {:build/journal 20221201} :blocks [{:block/title (sample "-1m")}]}
+               {:page {:build/journal 20221225} :blocks [{:block/title (sample "-1w")}]}
+               {:page {:build/journal 20221231} :blocks [{:block/title (sample "-1d")}]}
+               {:page {:build/journal 20230101} :blocks [{:block/title (sample "now")}]}
                {:page {:build/journal 20230102} :blocks [{:block/title "+1d"}]}
                {:page {:build/journal 20230108} :blocks [{:block/title "+1w"}]}
                {:page {:build/journal 20230201} :blocks [{:block/title "+1m"}]}
                {:page {:build/journal 20240101} :blocks [{:block/title "+1y"}]}])
         db @conn]
     (with-redefs [t/today (constantly (t/date-time 2023 1 1))]
-      (is (= ["now" "-1d" "-1w" "-1m" "-1y"] (blocks-journaled-between-inputs db :-365d :today))
+      (is (= [(sample "now") (sample "-1d") (sample "-1w") (sample "-1m") (sample "-1y")] (blocks-journaled-between-inputs db :-365d :today))
           ":-365d and today resolve to correct journal range")
 
-      (is (= ["now" "-1d" "-1w" "-1m" "-1y"] (blocks-journaled-between-inputs db :-1y :today))
+      (is (= [(sample "now") (sample "-1d") (sample "-1w") (sample "-1m") (sample "-1y")] (blocks-journaled-between-inputs db :-1y :today))
           ":-1y and today resolve to correct journal range")
 
-      (is (= ["now" "-1d" "-1w" "-1m"] (blocks-journaled-between-inputs db :-1m :today))
+      (is (= [(sample "now") (sample "-1d") (sample "-1w") (sample "-1m")] (blocks-journaled-between-inputs db :-1m :today))
           ":-1m and today resolve to correct journal range")
 
-      (is (= ["now" "-1d" "-1w"] (blocks-journaled-between-inputs db :-1w :today))
+      (is (= [(sample "now") (sample "-1d") (sample "-1w")] (blocks-journaled-between-inputs db :-1w :today))
           ":-1w and today resolve to correct journal range")
 
-      (is (= ["now" "-1d"] (blocks-journaled-between-inputs db :-1d :today))
+      (is (= [(sample "now") (sample "-1d")] (blocks-journaled-between-inputs db :-1d :today))
           ":-1d and today resolve to correct journal range")
 
-      (is (= ["+1y" "+1m" "+1w" "+1d" "now"] (blocks-journaled-between-inputs db :today :+365d))
+      (is (= ["+1y" "+1m" "+1w" "+1d" (sample "now")] (blocks-journaled-between-inputs db :today :+365d))
           ":+365d and today resolve to correct journal range")
 
-      (is (= ["+1y" "+1m" "+1w" "+1d" "now"] (blocks-journaled-between-inputs db :today :+1y))
+      (is (= ["+1y" "+1m" "+1w" "+1d" (sample "now")] (blocks-journaled-between-inputs db :today :+1y))
           ":+1y and today resolve to correct journal range")
 
-      (is (= ["+1m" "+1w" "+1d" "now"] (blocks-journaled-between-inputs db :today :+1m))
+      (is (= ["+1m" "+1w" "+1d" (sample "now")] (blocks-journaled-between-inputs db :today :+1m))
           ":+1m and today resolve to correct journal range")
 
-      (is (= ["+1w" "+1d" "now"] (blocks-journaled-between-inputs db :today :+1w))
+      (is (= ["+1w" "+1d" (sample "now")] (blocks-journaled-between-inputs db :today :+1w))
           ":+1w and today resolve to correct journal range")
 
-      (is (= ["+1d" "now"] (blocks-journaled-between-inputs db :today :+1d))
+      (is (= ["+1d" (sample "now")] (blocks-journaled-between-inputs db :today :+1d))
           ":+1d and today resolve to correct journal range")
 
-      (is (= ["+1d" "now"] (blocks-journaled-between-inputs db :today :today/+1d))
+      (is (= ["+1d" (sample "now")] (blocks-journaled-between-inputs db :today :today/+1d))
           ":today/+1d and today resolve to correct journal range"))))

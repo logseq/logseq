@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-handler-sync-test
-  (:require ["better-sqlite3" :as sqlite3]
+  (:require [logseq.test-text :refer [sample]]
+            ["better-sqlite3" :as sqlite3]
             [cljs.test :refer [async deftest is testing]]
             [clojure.string :as string]
             [datascript.core :as d]
@@ -142,14 +143,14 @@
                                    (fn [& args]
                                      (apply append-tx! args)
                                      (throw (js/Error. "Injected failure after graph and journal writes")))]
-                       (apply-entry! rejected-uuid "rejected" 1))]
+                       (apply-entry! rejected-uuid (sample "rejected") 1))]
         (is (= "tx/batch/ok" (:type seeded)))
         (is (= "tx/reject" (:type rejected)))
         (is (= 1 (storage/get-t sql)))
-        (is (= "tx/batch/ok" (:type (apply-entry! accepted-uuid "accepted" 1))))
+        (is (= "tx/batch/ok" (:type (apply-entry! accepted-uuid (sample "accepted") 1))))
         (is (= 2 (count (storage/fetch-tx-since sql 0))))
         (let [reopened @(storage/open-conn sql)]
-          (is (= "accepted" (:block/title (d/entity reopened [:block/uuid accepted-uuid]))))
+          (is (= (sample "accepted") (:block/title (d/entity reopened [:block/uuid accepted-uuid]))))
           (is (nil? (d/entity reopened [:block/uuid rejected-uuid])))
           (is (= (storage/get-checksum sql) (sync-checksum/recompute-checksum reopened))))))))
 
@@ -161,7 +162,7 @@
         (doseq [entry [{:tx-id (random-uuid) :outliner-op :save-block :tx "not valid Transit"}
                       {:tx-id (random-uuid) :outliner-op :save-block
                        :tx (protocol/tx->transit
-                            [[:db/add [:block/uuid (random-uuid)] :block/title "missing edit"]])}
+                            [[:db/add [:block/uuid (random-uuid)] :block/title (sample "missing edit")]])}
                       {:tx-id (random-uuid) :outliner-op :delete-blocks
                        :tx (protocol/tx->transit [])}]]
           (let [response (sync-handler/handle-tx-batch! self nil [entry] 0)]
@@ -177,7 +178,7 @@
             block-uuid (random-uuid)
             entry {:tx-id (random-uuid) :outliner-op :save-block
                    :tx (protocol/tx->transit [{:block/uuid block-uuid
-                                             :block/title "committed before response failed"}])}
+                                             :block/title (sample "committed before response failed")}])}
             reads (atom 0)
             response (with-redefs [ws/broadcast! (fn [& _] nil)
                                   sync-handler/current-checksum
@@ -190,7 +191,7 @@
         (is (true? (:retryable response)))
         (is (some? (ws/coerce-ws-server-message response)))
         (is (= 1 (:t response)))
-        (is (= "committed before response failed"
+        (is (= (sample "committed before response failed")
                (:block/title (d/entity @(storage/open-conn sql) [:block/uuid block-uuid]))))))))
 
 (deftest first-journal-batch-uses-the-encrypted-cloud-graph-checksum-test
@@ -201,8 +202,8 @@
                   block-uuid (random-uuid)
                   entry {:tx-id (random-uuid) :outliner-op :save-block
                          :tx (protocol/tx->transit [{:block/uuid block-uuid
-                                                      :block/name "ciphertext-name"
-                                                      :block/title "ciphertext-title"}])}
+                                                      :block/name (sample "ciphertext-name")
+                                                      :block/title (sample "ciphertext-title")}])}
                   request (js/Request. "http://localhost/sync/graph-1/tx/batch"
                                        #js {:method "POST"
                                             :body (js/JSON.stringify
@@ -222,7 +223,7 @@
                   (is (= 1 (count (storage/fetch-tx-since sql 0))))
                   (let [restored (storage/open-conn sql)
                         report (d/with @restored [[:db/add [:block/uuid block-uuid]
-                                                    :block/title "other-ciphertext"]])]
+                                                    :block/title (sample "other-ciphertext")]])]
                     (is (true? (ldb/get-graph-rtc-e2ee? @restored)))
                     (is (= (:checksum ack)
                            (sync-checksum/recompute-checksum @restored)
@@ -237,8 +238,8 @@
             (let [conn (storage/open-conn sql)
                   block-id (random-uuid)
                   _ (d/transact! conn [{:block/uuid block-id
-                                        :block/name "encrypted-name"
-                                        :block/title "encrypted-title"}])
+                                        :block/name (sample "encrypted-name")
+                                        :block/title (sample "encrypted-title")}])
                   old-digest (storage/get-checksum sql)
                   journal (storage/fetch-tx-since sql 0)
                   self #js {:sql sql :env #js {"DB" #js {}}}
@@ -275,7 +276,7 @@
                         (is (not= old-digest (:checksum pull)))
                         (is (= (:checksum pull) (storage/get-checksum sql)
                                (sync-checksum/recompute-checksum @restored)))
-                        (is (= "encrypted-title" (:block/title (d/entity @restored [:block/uuid block-id]))))))))))))
+                        (is (= (sample "encrypted-title") (:block/title (d/entity @restored [:block/uuid block-id]))))))))))))
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
@@ -286,7 +287,7 @@
             self #js {:sql sql :conn conn :schema-ready true}
             tx-id (random-uuid)
             entry {:tx-id tx-id :outliner-op :save-block
-                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title "user content"}])}]
+                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title (sample "user content")}])}]
         (with-redefs [ws/broadcast! (fn [& _] nil)]
           (is (= "tx/batch/ok" (:type (sync-handler/handle-tx-batch! self nil [entry] 0)))))
         (set! (.-conn self) (storage/open-conn sql))
@@ -354,7 +355,7 @@
             (let [conn (storage/open-conn sql)
                   self #js {:sql sql}]
               (d/transact! conn [{:block/uuid (random-uuid)
-                                  :block/name "legacy"
+                                  :block/name (sample "legacy")
                                   :block/title ""
                                   :logseq.property.sync/large-title-object
                                   {:asset-uuid "legacy-title" :asset-type "txt"}}]
@@ -441,7 +442,7 @@
                   finish (p/deferred)
                   request (js/Request. "http://localhost/sync/graph-1/pull")
                   reset (js/Request. "http://localhost/admin/reset" #js {:method "DELETE"})]
-              (d/transact! conn [{:block/uuid (random-uuid) :block/name "legacy" :block/title ""}]
+              (d/transact! conn [{:block/uuid (random-uuid) :block/name (sample "legacy") :block/title ""}]
                            {:db-sync/skip-tx-log? true})
               (storage/set-t! sql 1)
               (p/with-redefs [sync-checksum/<recompute-checksum-in-mode
@@ -507,7 +508,7 @@
                    tx-id (random-uuid)
                    entry {:tx-id tx-id :outliner-op :save-block
                           :tx (protocol/tx->transit [{:block/uuid (random-uuid)
-                                                      :block/title "user content"}])}
+                                                      :block/title (sample "user content")}])}
                    request (js/Request. "http://localhost/sync/graph-1/pull?graph-id=graph-1&since=0"
                                         #js {:method "GET"})
                    url (js/URL. (.-url request))]
@@ -623,7 +624,7 @@
                    calls (atom [])
                    broadcasts (atom [])
                    page-id (random-uuid)
-                   request (semantic-json-request "/semantic/pages?graph-id=graph-1" "POST" {:title "Inbox"})]
+                   request (semantic-json-request "/semantic/pages?graph-id=graph-1" "POST" {:title (sample "Inbox")})]
                (-> (p/with-redefs [outliner-page/create! (fn [conn title opts]
                                                            (swap! calls conj [conn title opts])
                                                            [title page-id])
@@ -632,10 +633,10 @@
                      (p/let [response (sync-handler/handle-http self request)
                              body (json-body response)]
                        (is (= 201 (.-status response)))
-                       (is (= "Inbox" (:title body)))
+                       (is (= (sample "Inbox") (:title body)))
                        (is (= (str page-id) (:uuid body)))
                        (is (= 1 (count @calls)))
-                       (is (= "Inbox" (second (first @calls))))
+                       (is (= (sample "Inbox") (second (first @calls))))
                        (is (= 1 (count @broadcasts)))))
                    (p/then (fn [] (done)))
                    (p/catch (fn [error]
@@ -650,7 +651,7 @@
              (let [self #js {:sql sql :conn (storage/open-conn sql) :schema-ready true}
                    page-id (random-uuid)
                    _ (d/transact! (.-conn self) [{:db/ident :logseq.class/Page}
-                                                  {:block/uuid page-id :block/name "inbox" :block/title "Inbox"
+                                                  {:block/uuid page-id :block/name (sample "inbox") :block/title (sample "Inbox")
                                                    :block/tags :logseq.class/Page}])
                    calls (atom [])
                    broadcasts (atom [])
@@ -679,11 +680,11 @@
                    reference-id (random-uuid)
                    created-reference-id (random-uuid)
                    _ (d/transact! (.-conn self) [{:db/ident :logseq.class/Page}
-                                                  {:block/uuid page-id :block/name "page" :block/title "Page"
+                                                  {:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                                    :block/tags :logseq.class/Page}
                                                   {:block/uuid reference-id :block/name "reference" :block/title "Reference"
                                                    :block/tags :logseq.class/Page}
-                                                  {:block/uuid block-id :block/title "Existing"
+                                                  {:block/uuid block-id :block/title (sample "Existing")
                                                    :block/page [:block/uuid page-id]
                                                    :block/parent [:block/uuid page-id]
                                                    :block/order "a0"}])
@@ -749,27 +750,27 @@
                    second-root-id (random-uuid)
                    _ (d/transact! conn [{:db/ident :logseq.class/Page}
                                         {:block/uuid page-id
-                                         :block/name "inbox"
-                                         :block/title "Inbox"
+                                         :block/name (sample "inbox")
+                                         :block/title (sample "Inbox")
                                          :block/tags :logseq.class/Page}
                                         {:block/uuid block-id
-                                         :block/title "Review roadmap"
+                                         :block/title (sample "Review roadmap")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid page-id]
                                          :block/order "a0"}
                                         {:block/uuid child-id
-                                         :block/title "Child block"
+                                         :block/title (sample "Child block")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid block-id]
                                          :block/order "a0"}
                                         {:block/uuid hidden-id
-                                         :block/title "Hidden roadmap"
+                                         :block/title (sample "Hidden roadmap")
                                          :logseq.property/hide? true
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid page-id]
                                          :block/order "00"}
                                         {:block/uuid second-root-id
-                                         :block/title "Second root"
+                                         :block/title (sample "Second root")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid page-id]
                                          :block/order "a1"}])
@@ -782,9 +783,9 @@
                (-> (p/let [responses (p/all (map #(sync-handler/handle-http self %) requests))
                             bodies (p/all (map json-body responses))]
                      (is (= [200 200 200 200 200] (mapv #(.-status %) responses)) (pr-str bodies))
-                     (is (= "Inbox" (get-in bodies [0 :blocks 0 :title])))
-                     (is (= "Review roadmap" (get-in bodies [1 :blocks 0 :title])))
-                     (is (= "Child block" (get-in bodies [1 :blocks 0 :children 0 :title])))
+                     (is (= (sample "Inbox") (get-in bodies [0 :blocks 0 :title])))
+                     (is (= (sample "Review roadmap") (get-in bodies [1 :blocks 0 :title])))
+                     (is (= (sample "Child block") (get-in bodies [1 :blocks 0 :children 0 :title])))
                      (is (string? (get-in bodies [1 :next-cursor])))
                      (doseq [index [2 3 4]]
                        (is (= (str block-id) (get-in bodies [index :results 0 :uuid])))))
@@ -806,26 +807,26 @@
                    child-b-id (random-uuid)
                    _ (d/transact! conn [{:db/ident :logseq.class/Page}
                                         {:block/uuid page-id
-                                         :block/name "inbox"
-                                         :block/title "Inbox"
+                                         :block/name (sample "inbox")
+                                         :block/title (sample "Inbox")
                                          :block/tags :logseq.class/Page}
                                         {:block/uuid root-a-id
-                                         :block/title "Root A"
+                                         :block/title (sample "Root A")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid page-id]
                                          :block/order "a0"}
                                         {:block/uuid child-a-id
-                                         :block/title "Child A"
+                                         :block/title (sample "Child A")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid root-a-id]
                                          :block/order "a0"}
                                         {:block/uuid root-b-id
-                                         :block/title "Root B"
+                                         :block/title (sample "Root B")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid page-id]
                                          :block/order "b0"}
                                         {:block/uuid child-b-id
-                                         :block/title "Child B"
+                                         :block/title (sample "Child B")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid root-b-id]
                                          :block/order "a0"}])
@@ -839,7 +840,7 @@
                        (is (= 200 (.-status response)))
                        (is (= 1 (count (:blocks body))))
                        (is (= (str root-a-id) (get-in body [:blocks 0 :uuid])))
-                       (is (= "Child A" (get-in body [:blocks 0 :children 0 :title])))
+                       (is (= (sample "Child A") (get-in body [:blocks 0 :children 0 :title])))
                        (is (string? (:next-cursor body))))
                      (p/then (fn [] (done)))
                      (p/catch (fn [error]
@@ -853,10 +854,10 @@
       (let [conn (storage/open-conn sql)]
         (d/transact! conn [{:db/ident :logseq.class/Page}
                            {:block/uuid (random-uuid)
-                            :block/title "Roadmap one"
+                            :block/title (sample "Roadmap one")
                             :block/tags :logseq.class/Page}
                            {:block/uuid (random-uuid)
-                            :block/title "Roadmap two"
+                            :block/title (sample "Roadmap two")
                             :block/tags :logseq.class/Page}])
         (is (not (vector? (#'semantic-handler/search-results @conn "roadmap" "blocks"))))))))
 
@@ -871,7 +872,7 @@
                    target-id (random-uuid)
                    _ (d/transact! conn
                                   (into [{:db/ident :logseq.class/Page}
-                                         {:block/uuid page-id :block/name "page" :block/title "Page"
+                                         {:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                           :block/tags :logseq.class/Page}]
                                         (map-indexed
                                          (fn [index block-id]
@@ -921,7 +922,7 @@
                    [id-0 id-1 id-2 :as block-ids] [(random-uuid) (random-uuid) (random-uuid)]
                    _ (d/transact! conn
                                   (into [{:db/ident :logseq.class/Page}
-                                         {:block/uuid page-id :block/name "page" :block/title "Page"
+                                         {:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                           :block/tags :logseq.class/Page}]
                                         (map-indexed
                                          (fn [index block-id]
@@ -932,7 +933,7 @@
                                             :block/order (str "a" index)})
                                          block-ids)))
                    _ (d/transact! conn [{:block/uuid child-id
-                                         :block/title "Child"
+                                         :block/title (sample "Child")
                                          :block/page [:block/uuid page-id]
                                          :block/parent [:block/uuid id-1]
                                          :block/order "a0"}])
@@ -1028,41 +1029,41 @@
                    new-task-id (random-uuid)
                    _ (d/transact!
                       conn
-                      [{:block/uuid old-page-id :block/name "old timed page" :block/title "Old timed page"
+                      [{:block/uuid old-page-id :block/name (sample "old timed page") :block/title (sample "Old timed page")
                         :block/tags :logseq.class/Page :block/created-at 1000 :block/updated-at 1000}
-                       {:block/uuid new-page-id :block/name "new timed page" :block/title "New timed page"
+                       {:block/uuid new-page-id :block/name (sample "new timed page") :block/title (sample "New timed page")
                         :block/tags :logseq.class/Page :block/created-at 3000 :block/updated-at 3000}
                        {:db/ident :user.class/TimeTarget :block/uuid target-tag-id
-                        :block/name "time target" :block/title "Time target"
+                        :block/name (sample "time target") :block/title (sample "Time target")
                         :block/tags :logseq.class/Tag :block/created-at 3000 :block/updated-at 3000}
                        {:db/ident :user.class/OldTimed :block/uuid old-tag-id
-                        :block/name "old timed tag" :block/title "Old timed tag"
+                        :block/name (sample "old timed tag") :block/title (sample "Old timed tag")
                         :block/tags :logseq.class/Tag :block/created-at 1000 :block/updated-at 1000}
                        {:db/ident :user.class/NewTimed :block/uuid new-tag-id
-                        :block/name "new timed tag" :block/title "New timed tag"
+                        :block/name (sample "new timed tag") :block/title (sample "New timed tag")
                         :block/tags :logseq.class/Tag :block/created-at 3000 :block/updated-at 3000}
                        {:db/ident :user.property/old-timed :block/uuid old-property-id
-                        :block/name "old timed property" :block/title "Old timed property"
+                        :block/name (sample "old timed property") :block/title (sample "Old timed property")
                         :block/tags :logseq.class/Property :logseq.property/type :default
                         :db/cardinality :db.cardinality/one :block/created-at 1000 :block/updated-at 1000}
                        {:db/ident :user.property/new-timed :block/uuid new-property-id
-                        :block/name "new timed property" :block/title "New timed property"
+                        :block/name (sample "new timed property") :block/title (sample "New timed property")
                         :block/tags :logseq.class/Property :logseq.property/type :default
                         :db/cardinality :db.cardinality/one :block/created-at 3000 :block/updated-at 3000}
-                       {:block/uuid old-object-id :block/title "Old timed object"
+                       {:block/uuid old-object-id :block/title (sample "Old timed object")
                         :block/page [:block/uuid old-page-id] :block/parent [:block/uuid old-page-id]
                         :block/order "a0" :block/tags :user.class/TimeTarget
                         :block/created-at 1000 :block/updated-at 1000}
-                       {:block/uuid new-object-id :block/title "New timed object"
+                       {:block/uuid new-object-id :block/title (sample "New timed object")
                         :block/page [:block/uuid new-page-id] :block/parent [:block/uuid new-page-id]
                         :block/order "a0" :block/tags :user.class/TimeTarget
                         :block/created-at 3000 :block/updated-at 3000}
-                       {:block/uuid old-task-id :block/title "Old timed task"
+                       {:block/uuid old-task-id :block/title (sample "Old timed task")
                         :block/page [:block/uuid old-page-id] :block/parent [:block/uuid old-page-id]
                         :block/order "a1" :block/tags :logseq.class/Task
                         :logseq.property/status :logseq.property/status.todo
                         :block/created-at 1000 :block/updated-at 1000}
-                       {:block/uuid new-task-id :block/title "New timed task"
+                       {:block/uuid new-task-id :block/title (sample "New timed task")
                         :block/page [:block/uuid new-page-id] :block/parent [:block/uuid new-page-id]
                         :block/order "a1" :block/tags :logseq.class/Task
                         :logseq.property/status :logseq.property/status.todo
@@ -1085,9 +1086,9 @@
                      (is (= [200 200 200 200 200 200] (mapv #(.-status %) responses)))
                      (doseq [[body response-key] (map vector bodies keys)]
                        (let [titles (set (map :title (get body response-key)))]
-                         (is (some #(string/starts-with? % "New timed") titles)
+                         (is (some #(string/starts-with? % (sample "New timed")) titles)
                              (str response-key " " titles))
-                         (is (not-any? #(string/starts-with? % "Old timed") titles)
+                         (is (not-any? #(string/starts-with? % (sample "Old timed")) titles)
                              (str response-key " " titles))))
                      (is (= 400 (.-status invalid-response))))
                    (p/then (fn [] (done)))
@@ -1123,18 +1124,18 @@
                    block-ids [(random-uuid) (random-uuid)]
                    _ (d/transact! conn [{:db/ident :logseq.class/Page}
                                         {:db/ident :logseq.class/Tag}
-                                        {:block/uuid page-id :block/name "target" :block/title "Target"
+                                        {:block/uuid page-id :block/name (sample "target") :block/title (sample "Target")
                                          :block/tags :logseq.class/Page}
-                                        {:block/uuid tag-id :block/name "project" :block/title "Project"
+                                        {:block/uuid tag-id :block/name (sample "project") :block/title (sample "Project")
                                          :block/tags :logseq.class/Tag}
-                                        {:block/uuid hidden-id :block/title "Hidden"
+                                        {:block/uuid hidden-id :block/title (sample "Hidden")
                                          :logseq.property/hide? true
                                          :block/tags [:block/uuid tag-id]
                                          :block/refs [:block/uuid page-id]}
-                                        {:block/uuid (first block-ids) :block/title "Alpha"
+                                        {:block/uuid (first block-ids) :block/title (sample "Alpha")
                                          :block/tags [:block/uuid tag-id]
                                          :block/refs [:block/uuid page-id]}
-                                        {:block/uuid (second block-ids) :block/title "Beta"
+                                        {:block/uuid (second block-ids) :block/title (sample "Beta")
                                          :block/tags [:block/uuid tag-id]
                                          :block/refs [:block/uuid page-id]}])
                    self #js {:sql sql :conn conn :schema-ready true}
@@ -1145,8 +1146,8 @@
                (-> (p/let [responses (p/all (map #(sync-handler/handle-http self %) requests))
                             bodies (p/all (map json-body responses))]
                      (is (= [200 200] (mapv #(.-status %) responses)))
-                     (is (= ["Alpha"] (mapv :title (:objects (first bodies)))))
-                     (is (= ["Alpha"] (mapv :title (:references (second bodies)))))
+                     (is (= [(sample "Alpha")] (mapv :title (:objects (first bodies)))))
+                     (is (= [(sample "Alpha")] (mapv :title (:references (second bodies)))))
                      (is (every? string? (map :next-cursor bodies))))
                    (p/then (fn [] (done)))
                    (p/catch (fn [error]
@@ -1184,7 +1185,7 @@
                    _ (d/transact! conn [{:db/ident :logseq.class/Page}
                                         {:db/ident :logseq.class/Tag}
                                         {:db/ident :logseq.class/Property}
-                                        {:block/uuid page-id :block/name "page" :block/title "Page"
+                                        {:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                          :block/tags :logseq.class/Page}
                                         {:block/uuid tag-id :block/name "tag" :block/title "Tag"
                                          :block/tags :logseq.class/Tag}
@@ -1197,7 +1198,7 @@
                (-> (p/let [responses (p/all (map #(sync-handler/handle-http self %) requests))
                             list-body (json-body (first responses))]
                      (is (= [200 404 404] (mapv #(.-status %) responses)))
-                     (is (= ["Page"] (mapv :title (:blocks list-body)))))
+                     (is (= [(sample "Page")] (mapv :title (:blocks list-body)))))
                    (p/then (fn [] (done)))
                    (p/catch (fn [error]
                               (is false (str error))
@@ -1214,7 +1215,7 @@
                    task (d/entity @conn :logseq.class/Task)
                    tags-property (d/entity @conn :block/tags)
                    _ (d/transact! conn
-                                  (into [{:block/uuid page-id :block/name "page" :block/title "Page"
+                                  (into [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                           :block/tags :logseq.class/Page
                                           :block/created-at 1 :block/updated-at 1}]
                                         (map-indexed
@@ -1265,11 +1266,11 @@
                    task (d/entity @conn :logseq.class/Task)
                    tags-property (d/entity @conn :block/tags)
                    _ (d/transact! conn
-                                  [{:block/uuid page-id :block/name "page" :block/title "Page"
+                                  [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                     :block/tags :logseq.class/Page
                                     :block/created-at 1 :block/updated-at 1}
                                    {:db/ident :user.class/Project
-                                    :block/uuid project-id :block/name "project" :block/title "Project"
+                                    :block/uuid project-id :block/name (sample "project") :block/title (sample "Project")
                                     :block/tags :logseq.class/Tag}
                                    {:block/uuid block-id :block/title "Block"
                                     :block/page [:block/uuid page-id]
@@ -1312,7 +1313,7 @@
                    block-ids (repeatedly 3 random-uuid)
                    status-property (d/entity @conn :logseq.property/status)
                    _ (d/transact! conn
-                                  (into [{:block/uuid page-id :block/name "page" :block/title "Page"
+                                  (into [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                           :block/tags :logseq.class/Page
                                           :block/created-at 1 :block/updated-at 1}]
                                         (map-indexed
@@ -1404,7 +1405,7 @@
                    self #js {:sql sql :conn conn :schema-ready true}
                    invalid-create (semantic-json-request
                                    "/semantic/properties?graph-id=graph-1" "POST"
-                                   {:title "Broken" :type "not-a-property-type"})
+                                   {:title (sample "Broken") :type "not-a-property-type"})
                    invalid-update (semantic-json-request
                                    (str "/semantic/properties/" status-id "?graph-id=graph-1") "PATCH"
                                    {:cardinality "not-a-cardinality"})
@@ -1434,22 +1435,22 @@
                    done-id (random-uuid)
                    hidden-id (random-uuid)
                    custom-status-id (random-uuid)
-                   _ (d/transact! conn [{:block/uuid page-id :block/name "page" :block/title "Page"
+                   _ (d/transact! conn [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                          :block/tags :logseq.class/Page
                                          :block/created-at 1 :block/updated-at 1}
-                                        {:block/uuid todo-id :block/title "Alpha todo"
+                                        {:block/uuid todo-id :block/title (sample "Alpha todo")
                                          :block/tags :logseq.class/Task
                                          :logseq.property/status :logseq.property/status.todo
                                          :block/created-at 1 :block/updated-at 1}
-                                        {:block/uuid second-todo-id :block/title "Beta todo"
+                                        {:block/uuid second-todo-id :block/title (sample "Beta todo")
                                          :block/tags :logseq.class/Task
                                          :logseq.property/status :logseq.property/status.todo
                                          :block/created-at 1 :block/updated-at 1}
-                                        {:block/uuid done-id :block/title "Completed"
+                                        {:block/uuid done-id :block/title (sample "Completed")
                                          :block/tags :logseq.class/Task
                                          :logseq.property/status :logseq.property/status.done
                                          :block/created-at 1 :block/updated-at 1}
-                                        {:block/uuid hidden-id :block/title "Hidden todo"
+                                        {:block/uuid hidden-id :block/title (sample "Hidden todo")
                                          :block/tags :logseq.class/Task
                                          :logseq.property/status :logseq.property/status.todo
                                          :logseq.property/hide? true
@@ -1461,11 +1462,11 @@
                                  "/semantic/tasks?graph-id=graph-1&status=todo&limit=1" "GET" nil)
                    create-request (semantic-json-request
                                    "/semantic/tasks?graph-id=graph-1" "POST"
-                                   {:title "Ship task API" :page-id (str page-id)
+                                   {:title (sample "Ship task API") :page-id (str page-id)
                                     :status (str custom-status-id) :priority "high"})
                    invalid-request (semantic-json-request
                                     "/semantic/tasks?graph-id=graph-1" "POST"
-                                    {:title "Invalid task" :page-id (str page-id)
+                                    {:title (sample "Invalid task") :page-id (str page-id)
                                      :status "not-a-status"})
                    status-property-id (:block/uuid (d/entity @conn :logseq.property/status))
                    property-request (semantic-json-request
@@ -1480,12 +1481,12 @@
                             property-response (sync-handler/handle-http self property-request)
                             property-body (json-body property-response)]
                      (is (= 200 (.-status list-response)))
-                     (is (= ["Alpha todo"] (mapv :title (:tasks list-body))))
+                     (is (= [(sample "Alpha todo")] (mapv :title (:tasks list-body))))
                      (is (= ["logseq.property/status.todo"]
                             (mapv #(get-in % [:status :ident]) (:tasks list-body))))
                      (is (string? (:next-cursor list-body)))
                      (is (= 201 (.-status create-response)))
-                     (is (= "Ship task API" (:title create-body)))
+                     (is (= (sample "Ship task API") (:title create-body)))
                      (is (= (str custom-status-id) (get-in create-body [:status :uuid])))
                      (is (= "logseq.property/priority.high" (get-in create-body [:priority :ident])))
                      (let [created (d/entity @conn [:block/uuid (uuid (:uuid create-body))])]
@@ -1518,7 +1519,7 @@
               object {:asset-type "txt" :asset-uuid (str (random-uuid))
                       :title-checksum "94521b08dcca334a"}
               _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
-              _ (d/transact! conn [{:block/uuid page-uuid :block/name "title page" :block/title "Title page"
+              _ (d/transact! conn [{:block/uuid page-uuid :block/name (sample "title page") :block/title (sample "Title page")
                                     :block/tags :logseq.class/Page :block/created-at 1 :block/updated-at 1}
                                    {:block/uuid block-uuid :block/title ""
                                     :block/page [:block/uuid page-uuid] :block/parent [:block/uuid page-uuid]
@@ -1564,19 +1565,19 @@
                        (some-> (d/entity @conn [:block/uuid (uuid id)])
                                :logseq.property/created-by-ref :block/uuid))]
           (d/listen! conn ::creator-reports #(swap! reports conj %))
-          (-> (p/let [page (call alice "/semantic/pages?graph-id=graph-1" "POST" {:title "Authored page"})
+          (-> (p/let [page (call alice "/semantic/pages?graph-id=graph-1" "POST" {:title (sample "Authored page")})
                       inserted (call alice (str "/semantic/blocks/" (:uuid page) "/children?graph-id=graph-1") "POST"
-                                     {:position "append" :blocks [{:title "First [[New reference]]"} {:title "Second"}]})
+                                     {:position "append" :blocks [{:title "First [[New reference]]"} {:title (sample "Second")}]})
                       block-id (get-in inserted [:blocks 0 :uuid])
                       blank-id (get-in inserted [:blocks 1 :uuid])
                       _cleared (d/transact! conn [[:db/add [:block/uuid (uuid blank-id)] :block/title ""]])
                       before-task (count @reports)
-                      task (call bob "/semantic/tasks?graph-id=graph-1" "POST" {:title "Authored task"})
+                      task (call bob "/semantic/tasks?graph-id=graph-1" "POST" {:title (sample "Authored task")})
                       task-transactions (- (count @reports) before-task)
-                      edited (call bob (str "/semantic/blocks/" block-id "?graph-id=graph-1") "PATCH" {:title "Edited"})
-                      filled (call bob (str "/semantic/blocks/" blank-id "?graph-id=graph-1") "PATCH" {:title "First text"})]
-                (is (= "Edited" (:title edited)))
-                (is (= "First text" (:title filled)))
+                      edited (call bob (str "/semantic/blocks/" block-id "?graph-id=graph-1") "PATCH" {:title (sample "Edited")})
+                      filled (call bob (str "/semantic/blocks/" blank-id "?graph-id=graph-1") "PATCH" {:title (sample "First text")})]
+                (is (= (sample "Edited") (:title edited)))
+                (is (= (sample "First text") (:title filled)))
                 (is (= alice (author (:uuid page))))
                 (is (= alice (author block-id)))
                 (is (= bob (author blank-id)))
@@ -1601,7 +1602,7 @@
                    self #js {:sql sql :conn conn :schema-ready true}
                    request (semantic-json-request
                             "/semantic/tasks?graph-id=graph-1" "POST"
-                            {:title "Atomic task" :status "TODO" :priority "HIGH"
+                            {:title (sample "Atomic task") :status "TODO" :priority "HIGH"
                              :scheduled 1783900800000 :deadline 1783987200000})]
                (d/listen! conn ::semantic-create-task-tx
                           #(swap! tx-reports conj %))
@@ -1630,7 +1631,7 @@
                    self #js {:sql sql :conn conn :schema-ready true}
                    request (semantic-json-request
                             "/semantic/tasks?graph-id=graph-1" "POST"
-                            {:title "Invalid task" :status "not-a-status"})]
+                            {:title (sample "Invalid task") :status "not-a-status"})]
                (-> (p/let [response (sync-handler/handle-http self request)
                             body (json-body response)]
                      (is (= 400 (.-status response)))
@@ -1650,7 +1651,7 @@
                    asset-id (random-uuid)
                    env #js {"ASSET_LINK_SECRET" "test-asset-link-secret"}
                    _ (d/transact! conn [{:block/uuid asset-id
-                                         :block/title "diagram.png"
+                                         :block/title (sample "diagram.png")
                                          :logseq.property.asset/type "png"
                                          :logseq.property.asset/size 42}])
                    self #js {:sql sql :conn conn :schema-ready true :env env}
@@ -1685,10 +1686,10 @@
                                         (swap! deletes conj key)
                                         (p/resolved nil))}
                    env #js {"LOGSEQ_SYNC_ASSETS" bucket}
-                   _ (d/transact! conn [{:block/uuid page-id :block/name "page" :block/title "Page"
+                   _ (d/transact! conn [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                          :block/tags :logseq.class/Page
                                          :block/created-at 1 :block/updated-at 1}
-                                        {:block/uuid old-asset-id :block/title "Old asset"
+                                        {:block/uuid old-asset-id :block/title (sample "Old asset")
                                          :logseq.property.asset/type "png"
                                          :logseq.property.asset/size 1
                                          :logseq.property.asset/checksum "old"
@@ -1769,7 +1770,7 @@
                                         (swap! uploaded conj (js/Uint8Array. buffer))
                                         #js {}))
                               :delete (fn [_] (p/resolved nil))}
-                   _ (d/transact! conn [{:block/uuid page-id :block/name "page" :block/title "Page"
+                   _ (d/transact! conn [{:block/uuid page-id :block/name (sample "page") :block/title (sample "Page")
                                          :block/tags :logseq.class/Page}])
                    self #js {:sql sql :conn conn :schema-ready true
                              :env #js {"LOGSEQ_SYNC_ASSETS" bucket}}
@@ -1954,7 +1955,7 @@
                 mode {:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value encrypted?}
                 entry {:tx-id (random-uuid) :outliner-op :insert-blocks
                        :tx (protocol/tx->transit
-                            [{:db/id -1 :block/uuid page :block/name "sync-page" :block/title "Page"}
+                            [{:db/id -1 :block/uuid page :block/name (sample "sync-page") :block/title (sample "Page")}
                              {:block/uuid block :block/title "Block" :block/order "a0"
                               :block/page -1 :block/parent -1 :block/created-at 1}])}]
             (d/transact! conn [mode] {:db-sync/skip-tx-log? true})
@@ -2197,7 +2198,7 @@
                        (apply-batch-with-t!
                         self t [{:tx-id (random-uuid) :outliner-op :save-block
                                  :tx (protocol/tx->transit [{:block/uuid block-id :block/title title
-                                                              :block/name "snapshot-parity"}])}]))
+                                                              :block/name (sample "snapshot-parity")}])}]))
               accepted (apply! 0 "Before download")
               {:keys [request]} (request-url)]
           (p/with-redefs [sync-handler/snapshot-download-batch-size 1
@@ -2285,7 +2286,7 @@
       (fn [sql]
         (let [conn (storage/open-conn sql)
               _ (d/transact! conn [{:block/uuid (random-uuid)
-                                    :block/name "legacy" :block/title "Legacy"}]
+                                    :block/name (sample "legacy") :block/title (sample "Legacy")}]
                              {:db-sync/skip-tx-log? true})
               _ (storage/set-meta! sql :snapshot-uploading? false)
               checksum (sync-checksum/recompute-checksum @conn)
@@ -2497,7 +2498,7 @@
                     :schema-ready true}
           missing-uuid (random-uuid)
           created-uuid (random-uuid)
-          tx-data [[:db/add [:block/uuid missing-uuid] :block/title "stale" 1]
+          tx-data [[:db/add [:block/uuid missing-uuid] :block/title (sample "stale") 1]
                    [:db/add [:block/uuid missing-uuid] :block/updated-at 1773188050934 1]
                    [:db/add "temp-1" :block/uuid created-uuid 2]
                    [:db/add "temp-1" :block/title "ok" 2]]
@@ -2530,7 +2531,7 @@
                           :outliner-op :delete-blocks
                           :tx (protocol/tx->transit
                                [[:db/retractEntity [:block/uuid block-uuid]]])}]
-        (d/transact! conn [{:block/uuid block-uuid :block/title "Offline task"}])
+        (d/transact! conn [{:block/uuid block-uuid :block/title (sample "Offline task")}])
         (let [base (storage/get-t sql)]
           (with-redefs [ws/broadcast! (fn [& _] nil)]
             (let [deleted (sync-handler/handle-tx-batch! self nil [delete-entry] base)
@@ -2553,7 +2554,7 @@
                     :conn conn
                     :schema-ready true}
           tx-metas (atom [])
-          tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/title "context"]])
+          tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/title (sample "context")]])
                     :outliner-op :save-block}
           response (with-redefs [ws/broadcast! (fn [& _] nil)]
                      (d/listen! conn ::capture-request-context-tx-meta
@@ -2592,10 +2593,10 @@
           parent-uuid (random-uuid)
           missing-block-uuid (random-uuid)
           _ (d/transact! conn [{:block/uuid page-uuid
-                                :block/name "stale-move-page"
-                                :block/title "stale-move-page"}
+                                :block/name (sample "stale-move-page")
+                                :block/title (sample "stale-move-page")}
                                {:block/uuid parent-uuid
-                                :block/title "existing-parent"
+                                :block/title (sample "existing-parent")
                                 :block/order "a0"
                                 :block/parent [:block/uuid page-uuid]
                                 :block/page [:block/uuid page-uuid]}])
@@ -2648,26 +2649,26 @@
           now 1783043128375
           _ (d/transact! conn [{:db/ident :user.property/sync-report}
                                {:block/uuid page-uuid
-                                :block/name "delete-descendants-page"
-                                :block/title "delete-descendants-page"
+                                :block/name (sample "delete-descendants-page")
+                                :block/title (sample "delete-descendants-page")
                                 :block/created-at now
                                 :block/updated-at now}
                                {:block/uuid parent-uuid
-                                :block/title "parent"
+                                :block/title (sample "parent")
                                 :block/parent [:block/uuid page-uuid]
                                 :block/page [:block/uuid page-uuid]
                                 :block/order "a0"
                                 :block/created-at now
                                 :block/updated-at now}
                                {:block/uuid child-uuid
-                                :block/title "child"
+                                :block/title (sample "child")
                                 :block/parent [:block/uuid parent-uuid]
                                 :block/page [:block/uuid page-uuid]
                                 :block/order "a1"
                                 :block/created-at now
                                 :block/updated-at now}
                                {:block/uuid property-value-uuid
-                                :block/title "property value"
+                                :block/title (sample "property value")
                                 :block/parent [:block/uuid child-uuid]
                                 :block/page [:block/uuid page-uuid]
                                 :block/order "a4"
@@ -2746,8 +2747,8 @@
                              self nil [{:tx (protocol/tx->transit tx) :outliner-op outliner-op}]
                              (storage/get-t sql))))]
             (d/transact! conn [{:block/uuid page-uuid
-                               :block/name "merge-into-prev-page"
-                               :block/title "merge-into-prev-page"
+                               :block/name (sample "merge-into-prev-page")
+                               :block/title (sample "merge-into-prev-page")
                                :block/created-at now
                                :block/updated-at now}
                               (block prev-uuid page-uuid "a0")
@@ -2762,8 +2763,8 @@
             (is (= prev-uuid (-> (d/entity @conn moved-ref) :block/parent :block/uuid)))
             (is (= page-uuid (-> (d/entity @conn moved-ref) :block/page :block/uuid)))
             (is (= moved-uuid (-> (d/entity @conn [:block/uuid grandchild-uuid]) :block/parent :block/uuid)))
-            (is (= "tx/batch/ok" (:type (upload! :save-block [[:db/add moved-ref :block/title "edited"]]))))
-            (is (= "edited" (:block/title (d/entity @conn moved-ref))))))))))
+            (is (= "tx/batch/ok" (:type (upload! :save-block [[:db/add moved-ref :block/title (sample "edited")]]))))
+            (is (= (sample "edited") (:block/title (d/entity @conn moved-ref))))))))))
 
 (deftest tx-batch-keeps-created-by-ref-lookup-payload-test
   (testing "created-by lookup payload is preserved for save-block tx"
@@ -2776,8 +2777,8 @@
           missing-user-uuid (random-uuid)
           missing-user-ref [:block/uuid missing-user-uuid]
           tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/uuid page-uuid]
-                                               [:db/add -1 :block/name "created-by-sanitize-page"]
-                                               [:db/add -1 :block/title "created-by-sanitize-page"]
+                                               [:db/add -1 :block/name (sample "created-by-sanitize-page")]
+                                               [:db/add -1 :block/title (sample "created-by-sanitize-page")]
                                                [:db/add -1 :logseq.property/created-by-ref missing-user-ref]])
                     :outliner-op :save-block}
           response (with-redefs [ws/broadcast! (fn [& _] nil)]
@@ -2790,7 +2791,7 @@
                (storage/fetch-tx-since (.-sql self) (:t-before response)))))
       (is (= 1 (:t response)))
       (is (some? page))
-      (is (= "created-by-sanitize-page" (:block/title page)))
+      (is (= (sample "created-by-sanitize-page") (:block/title page)))
       (is (= missing-user-ref (:logseq.property/created-by-ref page))))))
 
 (deftest tx-batch-rejects-missing-page-ref-lookups-test
@@ -2805,8 +2806,8 @@
           missing-tag-uuid (random-uuid)
           missing-user-uuid (random-uuid)
           tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/uuid page-uuid]
-                                               [:db/add -1 :block/name "optional-ref-sanitize-page"]
-                                               [:db/add -1 :block/title "optional-ref-sanitize-page"]
+                                               [:db/add -1 :block/name (sample "optional-ref-sanitize-page")]
+                                               [:db/add -1 :block/title (sample "optional-ref-sanitize-page")]
                                                [:db/add -1 :block/refs [:block/uuid missing-ref-uuid]]
                                                [:db/add -1 :block/tags [:block/uuid missing-tag-uuid]]
                                                [:db/add -1 :logseq.property/created-by-ref [:block/uuid missing-user-uuid]]])
@@ -2825,7 +2826,7 @@
         self #js {:sql sql
                   :conn conn
                   :schema-ready true}
-        tx-data [[:db/add -1 :block/title "blocked"]]
+        tx-data [[:db/add -1 :block/title (sample "blocked")]]
         tx-entry {:tx (protocol/tx->transit tx-data)
                   :outliner-op :save-block}
         response (with-redefs [storage/get-meta (fn [_ k]
@@ -2841,8 +2842,8 @@
     (fn [sql]
       (let [conn (storage/open-conn sql)]
         (d/transact! conn [{:block/uuid (random-uuid)
-                            :block/name "source"
-                            :block/title "Source"}])
+                            :block/name (sample "source")
+                            :block/title (sample "Source")}])
         (d/store @conn)
         (let [{:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)]
           [(into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)
@@ -2988,7 +2989,7 @@
                        block-uuid (random-uuid)
                        entry {:tx-id (random-uuid)
                               :tx (protocol/tx->transit [{:block/uuid block-uuid
-                                                          :block/title "Pending edit"}])}
+                                                          :block/title (sample "Pending edit")}])}
                        [rows checksum] (test-snapshot)
                        [addr content addresses] (first rows)
                        metadata (reduce (fn [data k] (update data k str))
@@ -3053,7 +3054,7 @@
                            (is (= 1 (storage/get-t sql)))
                            (is (= journal (storage/fetch-tx-since sql 0)))
                            (is (= (:checksum accepted) (storage/get-checksum sql)))
-                           (is (= "Pending edit"
+                           (is (= (sample "Pending edit")
                                   (:block/title (d/entity @(storage/open-conn sql)
                                                           [:block/uuid block-uuid])))))))))))
              (p/then (fn [] (done)))
@@ -3220,8 +3221,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-op-page"
-                                    :block/title "large-op-page"}])
+                                    :block/name (sample "large-op-page")
+                                    :block/title (sample "large-op-page")}])
               t-before (storage/get-t sql)
               block-count 1200
               tx-data (large-block-insert-tx page-uuid block-count)
@@ -3273,8 +3274,8 @@
                         [:db/add id :block/order "z0"]
                         [:db/add id :block/created-at 1]
                         [:db/add id :block/updated-at 1]])
-            _ (d/transact! conn [{:block/uuid page :block/name "nested paste"
-                                  :block/title "Nested paste"}])
+            _ (d/transact! conn [{:block/uuid page :block/name (sample "nested paste")
+                                  :block/title (sample "Nested paste")}])
             before (storage/get-t sql)
             items (vec (concat (block-tx (str child) child "Nested block" (str parent))
                                (large-block-insert-tx page 72)
@@ -3321,7 +3322,7 @@
                    (assoc (block (random-uuid) "Root")
                           :block/parent page-ref :block/_parent
                           [(assoc parent-map :db/id (str parent))])])
-                _ (d/transact! conn [{:block/uuid page :block/name "map paste" :block/title "Map paste"}])
+                _ (d/transact! conn [{:block/uuid page :block/name (sample "map paste") :block/title (sample "Map paste")}])
                 before (storage/get-t sql)
                 items (vec (concat [first-item] (large-block-insert-tx page 72) [last-item]))
                 expected (:db-after (d/with @conn items))
@@ -3351,8 +3352,8 @@
                         {:block/uuid uuid :block/title title :block/page page-ref :block/parent page-ref
                          :block/order order :block/created-at 1 :block/updated-at 1})
                 _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
-                _ (d/transact! conn [{:block/uuid page :block/name "required replacement"
-                                      :block/title "Required replacement"}
+                _ (d/transact! conn [{:block/uuid page :block/name (sample "required replacement")
+                                      :block/title (sample "Required replacement")}
                                      (block target "Target" "a0")
                                      (block parent "Destination" "a1")])
                 before (storage/get-t sql)
@@ -3398,14 +3399,14 @@
               page-ref [:block/uuid page]
               subject-ref [:block/uuid subject]
               _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
-              _ (d/transact! conn [{:block/uuid page :block/name "batch-created property"
-                                    :block/title "Batch-created property"}
-                                   {:block/uuid subject :block/title "Property owner"
+              _ (d/transact! conn [{:block/uuid page :block/name (sample "batch-created property")
+                                    :block/title (sample "Batch-created property")}
+                                   {:block/uuid subject :block/title (sample "Property owner")
                                     :block/parent page-ref :block/page page-ref :block/order "a0"
                                     :block/created-at 1 :block/updated-at 1}])
               schema (schema-ops (str property)
                                  {:db/ident attr :block/uuid property
-                                  :block/name "related block" :block/title "Related block"
+                                  :block/name (sample "related block") :block/title (sample "Related block")
                                   :block/tags :logseq.class/Property :logseq.property/type :node
                                   :db/valueType :db.type/ref :db/cardinality :db.cardinality/one
                                   :block/created-at 1 :block/updated-at 1})
@@ -3413,7 +3414,7 @@
                                  [[:db/add subject-ref attr (str target)]]
                                  (large-block-insert-tx page 72)
                                  [[:db/add (str target) :block/uuid target]
-                                  [:db/add (str target) :block/title "Related target"]
+                                  [:db/add (str target) :block/title (sample "Related target")]
                                   [:db/add (str target) :block/parent page-ref]
                                   [:db/add (str target) :block/page page-ref]
                                   [:db/add (str target) :block/order "z0"]
@@ -3439,8 +3440,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-tempid-page"
-                                    :block/title "large-tempid-page"}])
+                                    :block/name (sample "large-tempid-page")
+                                    :block/title (sample "large-tempid-page")}])
               t-before (storage/get-t sql)
               tx-data (vec
                        (mapcat (fn [idx]
@@ -3486,23 +3487,23 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-dependency-page"
-                                    :block/title "large-dependency-page"}])
+                                    :block/name (sample "large-dependency-page")
+                                    :block/title (sample "large-dependency-page")}])
               t-before (storage/get-t sql)
               parent-uuid (random-uuid)
               child-uuid (random-uuid)
-              parent-eid "large-dependency-parent"
-              child-eid "large-dependency-child"
+              parent-eid (sample "large-dependency-parent")
+              child-eid (sample "large-dependency-child")
               filler-tx (large-block-insert-tx page-uuid 70)
               parent-tx [[:db/add parent-eid :block/uuid parent-uuid]
-                         [:db/add parent-eid :block/title "large-dependency-parent"]
+                         [:db/add parent-eid :block/title (sample "large-dependency-parent")]
                          [:db/add parent-eid :block/page [:block/uuid page-uuid]]
                          [:db/add parent-eid :block/parent [:block/uuid page-uuid]]
                          [:db/add parent-eid :block/order "z0"]
                          [:db/add parent-eid :block/created-at 1]
                          [:db/add parent-eid :block/updated-at 1]]
               child-tx [[:db/add child-eid :block/uuid child-uuid]
-                        [:db/add child-eid :block/title "large-dependency-child"]
+                        [:db/add child-eid :block/title (sample "large-dependency-child")]
                         [:db/add child-eid :block/page [:block/uuid page-uuid]]
                         [:db/add child-eid :block/parent [:block/uuid parent-uuid]]
                         [:db/add child-eid :block/order "z1"]
@@ -3538,7 +3539,7 @@
                                  [:block/uuid child-uuid])
                          [:block/parent :block/uuid])))
           (is (= 70 (block-title-prefix-count @conn "large-op-block-")))
-          (is (= 3 (block-title-prefix-count @conn "large-dependency-"))))))))
+          (is (= 3 (block-title-prefix-count @conn (sample "large-dependency-")))))))))
 
 (deftest tx-batch-keeps-value-replacement-in-one-chunk-test
   (testing "a large tx keeps a cardinality-one retract/add pair in one chunk"
@@ -3553,10 +3554,10 @@
               page-uuid (random-uuid)
               block-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "replacement-page"
-                                    :block/title "replacement-page"}
+                                    :block/name (sample "replacement-page")
+                                    :block/title (sample "replacement-page")}
                                    {:block/uuid block-uuid
-                                    :block/title "replacement-block"
+                                    :block/title (sample "replacement-block")
                                     :block/page [:block/uuid page-uuid]
                                     :block/parent [:block/uuid page-uuid]
                                     :block/order "a0"
@@ -3623,13 +3624,13 @@
                              (vec
                               (concat
                                [{:block/uuid page-uuid
-                                 :block/name "large-delete-page"
-                                 :block/title "large-delete-page"
+                                 :block/name (sample "large-delete-page")
+                                 :block/title (sample "large-delete-page")
                                  :block/tags :logseq.class/Page
                                  :block/created-at 1
                                  :block/updated-at 1}
                                 {:block/uuid parent-uuid
-                                 :block/title "large-delete-parent"
+                                 :block/title (sample "large-delete-parent")
                                  :block/page [:block/uuid page-uuid]
                                  :block/parent [:block/uuid page-uuid]
                                  :block/order "d0"
@@ -3650,7 +3651,7 @@
                                     :block/parent [:block/uuid (peek child-uuids)]]])
               ;; Compare cleanup of references to the subtree with a single transaction.
               _ (d/transact! conn [{:block/uuid surviving-page-uuid
-                                    :block/name "surviving-page" :block/title "Surviving page"
+                                    :block/name (sample "surviving-page") :block/title (sample "Surviving page")
                                     :block/tags :logseq.class/Page :block/created-at 1 :block/updated-at 1}
                                    {:db/id [:block/uuid (peek child-uuids)]
                                     :block/title (str "Nested ref ((" (first child-uuids) "))")
@@ -3769,8 +3770,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-rollback-page"
-                                    :block/title "large-rollback-page"}])
+                                    :block/name (sample "large-rollback-page")
+                                    :block/title (sample "large-rollback-page")}])
               t-before (storage/get-t sql)
               checksum-before (storage/get-checksum sql)
               missing-parent-uuid (random-uuid)
@@ -3801,8 +3802,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-later-rollback-page"
-                                    :block/title "large-later-rollback-page"}])
+                                    :block/name (sample "large-later-rollback-page")
+                                    :block/title (sample "large-later-rollback-page")}])
               t-before (storage/get-t sql)
               checksum-before (storage/get-checksum sql)
               missing-parent-uuid (random-uuid)
@@ -3833,8 +3834,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-validation-page"
-                                    :block/title "large-validation-page"}])
+                                    :block/name (sample "large-validation-page")
+                                    :block/title (sample "large-validation-page")}])
               t-before (storage/get-t sql)
               block-count 1200
               tx-data (large-block-insert-tx page-uuid block-count)
@@ -3869,8 +3870,8 @@
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "large-checksum-page"
-                                    :block/title "large-checksum-page"}])
+                                    :block/name (sample "large-checksum-page")
+                                    :block/title (sample "large-checksum-page")}])
               t-before (storage/get-t sql)
               block-count 1200
               tx-data (large-block-insert-tx page-uuid block-count)
@@ -3910,7 +3911,7 @@
                       :state #js {:getWebSockets (fn [] #js [])}}
             u (random-uuid)
             ref [:block/uuid u]]
-        (d/transact! conn [{:block/uuid u :block/name "page" :block/title ""
+        (d/transact! conn [{:block/uuid u :block/name (sample "page") :block/title ""
                             :logseq.property.sync/large-title-object
                             {:asset-uuid "previous-title" :asset-type "txt"}}])
         (let [response (sync-handler/handle-tx-batch! self nil
@@ -4059,9 +4060,9 @@
           self #js {:sql sql
                     :conn conn
                     :schema-ready true}
-          tx-entry-1 {:tx (protocol/tx->transit [[:db/add -1 :block/title "ok"]])
+          tx-entry-1 {:tx (protocol/tx->transit [[:db/add -1 :block/title (sample "ok")]])
                       :outliner-op :save-block}
-          tx-entry-2 {:tx (protocol/tx->transit [[:db/add -2 :block/title "bad"]])
+          tx-entry-2 {:tx (protocol/tx->transit [[:db/add -2 :block/title (sample "bad")]])
                       :outliner-op :save-block}
           apply-calls (atom 0)
           apply-tx-entry (fn [_conn tx-entry]
@@ -4096,10 +4097,10 @@
           tx-entry-1 {:tx-id success-tx-id
                       :tx (protocol/tx->transit [{:db/id -1
                                                   :block/uuid success-block-uuid
-                                                  :block/title "ok"}])
+                                                  :block/title (sample "ok")}])
                       :outliner-op :save-block}
           tx-entry-2 {:tx-id failed-tx-id
-                      :tx (protocol/tx->transit [[:db/add [:block/uuid missing-uuid] :block/title "stale" 1]])
+                      :tx (protocol/tx->transit [[:db/add [:block/uuid missing-uuid] :block/title (sample "stale") 1]])
                       :outliner-op :save-block}
           changed-messages (atom [])
           response (with-redefs [ws/broadcast! (fn [_self _sender payload]
@@ -4178,7 +4179,7 @@
                               :outliner-op :delete-blocks}
           later-failed-entry {:tx-id later-failed-tx-id
                               :tx (protocol/tx->transit
-                                   [[:db/add [:block/uuid missing-update-uuid] :block/title "stale" 1]])
+                                   [[:db/add [:block/uuid missing-update-uuid] :block/title (sample "stale") 1]])
                               :outliner-op :save-block}
           changed-messages (atom [])
           response (with-redefs [ws/broadcast! (fn [_self _sender payload]
@@ -4226,7 +4227,7 @@
                              :outliner-op :rebase}
           block-uuid (random-uuid)
           real-entry {:tx (protocol/tx->transit [[:db/add -1 :block/uuid block-uuid]
-                                                 [:db/add -1 :block/title "applied"]])
+                                                 [:db/add -1 :block/title (sample "applied")]])
                       :outliner-op :save-block}
           changed-messages (atom [])
           response (with-redefs [ws/broadcast! (fn [_self _sender payload]
@@ -4249,10 +4250,10 @@
       (let [self #js {:sql sql :conn (storage/open-conn sql) :schema-ready true}
             stale {:tx-id (random-uuid)
                    :outliner-op :rebase
-                   :tx (protocol/tx->transit [[:db/add [:block/uuid (random-uuid)] :block/title "stale"]])}
+                   :tx (protocol/tx->transit [[:db/add [:block/uuid (random-uuid)] :block/title (sample "stale")]])}
             later {:tx-id (random-uuid)
                    :outliner-op :save-block
-                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title "later"}])}
+                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title (sample "later")}])}
             response (with-redefs [ldb/reload-conn-from-storage! (fn [_] (throw (js/Error. "Reload failed")))
                                    ws/broadcast! (fn [& _] nil)]
                        (sync-handler/handle-tx-batch! self nil [stale later] 0))]
@@ -4272,10 +4273,10 @@
           parent-uuid (random-uuid)
           missing-block-uuid (random-uuid)
           _ (d/transact! conn [{:block/uuid page-uuid
-                                :block/name "rebase-stale-page"
-                                :block/title "rebase-stale-page"}
+                                :block/name (sample "rebase-stale-page")
+                                :block/title (sample "rebase-stale-page")}
                                {:block/uuid parent-uuid
-                                :block/title "existing-parent"
+                                :block/title (sample "existing-parent")
                                 :block/order "a0"
                                 :block/parent [:block/uuid page-uuid]
                                 :block/page [:block/uuid page-uuid]}])
@@ -4325,10 +4326,10 @@
           parent-uuid (random-uuid)
           missing-block-uuid (random-uuid)
           _ (d/transact! conn [{:block/uuid page-uuid
-                                :block/name "rebase-stale-page-with-tx-id"
-                                :block/title "rebase-stale-page-with-tx-id"}
+                                :block/name (sample "rebase-stale-page-with-tx-id")
+                                :block/title (sample "rebase-stale-page-with-tx-id")}
                                {:block/uuid parent-uuid
-                                :block/title "existing-parent"
+                                :block/title (sample "existing-parent")
                                 :block/order "a0"
                                 :block/parent [:block/uuid page-uuid]
                                 :block/page [:block/uuid page-uuid]}])
@@ -4372,10 +4373,10 @@
           sibling-uuid (random-uuid)
           missing-block-uuid (random-uuid)
           _ (d/transact! conn [{:block/uuid page-uuid
-                                :block/name "fix-stale-page"
-                                :block/title "fix-stale-page"}
+                                :block/name (sample "fix-stale-page")
+                                :block/title (sample "fix-stale-page")}
                                {:block/uuid sibling-uuid
-                                :block/title "existing-sibling"
+                                :block/title (sample "existing-sibling")
                                 :block/order "a5Uzl"
                                 :block/parent [:block/uuid page-uuid]
                                 :block/page [:block/uuid page-uuid]}])
@@ -4465,21 +4466,21 @@
           block-b-uuid (random-uuid)
           seed-db! (fn [conn]
                      (d/transact! conn [{:block/uuid page-uuid
-                                         :block/name "server-order-page"
-                                         :block/title "server-order-page"}
+                                         :block/name (sample "server-order-page")
+                                         :block/title (sample "server-order-page")}
                                         {:block/uuid block-a-uuid
-                                         :block/title "A0"
+                                         :block/title (sample "A0")
                                          :block/order "a0"
                                          :block/page [:block/uuid page-uuid]
                                          :block/parent [:block/uuid page-uuid]}
                                         {:block/uuid block-b-uuid
-                                         :block/title "B0"
+                                         :block/title (sample "B0")
                                          :block/order "a1"
                                          :block/page [:block/uuid page-uuid]
                                          :block/parent [:block/uuid page-uuid]}]))
           entry-a {:tx (protocol/tx->transit [[:db/add [:block/uuid block-a-uuid]
                                                :block/title
-                                               "A1"]])
+                                               (sample "A1")]])
                    :outliner-op :save-block}
           entry-b {:tx (protocol/tx->transit [[:db/add [:block/uuid block-b-uuid]
                                                :block/order
@@ -4511,19 +4512,19 @@
           block-b-uuid (random-uuid)
           seed-db! (fn [conn]
                      (d/transact! conn [{:block/uuid page-uuid
-                                         :block/name "server-partition-page"
-                                         :block/title "server-partition-page"}
+                                         :block/name (sample "server-partition-page")
+                                         :block/title (sample "server-partition-page")}
                                         {:block/uuid block-a-uuid
-                                         :block/title "A0"
+                                         :block/title (sample "A0")
                                          :block/order "a0"
                                          :block/page [:block/uuid page-uuid]
                                          :block/parent [:block/uuid page-uuid]}
                                         {:block/uuid block-b-uuid
-                                         :block/title "B0"
+                                         :block/title (sample "B0")
                                          :block/order "a1"
                                          :block/page [:block/uuid page-uuid]
                                          :block/parent [:block/uuid page-uuid]}]))
-          datom-a [:db/add [:block/uuid block-a-uuid] :block/title "A2"]
+          datom-a [:db/add [:block/uuid block-a-uuid] :block/title (sample "A2")]
           datom-b [:db/add [:block/uuid block-b-uuid] :block/order "a8"]
           one-entry {:tx (protocol/tx->transit [datom-a datom-b])
                      :outliner-op :save-block}
@@ -4562,17 +4563,17 @@
                                   :block/name (str "outliner-fuzz-page-" seed)
                                   :block/title (str "outliner-fuzz-page-" seed)}
                                  {:block/uuid root-uuid
-                                  :block/title "root"
+                                  :block/title (sample "root")
                                   :block/order "a0"
                                   :block/page [:block/uuid page-uuid]
                                   :block/parent [:block/uuid page-uuid]}
                                  {:block/uuid child-a-uuid
-                                  :block/title "child-a"
+                                  :block/title (sample "child-a")
                                   :block/order "a1"
                                   :block/page [:block/uuid page-uuid]
                                   :block/parent [:block/uuid root-uuid]}
                                  {:block/uuid child-b-uuid
-                                  :block/title "child-b"
+                                  :block/title (sample "child-b")
                                   :block/order "a2"
                                   :block/page [:block/uuid page-uuid]
                                   :block/parent [:block/uuid root-uuid]}])
@@ -4680,26 +4681,26 @@
         child-b-uuid (random-uuid)
         now 1775549093572]
     (d/transact! conn [{:block/uuid page-uuid
-                        :block/name "sync-repro-page"
-                        :block/title "sync-repro-page"
+                        :block/name (sample "sync-repro-page")
+                        :block/title (sample "sync-repro-page")
                         :block/created-at now
                         :block/updated-at now}
                        {:block/uuid parent-uuid
-                        :block/title "parent"
+                        :block/title (sample "parent")
                         :block/parent [:block/uuid page-uuid]
                         :block/page [:block/uuid page-uuid]
                         :block/order "a0"
                         :block/created-at now
                         :block/updated-at now}
                        {:block/uuid child-a-uuid
-                        :block/title "child-a"
+                        :block/title (sample "child-a")
                         :block/parent [:block/uuid parent-uuid]
                         :block/page [:block/uuid page-uuid]
                         :block/order "a1"
                         :block/created-at now
                         :block/updated-at now}
                        {:block/uuid child-b-uuid
-                        :block/title "child-b"
+                        :block/title (sample "child-b")
                         :block/parent [:block/uuid parent-uuid]
                         :block/page [:block/uuid page-uuid]
                         :block/order "a2"
@@ -4748,7 +4749,7 @@
                       :outliner-op :insert-blocks
                       :tx (protocol/tx->transit
                            [{:block/uuid inserted-uuid
-                             :block/title "offline insert"
+                             :block/title (sample "offline insert")
                              :block/parent [:block/uuid parent]
                              :block/page [:block/uuid page-uuid]
                              :block/order "a3"
@@ -4856,7 +4857,7 @@
                                 :db/cardinality cardinality}
                       {:property-name "API URL"})
             _ (d/transact! conn
-                           (into [{:block/uuid page-id :block/name "url-test" :block/title "URL test"
+                           (into [{:block/uuid page-id :block/name (sample "url-test") :block/title (sample "URL test")
                                    :block/tags :logseq.class/Page
                                    :block/created-at 1 :block/updated-at 1}]
                                  (map-indexed
@@ -4978,8 +4979,8 @@
           (storage/init-schema! sql)
           (let [conn (sqlite-export/create-conn)
                 page-id (random-uuid)
-                _ (d/transact! conn [{:block/uuid page-id :block/name "tree-identity"
-                                     :block/title "Tree identity" :block/tags :logseq.class/Page
+                _ (d/transact! conn [{:block/uuid page-id :block/name (sample "tree-identity")
+                                     :block/title (sample "Tree identity") :block/tags :logseq.class/Page
                                      :block/created-at 1 :block/updated-at 1}])
                 self #js {:sql sql :conn conn :schema-ready true}
                 request (fn [body]
@@ -4997,19 +4998,19 @@
         (let [parent-id (random-uuid)
               child-id (random-uuid)
               body {:target-id (str page-id) :position "append"
-                    :blocks [{:uuid (str parent-id) :title "Parent"
-                              :children [{:uuid (str child-id) :title "Child"}]}]}]
+                    :blocks [{:uuid (str parent-id) :title (sample "Parent")
+                              :children [{:uuid (str child-id) :title (sample "Child")}]}]}]
           (p/let [first-response (request body)
                   first-body (.json first-response)
                   _ (is (= 201 (.-status first-response)))
                   _ (is (= (str parent-id) (aget first-body "blocks" 0 "uuid")))
-                  _ (d/transact! conn [{:block/uuid parent-id :block/title "Human title"}])
+                  _ (d/transact! conn [{:block/uuid parent-id :block/title (sample "Human title")}])
                   replay (request (assoc-in body [:blocks 0 :title] "[[Unexpected replay page]]"))
                   replay-body (.json replay)]
             (is (= 201 (.-status replay)))
             (is (= (str child-id) (aget replay-body "blocks" 0 "children" 0 "uuid")))
-            (is (= "Human title" (:block/title (d/entity @conn [:block/uuid parent-id]))))
-            (is (empty? (d/datoms @conn :avet :block/name "unexpected replay page")))
+            (is (= (sample "Human title") (:block/title (d/entity @conn [:block/uuid parent-id]))))
+            (is (empty? (d/datoms @conn :avet :block/name (sample "unexpected replay page"))))
             (is (= parent-id (get-in (d/entity @conn [:block/uuid child-id]) [:block/parent :block/uuid])))
             (is (= 2 (count (d/q '[:find [?b ...] :in $ ?p :where [?b :block/page ?p]] @conn (:db/id (d/entity @conn [:block/uuid page-id]))))))))))))
 
@@ -5019,17 +5020,17 @@
       (fn [{:keys [conn page-id request]}]
         (let [id (random-uuid)
               other (random-uuid)]
-          (p/let [created (request {:target-id (str page-id) :blocks [{:uuid (str id) :title "First"}]})
+          (p/let [created (request {:target-id (str page-id) :blocks [{:uuid (str id) :title (sample "First")}]})
                   _ (is (= 201 (.-status created)))]
-            (p/loop [cases [[{:uuid "bad" :title "Invalid"}]
-                            [{:uuid (str other) :title "Duplicate"}
-                             {:uuid (str other) :title "Duplicate"}]
-                            [{:uuid (str other) :title "New parent"
-                              :children [{:uuid (str id) :title "Wrong parent"}]}]
-                            [{:uuid (str page-id) :title "Page collision"}]]]
+            (p/loop [cases [[{:uuid "bad" :title (sample "Invalid")}]
+                            [{:uuid (str other) :title (sample "Duplicate")}
+                             {:uuid (str other) :title (sample "Duplicate")}]
+                            [{:uuid (str other) :title (sample "New parent")
+                              :children [{:uuid (str id) :title (sample "Wrong parent")}]}]
+                            [{:uuid (str page-id) :title (sample "Page collision")}]]]
               (when-let [nodes (first cases)]
                 (p/let [response (request {:target-id (str page-id) :blocks nodes})]
                   (is (= 400 (.-status response)))
                   (is (nil? (d/entity @conn [:block/uuid other])))
-                  (is (= "First" (:block/title (d/entity @conn [:block/uuid id]))))
+                  (is (= (sample "First") (:block/title (d/entity @conn [:block/uuid id]))))
                   (p/recur (next cases)))))))))))

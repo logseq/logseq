@@ -1,7 +1,8 @@
 (ns logseq.db.common.initial-data-test
   "This ns is the only one to test against file based datascript connections.
    These are useful integration tests"
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :refer [sample]]
+            ["fs" :as fs]
             ["path" :as node-path]
             [cljs.test :refer [deftest async use-fixtures is testing]]
             [clojure.string :as string]
@@ -17,9 +18,9 @@
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks [{:page {:build/journal 20240101}}
                                   {:page {:build/journal 29990101}}
-                                  {:page {:block/title "Alias target"}}]})
+                                  {:page {:block/title (sample "Alias target")}}]})
         future-id (:e (first (d/datoms @conn :avet :block/journal-day 29990101)))
-        alias-id (:db/id (db-test/find-page-by-title @conn "Alias target"))]
+        alias-id (:db/id (db-test/find-page-by-title @conn (sample "Alias target")))]
     (d/transact! conn [[:db/add future-id :block/alias alias-id]])
     (is (= [20240101]
            (mapv :block/journal-day (common-initial-data/get-latest-journals @conn))))
@@ -79,24 +80,24 @@
         {:keys [init-tx]}
         (sqlite-build/build-blocks-tx
          {:pages-and-blocks
-          [{:page {:block/title "page1"}
-            :blocks [{:block/title "b1"}]}]})
+          [{:page {:block/title (sample "page1")}
+            :blocks [{:block/title (sample "b1")}]}]})
         _ (d/transact! conn* init-tx)
           ;; Simulate getting data from sqlite and restoring it for frontend
         {:keys [schema initial-data]} (common-initial-data/get-initial-data @conn*)
         conn (d/conn-from-datoms initial-data schema)]
-    (is (some? (db-test/find-page-by-title @conn "page1"))
+    (is (some? (db-test/find-page-by-title @conn (sample "page1")))
         "Restores recently updated page")))
 
 (deftest get-block-and-children-has-children-flag
   (testing "Top-level block with children has :block.temp/has-children? true"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "test-page"}
-                  :blocks [{:block/title "parent"
+                [{:page {:block/title (sample "test-page")}
+                  :blocks [{:block/title (sample "parent")
                             :build/children
-                            [{:block/title "child1"}
-                             {:block/title "child2"}]}]}])
-          parent-block (db-test/find-block-by-content @conn "parent")
+                            [{:block/title (sample "child1")}
+                             {:block/title (sample "child2")}]}]}])
+          parent-block (db-test/find-block-by-content @conn (sample "parent"))
           result (common-initial-data/get-block-and-children
                   @conn (:block/uuid parent-block) {:children? false})]
       (is (true? (:block.temp/has-children? (:block result)))
@@ -104,9 +105,9 @@
 
   (testing "Top-level block without children has :block.temp/has-children? false"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "test-page2"}
-                  :blocks [{:block/title "leaf-block"}]}])
-          leaf-block (db-test/find-block-by-content @conn "leaf-block")
+                [{:page {:block/title (sample "test-page2")}
+                  :blocks [{:block/title (sample "leaf-block")}]}])
+          leaf-block (db-test/find-block-by-content @conn (sample "leaf-block"))
           result (common-initial-data/get-block-and-children
                   @conn (:block/uuid leaf-block) {:children? false})]
       (is (false? (:block.temp/has-children? (:block result)))

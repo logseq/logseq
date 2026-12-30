@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-handler-ws-test
-  (:require ["better-sqlite3" :as sqlite3]
+  (:require [logseq.test-text :refer [sample]]
+            ["better-sqlite3" :as sqlite3]
             ["node:fs" :as fs]
             [cljs-bean.core :as bean]
             [cljs.test :refer [async deftest is]]
@@ -54,7 +55,7 @@
         raw (protocol/encode-message {:type "hello"
                                       :client "test"})]
     (d/transact! conn [{:block/uuid (random-uuid)
-                        :block/title "hello"}])
+                        :block/title (sample "hello")}])
     (with-redefs [ws/send! (fn [_target msg]
                              (reset! sent msg))]
       (ws-handler/handle-ws-message! self ws raw))
@@ -104,11 +105,11 @@
              {:type "tx/batch"
               :client-revision "revision-ws"
               :t-before 0
-              :txs [{:tx (protocol/tx->transit [[:db/add -1 :block/title "ws context"]])
+              :txs [{:tx (protocol/tx->transit [[:db/add -1 :block/title (sample "ws context")]])
                      :outliner-op :save-block}]})]
     (with-redefs [presence/get-user (fn [_self _ws]
                                       {:user-id "user-1"
-                                       :username "alice"})
+                                       :username (sample "alice")})
                   ws/broadcast! (fn [& _] nil)
                   ws/send! (fn [_target msg]
                              (reset! sent msg))]
@@ -124,7 +125,7 @@
                    :outliner-op :save-block
                    :graph-id "graph-ws"
                    :client-revision "revision-ws"
-                   :username "alice"}
+                   :username (sample "alice")}
                   (select-keys % [:op :outliner-op :graph-id :client-revision :username]))
               @tx-metas))))
 
@@ -170,7 +171,7 @@
         restored-self #js {}
         user {:user-id "user-1"
               :email "user@example.com"
-              :username "alice"}
+              :username (sample "alice")}
         sent (atom nil)]
     (presence/add-presence! self ws user)
     (is (= {:presence/user user}
@@ -238,7 +239,7 @@
         raw (protocol/encode-message
              {:type "tx/batch"
               :t-before 0
-              :txs [{:tx (protocol/tx->transit [[:db/add -1 :block/title "reply"]])
+              :txs [{:tx (protocol/tx->transit [[:db/add -1 :block/title (sample "reply")]])
                      :outliner-op :save-block}]})]
     (presence/add-presence! original ws {:user-id account})
     (swap! (presence/presence* restored) assoc ws (presence/attachment->user @attachment))
@@ -269,7 +270,7 @@
                :logseq.property.reaction/target {:db/valueType :db.type/ref}})]
     (d/transact! conn [{:db/id -1 :block/uuid owner}
                        {:db/id -2 :block/uuid participant}
-                       {:db/id -3 :block/uuid author :logseq.property.user/name "Ada"}
+                       {:db/id -3 :block/uuid author :logseq.property.user/name (sample "Ada")}
                        {:db/id -4 :block/uuid target :logseq.property/created-by-ref -1 :block/parent -9}
                        {:db/id -5 :db/ident :logseq.class/Comments}
                        {:db/id -6 :block/uuid (random-uuid) :block/tags [-5] :logseq.property.comments/blocks [-4]}
@@ -283,7 +284,7 @@
     (let [thread (-> (d/entity @conn [:block/uuid target]) :logseq.property.comments/_blocks first :db/id)
           {:keys [db-before db-after tx-data]}
           (d/transact! conn [{:block/uuid comment-id :block/parent thread
-                              :block/order "a1" :block/created-at 200 :block/title "Thanks!\nLooks good."
+                              :block/order "a1" :block/created-at 200 :block/title (sample "Thanks!\nLooks good.")
                               :logseq.property/created-by-ref [:block/uuid author]}
                              {:block/uuid reaction :logseq.property.reaction/emoji-id "heart"
                               :logseq.property.reaction/target [:block/uuid target]
@@ -294,7 +295,7 @@
              (into {} (map (juxt :event (comp set :recipients))) routes)))
       (is (= {(str comment-id) "comment" (str reaction) "reaction"}
              (into {} (map (juxt :event :kind)) routes)))
-      (is (= {"comment" ["Ada" "Thanks! Looks good." nil] "reaction" ["Ada" nil "❤️"]}
+      (is (= {"comment" [(sample "Ada") (sample "Thanks! Looks good.") nil] "reaction" [(sample "Ada") nil "❤️"]}
              (into {} (map (juxt :kind (juxt :sender-name :comment-preview :reaction))) routes)))
       (is (empty? (discussion-push/event-routes db-before db-after tx-data (str owner)))))))
 

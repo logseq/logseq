@@ -1,3 +1,4 @@
+import sample from "../../test-support/sample.cjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -85,15 +86,15 @@ test("APNs alerts show the author and actual reaction without changing the route
     APNS_PRIVATE_KEY: btoa(String.fromCharCode(...encoded)) };
   const outcome = await deliverDiscussionPush(env, { platform: "apns-sandbox", token: "test-token" },
     { graphId: "opaque-graph", eventId: "opaque-event" },
-    { kind: "reaction", senderId: "sender", senderName: "Ada", reactionEmoji: "❤️" }, async (url, request) => {
+    { kind: "reaction", senderId: "sender", senderName: sample("Ada"), reactionEmoji: "❤️" }, async (url, request) => {
       assert.equal(url, "https://api.sandbox.push.apple.com/3/device/test-token");
       assert.equal(request.headers["apns-push-type"], "alert");
       assert.equal(request.headers["apns-collapse-id"], "opaque-event");
       assert.equal(request.headers.authorization.split(".").length, 3);
       assert.deepEqual(JSON.parse(request.body), {
-        aps: { alert: { title: "Ada", "loc-key": "discussion_push_reaction_emoji", "loc-args": ["❤️"] },
+        aps: { alert: { title: sample("Ada"), "loc-key": "discussion_push_reaction_emoji", "loc-args": ["❤️"] },
           sound: "default", "mutable-content": 1 },
-        senderId: "sender", senderName: "Ada",
+        senderId: "sender", senderName: sample("Ada"),
         graphId: "opaque-graph", eventId: "opaque-event",
       });
       return new Response(null, { status: 200 });
@@ -120,7 +121,7 @@ test("FCM delivers presentation data to the Android notification service", async
     FCM_PRIVATE_KEY: btoa(String.fromCharCode(...encoded)) };
   const route = { graphId: "graph", eventId: "event" };
   const posted = [];
-  const details = { kind: "comment", senderId: "sender", senderName: "Ada", commentPreview: "Thanks!" };
+  const details = { kind: "comment", senderId: "sender", senderName: sample("Ada"), commentPreview: sample("Thanks!") };
   const status = await deliverDiscussionPush(env, { platform: "fcm", token: "device" }, route, details,
     async (url, request) => {
       if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "token" });

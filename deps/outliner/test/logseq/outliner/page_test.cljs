@@ -1,5 +1,6 @@
 (ns logseq.outliner.page-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
@@ -29,7 +30,7 @@
   (let [conn (db-test/create-conn-with-blocks
               {:properties {:user.property/property1 {:logseq.property/type :default}}
                :classes {:class1 {}}
-               :pages-and-blocks [{:page {:block/title "page1"}}]})]
+               :pages-and-blocks [{:page {:block/title (sample "page1")}}]})]
 
     (testing "Basic valid workflows"
       (let [[_ child-uuid] (outliner-page/create! conn "foo/bar/baz" {:split-namespace? true})
@@ -96,8 +97,8 @@
     (is (= "fooz" (:block/title (d/entity @conn [:block/uuid page-uuid])))
         "Page created correctly")
 
-    (let [[_ foo-uuid] (outliner-page/create! conn "Foo" {})
-          [_ foo-lc-uuid] (outliner-page/create! conn "foo" {})]
+    (let [[_ foo-uuid] (outliner-page/create! conn (sample "Foo") {})
+          [_ foo-lc-uuid] (outliner-page/create! conn (sample "foo") {})]
       (is (= foo-uuid foo-lc-uuid)
           "Creating a case variant of an existing page opens the existing page"))
 
@@ -131,9 +132,9 @@
     (is (thrown-with-msg?
          js/Error
          #"New page can't set built-in tags"
-         (outliner-page/create! conn "Foo" {:tags [(parsed-tag "Tag")]}))
+         (outliner-page/create! conn (sample "Foo") {:tags [(parsed-tag "Tag")]}))
         "Creating a page with #Tag must not create a user Tag class")
-    (is (nil? (db-test/find-page-by-title @conn "Foo"))
+    (is (nil? (db-test/find-page-by-title @conn (sample "Foo")))
         "Page is not created when #Tag is rejected")
     (let [tag-after (d/entity @conn :logseq.class/Tag)
           tag-ents (d/q '[:find [?e ...] :where [?e :block/title "Tag"]] @conn)]
@@ -147,7 +148,7 @@
 
 (deftest create-page-with-existing-public-and-new-tags
   (let [conn (db-test/create-conn)
-        [_ foo-uuid] (outliner-page/create! conn "Foo" {:tags [(parsed-tag "Task")]})
+        [_ foo-uuid] (outliner-page/create! conn (sample "Foo") {:tags [(parsed-tag "Task")]})
         foo (d/entity @conn [:block/uuid foo-uuid])
         [_ bar-uuid] (outliner-page/create! conn "Bar" {:tags [(parsed-tag "Movie")]})
         bar (d/entity @conn [:block/uuid bar-uuid])
@@ -165,41 +166,41 @@
 
 (deftest create-page-with-public-tag-reuses-existing-page
   (let [conn (db-test/create-conn)
-        [_ foo-uuid] (outliner-page/create! conn "Foo" {:tags [(parsed-tag "Task")]})
-        [_ foo-uuid-again] (outliner-page/create! conn "Foo" {:tags [(parsed-tag "Task")]})]
+        [_ foo-uuid] (outliner-page/create! conn (sample "Foo") {:tags [(parsed-tag "Task")]})
+        [_ foo-uuid-again] (outliner-page/create! conn (sample "Foo") {:tags [(parsed-tag "Task")]})]
     (is (= foo-uuid foo-uuid-again)
         "A second create of Foo #Task returns the existing page")
-    (is (= 1 (count (d/q '[:find [?e ...] :where [?e :block/title "Foo"]] @conn)))
+    (is (= 1 (count (d/q '[:find [?e ...] :in $ ?title :where [?e :block/title ?title]] @conn (sample "Foo"))))
         "A second create must not insert another Foo page")))
 
 (deftest create-pages-with-same-title-and-different-tags
   (let [conn (db-test/create-conn-with-blocks {:classes {:Kestrel {} :Lantern {}}})
         kestrel (db-test/find-page-by-title @conn "Kestrel")
         lantern (db-test/find-page-by-title @conn "Lantern")
-        [_ kestrel-page-uuid] (outliner-page/create! conn "Juniper" {:tags [(:block/uuid kestrel)]})
-        [_ lantern-page-uuid] (outliner-page/create! conn "Juniper" {:tags [(:block/uuid lantern)]})
-        [_ lantern-page-uuid-again] (outliner-page/create! conn "Juniper" {:tags [(:block/uuid lantern)]})
+        [_ kestrel-page-uuid] (outliner-page/create! conn (sample "Juniper") {:tags [(:block/uuid kestrel)]})
+        [_ lantern-page-uuid] (outliner-page/create! conn (sample "Juniper") {:tags [(:block/uuid lantern)]})
+        [_ lantern-page-uuid-again] (outliner-page/create! conn (sample "Juniper") {:tags [(:block/uuid lantern)]})
         tag-titles (fn [page-uuid]
                      (set (map :block/title (:block/tags (d/entity @conn [:block/uuid page-uuid])))))]
     (is (not= kestrel-page-uuid lantern-page-uuid)
         "Same title with a different tag creates a new page")
-    (is (= 2 (count (d/q '[:find [?e ...] :where [?e :block/title "Juniper"]] @conn)))
+    (is (= 2 (count (d/q '[:find [?e ...] :in $ ?title :where [?e :block/title ?title]] @conn (sample "Juniper"))))
         "Both pages share the title")
     (is (= #{"Kestrel" "Page"} (tag-titles kestrel-page-uuid)))
     (is (= #{"Lantern" "Page"} (tag-titles lantern-page-uuid)))
     (is (= lantern-page-uuid lantern-page-uuid-again)
         "Same title and tag reuses the existing tagged page")
     (is (nil? (outliner-validate/validate-block-title
-               @conn "Juniper" (d/entity @conn [:block/uuid lantern-page-uuid])))
+               @conn (sample "Juniper") (d/entity @conn [:block/uuid lantern-page-uuid])))
         "Page title uniqueness allows the same title for different tags")
     (is (nil? (:errors (db-validate/validate-db @conn)))
         "Graph remains valid")))
 
 (deftest create-page-with-page-tag-reuses-page-class
   (let [conn (db-test/create-conn)
-        [_ page-uuid] (outliner-page/create! conn "Foo" {:tags [(parsed-tag "Page")]})
+        [_ page-uuid] (outliner-page/create! conn (sample "Foo") {:tags [(parsed-tag "Page")]})
         foo (d/entity @conn [:block/uuid page-uuid])]
-    (is (= "Foo" (:block/title foo)))
+    (is (= (sample "Foo") (:block/title foo)))
     (is (= 1 (count (d/q '[:find [?e ...] :where [?e :block/title "Page"]] @conn)))
         "#Page must reuse the built-in Page class")
     (is (contains? (set (map :db/ident (:block/tags foo))) :logseq.class/Page))))
@@ -208,7 +209,7 @@
   (let [conn (db-test/create-conn)
         [_ class-uuid] (outliner-page/create! conn "MyTag" {:class? true})
         my-tag (d/entity @conn [:block/uuid class-uuid])
-        [_ foo-uuid] (outliner-page/create! conn "Foo" {:tags [{:db/ident (:db/ident my-tag)
+        [_ foo-uuid] (outliner-page/create! conn (sample "Foo") {:tags [{:db/ident (:db/ident my-tag)
                                                                :block/title "Tag"
                                                                :block/uuid (random-uuid)}]})
         foo (d/entity @conn [:block/uuid foo-uuid])]
@@ -219,10 +220,10 @@
 
 (deftest delete-page
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "D1"}
-                :blocks [{:block/title "b1"}]}])
-        d1 (ldb/get-page @conn "D1")
-        b1 (db-test/find-block-by-content @conn "b1")]
+              [{:page {:block/title (sample "D1")}
+                :blocks [{:block/title (sample "b1")}]}])
+        d1 (ldb/get-page @conn (sample "D1"))
+        b1 (db-test/find-block-by-content @conn (sample "b1"))]
     (ldb/transact! conn [{:db/id (:db/id b1)
                           :block/title (str "b1 " (page-ref/->page-ref (:block/uuid d1)))
                           :block/refs #{(:db/id d1)}}])
@@ -247,8 +248,8 @@
 
 (deftest delete-page-succeeds-when-recycle-missing
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "D-missing"}}])
-        page (ldb/get-page @conn "D-missing")
+              [{:page {:block/title (sample "D-missing")}}])
+        page (ldb/get-page @conn (sample "D-missing"))
         recycle (ldb/get-built-in-page @conn common-config/recycle-page-name)]
     (d/transact! conn [[:db/retractEntity (:db/id recycle)]])
     (is (nil? (ldb/get-built-in-page @conn common-config/recycle-page-name)))
@@ -262,8 +263,8 @@
 
 (deftest delete-page-succeeds-when-recycle-untagged
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "D-untagged"}}])
-        page (ldb/get-page @conn "D-untagged")
+              [{:page {:block/title (sample "D-untagged")}}])
+        page (ldb/get-page @conn (sample "D-untagged"))
         recycle (ldb/get-built-in-page @conn common-config/recycle-page-name)]
     (d/transact! conn [[:db/retract (:db/id recycle) :block/tags :logseq.class/Page]])
     (is (not (ldb/page? (d/entity @conn (:db/id recycle)))))
@@ -280,7 +281,7 @@
         class-page (ldb/get-page @conn "Movie")
         child-uuid (random-uuid)
         _ (d/transact! conn [{:block/uuid child-uuid
-                              :block/title "class child"
+                              :block/title (sample "class child")
                               :block/page (:db/id class-page)
                               :block/parent (:db/id class-page)
                               :block/order (db-order/gen-key)}])]
@@ -293,7 +294,7 @@
         property-page (d/entity @conn :user.property/rating)
         child-uuid (random-uuid)
         _ (d/transact! conn [{:block/uuid child-uuid
-                              :block/title "property child"
+                              :block/title (sample "property child")
                               :block/page (:db/id property-page)
                               :block/parent (:db/id property-page)
                               :block/order (db-order/gen-key)}])]

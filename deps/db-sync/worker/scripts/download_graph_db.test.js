@@ -1,3 +1,4 @@
+const sample = require("../../../test-support/sample.cjs");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -81,11 +82,11 @@ test("CLI rejects missing admin-token when env is absent", () => {
 test("parseFramedRows decodes framed transit batches", () => {
   const writer = transit.writer("json");
   const rowsA = [
-    [1, "line-1", null],
-    [2, "line-2", null],
+    [1, sample("line-1"), null],
+    [2, sample("line-2"), null],
   ];
   const rowsB = [
-    [1000606, "line-1000606", "{\"1\":[2,3]}"],
+    [1000606, sample("line-1000606"), "{\"1\":[2,3]}"],
   ];
 
   const encodeFrame = (rows) => {
@@ -106,9 +107,9 @@ test("writeSnapshotSqlite writes kvs-only sqlite like local dbs", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "db-sync-download-test-"));
   const dbPath = path.join(tmpDir, "graph-debug.sqlite");
   const rows = [
-    [1, "line-1", null],
-    [2, "line-2", null],
-    [1000606, "line-1000606", "{\"1\":[2,3]}"],
+    [1, sample("line-1"), null],
+    [2, sample("line-2"), null],
+    [1000606, sample("line-1000606"), "{\"1\":[2,3]}"],
   ];
 
   writeSnapshotSqlite({
@@ -127,7 +128,7 @@ test("writeSnapshotSqlite writes kvs-only sqlite like local dbs", () => {
   assert.deepEqual(tableNames, ["kvs"]);
   assert.equal(rowCount, 3);
   assert.equal(row1000606.addr, 1000606);
-  assert.equal(row1000606.content, "line-1000606");
+  assert.equal(row1000606.content, sample("line-1000606"));
   assert.equal(row1000606.addresses, "{\"1\":[2,3]}");
 
   db.close();

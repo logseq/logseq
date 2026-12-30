@@ -1,5 +1,6 @@
 (ns logseq.db.frontend.class-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.test.helper :as db-test]))
@@ -9,10 +10,10 @@
 
 (deftest get-class-objects-dedupes-inherited-tags-test
   (let [conn (db-test/create-conn-with-blocks
-              {:classes {:Parent {:block/title "Parent"}
-                         :Child {:block/title "Child"
+              {:classes {:Parent {:block/title (sample "Parent")}
+                         :Child {:block/title (sample "Child")
                                  :build/class-extends [:Parent]}}
-               :pages-and-blocks [{:page {:block/title "Object1"
+               :pages-and-blocks [{:page {:block/title (sample "Object1")
                                           :build/tags [:Parent :Child]}}]})
         objects (db-class/get-class-objects @conn (parent-class-id @conn))
         ids (map :db/id objects)]
@@ -28,7 +29,7 @@
                               :build/tags [:Parent]}})
                     (range 80))
         conn (db-test/create-conn-with-blocks
-              {:classes {:Parent {:block/title "Parent"}}
+              {:classes {:Parent {:block/title (sample "Parent")}}
                :pages-and-blocks pages})
         class-id (parent-class-id @conn)
         entity* d/entity
@@ -43,28 +44,28 @@
 
 (deftest get-class-objects-filters-hidden-objects-test
   (let [conn (db-test/create-conn-with-blocks
-              {:classes {:Parent {:block/title "Parent"}
-                         :Child {:block/title "Child"
+              {:classes {:Parent {:block/title (sample "Parent")}
+                         :Child {:block/title (sample "Child")
                                  :build/class-extends [:Parent]}}
-               :pages-and-blocks [{:page {:block/title "Visible"
+               :pages-and-blocks [{:page {:block/title (sample "Visible")
                                           :build/tags [:Child]}}
-                                  {:page {:block/title "Deleted"
+                                  {:page {:block/title (sample "Deleted")
                                           :build/tags [:Child]
                                           :logseq.property/deleted-at 1}}
-                                  {:page {:block/title "Hidden"
+                                  {:page {:block/title (sample "Hidden")
                                           :build/tags [:Child]
                                           :logseq.property/hide? true}}
-                                  {:page {:block/title "Hidden parent"
+                                  {:page {:block/title (sample "Hidden parent")
                                           :logseq.property/hide? true}
-                                   :blocks [{:block/title "Nested hidden"
+                                   :blocks [{:block/title (sample "Nested hidden")
                                              :build/tags [:Child]}]}
-                                  {:page {:block/title "Visible parent"}
-                                   :blocks [{:block/title "Nested visible"
+                                  {:page {:block/title (sample "Visible parent")}
+                                   :blocks [{:block/title (sample "Nested visible")
                                              :build/tags [:Child]}]}]})
         titles (->> (db-class/get-class-objects @conn (parent-class-id @conn))
                     (map :block/title)
                     set)]
-    (is (= #{"Visible" "Nested visible"} titles))))
+    (is (= #{(sample "Visible") (sample "Nested visible")} titles))))
 
 (deftest get-class-objects-includes-hide-by-default-properties-test
   (let [conn (db-test/create-conn-with-blocks
@@ -93,9 +94,9 @@
     (is (false? (db-class/private-create-page-tag? {:db/ident :user.class/MyTag
                                                     :block/title "Tag"})))
     (is (false? (db-class/private-create-page-tag? {:db/ident :logseq.class/Page
-                                                    :block/title "Page"}))))
+                                                    :block/title (sample "Page")}))))
   (testing "title is a fallback only when ident is missing"
     (is (true? (db-class/private-create-page-tag? {:block/title "Tag"})))
     (is (true? (db-class/private-create-page-tag? {:block/title "Property"})))
-    (is (false? (db-class/private-create-page-tag? {:block/title "Page"})))
+    (is (false? (db-class/private-create-page-tag? {:block/title (sample "Page")})))
     (is (false? (db-class/private-create-page-tag? {:block/title "Task"})))))

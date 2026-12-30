@@ -1,5 +1,6 @@
 (ns logseq.db.sqlite.export-test
-  (:require [cljs.pprint]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.pprint]
             [cljs.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [datascript.core :as d]
@@ -142,28 +143,28 @@
 
 (deftest merge-export-maps
   (is (= {:pages-and-blocks
-          [{:page {:block/title "page1"}
-            :blocks [{:block/title "b1"}
-                     {:block/title "b2"}]}
-           {:page {:block/title "page2"}}]}
+          [{:page {:block/title (sample "page1")}
+            :blocks [{:block/title (sample "b1")}
+                     {:block/title (sample "b2")}]}
+           {:page {:block/title (sample "page2")}}]}
          (#'sqlite-export/merge-export-maps
           {:pages-and-blocks
-           [{:page {:block/title "page1"}
-             :blocks [{:block/title "b1"}]}]}
+           [{:page {:block/title (sample "page1")}
+             :blocks [{:block/title (sample "b1")}]}]}
           {:pages-and-blocks
-           [{:page {:block/title "page1"}
-             :blocks [{:block/title "b2"}]}
-            {:page {:block/title "page2"}}]}))
+           [{:page {:block/title (sample "page1")}
+             :blocks [{:block/title (sample "b2")}]}
+            {:page {:block/title (sample "page2")}}]}))
       "In :pages-and-blocks, identical pages and their :blocks are merged")
 
   (is (= {:pages-and-blocks
           [{:page {:build/journal 20250220}
-            :blocks [{:block/title "b1"}]}
+            :blocks [{:block/title (sample "b1")}]}
            {:page {:build/journal 20250221}}]}
          (#'sqlite-export/merge-export-maps
           {:pages-and-blocks
            [{:page {:build/journal 20250220}
-             :blocks [{:block/title "b1"}]}]}
+             :blocks [{:block/title (sample "b1")}]}]}
           {:pages-and-blocks
            [{:page {:build/journal 20250220}}
             {:page {:build/journal 20250221}}]}))
@@ -175,13 +176,13 @@
          :classes {:user.class/MyClass
                    {:build/class-properties [:user.property/default-many]}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "export"
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "export")
                      :build/properties {:user.property/default-many #{"foo" "bar" "baz"}}
                      :build/tags #{:user.class/MyClass}}
-                    {:block/title "import"}]}]}
+                    {:block/title (sample "import")}]}]}
         conn (db-test/create-conn-with-blocks original-data)
-        imported-block (export-block-and-import-to-another-block conn conn "export" "import")]
+        imported-block (export-block-and-import-to-another-block conn conn (sample "export") (sample "import"))]
 
     (is (= (get-in original-data [:pages-and-blocks 0 :blocks 0])
            (::sqlite-export/block imported-block))
@@ -194,22 +195,22 @@
         {:properties {:user.property/num-many
                       {:logseq.property/type :number
                        :db/cardinality :db.cardinality/many
-                       :block/title "Num Many"
+                       :block/title (sample "Num Many")
                        :logseq.property/hide? true}
                       :user.property/p1 {:logseq.property/type :default}}
          :classes {:user.class/MyClass
                    {:build/class-properties [:user.property/num-many :user.property/p1]}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "export"
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "export")
                      :build/properties {:user.property/num-many #{3 6 9}}
                      :build/tags #{:user.class/MyClass}}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn-with-blocks
-               {:pages-and-blocks [{:page {:block/title "page2"}
-                                    :blocks [{:block/title "import"}
-                                             {:block/title "import2"}]}]})
-        imported-block (export-block-and-import-to-another-block conn conn2 "export" "import")]
+               {:pages-and-blocks [{:page {:block/title (sample "page2")}
+                                    :blocks [{:block/title (sample "import")}
+                                             {:block/title (sample "import2")}]}]})
+        imported-block (export-block-and-import-to-another-block conn conn2 (sample "export") (sample "import"))]
 
     (is (= (get-in original-data [:pages-and-blocks 0 :blocks 0])
            (::sqlite-export/block imported-block))
@@ -218,7 +219,7 @@
     (is (= (expand-classes (:classes original-data)) (:classes imported-block)))
 
     (testing "same import in another block"
-      (let [imported-block (export-block-and-import-to-another-block conn conn2 "export" "import2")]
+      (let [imported-block (export-block-and-import-to-another-block conn conn2 (sample "export") (sample "import2"))]
         (is (= (get-in original-data [:pages-and-blocks 0 :blocks 0])
                (::sqlite-export/block imported-block))
             "Imported block equals exported block")
@@ -231,16 +232,16 @@
         original-data
         {:properties {:user.property/p1 {:logseq.property/type :default}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
+         [{:page {:block/title (sample "page1")}
            :blocks [{:block/title (str "page ref to " (page-ref/->page-ref page-uuid))
                      :build/properties {:user.property/p1 (str "block ref to " (page-ref/->page-ref block-uuid))}}]}
-          {:page {:block/title "another page" :block/uuid page-uuid :build/keep-uuid? true}
-           :blocks [{:block/title "b1" :block/uuid block-uuid :build/keep-uuid? true}]}]}
+          {:page {:block/title (sample "another page") :block/uuid page-uuid :build/keep-uuid? true}
+           :blocks [{:block/title (sample "b1") :block/uuid block-uuid :build/keep-uuid? true}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn-with-blocks
-               {:pages-and-blocks [{:page {:block/title "page2"}
-                                    :blocks [{:block/title "import"}]}]})
-        imported-block (export-block-and-import-to-another-block conn conn2 #"page ref" "import")]
+               {:pages-and-blocks [{:page {:block/title (sample "page2")}
+                                    :blocks [{:block/title (sample "import")}]}]})
+        imported-block (export-block-and-import-to-another-block conn conn2 #"page ref" (sample "import"))]
 
     (is (= (get-in original-data [:pages-and-blocks 0 :blocks 0])
            (::sqlite-export/block imported-block))
@@ -254,27 +255,27 @@
 (deftest import-page-with-different-blocks
   (let [original-data
         {:properties {:user.property/default {:logseq.property/type :default
-                                              :block/title "Default"}
+                                              :block/title (sample "Default")}
                       :user.property/num {:logseq.property/type :number}}
-         :classes {:user.class/MyClass {:block/title "My Class"}}
+         :classes {:user.class/MyClass {:block/title (sample "My Class")}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "b1"
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "b1")
                      :build/properties {:user.property/default "woot"}
-                     :build/children [{:block/title "b1a"
+                     :build/children [{:block/title (sample "b1a")
                                        :build/children
-                                       [{:block/title "b1aa"
+                                       [{:block/title (sample "b1aa")
                                          :build/properties {:user.property/num 2}}
-                                        {:block/title "b1ab"}]}
-                                      {:block/title "b1b"}]}
-                    {:block/title "b2"
+                                        {:block/title (sample "b1ab")}]}
+                                      {:block/title (sample "b1b")}]}
+                    {:block/title (sample "b2")
                      :build/tags #{:user.class/MyClass}}
-                    {:block/title "some task"
+                    {:block/title (sample "some task")
                      :build/properties {:logseq.property/status :logseq.property/status.doing}
                      :build/tags #{:logseq.class/Task}}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn)
-        imported-page (export-page-and-import-to-another-graph conn conn2 "page1")]
+        imported-page (export-page-and-import-to-another-graph conn conn2 (sample "page1"))]
 
     (is (= (expand-properties (:properties original-data)) (:properties imported-page))
         "Page's properties are imported")
@@ -283,7 +284,7 @@
     (is (= (:pages-and-blocks original-data) (:pages-and-blocks imported-page))
         "Page's blocks are imported")
 
-    (import-second-time-assertions conn conn2 "page1" original-data)))
+    (import-second-time-assertions conn conn2 (sample "page1") original-data)))
 
 (deftest import-page-with-different-ref-types
   (let [block-uuid (random-uuid)
@@ -309,13 +310,13 @@
                       {:logseq.property/type :default}}
          :extract-content-refs? false
          :pages-and-blocks
-         [{:page {:block/title "page1"}
+         [{:page {:block/title (sample "page1")}
            :blocks [{:block/title (str "page ref to " (page-ref/->page-ref page-uuid))}
                     {:block/title (str "not a page ref `" (page-ref/->page-ref "foo") "`")}
                     {:block/title (str "block ref to " (page-ref/->page-ref block-uuid))}
-                    {:block/title "ref in properties"
+                    {:block/title (sample "ref in properties")
                      :build/properties {:user.property/p2 (str "pvalue ref to " (page-ref/->page-ref pvalue-page-uuid))}}
-                    {:block/title "hola" :block/uuid internal-block-uuid :build/keep-uuid? true}
+                    {:block/title (sample "hola") :block/uuid internal-block-uuid :build/keep-uuid? true}
                     {:block/title (str "internal block ref to " (page-ref/->page-ref internal-block-uuid))}
                     {:block/title (str "class ref to " (page-ref/->page-ref class-uuid))}
                     {:block/title (str "inline class ref to #" (page-ref/->page-ref class-uuid))}
@@ -324,24 +325,24 @@
                     {:block/title (str "property block value ref to " (page-ref/->page-ref pvalue-block-uuid))}
                     {:block/title "block with a pvalue that has a :block/uuid"
                      :build/properties {:user.property/p2 {:build/property-value :block
-                                                           :block/title "property value block"
+                                                           :block/title (sample "property value block")
                                                            :build/properties {:user.property/p3 "woot"}
                                                            :block/uuid pvalue-block-uuid
                                                            :build/keep-uuid? true}}}]}
-          {:page {:block/title "page with block ref"}
-           :blocks [{:block/title "hi" :block/uuid block-uuid :build/keep-uuid? true
+          {:page {:block/title (sample "page with block ref")}
+           :blocks [{:block/title (sample "hi") :block/uuid block-uuid :build/keep-uuid? true
                      :build/properties {:user.property/p1 [:block/uuid block-object-uuid]}}]}
-          {:page {:block/title "page ref page" :block/uuid page-uuid :build/keep-uuid? true}}
-          {:page {:block/title "pvalue ref page" :block/uuid pvalue-page-uuid :build/keep-uuid? true}}
+          {:page {:block/title (sample "page ref page") :block/uuid page-uuid :build/keep-uuid? true}}
+          {:page {:block/title (sample "pvalue ref page") :block/uuid pvalue-page-uuid :build/keep-uuid? true}}
           {:page {:build/journal 20250207 :block/uuid journal-uuid :build/keep-uuid? true}}
-          {:page {:block/title "Blocks"}
-           :blocks [{:block/title "myclass object"
+          {:page {:block/title (sample "Blocks")}
+           :blocks [{:block/title (sample "myclass object")
                      :build/tags [:user.class/MyClass]
                      :block/uuid block-object-uuid
                      :build/keep-uuid? true}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn)
-        imported-page (export-page-and-import-to-another-graph conn conn2 "page1")]
+        imported-page (export-page-and-import-to-another-graph conn conn2 (sample "page1"))]
 
     (is (= (-> (expand-properties (:properties original-data))
                (medley/dissoc-in [:user.property/p1 :build/property-classes]))
@@ -359,32 +360,32 @@
            (:pages-and-blocks imported-page))
         "Page's blocks are imported")
 
-    (import-second-time-assertions conn conn2 "page1" original-data
+    (import-second-time-assertions conn conn2 (sample "page1") original-data
                                    {:transform-expected-blocks
                                     (fn [bs]
                                       ;; internal referenced block doesn't get copied b/c it already exists
-                                      (into (vec (remove #(= "hola" (:block/title %)) bs))
+                                      (into (vec (remove #(= (sample "hola") (:block/title %)) bs))
                                             bs))})))
 
 (deftest import-page-with-block-links
   (let [block-uuid (random-uuid)
         original-data
         {:pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "b1" :block/uuid block-uuid :build/keep-uuid? true}
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "b1") :block/uuid block-uuid :build/keep-uuid? true}
                     {:block/title "" :block/link [:block/uuid block-uuid]}]}]}
         ;; add option to test out of order uuids
         conn (db-test/create-conn-with-blocks (assoc original-data :build-existing-tx? true))
         conn2 (db-test/create-conn)
-        imported-page (export-page-and-import-to-another-graph conn conn2 "page1")]
+        imported-page (export-page-and-import-to-another-graph conn conn2 (sample "page1"))]
     (is (= (:pages-and-blocks original-data) (:pages-and-blocks imported-page))
         "Page's blocks are imported")
 
-    (import-second-time-assertions conn conn2 "page1" original-data
+    (import-second-time-assertions conn conn2 (sample "page1") original-data
                                    {:transform-expected-blocks
                                     (fn [bs]
                                       ;; internal referenced block doesn't get copied b/c it already exists
-                                      (into (vec (remove #(= "b1" (:block/title %)) bs))
+                                      (into (vec (remove #(= (sample "b1") (:block/title %)) bs))
                                             bs))})))
 
 (deftest import-page-with-different-page-and-classes
@@ -405,14 +406,14 @@
                    :user.class/NodeClass {:build/class-properties [:user.property/node-p1]}
                    :user.class/NodeClass2 {}}
          :pages-and-blocks
-         [{:page {:block/title "page1"
+         [{:page {:block/title (sample "page1")
                   :build/properties {:user.property/p1 "woot"}
                   :build/tags #{:user.class/ChildClass}}
-           :blocks [{:block/title "child object"
+           :blocks [{:block/title (sample "child object")
                      :build/tags #{:user.class/ChildClass2}}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn)
-        imported-page (export-page-and-import-to-another-graph conn conn2 "page1")]
+        imported-page (export-page-and-import-to-another-graph conn conn2 (sample "page1"))]
 
     (is (= (-> (expand-properties (:properties original-data))
                (dissoc :user.property/node-p1)
@@ -429,13 +430,13 @@
     (is (= (:pages-and-blocks original-data) (:pages-and-blocks imported-page))
         "Page's blocks are imported")
 
-    (import-second-time-assertions conn conn2 "page1" original-data {:skip-updated-at? true})))
+    (import-second-time-assertions conn conn2 (sample "page1") original-data {:skip-updated-at? true})))
 
 (deftest import-journal-page
   (let [original-data
         {:pages-and-blocks
          [{:page {:build/journal 20250210}
-           :blocks [{:block/title "b1"} {:block/title "b2"}]}]}
+           :blocks [{:block/title (sample "b1")} {:block/title (sample "b2")}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn)
         journal-title (date-time-util/int->journal-title 20250210 "MMM do, yyyy")
@@ -456,7 +457,7 @@
                                    :build/keep-uuid? true}}
          :properties {:user.property/p1 {:logseq.property/type :default}}
          :pages-and-blocks [{:page {:block/uuid class-uuid}
-                             :blocks [{:block/title "class block"}]}]}
+                             :blocks [{:block/title (sample "class block")}]}]}
         conn (db-test/create-conn-with-blocks (assoc original-data :build-existing-tx? true))
         conn2 (db-test/create-conn)
         imported-page (export-page-and-import-to-another-graph conn conn2 "C1")]
@@ -481,28 +482,28 @@
                       :user.property/map {:logseq.property/type :map}}
          :classes {:user.class/MyClass {:build/class-properties [:user.property/p1]}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "num block"
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "num block")
                      :build/properties {:user.property/num 2}}
-                    {:block/title "checkbox block"
+                    {:block/title (sample "checkbox block")
                      :build/properties {:user.property/checkbox false}}
-                    {:block/title "date block"
+                    {:block/title (sample "date block")
                      :build/properties {:user.property/date [:build/page {:build/journal 20250203}]}}
-                    {:block/title "node block"
-                     :build/properties {:user.property/node #{[:build/page {:block/title "page object"
+                    {:block/title (sample "node block")
+                     :build/properties {:user.property/node #{[:build/page {:block/title (sample "page object")
                                                                             :build/tags #{:user.class/MyClass}}]
                                                               [:block/uuid block-object-uuid]
                                                               :logseq.class/Task}}}
-                    {:block/title "map block"
+                    {:block/title (sample "map block")
                      :build/properties {:user.property/map {:foo :bar :num 2}}}]}
-          {:page {:block/title "Blocks"}
-           :blocks [{:block/title "myclass object"
+          {:page {:block/title (sample "Blocks")}
+           :blocks [{:block/title (sample "myclass object")
                      :build/tags #{:user.class/MyClass}
                      :block/uuid block-object-uuid
                      :build/keep-uuid? true}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn)
-        imported-page (export-page-and-import-to-another-graph conn conn2 "page1")]
+        imported-page (export-page-and-import-to-another-graph conn conn2 (sample "page1"))]
 
     (is (= (-> (expand-properties (:properties original-data))
                ;; Don't include shallow page object's property
@@ -520,8 +521,8 @@
            (:pages-and-blocks imported-page))
         "Page's blocks are imported")
 
-    (import-second-time-assertions conn conn2 "page1" original-data)
-    (is (= 1 (count (d/datoms @conn2 :avet :block/title "page object")))
+    (import-second-time-assertions conn conn2 (sample "page1") original-data)
+    (is (= 1 (count (d/datoms @conn2 :avet :block/title (sample "page object"))))
         "Page property value is only created first time")
     (is (= 1 (count (d/datoms @conn2 :avet :block/journal-day 20250203)))
         "Journal property value is only created first time")))
@@ -582,7 +583,7 @@
         _ (d/transact! conn
                        [{:db/ident legacy-property
                          :block/uuid (random-uuid)
-                         :block/title "HNSW label updated-at"
+                         :block/title (sample "HNSW label updated-at")
                          :block/tags :logseq.class/Property
                          :logseq.property/built-in? true
                          :logseq.property/type :number}
@@ -597,8 +598,8 @@
   (let [plugin-property :plugin.property.degrande-colors/mugpet_degrande_colors_controls
         conn (db-test/create-conn-with-import-map
               {:properties {plugin-property {:logseq.property/type :json}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"}]}]})
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")}]}]})
         plugin-property-ent (d/entity @conn plugin-property)
         _ (d/transact! conn [{:db/id (:db/id plugin-property-ent)
                               :hide? true
@@ -623,8 +624,8 @@
               {:properties {property-id {:logseq.property/type :default
                                           :build/closed-values [{:value "tldraw"
                                                                  :uuid closed-value-uuid}]}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")
                                              :build/properties {property-id [:block/uuid closed-value-uuid]}}]}]})
         closed-value (d/entity @conn [:block/uuid closed-value-uuid])
         _ (d/transact! conn [{:db/id (:db/id closed-value)
@@ -638,8 +639,8 @@
   (let [property-id :user.property/datetime
         conn (db-test/create-conn-with-import-map
               {:properties {property-id {:logseq.property/type :datetime}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")
                                              :build/properties {property-id 1779841453610}}]}]})
         export-edn (sqlite-export/build-export @conn {:export-type :graph})
         validation (sqlite-export/validate-export export-edn)]
@@ -649,8 +650,8 @@
 (deftest graph-export-uses-db-id-sorted-datoms
   (let [conn (db-test/create-conn-with-import-map
               {:properties {:user.property/p1 {:logseq.property/type :default}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")
                                              :build/properties {:user.property/p1 "ok"}}]}]})
         export-edn (sqlite-export/build-export @conn {:export-type :graph})
         datoms (:datoms export-edn)]
@@ -663,7 +664,7 @@
     (is (= (sort (map first datoms))
            (map first datoms))
         "Graph EDN datoms should be sorted by db id")
-    (is (some #(= [(:db/id (db-test/find-block-by-content @conn "b1")) :block/title "b1"] %) datoms))))
+    (is (some #(= [(:db/id (db-test/find-block-by-content @conn (sample "b1"))) :block/title (sample "b1")] %) datoms))))
 
 (deftest graph-export-omits-local-metadata-datoms
   (let [excluded-kvs #{:logseq.kv/local-graph-uuid
@@ -685,17 +686,17 @@
                          :logseq.property.user/name
                          :logseq.property.user/avatar}
         conn (db-test/create-conn-with-import-map
-              {:pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"}]}]})
-        block (db-test/find-block-by-content @conn "b1")
+              {:pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")}]}]})
+        block (db-test/find-block-by-content @conn (sample "b1"))
         user-uuid (random-uuid)
         _ (d/transact! conn (concat
                              (map (fn [kv-ident] {:db/ident kv-ident :kv/value (str kv-ident)})
                                   excluded-kvs)
                              [{:block/uuid user-uuid
-                               :block/title "Alice"
+                               :block/title (sample "Alice")
                                :logseq.property.user/email "alice@example.com"
-                               :logseq.property.user/name "Alice"
+                               :logseq.property.user/name (sample "Alice")
                                :logseq.property.user/avatar "avatar.png"}
                               {:db/id (:db/id block)
                                :block/tx-id 7
@@ -703,7 +704,7 @@
                                :logseq.property.embedding/hnsw-label-updated-at 8
                                :logseq.property/created-by-ref [:block/uuid user-uuid]}]))
         datoms (:datoms (sqlite-export/build-export @conn {:export-type :graph}))]
-    (is (has-datom? datoms (:db/id block) :block/title "b1"))
+    (is (has-datom? datoms (:db/id block) :block/title (sample "b1")))
     (doseq [kv-ident excluded-kvs
             :let [kv-eid (:db/id (d/entity @conn kv-ident))]]
       (is (not-any? #(= kv-eid (first %)) datoms)
@@ -718,8 +719,8 @@
         {:properties {:user.property/closed {:logseq.property/type :default
                                              :build/closed-values [{:value "closed"
                                                                     :uuid closed-value-uuid}]}}
-         :pages-and-blocks [{:page {:block/title "page1"}
-                             :blocks [{:block/title "b1"
+         :pages-and-blocks [{:page {:block/title (sample "page1")}
+                             :blocks [{:block/title (sample "b1")
                                        :build/properties {:user.property/closed [:block/uuid closed-value-uuid]}}]}]}
         conn (db-test/create-conn-with-import-map original-data)
         export-edn (sqlite-export/build-export @conn {:export-type :graph})
@@ -781,12 +782,12 @@
   (let [validation (sqlite-export/validate-export
                     {::sqlite-export/export-type :graph
                      ::sqlite-export/graph-format :datoms
-                     :datoms [[1 :block/title "Orphan Page"]
-                              [1 :block/name "orphan page"]
+                     :datoms [[1 :block/title (sample "Orphan Page")]
+                              [1 :block/name (sample "orphan page")]
                               [1 :block/uuid #uuid "33333333-3333-4333-8333-000000000001"]
                               [1 :block/tags 2]
-                              [2 :block/title "Page"]
-                              [2 :block/name "page"]
+                              [2 :block/title (sample "Page")]
+                              [2 :block/name (sample "page")]
                               [2 :db/ident :logseq.class/Page]
                               [2 :block/uuid #uuid "33333333-3333-4333-8333-000000000002"]]})]
     (is (string? (:error validation))
@@ -810,8 +811,8 @@
 (deftest import-supports-legacy-structured-graph-edn
   (let [conn (db-test/create-conn)
         legacy-graph-export {::sqlite-export/export-type :graph
-                             :pages-and-blocks [{:page {:block/title "page1"}
-                                                 :blocks [{:block/title "b1"}]}]
+                             :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                                 :blocks [{:block/title (sample "b1")}]}]
                              ::sqlite-export/graph-files [{:file/path "logseq/config.edn"
                                                            :file/content "{:foo :bar}"}]
                              ::sqlite-export/kv-values [{:db/ident :logseq.kv/test-import
@@ -819,8 +820,8 @@
         {:keys [init-tx block-props-tx misc-tx]} (sqlite-export/build-import legacy-graph-export @conn {})]
     (d/transact! conn (concat init-tx block-props-tx misc-tx))
     (validate-db @conn)
-    (is (some? (db-test/find-page-by-title @conn "page1")))
-    (is (some? (db-test/find-block-by-content @conn "b1")))
+    (is (some? (db-test/find-page-by-title @conn (sample "page1"))))
+    (is (some? (db-test/find-block-by-content @conn (sample "b1"))))
     (is (= "{:foo :bar}" (:file/content (first (d/q '[:find [(pull ?f [:file/content]) ...]
                                                         :where [?f :file/path "logseq/config.edn"]]
                                                       @conn)))))
@@ -832,18 +833,18 @@
         {:properties {:user.property/p1 {:logseq.property/type :default}
                       :user.property/p2 {:logseq.property/type :default}}
          :classes {:user.class/class1 {}}
-         :pages-and-blocks [{:page {:block/title "page1"}}
+         :pages-and-blocks [{:page {:block/title (sample "page1")}}
                             {:page {:build/journal 20250226}}
-                            {:page {:block/title "page2"}
-                             :blocks [{:block/title "b1"
+                            {:page {:block/title (sample "page2")}
+                             :blocks [{:block/title (sample "b1")
                                        :build/properties {:user.property/p2 "ok"}}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         get-node-ids (fn [db]
                        (->> [(d/entity db :user.property/p1)
                              (d/entity db :user.class/class1)
-                             (db-test/find-page-by-title db "page1")
+                             (db-test/find-page-by-title db (sample "page1"))
                              (db-test/find-journal-by-journal-day db 20250226)
-                             (db-test/find-block-by-content db "b1")]
+                             (db-test/find-block-by-content db (sample "b1"))]
                             (remove nil?)
                             (mapv #(vector :block/uuid (:block/uuid %)))))
         conn2 (db-test/create-conn-with-import-map
@@ -859,18 +860,18 @@
 (deftest export-grouped-view-nodes-by-uuid
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
-               [{:page {:block/title "page"}
-                 :blocks [{:block/title "Alpha"}
-                          {:block/title "Beta"}]}]})
+               [{:page {:block/title (sample "page")}
+                 :blocks [{:block/title (sample "Alpha")}
+                          {:block/title (sample "Beta")}]}]})
         block-uuids (mapv :block/uuid
-                          [(db-test/find-block-by-content @conn "Alpha")
-                           (db-test/find-block-by-content @conn "Beta")])
+                          [(db-test/find-block-by-content @conn (sample "Alpha"))
+                           (db-test/find-block-by-content @conn (sample "Beta"))])
         exported (sqlite-export/build-export
                   @conn
                   {:export-type :view-nodes
                    :rows [["group" block-uuids]]
                    :group-by? true})]
-    (is (= #{"Alpha" "Beta"}
+    (is (= #{(sample "Alpha") (sample "Beta")}
            (->> (:pages-and-blocks exported)
                 (mapcat :blocks)
                 (map :block/title)
@@ -881,20 +882,20 @@
         ;; Test a mix of pages and blocks
         {:properties {:user.property/p1 {:logseq.property/type :default}}
          :classes {:user.class/class1 {}}
-         :pages-and-blocks [{:page {:block/title "page1"}
-                             :blocks [{:block/title "b1"
+         :pages-and-blocks [{:page {:block/title (sample "page1")}
+                             :blocks [{:block/title (sample "b1")
                                        :build/properties {:user.property/p1 "ok"}
-                                       :build/children [{:block/title "b2"}]}
-                                      {:block/title "b3"
+                                       :build/children [{:block/title (sample "b2")}]}
+                                      {:block/title (sample "b3")
                                        :build/tags #{:user.class/class1}
-                                       :build/children [{:block/title "b4"}]}]}
-                            {:page {:block/title "page2"}
-                             :blocks [{:block/title "dont export"}]}]}
+                                       :build/children [{:block/title (sample "b4")}]}]}
+                            {:page {:block/title (sample "page2")}
+                             :blocks [{:block/title (sample "dont export")}]}]}
         conn (db-test/create-conn-with-blocks original-data)
         get-node-ids (fn [db]
-                       (->> [(db-test/find-block-by-content db "b1")
-                             (db-test/find-page-by-title db "b3")
-                             (db-test/find-page-by-title db "page2")]
+                       (->> [(db-test/find-block-by-content db (sample "b1"))
+                             (db-test/find-page-by-title db (sample "b3"))
+                             (db-test/find-page-by-title db (sample "page2"))]
                             (remove nil?)
                             (mapv #(vector :block/uuid (:block/uuid %)))))
         conn2 (db-test/create-conn-with-import-map
@@ -903,7 +904,7 @@
         imported-nodes (sqlite-export/build-export @conn2 {:export-type :selected-nodes :node-ids (get-node-ids @conn2)})]
 
     (is (= (->> (:pages-and-blocks original-data)
-                (map #(if (= (get-in % [:page :block/title]) "page2") (dissoc % :blocks) %)))
+                (map #(if (= (get-in % [:page :block/title]) (sample "page2")) (dissoc % :blocks) %)))
            (:pages-and-blocks imported-nodes)))
     (is (= (expand-properties (:properties original-data)) (:properties imported-nodes)))
     (is (= (expand-classes (:classes original-data)) (:classes imported-nodes)))))
@@ -924,16 +925,16 @@
   (let [target-uuid (random-uuid)
         original-data
         {:pages-and-blocks
-         [{:page {:block/title "Example"}
-           :blocks [{:block/title "First"
+         [{:page {:block/title (sample "Example")}
+           :blocks [{:block/title (sample "First")
                      :block/uuid target-uuid
                      :build/keep-uuid? true}
                     {:block/title (str "Second " (page-ref/->page-ref target-uuid))}
-                    {:block/title "Third"}]}]}
+                    {:block/title (sample "Third")}]}]}
         conn (db-test/create-conn-with-blocks original-data)
-        node-ids (->> [(db-test/find-block-by-content @conn "First")
+        node-ids (->> [(db-test/find-block-by-content @conn (sample "First"))
                        (db-test/find-block-by-content @conn #"^Second ")
-                       (db-test/find-block-by-content @conn "Third")]
+                       (db-test/find-block-by-content @conn (sample "Third"))]
                       (mapv #(vector :block/uuid (:block/uuid %))))
         export (sqlite-export/build-export @conn {:export-type :selected-nodes :node-ids node-ids})
         exported-blocks (:blocks (first (:pages-and-blocks export)))
@@ -941,19 +942,19 @@
         exported-uuids (keep :block/uuid exported-blocks)
         conn2 (db-test/create-conn-with-import-map export)
         _ (validate-db @conn2)
-        imported-target (db-test/find-block-by-content @conn2 "First")
+        imported-target (db-test/find-block-by-content @conn2 (sample "First"))
         imported-source (db-test/find-block-by-content @conn2 #"^Second ")]
-    (is (= ["First" "Second" "Third"]
+    (is (= [(sample "First") "Second" (sample "Third")]
            (mapv normalize-reference-title exported-titles))
         "Selected-node export keeps sibling document order")
-    (is (= 1 (count (filter #(= "First" %) exported-titles)))
+    (is (= 1 (count (filter #(= (sample "First") %) exported-titles)))
         "Referenced selected target is not appended again")
     (is (= [target-uuid] (vec exported-uuids))
         "Export keeps the selected target UUID once")
-    (is (= ["First" "Second" "Third"]
-           (mapv normalize-reference-title (page-child-titles @conn2 "Example")))
+    (is (= [(sample "First") "Second" (sample "Third")]
+           (mapv normalize-reference-title (page-child-titles @conn2 (sample "Example"))))
         "Imported sibling order matches the selected source")
-    (is (= 1 (count (d/datoms @conn2 :avet :block/title "First")))
+    (is (= 1 (count (d/datoms @conn2 :avet :block/title (sample "First"))))
         "Import creates a single target block")
     (is (= target-uuid (:block/uuid imported-target))
         "Imported target keeps its UUID")
@@ -966,30 +967,30 @@
   (let [child-uuid (random-uuid)
         original-data
         {:pages-and-blocks
-         [{:page {:block/title "Hierarchy"}
-           :blocks [{:block/title "Parent"
-                     :build/children [{:block/title "Child"
+         [{:page {:block/title (sample "Hierarchy")}
+           :blocks [{:block/title (sample "Parent")
+                     :build/children [{:block/title (sample "Child")
                                        :block/uuid child-uuid
                                        :build/keep-uuid? true}]}
                     {:block/title (str "Sibling " (page-ref/->page-ref child-uuid))}]}]}
         conn (db-test/create-conn-with-blocks original-data)
-        node-ids (->> [(db-test/find-block-by-content @conn "Parent")
+        node-ids (->> [(db-test/find-block-by-content @conn (sample "Parent"))
                        (db-test/find-block-by-content @conn #"Sibling")]
                       (mapv #(vector :block/uuid (:block/uuid %))))
         export (sqlite-export/build-export @conn {:export-type :selected-nodes :node-ids node-ids})
         exported-blocks (:blocks (first (:pages-and-blocks export)))
         conn2 (db-test/create-conn-with-import-map export)
-        imported-parent (db-test/find-block-by-content @conn2 "Parent")
-        imported-child (db-test/find-block-by-content @conn2 "Child")]
+        imported-parent (db-test/find-block-by-content @conn2 (sample "Parent"))
+        imported-child (db-test/find-block-by-content @conn2 (sample "Child"))]
     (validate-db @conn2)
-    (is (= ["Parent" "Sibling"]
+    (is (= [(sample "Parent") "Sibling"]
            (->> exported-blocks (mapv :block/title) (mapv #(if (re-find #"Sibling" %) "Sibling" %))))
         "Export does not append the nested child as a selected root")
     (is (= [child-uuid]
            (mapv :block/uuid (mapcat :build/children exported-blocks)))
         "Child stays nested under the selected parent in the export")
-    (is (= ["Parent" "Sibling"]
-           (->> (page-child-titles @conn2 "Hierarchy")
+    (is (= [(sample "Parent") "Sibling"]
+           (->> (page-child-titles @conn2 (sample "Hierarchy"))
                 (mapv #(if (re-find #"Sibling" %) "Sibling" %))))
         "Imported child is not promoted to a page-level sibling")
     (is (= child-uuid (:block/uuid imported-child)))
@@ -1004,13 +1005,13 @@
   (let [dest-uuid (random-uuid)
         original-data
         {:pages-and-blocks
-         [{:page {:block/title "page1"}
+         [{:page {:block/title (sample "page1")}
            :blocks [{:block/title (str "source " (page-ref/->page-ref dest-uuid))}
-                    {:block/title "destination"
+                    {:block/title (sample "destination")
                      :block/uuid dest-uuid
                      :build/keep-uuid? true}]}]}
         conn (db-test/create-conn-with-blocks original-data)
-        imported (export-block-and-import-to-another-block conn conn #"source" "destination")
+        imported (export-block-and-import-to-another-block conn conn #"source" (sample "destination"))
         dest (d/entity @conn [:block/uuid dest-uuid])]
     (is (re-find #"source" (get-in imported [::sqlite-export/block :block/title]))
         "Re-exported destination has the pasted source title")
@@ -1023,24 +1024,24 @@
   ;; Repeated UUIDs retain their first position when importing EDN directly.
   (let [target-uuid (random-uuid)
         export {:pages-and-blocks
-                [{:page {:block/title "Example"}
-                  :blocks [{:block/title "First"
+                [{:page {:block/title (sample "Example")}
+                  :blocks [{:block/title (sample "First")
                             :block/uuid target-uuid
                             :build/keep-uuid? true}
                            {:block/title (str "Second " (page-ref/->page-ref target-uuid))}
-                           {:block/title "Third"}
-                           {:block/title "First"
+                           {:block/title (sample "Third")}
+                           {:block/title (sample "First")
                             :block/uuid target-uuid
                             :build/keep-uuid? true}]}]
                 ::sqlite-export/export-type :selected-nodes}
         conn (db-test/create-conn-with-import-map export)
-        imported-target (db-test/find-block-by-content @conn "First")
+        imported-target (db-test/find-block-by-content @conn (sample "First"))
         imported-source (db-test/find-block-by-content @conn #"^Second ")]
     (validate-db @conn)
-    (is (= ["First" "Second" "Third"]
-           (mapv normalize-reference-title (page-child-titles @conn "Example")))
+    (is (= [(sample "First") "Second" (sample "Third")]
+           (mapv normalize-reference-title (page-child-titles @conn (sample "Example"))))
         "Import keeps first/document order when the export repeats a keep-uuid target")
-    (is (= 1 (count (d/datoms @conn :avet :block/title "First")))
+    (is (= 1 (count (d/datoms @conn :avet :block/title (sample "First"))))
         "Duplicate keep-uuid target does not create a second visible target")
     (is (= target-uuid (:block/uuid imported-target)))
     (is (re-find (re-pattern (str target-uuid)) (:block/title imported-source))
@@ -1050,39 +1051,39 @@
   (let [child-uuid (random-uuid)
         branch-uuid (random-uuid)
         export {:pages-and-blocks
-                [{:page {:block/title "Example"}
-                  :blocks [{:block/title "Parent"
+                [{:page {:block/title (sample "Example")}
+                  :blocks [{:block/title (sample "Parent")
                             :build/children
-                            [{:block/title "Child"
+                            [{:block/title (sample "Child")
                               :block/uuid child-uuid
                               :build/keep-uuid? true
-                              :build/children [{:block/title "Branch"
+                              :build/children [{:block/title (sample "Branch")
                                                 :block/uuid branch-uuid
                                                 :build/keep-uuid? true}]}]}
-                           {:block/title "Tail"}
-                           {:block/title "Child"
+                           {:block/title (sample "Tail")}
+                           {:block/title (sample "Child")
                             :block/uuid child-uuid
                             :build/keep-uuid? true
                             :build/children
-                            [{:block/title "Branch"
+                            [{:block/title (sample "Branch")
                               :block/uuid branch-uuid
                               :build/keep-uuid? true
-                              :build/children [{:block/title "Leaf"}]}
-                             {:block/title "Sibling"}]}]}]}
+                              :build/children [{:block/title (sample "Leaf")}]}
+                             {:block/title (sample "Sibling")}]}]}]}
         conn (db-test/create-conn-with-import-map export)
-        child (db-test/find-block-by-content @conn "Child")
-        branch (db-test/find-block-by-content @conn "Branch")]
-    (is (= ["Parent" "Tail"] (page-child-titles @conn "Example")))
-    (is (= ["Child"]
-           (mapv :block/title (ldb/get-children (db-test/find-block-by-content @conn "Parent")))))
-    (is (= ["Branch" "Sibling"] (mapv :block/title (ldb/get-children child))))
-    (is (= ["Leaf"] (mapv :block/title (ldb/get-children branch))))))
+        child (db-test/find-block-by-content @conn (sample "Child"))
+        branch (db-test/find-block-by-content @conn (sample "Branch"))]
+    (is (= [(sample "Parent") (sample "Tail")] (page-child-titles @conn (sample "Example"))))
+    (is (= [(sample "Child")]
+           (mapv :block/title (ldb/get-children (db-test/find-block-by-content @conn (sample "Parent"))))))
+    (is (= [(sample "Branch") (sample "Sibling")] (mapv :block/title (ldb/get-children child))))
+    (is (= [(sample "Leaf")] (mapv :block/title (ldb/get-children branch))))))
 
 (deftest export-selected-nodes-with-missing-node
   (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"}]}]})
-        block (db-test/find-block-by-content @conn "b1")
+              {:pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")}]}]})
+        block (db-test/find-block-by-content @conn (sample "b1"))
         result (try
                  {:export (sqlite-export/build-export
                            @conn
@@ -1094,7 +1095,7 @@
     (is (nil? (:error result)) (:error result))
     (is (some? (:export result)) "Selected nodes export is present")
     (when-let [export (:export result)]
-      (is (= ["b1"]
+      (is (= [(sample "b1")]
              (mapv :block/title (mapcat :blocks (:pages-and-blocks export)))))
       (is (nil? (:error (sqlite-export/validate-export export)))))))
 
@@ -1150,17 +1151,17 @@
                                 :build/keep-uuid? true
                                 :build/properties {:logseq.property/description "tests child class"}}}
          :pages-and-blocks
-         [{:page {:block/title "page1"
+         [{:page {:block/title (sample "page1")
                   :block/uuid favorited-uuid :build/keep-uuid? true
                   :build/properties {:user.property/checkbox false
                                      :user.property/node #{[:block/uuid page-pvalue-uuid]}}}
-           :blocks [{:block/title "b1"
+           :blocks [{:block/title (sample "b1")
                      :build/properties {:user.property/num 1
                                         :user.property/default-closed #{[:block/uuid closed-value-uuid]}
                                         :user.property/date [:block/uuid journal-uuid]}}
-                    {:block/title "b2" :build/properties {:user.property/node #{[:block/uuid page-object-uuid]}}}
-                    {:block/title "b3" :build/properties {:user.property/node #{[:block/uuid page-object-uuid]}}}
-                    {:block/title "Example advanced query",
+                    {:block/title (sample "b2") :build/properties {:user.property/node #{[:block/uuid page-object-uuid]}}}
+                    {:block/title (sample "b3") :build/properties {:user.property/node #{[:block/uuid page-object-uuid]}}}
+                    {:block/title (sample "Example advanced query"),
                      :build/tags #{:logseq.class/Query},
                      :build/properties
                      {:logseq.property/query
@@ -1169,36 +1170,36 @@
                        :build/properties
                        {:logseq.property.code/lang "clojure"
                         :logseq.property.node/display-type :code}}}}
-                    {:block/title "block has property value with tags and properties"
+                    {:block/title (sample "block has property value with tags and properties")
                      :build/properties
                      {:user.property/url
                       {:build/property-value :block
                        :block/title "https://example.com"
                        :build/tags #{:user.class/MyClass}}}}]}
-          {:page {:block/title "page object"
+          {:page {:block/title (sample "page object")
                   :block/uuid page-object-uuid
                   :build/keep-uuid? true}
            :blocks []}
-          {:page {:block/title "page2" :build/tags #{:user.class/MyClass2}}
-           :blocks [{:block/title "hola" :block/uuid internal-block-uuid :build/keep-uuid? true}
-                    {:block/title "myclass object 1"
+          {:page {:block/title (sample "page2") :build/tags #{:user.class/MyClass2}}
+           :blocks [{:block/title (sample "hola") :block/uuid internal-block-uuid :build/keep-uuid? true}
+                    {:block/title (sample "myclass object 1")
                      :build/tags #{:user.class/MyClass}
                      :block/uuid block-pvalue-uuid
                      :build/keep-uuid? true}
-                    (cond-> {:block/title "myclass object 2"
+                    (cond-> {:block/title (sample "myclass object 2")
                              :build/tags #{:user.class/MyClass}}
                       (not exclude-namespaces?)
                       (merge {:block/uuid property-pvalue-uuid
                               :build/keep-uuid? true}))
-                    {:block/title "myclass object 3"
+                    {:block/title (sample "myclass object 3")
                      :build/tags #{:user.class/MyClass}
                      :block/uuid page-pvalue-uuid
                      :build/keep-uuid? true}
-                    {:block/title "ref blocks"
+                    {:block/title (sample "ref blocks")
                      :block/collapsed? true
                      :build/children
                      [{:block/title (str "internal block ref to " (page-ref/->page-ref internal-block-uuid))}
-                      {:block/title "node block"
+                      {:block/title (sample "node block")
                        :build/properties {:user.property/node #{[:block/uuid block-pvalue-uuid]}}}
                       {:block/title (str "property ref to " (page-ref/->page-ref property-uuid))}
                       {:block/title (str "class ref to " (page-ref/->page-ref class-uuid))}]}]}
@@ -1207,18 +1208,18 @@
           {:page {:build/journal 20250228
                   :block/alias #{[:block/uuid page-alias-uuid]}
                   :build/properties {:user.property/num 1}}
-           :blocks [{:block/title "journal block"}]}
+           :blocks [{:block/title (sample "journal block")}]}
           {:page {:build/journal 19650201
                   :block/uuid journal-uuid
                   :build/keep-uuid? true}
            :blocks []}
           {:page {:block/uuid class-uuid}
-           :blocks [{:block/title "class block1"
-                     :build/children [{:block/title "class block2"}]}]}
+           :blocks [{:block/title (sample "class block1")
+                     :build/children [{:block/title (sample "class block2")}]}]}
           {:page {:block/uuid class2-uuid}
-           :blocks [{:block/title "class2 block1"}]}
+           :blocks [{:block/title (sample "class2 block1")}]}
           {:page {:block/uuid property-uuid}
-           :blocks [{:block/title "property block1"}]}]
+           :blocks [{:block/title (sample "property block1")}]}]
          ::sqlite-export/graph-files
          [{:file/path "logseq/config.edn"
            :file/content "{:foo :bar}"}
@@ -1237,24 +1238,24 @@
           :blocks []}
          {:page {:block/title "Quick add" :build/properties {:logseq.property/built-in? true
                                                              :logseq.property/hide? true}}, :blocks []}
-         {:page {:block/title "Recycle"
+         {:page {:block/title (sample "Recycle")
                  :build/properties {:logseq.property/built-in? true
                                     :logseq.property/hide? true}}
           :blocks []}
-         {:page {:block/title "Contents" :build/properties {:logseq.property/built-in? true}}
-          :blocks [{:block/title "right sidebar"}]}
+         {:page {:block/title (sample "Contents") :build/properties {:logseq.property/built-in? true}}
+          :blocks [{:block/title (sample "right sidebar")}]}
          {:page {:block/title common-config/favorites-page-name
                  :build/properties {:logseq.property/built-in? true, :logseq.property/hide? true}}
           :blocks [(ldb/build-favorite-tx favorited-uuid)]}
          {:page {:block/title common-config/views-page-name
                  :build/properties {:logseq.property/built-in? true, :logseq.property/hide? true}}
-          :blocks [{:block/title "All"
+          :blocks [{:block/title (sample "All")
                     :build/properties {:logseq.property/view-for :logseq.class/Task
                                        :logseq.property.view/feature-type :class-objects}}
-                   {:block/title "All"
+                   {:block/title (sample "All")
                     :build/properties {:logseq.property/view-for :user.class/MyClass
                                        :logseq.property.view/feature-type :class-objects}}
-                   {:block/title "Linked references",
+                   {:block/title (sample "Linked references"),
                     :build/properties
                     {:logseq.property.view/type :logseq.property.view/type.list,
                      :logseq.property.view/feature-type :linked-references,
@@ -1275,7 +1276,7 @@
     (is (= nil
            (sqlite-export/diff-exports export-map imported-graph))
         "No diff between original datom export and export after importing into a new graph")
-    (is (= 1 (count (d/datoms @conn2 :avet :block/title "page object")))
+    (is (= 1 (count (d/datoms @conn2 :avet :block/title (sample "page object"))))
         "No duplicate pages for pvalue uuids used more than once")
     ;; :graph-human intentionally strips :logseq.kv/schema-version from exports so the frontend can set it
     (when (= :graph graph-export-type)
@@ -1349,7 +1350,7 @@
           {:logseq.property/type :default
            :block/alias #{[:block/uuid property-alias-uuid]}}}
          :pages-and-blocks
-         [{:page {:block/title "Referrer"
+         [{:page {:block/title (sample "Referrer")
                   :block/uuid property-alias-uuid
                   :build/keep-uuid? true}
            :blocks []}]}
@@ -1373,18 +1374,18 @@
         {:properties {:user.property/num {:logseq.property/type :number}
                       :user.property/node {:logseq.property/type :node
                                            :db/cardinality :db.cardinality/many}}
-         :pages-and-blocks [{:page {:block/title "page1"}
-                             :blocks [{:block/title "num block"
+         :pages-and-blocks [{:page {:block/title (sample "page1")}
+                             :blocks [{:block/title (sample "num block")
                                        :build/properties {:user.property/num 44}}
-                                      {:block/title "status block"
+                                      {:block/title (sample "status block")
                                        :build/properties {:logseq.property/status :logseq.property/status.doing}}
-                                      {:block/title "node block"}
-                                      {:block/title "object 1"}
-                                      {:block/title "object 2"}]}]}
+                                      {:block/title (sample "node block")}
+                                      {:block/title (sample "object 1")}
+                                      {:block/title (sample "object 2")}]}]}
         conn (db-test/create-conn-with-import-map original-data)
-        num-block (db-test/find-block-by-content @conn "num block")
-        status-block (db-test/find-block-by-content @conn "status block")
-        node-block (db-test/find-block-by-content @conn "node block")
+        num-block (db-test/find-block-by-content @conn (sample "num block"))
+        status-block (db-test/find-block-by-content @conn (sample "status block"))
+        node-block (db-test/find-block-by-content @conn (sample "node block"))
         original-property-history
         [{:block/uuid (random-uuid)
           :block/created-at now
@@ -1400,12 +1401,12 @@
           :block/created-at now
           :logseq.property.history/block [:block/uuid (:block/uuid node-block)]
           :logseq.property.history/property :user.property/node
-          :logseq.property.history/ref-value [:block/uuid (:block/uuid (db-test/find-block-by-content @conn "object 1"))]}
+          :logseq.property.history/ref-value [:block/uuid (:block/uuid (db-test/find-block-by-content @conn (sample "object 1")))]}
          {:block/uuid (random-uuid)
           :block/created-at (+ now 1000)
           :logseq.property.history/block [:block/uuid (:block/uuid node-block)]
           :logseq.property.history/property :user.property/node
-          :logseq.property.history/ref-value [:block/uuid (:block/uuid (db-test/find-block-by-content @conn "object 2"))]}
+          :logseq.property.history/ref-value [:block/uuid (:block/uuid (db-test/find-block-by-content @conn (sample "object 2")))]}
          {:block/uuid (random-uuid)
           :block/created-at now
           :logseq.property.history/block [:block/uuid (:block/uuid status-block)]
@@ -1476,24 +1477,24 @@
           :user.property/default-many {:logseq.property/type :default
                                        :db/cardinality :db.cardinality/many}}
          :pages-and-blocks
-         [{:page {:block/title "page1"}
+         [{:page {:block/title (sample "page1")}
            :blocks [{:block/title "block with pvalue that has :build/tags"
                      :build/properties {:user.property/default
                                         {:build/property-value :block
-                                         :block/title "tags pvalue"
+                                         :block/title (sample "tags pvalue")
                                          :build/tags #{:user.class/C1}}}}
-                    {:block/title "block with pvalue that has a view"
+                    {:block/title (sample "block with pvalue that has a view")
                      :build/properties {:user.property/default {:build/property-value :block
-                                                                :block/title "view pvalue"
+                                                                :block/title (sample "view pvalue")
                                                                 :block/uuid pvalue-uuid1
                                                                 :build/keep-uuid? true}}}
-                    {:block/title "block with pvalue that has children"
+                    {:block/title (sample "block with pvalue that has children")
                      :build/properties {:user.property/default
                                         {:build/property-value :block
-                                         :block/title "children pvalue"
+                                         :block/title (sample "children pvalue")
                                          :build/children
-                                         [{:block/title "c1" :build/tags #{:user.class/C1}}
-                                          {:block/title "c2" :build/properties {:user.property/default "c21"}}]}}}
+                                         [{:block/title (sample "c1") :build/tags #{:user.class/C1}}
+                                          {:block/title (sample "c2") :build/properties {:user.property/default "c21"}}]}}}
                     {:block/title "block with pvalue map in a :many property"
                      :build/properties
                      {:user.property/default-many
@@ -1502,7 +1503,7 @@
                          :block/title ":many pvalue"
                          :build/tags #{:user.class/C1}}}}}]}
           {:page {:block/title "$$$views2"}
-           :blocks [{:block/title "Unlinked references",
+           :blocks [{:block/title (sample "Unlinked references"),
                      :build/properties
                      {:logseq.property.view/type :logseq.property.view/type.list,
                       :logseq.property.view/group-by-property :block/page,
@@ -1524,12 +1525,12 @@
         {:properties {:user.property/node {:logseq.property/type :node
                                            :db/cardinality :db.cardinality/many}}
          :pages-and-blocks
-         [{:page {:block/title "page1"
+         [{:page {:block/title (sample "page1")
                   :build/properties {:user.property/node
-                                     #{[:build/page {:block/title "existing page"
+                                     #{[:build/page {:block/title (sample "existing page")
                                                      :build/properties {:logseq.property/description "first description"}}]}}}}]}
         conn (db-test/create-conn-with-blocks original-data)
-        page-uuid (:block/uuid (db-test/find-page-by-title @conn "existing page"))
+        page-uuid (:block/uuid (db-test/find-page-by-title @conn (sample "existing page")))
         _ (validate-db @conn)
         ;; This is just a temp uuid used to link to the page during import
         temp-uuid (random-uuid)
@@ -1537,12 +1538,12 @@
         {:properties {:user.property/node {:logseq.property/type :node
                                            :db/cardinality :db.cardinality/many}}
          :pages-and-blocks
-         [{:page {:block/title "existing page"
+         [{:page {:block/title (sample "existing page")
                   :block/uuid temp-uuid
                   :build/keep-uuid? true
                   :build/properties {:logseq.property/description "second description"
                                      :logseq.property/exclude-from-graph-view true}}}
-          {:page {:block/title "page2"
+          {:page {:block/title (sample "page2")
                   :build/properties {:user.property/node #{[:block/uuid temp-uuid]}}}}]
          ::sqlite-export/import-options import-options}
         {:keys [init-tx block-props-tx] :as _txs}
@@ -1550,9 +1551,9 @@
         ;; _ (cljs.pprint/pprint _txs)
         _ (d/transact! conn (concat init-tx block-props-tx))
         _ (validate-db @conn)
-        existing-page (db-test/find-page-by-title @conn "existing page")
-        page1 (db-test/find-page-by-title @conn "page1")
-        page2 (db-test/find-page-by-title @conn "page2")]
+        existing-page (db-test/find-page-by-title @conn (sample "existing page"))
+        page1 (db-test/find-page-by-title @conn (sample "page1"))
+        page2 (db-test/find-page-by-title @conn (sample "page2"))]
     (is (= page-uuid (:block/uuid existing-page)))
     (is (= expected-page-properties
            (select-keys (db-test/readable-properties existing-page)
@@ -1578,10 +1579,10 @@
   (let [conn (db-test/create-conn-with-blocks
               {:properties {:user.property/p1 {:logseq.property/type :default}}
                :classes {:user.class/C1 {:build/class-properties [:user.property/p1]}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")
                                              :build/tags [:user.class/C1]}]}]})
-        page (db-test/find-page-by-title @conn "page1")
+        page (db-test/find-page-by-title @conn (sample "page1"))
         export-edn (sqlite-export/build-export @conn {:export-type :page :page-id (:db/id page)})
         empty-build-properties (atom [])]
     (walk/postwalk (fn [e]
@@ -1597,19 +1598,19 @@
         asset2-uuid (random-uuid)
         original-data
         {:pages-and-blocks
-         [{:page {:block/title "page1"}
-           :blocks [{:block/title "asset block"
+         [{:page {:block/title (sample "page1")}
+           :blocks [{:block/title (sample "asset block")
                      :block/uuid asset-uuid
                      :build/keep-uuid? true
                      :build/tags #{:logseq.class/Asset}
                      :build/properties {:logseq.property.asset/type "pdf"
                                         :logseq.property.asset/checksum "abc"
                                         :logseq.property.asset/size 42}}
-                    {:block/title "annotation block"
+                    {:block/title (sample "annotation block")
                      :build/tags #{:logseq.class/Pdf-annotation}
                      :build/properties {:logseq.property/asset [:block/uuid asset-uuid]}}]}
-          {:page {:block/title "page2"}
-           :blocks [{:block/title "asset image block"
+          {:page {:block/title (sample "page2")}
+           :blocks [{:block/title (sample "asset image block")
                      :block/uuid asset2-uuid
                      :build/keep-uuid? true
                      :build/tags #{:logseq.class/Asset}
@@ -1618,7 +1619,7 @@
                                         :logseq.property.asset/width 100
                                         :logseq.property.asset/height 200
                                         :logseq.property.asset/size 300}}
-                    {:block/title "annotation with image"
+                    {:block/title (sample "annotation with image")
                      :build/tags #{:logseq.class/Pdf-annotation}
                      :build/properties {:logseq.property.pdf/hl-image [:block/uuid asset2-uuid]}}]}]}
         conn (db-test/create-conn-with-blocks original-data)
@@ -1626,8 +1627,8 @@
         imported-graph (export-graph-and-import-to-another-graph conn conn2 {:exclude-built-in-pages? true})
         export-map (sqlite-export/build-export @conn {:export-type graph-export-type
                                                       :graph-options {:exclude-built-in-pages? true}})
-        annotation-block (db-test/find-block-by-content @conn2 "annotation block")
-        annotation-image (db-test/find-block-by-content @conn2 "annotation with image")]
+        annotation-block (db-test/find-block-by-content @conn2 (sample "annotation block"))
+        annotation-image (db-test/find-block-by-content @conn2 (sample "annotation with image"))]
     (is (= nil
            (sqlite-export/diff-exports export-map imported-graph))
         "Asset graph datoms roundtrip exactly")
@@ -1646,13 +1647,13 @@
 
 (deftest validate-import-txs-tx-scope-validates-only-touched-entities
   (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks [{:page {:block/title "existing-page"}
-                                   :blocks [{:block/title "existing-block"}]}]})
-        existing-page (db-test/find-page-by-title @conn "existing-page")
+              {:pages-and-blocks [{:page {:block/title (sample "existing-page")}
+                                   :blocks [{:block/title (sample "existing-block")}]}]})
+        existing-page (db-test/find-page-by-title @conn (sample "existing-page"))
         _ (d/transact! conn [{:db/id (:db/id existing-page)
                               :not-a-real-attr true}])
-        export-map {:pages-and-blocks [{:page {:block/title "imported-page"}
-                                        :blocks [{:block/title "imported-block"}]}]}
+        export-map {:pages-and-blocks [{:page {:block/title (sample "imported-page")}
+                                        :blocks [{:block/title (sample "imported-block")}]}]}
         txs (sqlite-export/build-import export-map @conn {})
         orig-validate db-validate/validate-local-db!]
     (testing "tx scope ignores untouched invalid entities and passes entity-ids"
@@ -1688,7 +1689,7 @@
         txs {:init-tx [{:db/id -1
                         :block/uuid (random-uuid)
                         :block/title 123
-                        :block/name "invalid-imported-page"
+                        :block/name (sample "invalid-imported-page")
                         :block/created-at 1
                         :block/updated-at 1
                         :block/tags :logseq.class/Page}]}]
@@ -1702,17 +1703,17 @@
   (let [page-uuid (random-uuid)
         conn (db-test/create-conn-with-blocks
               [{:page {:build/journal 20241218}}
-               {:page {:block/title "Dec 18th, 2024"
+               {:page {:block/title (sample "Dec 18th, 2024")
                        :block/uuid page-uuid}}])
         journal (ldb/get-journal-page-by-day @conn 20241218)
         {:keys [init-tx block-props-tx]}
         (sqlite-export/build-import
          {:pages-and-blocks
-          [{:page {:block/title "Dec 18th, 2024"}
-            :blocks [{:block/title "imported ordinary page block"}]}]}
+          [{:page {:block/title (sample "Dec 18th, 2024")}
+            :blocks [{:block/title (sample "imported ordinary page block")}]}]}
          @conn {})]
     (d/transact! conn (concat init-tx block-props-tx))
-    (let [imported (db-test/find-block-by-content @conn "imported ordinary page block")]
+    (let [imported (db-test/find-block-by-content @conn (sample "imported ordinary page block"))]
       (is (some? imported))
       (is (= page-uuid (:block/uuid (:block/page imported)))
           "ordinary-page import matches the non-journal page, not the older journal")

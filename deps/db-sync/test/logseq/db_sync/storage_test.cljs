@@ -1,5 +1,6 @@
 (ns logseq.db-sync.storage-test
-  (:require ["better-sqlite3" :as sqlite3]
+  (:require [logseq.test-text :refer [sample]]
+            ["better-sqlite3" :as sqlite3]
             [clojure.string :as string]
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
@@ -76,7 +77,7 @@
   (with-memory-sql
     (fn [sql]
       (let [conn (storage/open-conn sql)]
-        (d/transact! conn [{:block/uuid (random-uuid) :block/title "first"}])
+        (d/transact! conn [{:block/uuid (random-uuid) :block/title (sample "first")}])
         (let [root-max (root-max-addr sql)
               orphan-addr (inc root-max)
               orphan "an interrupted store's node row"]
@@ -258,7 +259,7 @@
           (storage/set-checksum! sql stale-checksum)
           (let [result (try
                          (d/transact! conn [{:block/uuid page-uuid
-                                             :block/name "repro-kvs-ahead-page"}])
+                                             :block/name (sample "repro-kvs-ahead-page")}])
                          :ok
                          (catch :default e
                            e))]
@@ -279,7 +280,7 @@
               page-uuid (random-uuid)
               failed-block-uuid (random-uuid)]
           (d/transact! conn [{:block/uuid page-uuid
-                              :block/name "tx-log-failure-repro"}])
+                              :block/name (sample "tx-log-failure-repro")}])
           (let [checksum-before (storage/get-checksum sql)
                 t-before (storage/get-t sql)
                 original-sql-exec common/sql-exec
@@ -290,7 +291,7 @@
                                           (apply original-sql-exec sql sql-str args)))]
                          (try
                            (d/transact! conn [{:block/uuid failed-block-uuid
-                                               :block/title "failed append"
+                                               :block/title (sample "failed append")
                                                :block/page [:block/uuid page-uuid]
                                                :block/parent [:block/uuid page-uuid]}])
                            :ok
@@ -310,7 +311,7 @@
           (with-redefs [db-normalize/normalize-tx-data (fn [_db-after _db-before _tx-data]
                                                          [])]
             (d/transact! conn [{:block/uuid page-uuid
-                                :block/name "normalize-drop-repro"}]))
+                                :block/name (sample "normalize-drop-repro")}]))
           (is (= 1 (storage/get-t sql)))
           (let [entries (storage/fetch-tx-since sql 0)]
             (is (= 1 (count entries)))
@@ -329,8 +330,8 @@
               rng (seeded-rng 424242)
               page-uuid (random-uuid)
               _ (d/transact! conn [{:block/uuid page-uuid
-                                    :block/name "repro-page"
-                                    :block/title "repro-page"}])
+                                    :block/name (sample "repro-page")
+                                    :block/title (sample "repro-page")}])
               _ (d/transact! conn (mapv (fn [idx]
                                           {:block/uuid (random-uuid)
                                            :block/title (str "seed-" idx)

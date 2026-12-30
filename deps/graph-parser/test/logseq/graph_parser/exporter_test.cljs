@@ -1,5 +1,6 @@
 (ns ^:node-only logseq.graph-parser.exporter-test
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :refer [sample]]
+            ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
             ["url" :refer [fileURLToPath]]
@@ -374,9 +375,9 @@
                         "")
         extra-lines (generated-extra-lines *seed index)
         nested-line (when (zero? (next-random! *seed 3))
-                      (str "  - nested generated block " index
+                      (str "  - nested " (sample "generated block ") index
                            " [[Generated Nested " (next-random! *seed 30) "]]\n"))]
-    (str "- " title-prefix "generated block " index
+    (str "- " title-prefix (sample "generated block ") index
          " [[" page-ref "]] ((" ref-id ")) #" tag title-suffix "\n"
          temporal-line
          "  id:: " id-value "\n"
@@ -422,7 +423,7 @@
                                        count)
             validation-errors (map :entity (:errors (db-validate/validate-local-db! @conn)))]
       (is (<= 60 generated-block-count)
-          (str "Seed " seed " imports the generated block corpus"))
+          (str "Seed " seed (str " imports the " (sample "generated block corpus"))))
       (is (empty? validation-errors)
           (str "Seed " seed " generated Markdown file graph validates")))))
 
@@ -439,7 +440,7 @@
 (deftest-async import-block-with-journal-ref-and-time-property-value
   (p/let [file (write-temp-graph-file
                  "journals/2023_06_21.md"
-                 "- DONE foo bar #sometag1 #sometag2\n  completed:: [[Sun, 06.08.2023]] *14:42*\n")
+                 (str "- DONE " (sample "foo bar #sometag1 #sometag2\n  completed:: [[Sun, 06.08.2023]] *14:42*\n")))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {:user-config {:journal/page-title-format "EEE, dd.MM.yyyy"}})]
@@ -451,11 +452,11 @@
 (deftest-async import-quote-with-email-address
   (p/let [file (write-temp-graph-file
                  "pages/email.md"
-                 "- > \"CachyOS <admin@cachyos.org>\"\n")
+                 (str "- > \"" (sample "CachyOS <admin@cachyos.org>\"\n")))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {})]
-    (is (= "\"CachyOS <admin@cachyos.org>\""
+    (is (= (str "\"" (sample "CachyOS <admin@cachyos.org>\""))
            (:block/title (db-test/find-block-by-content @conn #"CachyOS")))
         "Email addresses inside quotes are preserved during import")
     (is (empty? (map :entity (:errors (db-validate/validate-local-db! @conn))))
@@ -464,7 +465,7 @@
 (deftest-async import-page-with-property-and-tag-of-same-name-convert-all-tags
   (p/let [file (write-temp-graph-file
                  "pages/source.md"
-                 "tags:: [[topic]]\ntopic:: sample value\n\n- Example block\n")
+                 (str "tags:: [[topic]]\ntopic:: " (sample "sample value\n\n- Example block\n")))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {:convert-all-tags? true})
@@ -480,7 +481,7 @@
     (is (some? (db-test/find-block-by-content db #"Example block"))
         "Page content is imported")
     (is (some? property-id) "The property is imported")
-    (is (= "sample value"
+    (is (= (sample "sample value")
            (some-> (get page (:db/ident property)) db-property/property-value-content))
         "The page keeps its property value")
     (is (some? tag-id) "The tag is imported")
@@ -525,7 +526,7 @@ abc
         "Empty imported files do not transact nil block refs")))
 
 (deftest-async import-scheduled-journal-name-matches-configured-title
-  (p/let [file (write-temp-graph-file "pages/scheduled.md" "- TODO task\n  SCHEDULED: <2024-12-16 Mon>\n")
+  (p/let [file (write-temp-graph-file "pages/scheduled.md" (str "- TODO " (sample "task\n  SCHEDULED: <2024-12-16 Mon>\n")))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {:user-config {:journal/page-title-format "yyyy-MM-dd EEEE"}})
@@ -537,11 +538,11 @@ abc
 (deftest-async import-repeated-deadline-and-scheduled
   (p/let [file (write-temp-graph-file
                  "pages/repeated-tasks.md"
-                 (str "- TODO wish [[name]] a happy birthday\n"
+                 (str "- TODO " (sample "wish [[name]] a happy birthday\n")
                       "  SCHEDULED: <2025-11-01 Sat 08:00 .+1y>\n"
-                      "- TODO prepare weekly report\n"
+                      (str "- TODO " (sample "prepare weekly report\n"))
                       "  DEADLINE: <2025-11-07 Fri +2w>\n"
-                      "- TODO plan release\n"
+                      (str "- TODO " (sample "plan release\n"))
                       "  DEADLINE: <2025-11-08 Sat>\n"
                       "  SCHEDULED: <2025-11-07 Fri .+1w>\n"))
           conn (db-test/create-conn)
@@ -612,27 +613,27 @@ abc
                  "pages/tasks.md"
                  (str "- TODO\n"
                       "- DONE\n"
-                      "- I recorded a [[voice note]].\n"
+                      (str "- " (sample "I recorded a [[voice note]].\n"))
                       "  - TODO\n"
-                      "- TODO todo item\n"
-                      "- LATER later item\n"
-                      "- NOW now item\n"
-                      "- DOING doing item\n"
-                      "- WAIT waiting item\n"
-                      "- WAITING waiting full item\n"
-                      "- IN-PROGRESS in-progress item\n"
-                      "- DONE done item\n"))
+                      (str "- TODO " (sample "todo item\n"))
+                      (str "- LATER " (sample "later item\n"))
+                      (str "- NOW " (sample "now item\n"))
+                      (str "- DOING " (sample "doing item\n"))
+                      (str "- WAIT " (sample "waiting item\n"))
+                      (str "- WAITING " (sample "waiting full item\n"))
+                      (str "- IN-PROGRESS " (sample "in-progress item\n"))
+                      (str "- DONE " (sample "done item\n"))))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {})]
     (is (= :logseq.property/status.todo
-           (:db/ident (block-status @conn "todo item")))
+           (:db/ident (block-status @conn (sample "todo item"))))
         "TODO still imports to the built-in Todo status")
     (is (= :logseq.property/status.doing
-           (:db/ident (block-status @conn "doing item")))
+           (:db/ident (block-status @conn (sample "doing item"))))
         "DOING still imports to the built-in Doing status")
     (is (= :logseq.property/status.done
-           (:db/ident (block-status @conn "done item")))
+           (:db/ident (block-status @conn (sample "done item"))))
         "DONE still imports to the built-in Done status")
     (is (= {:logseq.property/status.todo 2
             :logseq.property/status.done 1}
@@ -648,16 +649,16 @@ abc
                           [:logseq.property/status :block/tags]))
           "Nested nameless TODO keeps its task properties"))
     (is (= :logseq.property/status.todo
-           (:db/ident (block-status @conn "later item")))
+           (:db/ident (block-status @conn (sample "later item"))))
         "LATER imports to the built-in Todo status")
     (is (= :logseq.property/status.doing
-           (:db/ident (block-status @conn "now item")))
+           (:db/ident (block-status @conn (sample "now item"))))
         "NOW imports to the built-in Doing status")
-    (is (= "WAIT" (status-content @conn "waiting item"))
+    (is (= "WAIT" (status-content @conn (sample "waiting item")))
         "WAIT imports as its own status choice")
-    (is (= "WAITING" (status-content @conn "waiting full item"))
+    (is (= "WAITING" (status-content @conn (sample "waiting full item")))
         "WAITING imports as its own status choice")
-    (is (= "IN-PROGRESS" (status-content @conn "in-progress item"))
+    (is (= "IN-PROGRESS" (status-content @conn (sample "in-progress item")))
         "IN-PROGRESS imports as its own status choice")
     (is (set/subset? #{"WAIT" "WAITING" "IN-PROGRESS"}
                      (status-closed-value-contents @conn))
@@ -688,15 +689,15 @@ abc
   (let [duplicated-uuid #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]
     (p/let [file (write-temp-graph-file
                   "pages/duplicated-ids.md"
-                  (str "- First duplicated id\n"
+                  (str "- " (sample "First duplicated id\n")
                        "  id:: " duplicated-uuid "\n"
-                       "- Second duplicated id\n"
+                       (str "- " (sample "Second duplicated id\n"))
                        "  id:: " duplicated-uuid "\n"))
             conn (db-test/create-conn)
             _ (db-pipeline/add-listener conn)
             _ (import-files-to-db [file] conn {})
-            first-block (db-test/find-block-by-content @conn "First duplicated id")
-            second-block (db-test/find-block-by-content @conn "Second duplicated id")]
+            first-block (db-test/find-block-by-content @conn (sample "First duplicated id"))
+            second-block (db-test/find-block-by-content @conn (sample "Second duplicated id"))]
       (is (= duplicated-uuid (:block/uuid first-block))
           "The first imported block keeps the original id")
       (is (some? (:block/uuid second-block))
@@ -708,8 +709,8 @@ abc
 
 (deftest-async import-block-with-namespaced-tag-keeps-its-other-tags
   (p/doseq [[content expected-tags]
-            [["- item #[[ns/child]] note #idea #research\n" #{"child" "idea" "research"}]
-             ["- item #[[ns/child]] note #ns #idea #research\n" #{"ns" "child" "idea" "research"}]]]
+            [[(str "- " (sample "item #[[ns/child]] note #idea #research\n")) #{"child" "idea" "research"}]
+             [(str "- " (sample "item #[[ns/child]] note #ns #idea #research\n")) #{"ns" "child" "idea" "research"}]]]
     (p/let [file (write-temp-graph-file "pages/sample.md" content)
             conn (db-test/create-conn)
             _ (db-pipeline/add-listener conn)
@@ -904,13 +905,13 @@ abc
         empty-title-parent-uuid #uuid "44444444-4444-4444-4444-444444444444"]
     (p/let [source-file (write-temp-graph-file
                          "pages/A.md"
-                         (str "Plain pre-block\n"
-                              "- Missing ref ((" missing-uuid "))\n"
+                         (str (sample "Plain pre-block\n")
+                              (str "- " (sample "Missing ref ((")) missing-uuid "))\n"
                               "- {{embed ((" missing-embed-uuid "))}}\n"
-                              "- Missing mixed {{embed [[" missing-mixed-embed-uuid "]]}}\n"
+                              (str "- " (sample "Missing mixed {{embed [[")) missing-mixed-embed-uuid "]]}}\n"
                               "  - Original child\n"
-                              "- Forward embed {{embed [[" target-uuid "]]}}\n"
-                              "- Existing ref ((" target-uuid "))\n"
+                              (str "- " (sample "Forward embed {{embed [[")) target-uuid "]]}}\n"
+                              (str "- " (sample "Existing ref ((")) target-uuid "))\n"
                               "- ((" empty-title-property-uuid "))\n"
                               "  heading:: true\n"
                               "  background-color:: yellow\n"
@@ -918,16 +919,16 @@ abc
                               "  - Child survives\n"))
             target-file (write-temp-graph-file
                          "pages/Z.md"
-                         (str "- Target block\n"
+                         (str "- " (sample "Target block\n")
                               "  id:: " target-uuid "\n"))
             conn (db-test/create-conn)
             _ (db-pipeline/add-listener conn)
             _ (import-files-to-db [source-file target-file] conn {})
             missing-block (db-test/find-block-by-content @conn #"Missing ref")
             existing-block (db-test/find-block-by-content @conn #"Existing ref")
-            target-block (db-test/find-block-by-content @conn "Target block")
-            missing-mixed-block (db-test/find-block-by-content @conn "Missing mixed")
-            forward-embed-block (db-test/find-block-by-content @conn "Forward embed")
+            target-block (db-test/find-block-by-content @conn (sample "Target block"))
+            missing-mixed-block (db-test/find-block-by-content @conn (sample "Missing mixed"))
+            forward-embed-block (db-test/find-block-by-content @conn (sample "Forward embed"))
             empty-title-blocks (blocks-by-title @conn "")
             empty-title-property-block (some #(when (:logseq.property/heading %) %) empty-title-blocks)
             empty-title-parent-block (some #(when (some (fn [child]
@@ -938,10 +939,10 @@ abc
       (is (empty? (filter #(= :block/pre-block? (:a %))
                           (d/datoms @conn :eavt)))
           "Legacy pre-block markers are never transacted")
-      (is (= "Plain pre-block"
-             (:block/title (db-test/find-block-by-content @conn "Plain pre-block")))
+      (is (= (sample "Plain pre-block")
+             (:block/title (db-test/find-block-by-content @conn (sample "Plain pre-block"))))
           "Non-property content before the first outline block is imported")
-      (is (= "Missing ref" (:block/title missing-block))
+      (is (= (sample "Missing ref") (:block/title missing-block))
           "Missing OG block refs are removed from imported content")
       (is (empty? (:block/refs missing-block))
           "Missing OG block refs are removed from imported refs")
@@ -1099,12 +1100,12 @@ abc
                      "- ###### List H6\n"
                      "- ####### Too many hashes\n"
                      "- #hashtag-not-heading remains text\n"
-                     "- regular block\n"
+                     (str "- " (sample "regular block") "\n")
                      "- Auto heading\n"
                      "  heading:: true\n"
                      "- Numbered heading property\n"
                      "  heading:: 3\n"
-                     "- ## TODO task heading\n"
+                     (str "- ## TODO " (sample "task heading\n"))
                      "- ## Parent heading\n"
                      "  - child of heading\n"))
           conn (db-test/create-conn)
@@ -1134,7 +1135,7 @@ abc
             (str title " heading level is " level))))
     (let [too-many (db-test/find-block-by-content @conn #"Too many hashes")
           hashtag (db-test/find-block-by-content @conn #"remains text")
-          regular (db-test/find-block-by-content @conn "regular block")
+          regular (db-test/find-block-by-content @conn (sample "regular block"))
           auto (db-test/find-block-by-content @conn "Auto heading")
           numbered (db-test/find-block-by-content @conn "Numbered heading property")
           task (db-test/find-block-by-content @conn #"task heading$")
@@ -1158,7 +1159,7 @@ abc
           "heading:: 3 imports as heading level 3")
       (is (= "Numbered heading property" (:block/title numbered))
           "heading:: 3 keeps the title without markdown markers")
-      (is (= "task heading" (:block/title task))
+      (is (= (sample "task heading") (:block/title task))
           "Task heading titles are stored without markdown heading markers")
       (is (= 2 (:logseq.property/heading task))
           "Task heading keeps heading level from markdown syntax")
@@ -1187,7 +1188,7 @@ abc
         tx-reports (atom [])]
     (p/let [file (write-temp-graph-file
                   "pages/A.md"
-                  (str "- Missing ref ((" missing-uuid "))\n"))
+                  (str "- " (sample "Missing ref ((") missing-uuid "))\n"))
             conn (db-test/create-conn)
             _ (db-pipeline/add-listener conn)
             doc-options (gp-exporter/build-doc-options
@@ -1219,7 +1220,7 @@ abc
                        [rel-path content]]
                 (= rel-path "pages/B.md")
                 (conj ["pages/A.md" "vegetarian:: false\n\n- a\n"]
-                      ["pages/Later.md" "- should not be imported\n"]))
+                      ["pages/Later.md" (str "- " (sample "should not be imported\n"))]))
         graph-dir (write-temp-file-graph files)
         conn (db-test/create-conn)]
     (-> (import-file-graph-to-db graph-dir conn
@@ -1234,7 +1235,7 @@ abc
                          rel-path)
                      (is (string/includes? message expected-reason)
                          (str rel-path " message: " message))
-                     (is (nil? (db-test/find-block-by-content @conn "should not be imported"))
+                     (is (nil? (db-test/find-block-by-content @conn (sample "should not be imported")))
                          "Fail-fast does not import later files")))))))
 
 (deftest-async export-file-graph-fails-fast-with-relative-path-and-reason
@@ -1257,8 +1258,8 @@ abc
    done
    (let [attempted-paths (atom [])
          failed-error (ex-info "worker transact failed" {:code :worker-transact-failed})
-         graph-dir (write-temp-file-graph [["pages/A.md" "- first\n"]
-                                           ["pages/B.md" "- second\n"]])
+         graph-dir (write-temp-file-graph [["pages/A.md" (str "- " (sample "first") "\n")]
+                                           ["pages/B.md" (str "- " (sample "second") "\n")]])
          first-file (node-path/join graph-dir "pages/A.md")
          second-file (node-path/join graph-dir "pages/B.md")
          conn (db-test/create-conn)
@@ -1289,7 +1290,7 @@ abc
                       (is (string/includes? message "worker transact failed"))
                       (is (some #(= :error (:level %)) @notifications)
                           "The failed file is reported to the user")
-                      (is (nil? (db-test/find-block-by-content @conn "second"))
+                      (is (nil? (db-test/find-block-by-content @conn (sample "second")))
                           "Later files are not imported")
                       (done))))))))
 
@@ -1298,8 +1299,8 @@ abc
    done
    (let [attempted-paths (atom [])
          failed-error (ex-info "worker transact failed" {:code :worker-transact-failed})
-         graph-dir (write-temp-file-graph [["pages/A.md" "- first\n"]
-                                           ["pages/B.md" "- second\n"]])
+         graph-dir (write-temp-file-graph [["pages/A.md" (str "- " (sample "first") "\n")]
+                                           ["pages/B.md" (str "- " (sample "second") "\n")]])
          first-file (node-path/join graph-dir "pages/A.md")
          second-file (node-path/join graph-dir "pages/B.md")
          conn (db-test/create-conn)
@@ -1328,9 +1329,9 @@ abc
                        "Failed files are recorded in import state")
                    (is (some #(= :error (:level %)) @notifications)
                        "The failed file is reported to the user")
-                   (is (some? (db-test/find-block-by-content @conn "second"))
+                   (is (some? (db-test/find-block-by-content @conn (sample "second")))
                        "Later files are still imported")
-                   (is (nil? (db-test/find-block-by-content @conn "first"))
+                   (is (nil? (db-test/find-block-by-content @conn (sample "first")))
                        "The failed file is not imported")
                    (done)))
          (p/catch (fn [error]
@@ -1366,12 +1367,12 @@ abc
   (let [created-at (js/Date. "2020-01-02T03:04:05.000Z")
         modified-at (js/Date. "2021-06-07T08:09:10.000Z")
         source-file {:path "pages/A.md" :content "- [[Timestamps]]\n"}
-        file {:path "pages/timestamps.md" :content "- timestamped\n"}]
+        file {:path "pages/timestamps.md" :content (str "- " (sample "timestamped") "\n")}]
     (p/let [conn (<export-in-memory-doc-files
                   [source-file file]
                   {(:path file) {:birthtime created-at :mtime modified-at}})
             page (ldb/get-page @conn "timestamps")
-            block (db-test/find-block-by-content @conn "timestamped")]
+            block (db-test/find-block-by-content @conn (sample "timestamped"))]
       (is (= (.getTime created-at) (:block/created-at page) (:block/created-at block)))
       (is (= (.getTime modified-at) (:block/updated-at page) (:block/updated-at block)))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
@@ -1446,24 +1447,24 @@ abc
 (deftest-async export-doc-files-keeps-journal-page-created-at-on-journal-day
   (let [expected (date-time-util/journal-day->ms 20240308)
         modified-at (js/Date. "2025-08-02T00:00:00.000Z")
-        journal {:path "journals/2024_03_08.md" :content "- journal block\n"}]
+        journal {:path "journals/2024_03_08.md" :content (str "- " (sample "journal block") "\n")}]
     (p/let [conn (<export-in-memory-doc-files
                   [journal]
                   {(:path journal) {:mtime modified-at}})
             page (db-test/find-page-by-title @conn "Mar 8th, 2024")
-            block (db-test/find-block-by-content @conn "journal block")]
+            block (db-test/find-block-by-content @conn (sample "journal block"))]
       (is (= expected (:block/created-at page)))
       (is (= expected (:block/created-at block)))
       (is (not= (.getTime modified-at) (:block/created-at page)))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
 
 (deftest-async import-custom-format-journal-block-keeps-journal-day-created-at
-  (p/let [file (write-temp-graph-file "journals/2024_03_08.md" "- journal block\n")
+  (p/let [file (write-temp-graph-file "journals/2024_03_08.md" (str "- " (sample "journal block") "\n"))
           conn (db-test/create-conn)
           _ (db-pipeline/add-listener conn)
           _ (import-files-to-db [file] conn {:user-config {:journal/page-title-format "yyyy/MM/dd"}})
           journal (ldb/get-journal-page-by-day @conn 20240308)
-          block (db-test/find-block-by-content @conn "journal block")]
+          block (db-test/find-block-by-content @conn (sample "journal block"))]
     (is (= "2024/03/08" (:block/name journal)))
     (is (= (date-time-util/journal-day->ms 20240308) (:block/created-at journal) (:block/created-at block)))))
 
@@ -1478,7 +1479,7 @@ abc
         note {:path "aaa.md"
               :content "when:: [[Dec 28th, 2023]]\n\n- note\n"}
         journal {:path "journals/2023_12_28.md"
-                 :content (str "- journal block\n  id:: " block-uuid "\n")}]
+                 :content (str "- " (sample "journal block") "\n  id:: " block-uuid "\n")}]
     (p/let [conn (<export-in-memory-doc-files [journal note] {})
             page (ldb/get-page @conn "aaa")
             journal-page (ldb/get-journal-page-by-day @conn journal-day)
@@ -1489,7 +1490,7 @@ abc
              (:block/uuid journal-page)))
       (is (= expected-created-at (:block/created-at journal-page)))
       (is (= journal-day (:block/journal-day journal-page)))
-      (is (= "journal block" (:block/title block)))
+      (is (= (sample "journal block") (:block/title block)))
       (is (= (:db/id journal-page) (:db/id (:block/page block))))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
 
@@ -1690,7 +1691,7 @@ abc
         child-only-1-uuid (random-uuid)
         child-only-2-uuid (random-uuid)
         blocks [{:block/uuid parent-uuid
-                 :block/title "source parent"
+                 :block/title (sample "source parent")
                  :block/page [:block/uuid page-uuid]
                  :block/parent {:block/uuid page-uuid}
                  :block/order "a"
@@ -1710,7 +1711,7 @@ abc
                                                 :name "child default"}
                  :block/properties-order [:template :name]}
                 {:block/uuid include-children-only-uuid
-                 :block/title "exclude source block"
+                 :block/title (sample "exclude source block")
                  :block/page [:block/uuid page-uuid]
                  :block/parent {:block/uuid page-uuid}
                  :block/order "c"
@@ -1720,12 +1721,12 @@ abc
                                                 :template-including-parent "false"}
                  :block/properties-order [:template :template-including-parent]}
                 {:block/uuid child-only-1-uuid
-                 :block/title "first child"
+                 :block/title (sample "first child")
                  :block/page [:block/uuid page-uuid]
                  :block/parent [:block/uuid include-children-only-uuid]
                  :block/order "d"}
                 {:block/uuid child-only-2-uuid
-                 :block/title "second child"
+                 :block/title (sample "second child")
                  :block/page [:block/uuid page-uuid]
                  :block/parent [:block/uuid include-children-only-uuid]
                  :block/order "e"}]
@@ -1733,12 +1734,12 @@ abc
         (#'gp-exporter/handle-template-blocks blocks)]
     (testing "template roots replace source blocks"
       (is (= ["trimmed template"
-              "source parent"
+              (sample "source parent")
               "nested child"
               "child"
               "children only"
-              "first child"
-              "second child"]
+              (sample "first child")
+              (sample "second child")]
              (mapv :block/title blocks)))
       (is (= #{parent-uuid child-uuid include-children-only-uuid child-only-1-uuid child-only-2-uuid}
              (set/intersection preserve-empty-properties-uuids
@@ -1750,7 +1751,7 @@ abc
                   (filter #(some #{:logseq.class/Template} (:block/tags %)))
                   (map :block/title)
                   set)))
-      (is (= ["source parent"]
+      (is (= [(sample "source parent")]
              (->> blocks
                   (remove #(some #{:logseq.class/Template} (:block/tags %)))
                   (filter #(= [:block/uuid parent-uuid] (:block/parent %)))
@@ -1804,12 +1805,12 @@ abc
              "pages/source.md" (str "- ![Linked Paper.pdf](" encoded-pdf-uri ")\n")
              "pages/hls__Linked Paper.md" (str "file:: [Linked Paper.pdf](" encoded-pdf-uri ")\n"
                                                "file-path:: " encoded-pdf-uri "\n\n"
-                                               "- External highlight from linked pdf\n"
+                                               (str "- " (sample "External highlight from linked pdf") "\n")
                                                "  ls-type:: annotation\n"
                                                "  hl-page:: 3\n"
                                                "  hl-color:: yellow\n"
                                                "  id:: " annotation-id "\n"
-                                               "- External area highlight from linked pdf\n"
+                                               (str "- " (sample "External area highlight from linked pdf") "\n")
                                                "  ls-type:: annotation\n"
                                                "  hl-page:: 4\n"
                                                "  hl-color:: yellow\n"
@@ -1819,7 +1820,7 @@ abc
                                             " :position {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 10 :height 20},"
                                             "            :rects (),"
                                             "            :page 3},"
-                                            " :content {:text \"External highlight from linked pdf\"},"
+                                            " :content {:text \"" (sample "External highlight from linked pdf") "\"},"
                                             " :properties {:color \"yellow\"}}"
                                             " {:id #uuid \"" area-annotation-id "\","
                                             " :page 4,"
@@ -1836,8 +1837,8 @@ abc
             assets (atom [])
             {:keys [import-state]} (import-file-graph-to-db graph-dir conn {:assets assets})
             asset (db-test/find-block-by-content @conn "Linked Paper")
-            annotation (db-test/find-block-by-content @conn "External highlight from linked pdf")
-            area-annotation (db-test/find-block-by-content @conn "External area highlight from linked pdf")]
+            annotation (db-test/find-block-by-content @conn (sample "External highlight from linked pdf"))
+            area-annotation (db-test/find-block-by-content @conn (sample "External area highlight from linked pdf"))]
       (is (some? asset)
           "Linked file PDF imports as an external Asset")
       (is (= {:block/tags [:logseq.class/Asset]
@@ -1883,7 +1884,7 @@ abc
              "pages/source.md" (str "- ![Linked Paper.PDF](" encoded-pdf-uri ")\n")
              "pages/hls__Linked Paper.md" (str "file:: [Linked Paper.PDF](" encoded-pdf-uri ")\n"
                                                "file-path:: " encoded-pdf-uri "\n\n"
-                                               "- External highlight from linked pdf\n"
+                                               (str "- " (sample "External highlight from linked pdf") "\n")
                                                "  ls-type:: annotation\n"
                                                "  hl-page:: 3\n"
                                                "  hl-color:: yellow\n"
@@ -1893,7 +1894,7 @@ abc
                                             " :position {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 10 :height 20},"
                                             "            :rects (),"
                                             "            :page 3},"
-                                            " :content {:text \"External highlight from linked pdf\"},"
+                                            " :content {:text \"" (sample "External highlight from linked pdf") "\"},"
                                             " :properties {:color \"yellow\"}}]}")}]
       (let [file-path (node-path/join graph-dir relative-path)]
         (fs/mkdirSync (node-path/dirname file-path) #js {:recursive true})
@@ -1902,7 +1903,7 @@ abc
             assets (atom [])
             {:keys [import-state]} (import-file-graph-to-db graph-dir conn {:assets assets})
             asset (db-test/find-block-by-content @conn "Linked Paper")
-            annotation (db-test/find-block-by-content @conn "External highlight from linked pdf")]
+            annotation (db-test/find-block-by-content @conn (sample "External highlight from linked pdf"))]
       (is (some? asset)
           "Linked file PDF imports as an external Asset")
       (is (= {:block/tags [:logseq.class/Asset]
@@ -2783,7 +2784,7 @@ abc
                              {:db/id -2 :block/uuid block-uuid
                               :block/title (page-ref/->page-ref target-uuid)
                               :block/refs [-1]}
-                             {:db/id -3 :block/uuid skipped-uuid :block/title "already stamped"
+                             {:db/id -3 :block/uuid skipped-uuid :block/title (sample "already stamped")
                               :block/tx-id 42 :block/refs [-1]}
                              {:db/id -4 :block/uuid reaction-uuid
                               :block/title (page-ref/->page-ref target-uuid)

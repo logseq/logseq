@@ -1,5 +1,6 @@
 (ns logseq.outliner.move-property-value-undo-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.test.helper :as db-test]
@@ -53,20 +54,20 @@
       (let [conn (db-test/create-conn-with-blocks
                   {:properties {property-key {:logseq.property/type property-type}}
                    :pages-and-blocks
-                   [{:page {:block/title "page"}
-                     :blocks [{:block/title "node"
+                   [{:page {:block/title (sample "page")}
+                     :blocks [{:block/title (sample "node")
                                :build/properties {property-key value-title}
-                               :build/children [{:block/title "child"}]}
-                              {:block/title "dest"}]}]})
+                               :build/children [{:block/title (sample "child")}]}
+                              {:block/title (sample "dest")}]}]})
             property-ident (keyword "user.property" (name property-key))
-            node (db-test/find-block-by-content @conn "node")
-            dest (db-test/find-block-by-content @conn "dest")
+            node (db-test/find-block-by-content @conn (sample "node"))
+            dest (db-test/find-block-by-content @conn (sample "dest"))
             value (get node property-ident)
             value-uuid (:block/uuid value)]
         (is (some? (:db/id value)))
         (is (= property-ident
                (:db/ident (:logseq.property/created-from-property value))))
-        (is (= ["child"] (child-titles node)))
+        (is (= [(sample "child")] (child-titles node)))
 
         (let [inverse (undo-move! conn value dest)
               restored (d/entity @conn [:block/uuid value-uuid])
@@ -84,7 +85,7 @@
               "The node still owns the property value")
           (is (= (:db/id node')
                  (:db/id (:block/parent restored))))
-          (is (= ["child"] (child-titles node'))
+          (is (= [(sample "child")] (child-titles node'))
               "The restored value is not a normal child block")
           (is (not= (:db/id dest')
                     (:db/id (:block/parent restored)))))))))
@@ -97,18 +98,18 @@
       (let [conn (db-test/create-conn-with-blocks
                   {:properties {property-key {:logseq.property/type property-type}}
                    :pages-and-blocks
-                   [{:page {:block/title "page"}
-                     :blocks [{:block/title "node"
+                   [{:page {:block/title (sample "page")}
+                     :blocks [{:block/title (sample "node")
                                :build/properties {property-key value-title}
-                               :build/children [{:block/title "child"}]}]}]})
+                               :build/children [{:block/title (sample "child")}]}]}]})
             property-ident (keyword "user.property" (name property-key))
-            node (db-test/find-block-by-content @conn "node")
+            node (db-test/find-block-by-content @conn (sample "node"))
             value (get node property-ident)
             value-uuid (:block/uuid value)]
         (is (some? (:db/id value)))
         (is (= property-ident
                (:db/ident (:logseq.property/created-from-property value))))
-        (is (= ["child"] (child-titles node)))
+        (is (= [(sample "child")] (child-titles node)))
 
         (let [inverse (undo-delete! conn value)
               restored (d/entity @conn [:block/uuid value-uuid])
@@ -125,7 +126,7 @@
               "The node still owns the property value")
           (is (= (:db/id node')
                  (:db/id (:block/parent restored))))
-          (is (= ["child"] (child-titles node'))
+          (is (= [(sample "child")] (child-titles node'))
               "The restored value is not a normal child block"))))))
 
 (deftest moving-non-page-or-non-normal-page-to-library-is-rejected
@@ -133,12 +134,12 @@
               {:properties {:p-text {:logseq.property/type :default}}
                :classes {:SomeTag {}}
                :pages-and-blocks
-               [{:page {:block/title "page"}
-                 :blocks [{:block/title "node"}]}
-                {:page {:block/title "normal page"}}]})
+               [{:page {:block/title (sample "page")}
+                 :blocks [{:block/title (sample "node")}]}
+                {:page {:block/title (sample "normal page")}}]})
         library (ldb/get-library-page @conn)]
     (is (some? library) "Built-in Library page exists")
-    (doseq [[label entity] [["block" (db-test/find-block-by-content @conn "node")]
+    (doseq [[label entity] [["block" (db-test/find-block-by-content @conn (sample "node"))]
                             ["class" (d/entity @conn :user.class/SomeTag)]
                             ["property" (d/entity @conn :user.property/p-text)]]]
       (testing (str "moving a " label " to Library is a no-op")
@@ -147,7 +148,7 @@
                   (:db/id (:block/parent (d/entity @conn (:db/id entity)))))
             (str "The " label " was not moved"))))
     (testing "moving a normal page to Library is allowed"
-      (let [page (db-test/find-page-by-title @conn "normal page")]
+      (let [page (db-test/find-page-by-title @conn (sample "normal page"))]
         (outliner-core/move-blocks! conn [page] library {:sibling? false})
         (is (= (:db/id library)
                (:db/id (:block/parent (d/entity @conn (:db/id page))))))))))
@@ -159,11 +160,11 @@
                   {:properties {:p-many {:logseq.property/type :default
                                          :db/cardinality :many}}
                    :pages-and-blocks
-                   [{:page {:block/title "page"}
-                     :blocks [{:block/title "node"
+                   [{:page {:block/title (sample "page")}
+                     :blocks [{:block/title (sample "node")
                                :build/properties {:p-many #{"alpha" "beta"}}
-                               :build/children [{:block/title "child"}]}]}]})
-            node (db-test/find-block-by-content @conn "node")
+                               :build/children [{:block/title (sample "child")}]}]}]})
+            node (db-test/find-block-by-content @conn (sample "node"))
             values (:user.property/p-many node)
             value (some #(when (= value-title (:block/title %)) %) values)
             value-uuid (:block/uuid value)]
@@ -182,4 +183,4 @@
                       (map :db/id)
                       set)))
           (is (= 2 (count (:user.property/p-many node'))))
-          (is (= ["child"] (child-titles node'))))))))
+          (is (= [(sample "child")] (child-titles node'))))))))

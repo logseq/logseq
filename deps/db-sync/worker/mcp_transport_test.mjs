@@ -1,3 +1,4 @@
+import sample from "../../test-support/sample.cjs";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -59,7 +60,7 @@ for (const method of ["HEAD", "DELETE", "PUT", "PATCH", "OPTIONS"]) {
 
 const initialize = {
   jsonrpc: "2.0", id: 1, method: "initialize",
-  params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "transport-test", version: "1.0" } },
+  params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: sample("transport-test"), version: "1.0" } },
 };
 
 for (const accept of [undefined, "application/json", "application/json, text/event-stream"]) {
@@ -102,7 +103,7 @@ test("concurrent SSE reconnect attempts all terminate", async () => {
 });
 
 test("SDK client initializes, discovers tools and pings after a rejected SSE probe", async () => {
-  const client = new Client({ name: "transport-test", version: "1.0" });
+  const client = new Client({ name: sample("transport-test"), version: "1.0" });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     const { tools } = await client.listTools();

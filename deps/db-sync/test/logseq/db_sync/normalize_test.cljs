@@ -1,5 +1,6 @@
 (ns logseq.db-sync.normalize-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.common.normalize :as db-normalize]
@@ -94,15 +95,15 @@
 (deftest reorder-retract-entity-preserves-transaction-groups-test
   (let [recreated-uuid (random-uuid)
         deleted-uuid (random-uuid)
-        unrelated-before [:db/add 7 :block/title "unrelated before" 1]
+        unrelated-before [:db/add 7 :block/title (sample "unrelated before") 1]
         numeric-retract [:db/retractEntity 42]
-        lookup-datom [:db/retract [:block/uuid deleted-uuid] :block/title "deleted" 1]
+        lookup-datom [:db/retract [:block/uuid deleted-uuid] :block/title (sample "deleted") 1]
         recreated-retract [:db/retractEntity [:block/uuid recreated-uuid]]
         uuid-add [:db/add -1 :block/uuid recreated-uuid 1]
-        recreated-datom [:db/add [:block/uuid recreated-uuid] :block/title "recreated" 1]
+        recreated-datom [:db/add [:block/uuid recreated-uuid] :block/title (sample "recreated") 1]
         lookup-retract [:db/retractEntity [:block/uuid deleted-uuid]]
-        numeric-datom [:db/retract 42 :block/title "numeric" 1]
-        unrelated-after [:db/add 8 :block/title "unrelated after" 1]
+        numeric-datom [:db/retract 42 :block/title (sample "numeric") 1]
+        unrelated-after [:db/add 8 :block/title (sample "unrelated after") 1]
         tx-data [unrelated-before
                  numeric-retract
                  lookup-datom
@@ -125,28 +126,28 @@
 
 (deftest normalize-tx-data-keeps-title-retract-without-replacement-test
   (let [conn (new-conn)
-        page-uuid (create-page! conn "Page")
-        tx-report (d/transact! conn [[:db/retract [:block/uuid page-uuid] :block/title "Page"]])
+        page-uuid (create-page! conn (sample "Page"))
+        tx-report (d/transact! conn [[:db/retract [:block/uuid page-uuid] :block/title (sample "Page")]])
         normalized (db-normalize/normalize-tx-data (:db-after tx-report)
                                                    (:db-before tx-report)
                                                    (:tx-data tx-report))
         tx-data (mapv op-e-a-v normalized)]
     (testing "keeps :block/title retract when no replacement title exists in same tx"
-      (is (= [[:db/retract [:block/uuid page-uuid] :block/title "Page"]]
+      (is (= [[:db/retract [:block/uuid page-uuid] :block/title (sample "Page")]]
              tx-data)))))
 
 (deftest normalize-tx-data-drops-title-retract-when-replaced-test
   (let [conn (new-conn)
-        page-uuid (create-page! conn "Page")
+        page-uuid (create-page! conn (sample "Page"))
         tx-report (d/transact! conn [{:block/uuid page-uuid
-                                      :block/title "Page 2"}])
+                                      :block/title (sample "Page 2")}])
         normalized (db-normalize/normalize-tx-data (:db-after tx-report)
                                                    (:db-before tx-report)
                                                    (:tx-data tx-report))
         tx-data (mapv op-e-a-v normalized)]
     (testing "keeps old :block/title retract and new add during title update"
-      (is (some #(= [:db/add [:block/uuid page-uuid] :block/title "Page 2"] %) tx-data))
-      (is (some #(= [:db/retract [:block/uuid page-uuid] :block/title "Page"] %) tx-data)))))
+      (is (some #(= [:db/add [:block/uuid page-uuid] :block/title (sample "Page 2")] %) tx-data))
+      (is (some #(= [:db/retract [:block/uuid page-uuid] :block/title (sample "Page")] %) tx-data)))))
 
 (deftest normalize-tx-data-keeps-recreated-normal-blocks-test
   (testing "retract + recreate for normal blocks should not drop recreated entity datoms"
@@ -156,17 +157,17 @@
           sibling-uuid (random-uuid)
           child-uuid (random-uuid)
           _ (d/transact! conn [{:block/uuid target-uuid
-                                :block/title "old-target"
+                                :block/title (sample "old-target")
                                 :block/page [:block/uuid page-uuid]
                                 :block/parent [:block/uuid page-uuid]
                                 :block/order "a0"}
                                {:block/uuid sibling-uuid
-                                :block/title "sibling"
+                                :block/title (sample "sibling")
                                 :block/page [:block/uuid page-uuid]
                                 :block/parent [:block/uuid page-uuid]
                                 :block/order "a1"}
                                {:block/uuid child-uuid
-                                :block/title "child"
+                                :block/title (sample "child")
                                 :block/page [:block/uuid page-uuid]
                                 :block/parent [:block/uuid target-uuid]
                                 :block/order "a0"}])
@@ -176,11 +177,11 @@
           tx-report-a (d/with db-before
                               [[:db/retractEntity [:block/uuid target-uuid]]
                                [:db/add -1 :block/uuid target-uuid]
-                               [:db/add -1 :block/title "new-target-a"]
+                               [:db/add -1 :block/title (sample "new-target-a")]
                                [:db/add -1 :block/page [:block/uuid page-uuid]]
                                [:db/add -1 :block/parent [:block/uuid page-uuid]]
                                [:db/add -1 :block/order "a0"]
-                               [:db/add [:block/uuid sibling-uuid] :block/title "sibling-2"]]
+                               [:db/add [:block/uuid sibling-uuid] :block/title (sample "sibling-2")]]
                               {})
           normalized-a (db-normalize/normalize-tx-data (:db-after tx-report-a)
                                                        (:db-before tx-report-a)
@@ -190,12 +191,12 @@
           tx-report-b (d/with db-before
                               [[:db/retractEntity [:block/uuid target-uuid]]
                                [:db/add -1 :block/uuid target-uuid]
-                               [:db/add -1 :block/title "new-target-b"]
+                               [:db/add -1 :block/title (sample "new-target-b")]
                                [:db/add -1 :block/page [:block/uuid page-uuid]]
                                [:db/add -1 :block/parent [:block/uuid page-uuid]]
                                [:db/add -1 :block/order "a2"]
                                [:db/add [:block/uuid child-uuid] :block/parent [:block/uuid target-uuid]]
-                               [:db/add [:block/uuid sibling-uuid] :block/title "sibling-3"]]
+                               [:db/add [:block/uuid sibling-uuid] :block/title (sample "sibling-3")]]
                               {})
           normalized-b (db-normalize/normalize-tx-data (:db-after tx-report-b)
                                                        (:db-before tx-report-b)
@@ -215,14 +216,14 @@
           child-uuid (random-uuid)
           now (js/Date.now)
           _ (d/transact! conn [{:block/uuid parent-uuid
-                                :block/title "parent"
+                                :block/title (sample "parent")
                                 :block/created-at now
                                 :block/updated-at now
                                 :block/page [:block/uuid page-uuid]
                                 :block/parent [:block/uuid page-uuid]
                                 :block/order "a0"}
                                {:block/uuid child-uuid
-                                :block/title "child"
+                                :block/title (sample "child")
                                 :block/created-at now
                                 :block/updated-at now
                                 :block/page [:block/uuid page-uuid]
@@ -251,8 +252,8 @@
           value-uuid (random-uuid)
           now (js/Date.now)]
       (d/transact! conn [{:block/uuid property-uuid
-                          :block/name "p"
-                          :block/title "P"
+                          :block/name (sample "p")
+                          :block/title (sample "P")
                           :db/ident :user.property/p
                           :db/valueType :db.type/ref
                           :db/cardinality :db.cardinality/one
@@ -263,7 +264,7 @@
                           :block/parent [:block/uuid page-uuid]
                           :block/order "a0"}
                          {:block/uuid block-uuid
-                          :block/title "target"
+                          :block/title (sample "target")
                           :block/page [:block/uuid page-uuid]
                           :block/parent [:block/uuid page-uuid]
                           :block/order "a1"
@@ -298,8 +299,8 @@
           value-uuid (random-uuid)
           now (js/Date.now)]
       (d/transact! conn [{:block/uuid property-uuid
-                          :block/name "p"
-                          :block/title "P"
+                          :block/name (sample "p")
+                          :block/title (sample "P")
                           :db/ident :user.property/p
                           :db/valueType :db.type/ref
                           :db/cardinality :db.cardinality/one
@@ -310,7 +311,7 @@
                           :block/parent [:block/uuid page-uuid]
                           :block/order "a0"}
                          {:block/uuid block-uuid
-                          :block/title "target"
+                          :block/title (sample "target")
                           :block/page [:block/uuid page-uuid]
                           :block/parent [:block/uuid page-uuid]
                           :block/order "a1"

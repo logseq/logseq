@@ -1,5 +1,6 @@
 (ns logseq.outliner.recycle-test
-  (:require [cljs.test :refer [deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is]]
             [datascript.core :as d]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
@@ -35,8 +36,8 @@
 
 (deftest recycle-page-creates-page-tagged-recycle-when-missing
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}}])
-        page (ldb/get-page @conn "page1")
+              [{:page {:block/title (sample "page1")}}])
+        page (ldb/get-page @conn (sample "page1"))
         page-id (:db/id page)]
     (retract-recycle-page! conn)
     (is (nil? (recycle-page @conn)))
@@ -45,8 +46,8 @@
 
 (deftest recycle-page-repairs-untagged-recycle
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}}])
-        page (ldb/get-page @conn "page1")
+              [{:page {:block/title (sample "page1")}}])
+        page (ldb/get-page @conn (sample "page1"))
         page-id (:db/id page)
         recycle (recycle-page @conn)]
     (untag-recycle-page! conn)
@@ -58,37 +59,37 @@
 
 (deftest restore-recycled-page-removes-recycle-parent
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1"}]}])
-        page (ldb/get-page @conn "page1")]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1")}]}])
+        page (ldb/get-page @conn (sample "page1"))]
     (recycle/recycle-page-tx-data @conn page {})
     (ldb/transact! conn (recycle/recycle-page-tx-data @conn page {}) {:outliner-op :delete-page})
     (recycle/restore! conn (:block/uuid page))
-    (let [page' (ldb/get-page @conn "page1")]
+    (let [page' (ldb/get-page @conn (sample "page1"))]
       (is (nil? (:block/parent page')))
       (is (nil? (:logseq.property/deleted-at page')))
       (is (nil? (:logseq.property.recycle/original-parent page'))))))
 
 (deftest apply-ops-restore-recycled-page-removes-recycle-parent
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1"}]}])
-        page (ldb/get-page @conn "page1")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1")}]}])
+        page (ldb/get-page @conn (sample "page1"))
         page-uuid (:block/uuid page)]
     (ldb/transact! conn (recycle/recycle-page-tx-data @conn page {}) {:outliner-op :delete-page})
     (is (true? (ldb/recycled? (d/entity @conn [:block/uuid page-uuid]))))
     (outliner-op/apply-ops! conn [[:restore-recycled [page-uuid]]] {})
-    (let [page' (ldb/get-page @conn "page1")]
+    (let [page' (ldb/get-page @conn (sample "page1"))]
       (is (nil? (:block/parent page')))
       (is (nil? (:logseq.property/deleted-at page')))
       (is (nil? (:logseq.property.recycle/original-parent page'))))))
 
 (deftest permanently-delete-recycled-page-removes-page-and-descendants
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1"}]}])
-        page (ldb/get-page @conn "page1")
-        block (db-test/find-block-by-content @conn "b1")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1")}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        block (db-test/find-block-by-content @conn (sample "b1"))
         page-uuid (:block/uuid page)
         block-uuid (:block/uuid block)]
     (ldb/transact! conn (recycle/recycle-page-tx-data @conn page {}) {:outliner-op :delete-page})
@@ -99,14 +100,14 @@
 
 (deftest permanently-delete-recycled-page-removes-blocks-parented-by-page
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}}
-               {:page {:block/title "page2"}}])
-        page1 (ldb/get-page @conn "page1")
-        page2 (ldb/get-page @conn "page2")
+              [{:page {:block/title (sample "page1")}}
+               {:page {:block/title (sample "page2")}}])
+        page1 (ldb/get-page @conn (sample "page1"))
+        page2 (ldb/get-page @conn (sample "page2"))
         block-uuid (random-uuid)
         now (common-util/time-ms)]
     (d/transact! conn [{:block/uuid block-uuid
-                        :block/title "parented by page1"
+                        :block/title (sample "parented by page1")
                         :block/created-at now
                         :block/updated-at now
                         :block/parent (:db/id page1)
@@ -119,10 +120,10 @@
 
 (deftest permanently-delete-recycled-converted-page-removes-property-value-blocks
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "outer"}
-                :blocks [{:block/title "target"
+              [{:page {:block/title (sample "outer")}
+                :blocks [{:block/title (sample "target")
                           :build/properties {:default "value"}}]}])
-        target (db-test/find-block-by-content @conn "target")
+        target (db-test/find-block-by-content @conn (sample "target"))
         target-id (:db/id target)
         target-uuid (:block/uuid target)
         value-id (d/q '[:find ?value .
@@ -132,7 +133,7 @@
                         [?value :logseq.property/created-from-property]]
                       @conn target-id)]
     (d/transact! conn [[:db/retract target-id :block/page]
-                       [:db/add target-id :block/name "target"]
+                       [:db/add target-id :block/name (sample "target")]
                        [:db/add target-id :block/tags :logseq.class/Page]])
     (let [page (d/entity @conn target-id)]
       (ldb/transact! conn (recycle/recycle-page-tx-data @conn page {}) {:outliner-op :delete-page}))
@@ -142,13 +143,13 @@
 
 (deftest gc-recycled-converted-page-removes-property-value-blocks
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "outer"}
-                :blocks [{:block/title "target"
+              [{:page {:block/title (sample "outer")}
+                :blocks [{:block/title (sample "target")
                           :build/properties {:default "value"}}
-                         {:block/title "unrelated"}]}])
-        outer (ldb/get-page @conn "outer")
-        target (db-test/find-block-by-content @conn "target")
-        unrelated (db-test/find-block-by-content @conn "unrelated")
+                         {:block/title (sample "unrelated")}]}])
+        outer (ldb/get-page @conn (sample "outer"))
+        target (db-test/find-block-by-content @conn (sample "target"))
+        unrelated (db-test/find-block-by-content @conn (sample "unrelated"))
         target-id (:db/id target)
         value-id (d/q '[:find ?value .
                         :in $ ?target
@@ -157,7 +158,7 @@
                         [?value :logseq.property/created-from-property]]
                       @conn target-id)]
     (d/transact! conn [[:db/retract target-id :block/page]
-                       [:db/add target-id :block/name "target"]
+                       [:db/add target-id :block/name (sample "target")]
                        [:db/add target-id :block/tags :logseq.class/Page]])
     (let [page (d/entity @conn target-id)]
       (ldb/transact! conn
@@ -171,8 +172,8 @@
 
 (deftest gc-keeps-unexpired-recycled-page
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}}])
-        page (ldb/get-page @conn "page1")
+              [{:page {:block/title (sample "page1")}}])
+        page (ldb/get-page @conn (sample "page1"))
         page-id (:db/id page)]
     (ldb/transact! conn
                    (recycle/recycle-page-tx-data @conn page {:now-ms 0})
@@ -182,10 +183,10 @@
 
 (deftest apply-ops-permanently-delete-recycled-page-removes-page-and-descendants
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1"}]}])
-        page (ldb/get-page @conn "page1")
-        block (db-test/find-block-by-content @conn "b1")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1")}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        block (db-test/find-block-by-content @conn (sample "b1"))
         page-uuid (:block/uuid page)
         block-uuid (:block/uuid block)]
     (ldb/transact! conn (recycle/recycle-page-tx-data @conn page {}) {:outliner-op :delete-page})
@@ -196,12 +197,12 @@
 
 (deftest permanently-delete-recycled-block-removes-subtree-only
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "parent"
-                          :build/children [{:block/title "child"}]}]}])
-        page (ldb/get-page @conn "page1")
-        parent (db-test/find-block-by-content @conn "parent")
-        child (db-test/find-block-by-content @conn "child")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "parent")
+                          :build/children [{:block/title (sample "child")}]}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        parent (db-test/find-block-by-content @conn (sample "parent"))
+        child (db-test/find-block-by-content @conn (sample "child"))
         parent-uuid (:block/uuid parent)
         child-uuid (:block/uuid child)]
     (ldb/transact! conn (recycle/recycle-blocks-tx-data @conn [parent] {}) {:outliner-op :delete-blocks})
@@ -213,11 +214,11 @@
 
 (deftest apply-ops-permanently-delete-recycled-block-removes-subtree-only
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "parent"
-                          :build/children [{:block/title "child"}]}]}])
-        parent (db-test/find-block-by-content @conn "parent")
-        child (db-test/find-block-by-content @conn "child")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "parent")
+                          :build/children [{:block/title (sample "child")}]}]}])
+        parent (db-test/find-block-by-content @conn (sample "parent"))
+        child (db-test/find-block-by-content @conn (sample "child"))
         parent-uuid (:block/uuid parent)
         child-uuid (:block/uuid child)]
     (ldb/transact! conn (recycle/recycle-blocks-tx-data @conn [parent] {}) {:outliner-op :delete-blocks})
@@ -324,16 +325,16 @@
 
 (deftest permanently-delete-recycled-block-removes-corresponding-view-history
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target"}]}])
-        target (db-test/find-block-by-content @conn "target")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target")}]}])
+        target (db-test/find-block-by-content @conn (sample "target"))
         target-uuid (:block/uuid target)
         view-uuid (random-uuid)
         target-history-uuid (random-uuid)
         view-history-uuid (random-uuid)
         now (common-util/time-ms)
         _ (d/transact! conn [{:block/uuid view-uuid
-                              :block/title "target view"
+                              :block/title (sample "target view")
                               :block/created-at now
                               :block/updated-at now
                               :logseq.property/view-for (:db/id target)

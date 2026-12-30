@@ -15,6 +15,10 @@
 ;; These tests are copied to and should be kept in sync with logseq.db.misc-test
 ;; Tests edge cases as described in https://clojure.org/reference/reader#_symbols
 (deftest create-db-ident-from-name
+  (testing "Unicode names yield readable identifiers without namespace separators"
+    (let [ident (db-ident/create-db-ident-from-name "user.property" "探𠮷/עברית.👩🏽‍💻q\u0301")]
+      (is (valid-edn-keyword? ident))
+      (is (not (re-find #"[/.]" (name ident))))))
   (testing "Symbols begin with a non-numeric character and can contain alphanumeric characters and *, +, !, -, _, ', ?, <, > and ="
     (is (valid-edn-keyword? (db-ident/create-db-ident-from-name "user.property" "f@!{h[#"))
         "Kw created from name containing invalid special characters is valid edn")

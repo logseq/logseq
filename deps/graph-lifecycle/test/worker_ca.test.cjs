@@ -1,3 +1,4 @@
+const sample = require('../../test-support/sample.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +28,7 @@ test('graph workers default to system CAs and preserve explicit configuration', 
       for (const configured of [undefined, '0']) {
         delete process.env[envKey];
         if (configured !== undefined) process.env[explicitKey] = configured;
-        const repo = `${owner}-${configured ?? 'default'}`;
+        const repo = sample.short(`${owner}-${configured ?? 'default'}`);
         await lifecycle.createGraph(storage, repo);
         await lifecycle.startGraph({ storage, repo, script, owner, extraArgs: ['--mode', 'normal'] });
         try {

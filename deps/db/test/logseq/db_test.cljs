@@ -1,5 +1,6 @@
 (ns logseq.db-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [datascript.storage :as ds-storage :refer [IStorage]]
             [logseq.db :as ldb]
@@ -36,25 +37,25 @@
 
 (def class-parents-data
   [{:block/tags :logseq.class/Tag
-    :block/title "x"
-    :block/name "x"
+    :block/title (sample "x")
+    :block/name (sample "x")
     :block/uuid #uuid "6c353967-f79b-4785-b804-a39b81d72461"}
    {:block/tags :logseq.class/Tag
-    :block/title "y"
-    :block/name "y"
+    :block/title (sample "y")
+    :block/name (sample "y")
     :block/uuid #uuid "7008db08-ba0c-4aa9-afc6-7e4783e40a99"
     :logseq.property.class/extends [:block/uuid #uuid "6c353967-f79b-4785-b804-a39b81d72461"]}
    {:block/tags :logseq.class/Tag
-    :block/title "z"
-    :block/name "z"
+    :block/title (sample "z")
+    :block/name (sample "z")
     :block/uuid #uuid "d95f2912-a7af-41b9-8ed5-28861f7fc0be"
     :logseq.property.class/extends [:block/uuid #uuid "7008db08-ba0c-4aa9-afc6-7e4783e40a99"]}])
 
 (deftest derived-block-properties-are-never-transacted
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "linked page"} :blocks [{:block/title "host"}]}])
-        host (:db/id (db-test/find-block-by-content @conn "host"))
-        page (:db/id (ldb/get-page @conn "linked page"))
+              [{:page {:block/title (sample "linked page")} :blocks [{:block/title (sample "host")}]}])
+        host (:db/id (db-test/find-block-by-content @conn (sample "host")))
+        page (:db/id (ldb/get-page @conn (sample "linked page")))
         props {:block/tags #{:logseq.class/Page}}]
     (ldb/transact! conn [{:db/id host :block/properties props
                           :block/refs [{:db/id page :block/properties props}]}])
@@ -67,7 +68,7 @@
       (let [before @conn]
         (is (thrown-with-msg? js/Error #"derived attribute"
                               (db-test/silence-stderr
-                               (ldb/transact! conn [[:db/add host :block/title "changed"] op] tx-meta))))
+                               (ldb/transact! conn [[:db/add host :block/title (sample "changed")] op] tx-meta))))
         (is (identical? before @conn))))
     (d/transact! conn [[:db/add host :block/properties []]])
     (ldb/transact! conn [[:db/retract host :block/properties]])
@@ -76,8 +77,8 @@
 (deftest get-class-extends
   (let [conn (db-test/create-conn)]
     (d/transact! conn class-parents-data)
-    (is (= #{"x" "y"}
-           (->> (ldb/get-class-extends (ldb/get-page @conn "z"))
+    (is (= #{(sample "x") (sample "y")}
+           (->> (ldb/get-class-extends (ldb/get-page @conn (sample "z")))
                 (map :block/title)
                 set)))))
 
@@ -109,22 +110,22 @@
   (let [conn (db-test/create-conn)]
     (d/transact! conn
                  [{:db/id -1
-                   :block/title "page"
-                   :block/name "page"}
+                   :block/title (sample "page")
+                   :block/name (sample "page")}
                   {:db/id -2
                    :db/ident :user.property/p}
                   {:db/id -3
-                   :block/title "ordinary before"
+                   :block/title (sample "ordinary before")
                    :block/parent -1
                    :block/order "a0"}
                   (merge
                    {:db/id -4
-                    :block/title "property value"
+                    :block/title (sample "property value")
                     :block/parent -1
                     :block/order "a1"}
                    middle-attrs)
                   {:db/id -5
-                   :block/title "ordinary after"
+                   :block/title (sample "ordinary after")
                    :block/parent -1
                    :block/order "a2"}])
     conn))
@@ -140,8 +141,8 @@
 (deftest ordinary-sibling-skips-created-from-property-children
   (let [conn (create-sibling-conn
               {:logseq.property/created-from-property -2})
-        before (block-by-title @conn "ordinary before")
-        after (block-by-title @conn "ordinary after")]
+        before (block-by-title @conn (sample "ordinary before"))
+        after (block-by-title @conn (sample "ordinary after"))]
     (is (some? before))
     (is (some? after))
     (is (= (:db/id before) (:db/id (ldb/get-left-sibling after))))
@@ -150,8 +151,8 @@
 (deftest ordinary-sibling-skips-closed-value-property-children
   (let [conn (create-sibling-conn
               {:block/closed-value-property -2})
-        before (block-by-title @conn "ordinary before")
-        after (block-by-title @conn "ordinary after")]
+        before (block-by-title @conn (sample "ordinary before"))
+        after (block-by-title @conn (sample "ordinary after"))]
     (is (some? before))
     (is (some? after))
     (is (= (:db/id before) (:db/id (ldb/get-left-sibling after))))
@@ -228,24 +229,24 @@
 (deftest batch-transact-with-temp-conn-preserves-retracts-test
   (testing "temp conn batch replays retractions instead of treating every datom as an add"
     (let [conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "page 1"}
-                                     :blocks [{:block/title "old"}]}]})
-          block (db-test/find-block-by-content @conn "old")
+                {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                     :blocks [{:block/title (sample "old")}]}]})
+          block (db-test/find-block-by-content @conn (sample "old"))
           block-id (:db/id block)]
       (ldb/batch-transact-with-temp-conn!
        conn
        {}
        (fn [temp-conn]
-         (ldb/transact! temp-conn [[:db/retract [:block/uuid (:block/uuid block)] :block/title "old"]])
-         (ldb/transact! temp-conn [[:db/add [:block/uuid (:block/uuid block)] :block/title "new"]])))
-      (is (= "new" (:block/title (d/entity @conn block-id)))))))
+         (ldb/transact! temp-conn [[:db/retract [:block/uuid (:block/uuid block)] :block/title (sample "old")]])
+         (ldb/transact! temp-conn [[:db/add [:block/uuid (:block/uuid block)] :block/title (sample "new")]])))
+      (is (= (sample "new") (:block/title (d/entity @conn block-id)))))))
 
 (deftest batch-transact-with-temp-conn-preserves-cardinality-one-schema-test
   (testing "temp conn emits replacement retractions for cardinality-one attrs"
     (let [conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "page 1"}
-                                     :blocks [{:block/title "old"}]}]})
-          block (db-test/find-block-by-content @conn "old")
+                {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                     :blocks [{:block/title (sample "old")}]}]})
+          block (db-test/find-block-by-content @conn (sample "old"))
           block-id (:db/id block)]
       (ldb/transact! conn [[:db/add block-id :block/order "a0"]])
       (ldb/batch-transact-with-temp-conn!
@@ -284,13 +285,13 @@
   (testing "cardinality-one history ref replacement on temp conn does not delete the history entity"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice a"}
-                            {:block/title "Choice b"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-a (db-test/find-block-by-content @conn "Choice a")
-          choice-b (db-test/find-block-by-content @conn "Choice b")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice a")}
+                            {:block/title (sample "Choice b")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-a (db-test/find-block-by-content @conn (sample "Choice a"))
+          choice-b (db-test/find-block-by-content @conn (sample "Choice b"))
           history-uuid (random-uuid)
           now (js/Date.now)
           _ (d/transact! conn [{:block/uuid history-uuid
@@ -313,27 +314,27 @@
 (deftest batch-transact-with-temp-conn-before-commit-can-abort-live-commit-test
   (testing "before-commit runs after temp work and before the live conn is modified"
     (let [conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "page 1"}
-                                     :blocks [{:block/title "old"}]}]})
-          block (db-test/find-block-by-content @conn "old")
+                {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                     :blocks [{:block/title (sample "old")}]}]})
+          block (db-test/find-block-by-content @conn (sample "old"))
           block-id (:db/id block)]
       (is (thrown? js/Error
                    (ldb/batch-transact-with-temp-conn!
                     conn
                     {}
                     (fn [temp-conn]
-                      (ldb/transact! temp-conn [[:db/add [:block/uuid (:block/uuid block)] :block/title "new"]]))
+                      (ldb/transact! temp-conn [[:db/add [:block/uuid (:block/uuid block)] :block/title (sample "new")]]))
                     {:before-commit #(throw (js/Error. "abort before commit"))})))
-      (is (= "old" (:block/title (d/entity @conn block-id)))))))
+      (is (= (sample "old") (:block/title (d/entity @conn block-id)))))))
 
 (deftest validated-transact-retries-when-live-conn-changes-before-commit-test
   (testing "validated transact does not overwrite a concurrent live commit"
     (let [conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "page 1"}
-                                     :blocks [{:block/title "first"}
-                                              {:block/title "second"}]}]})
-          first-block (db-test/find-block-by-content @conn "first")
-          second-block (db-test/find-block-by-content @conn "second")
+                {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                     :blocks [{:block/title (sample "first")}
+                                              {:block/title (sample "second")}]}]})
+          first-block (db-test/find-block-by-content @conn (sample "first"))
+          second-block (db-test/find-block-by-content @conn (sample "second"))
           injected? (atom false)
           original-pipeline @ldb/*transact-pipeline-fn]
       (try
@@ -342,22 +343,22 @@
            (when (and (not @injected?)
                       (some (fn [datom]
                               (and (= :block/title (:a datom))
-                                   (= "first updated" (:v datom))))
+                                   (= (sample "first updated") (:v datom))))
                             (:tx-data tx-report)))
              (reset! injected? true)
-             (ldb/transact! conn [[:db/add (:db/id second-block) :block/title "second updated"]]))
+             (ldb/transact! conn [[:db/add (:db/id second-block) :block/title (sample "second updated")]]))
            tx-report))
-        (ldb/transact! conn [[:db/add (:db/id first-block) :block/title "first updated"]])
-        (is (= "first updated" (:block/title (d/entity @conn (:db/id first-block)))))
-        (is (= "second updated" (:block/title (d/entity @conn (:db/id second-block)))))
+        (ldb/transact! conn [[:db/add (:db/id first-block) :block/title (sample "first updated")]])
+        (is (= (sample "first updated") (:block/title (d/entity @conn (:db/id first-block)))))
+        (is (= (sample "second updated") (:block/title (d/entity @conn (:db/id second-block)))))
         (finally
           (reset! ldb/*transact-pipeline-fn original-pipeline))))))
 
 (deftest fix-db-transact-runs-pipeline-without-recursive-validation-test
   (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks [{:page {:block/title "page 1"}
-                                   :blocks [{:block/title "before"}]}]})
-        block (db-test/find-block-by-content @conn "before")
+              {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                   :blocks [{:block/title (sample "before")}]}]})
+        block (db-test/find-block-by-content @conn (sample "before"))
         block-id (:db/id block)
         original-pipeline @ldb/*transact-pipeline-fn]
     (try
@@ -375,9 +376,9 @@
                       (throw (js/Error. "Repair transactions must not recursively validate")))]
         (ldb/transact! conn
                        [{:db/id block-id
-                         :block/title "after"}]
+                         :block/title (sample "after")}]
                        {:fix-db? true}))
-      (is (= "after" (:block/title (d/entity @conn block-id))))
+      (is (= (sample "after") (:block/title (d/entity @conn block-id))))
       (is (= 42 (:block/tx-id (d/entity @conn block-id)))
           "Repair transactions commit canonical data produced by the pipeline.")
       (finally
@@ -385,9 +386,9 @@
 
 (deftest transact-new-graph-refs-skips-pipeline-test
   (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks [{:page {:block/title "page 1"}
-                                   :blocks [{:block/title "before"}]}]})
-        block (db-test/find-block-by-content @conn "before")
+              {:pages-and-blocks [{:page {:block/title (sample "page 1")}
+                                   :blocks [{:block/title (sample "before")}]}]})
+        block (db-test/find-block-by-content @conn (sample "before"))
         block-id (:db/id block)
         pipeline-calls (atom 0)
         original-pipeline @ldb/*transact-pipeline-fn]
@@ -398,11 +399,11 @@
          tx-report))
       (ldb/transact! conn
                      [{:db/id block-id
-                       :block/title "after"}]
+                       :block/title (sample "after")}]
                      {:transact-new-graph-refs? true})
       (is (zero? @pipeline-calls)
           "Import finalize already wrote :block/refs; do not rebuild them in the pipeline.")
-      (is (= "after" (:block/title (d/entity @conn block-id))))
+      (is (= (sample "after") (:block/title (d/entity @conn block-id))))
       (finally
         (reset! ldb/*transact-pipeline-fn original-pipeline)))))
 
@@ -420,7 +421,7 @@
        (d/transact! batch-conn [[:db/retract 28446 :block/uuid block-uuid]])
        (d/transact! batch-conn [[:db/add 28447 :block/uuid block-uuid]])))
     ;; Next tx uses tail-only persistence.
-    (d/transact! conn [[:db/add 1 :filler "x"]])
+    (d/transact! conn [[:db/add 1 :filler (sample "x")]])
     (let [tail     (get @(:*disk storage) @#'ds-storage/tail-addr)
           stale?   (some (fn [[e a v _tx]]
                            (and (= 28446 e)
@@ -441,14 +442,14 @@
                  :classes {:Person {}
                            :Project {}}
                  :pages-and-blocks
-                 [{:page {:block/title "Alice"
+                 [{:page {:block/title (sample "Alice")
                           :build/tags [:Person]
-                          :build/properties {:friend [:build/page {:block/title "Bob"}]}}}
-                  {:page {:block/title "Bob"}}
-                  {:page {:block/title "Charlie"
+                          :build/properties {:friend [:build/page {:block/title (sample "Bob")}]}}}
+                  {:page {:block/title (sample "Bob")}}
+                  {:page {:block/title (sample "Charlie")
                           :build/tags [:Project]
-                          :build/properties {:friend [:build/page {:block/title "Bob"}]}}}]})
-          target (db-test/find-page-by-title @conn "Bob")]
+                          :build/properties {:friend [:build/page {:block/title (sample "Bob")}]}}}]})
+          target (db-test/find-page-by-title @conn (sample "Bob"))]
       (is (empty? (ldb/get-bidirectional-properties @conn (:db/id target))))))
 
   (testing "enabled per class"
@@ -458,40 +459,40 @@
                  :classes {:Person {:build/properties {:logseq.property.class/enable-bidirectional? true}}
                            :Project {}}
                  :pages-and-blocks
-                 [{:page {:block/title "Alice"
+                 [{:page {:block/title (sample "Alice")
                           :build/tags [:Person]
-                          :build/properties {:friend [:build/page {:block/title "Bob"}]}}}
-                  {:page {:block/title "Bob"}}
-                  {:page {:block/title "Charlie"
+                          :build/properties {:friend [:build/page {:block/title (sample "Bob")}]}}}
+                  {:page {:block/title (sample "Bob")}}
+                  {:page {:block/title (sample "Charlie")
                           :build/tags [:Project]
-                          :build/properties {:friend [:build/page {:block/title "Bob"}]}}}]})
-          target (db-test/find-page-by-title @conn "Bob")
+                          :build/properties {:friend [:build/page {:block/title (sample "Bob")}]}}}]})
+          target (db-test/find-page-by-title @conn (sample "Bob"))
           results (ldb/get-bidirectional-properties @conn (:db/id target))]
       (is (= 1 (count results)))
       (is (= "People" (:title (first results))))
-      (is (= ["Alice"]
+      (is (= [(sample "Alice")]
              (map :block/title (:entities (first results))))))))
 
 (deftest get-all-pages-excludes-nested-pages-under-recycled-parent
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
-               [{:page {:block/title "page1"}
-                 :blocks [{:block/title "page2"
-                           :block/name "page2"
+               [{:page {:block/title (sample "page1")}
+                 :blocks [{:block/title (sample "page2")
+                           :block/name (sample "page2")
                            :build/tags [:logseq.class/Page]}]}
-                {:page {:block/title "keep"}}]})
-        page1 (db-test/find-page-by-title @conn "page1")
+                {:page {:block/title (sample "keep")}}]})
+        page1 (db-test/find-page-by-title @conn (sample "page1"))
         titles (fn [db]
                  (->> (ldb/get-all-pages db)
                       (map :block/title)
                       set))]
-    (is (contains? (titles @conn) "page2"))
+    (is (contains? (titles @conn) (sample "page2")))
     (d/transact! conn [{:db/id (:db/id page1)
                         :logseq.property/deleted-at 1}])
     (let [after (titles @conn)]
-      (is (contains? after "keep"))
-      (is (not (contains? after "page1")))
-      (is (not (contains? after "page2"))
+      (is (contains? after (sample "keep")))
+      (is (not (contains? after (sample "page1"))))
+      (is (not (contains? after (sample "page2")))
           "ldb/get-all-pages must hide nested pages under a recycled parent."))))
 
 (deftest get-bidirectional-properties-ignores-recycled-entities
@@ -500,19 +501,19 @@
                                      :build/property-classes [:Person]}}
                :classes {:Person {:build/properties {:logseq.property.class/enable-bidirectional? true}}}
                :pages-and-blocks
-               [{:page {:block/title "Alice"
+               [{:page {:block/title (sample "Alice")
                         :build/tags [:Person]
-                        :build/properties {:friend [:build/page {:block/title "Bob"}]}}}
-                {:page {:block/title "Bob"}}]})
-        alice (db-test/find-page-by-title @conn "Alice")
-        target (db-test/find-page-by-title @conn "Bob")]
+                        :build/properties {:friend [:build/page {:block/title (sample "Bob")}]}}}
+                {:page {:block/title (sample "Bob")}}]})
+        alice (db-test/find-page-by-title @conn (sample "Alice"))
+        target (db-test/find-page-by-title @conn (sample "Bob"))]
     (d/transact! conn [{:db/id (:db/id alice)
                         :logseq.property/deleted-at 1}])
     (is (empty? (ldb/get-bidirectional-properties @conn (:db/id target))))))
 
 (defn- bidirectional-perf-conn
   [n property-titles]
-  (let [target-page {:page {:block/title "Target"}}
+  (let [target-page {:page {:block/title (sample "Target")}}
         properties (into {}
                          (map (fn [property-title]
                                 [property-title {:logseq.property/type :node
@@ -520,11 +521,11 @@
                          property-titles)
         person-properties (into {}
                                 (map (fn [property-title]
-                                       [property-title [:build/page {:block/title "Target"}]]))
+                                       [property-title [:build/page {:block/title (sample "Target")}]]))
                                 property-titles)
         pages (vec (concat [target-page]
                            (map (fn [i]
-                                  {:page {:block/title (str "Person " i)
+                                  {:page {:block/title (str (sample "Person ") i)
                                           :build/tags [:Person]
                                           :build/properties person-properties}})
                                 (range n))))]
@@ -536,7 +537,7 @@
 (deftest ^:long get-bidirectional-properties-performance-single-property
   (testing "attribute lookups scale with unique properties, not entities"
     (let [conn (bidirectional-perf-conn 400 [:friend])
-          target-id (:db/id (db-test/find-page-by-title @conn "Target"))
+          target-id (:db/id (db-test/find-page-by-title @conn (sample "Target")))
           original-entity d/entity
           attr-lookups (atom 0)
           results (with-redefs [d/entity (fn [db eid]
@@ -552,7 +553,7 @@
 (deftest ^:long get-bidirectional-properties-performance-multi-property
   (testing "attribute lookups stay bounded with multiple matching properties"
     (let [conn (bidirectional-perf-conn 300 [:friend :colleague])
-          target-id (:db/id (db-test/find-page-by-title @conn "Target"))
+          target-id (:db/id (db-test/find-page-by-title @conn (sample "Target")))
           original-entity d/entity
           attr-lookups (atom 0)
           results (with-redefs [d/entity (fn [db eid]
@@ -569,22 +570,22 @@
   (testing "non-consecutive blocks are sorted in page preorder"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page 1"}
-                   :blocks [{:block/title "b1"
-                             :build/children [{:block/title "b1-1"}
-                                              {:block/title "b1-2"}]}
-                            {:block/title "b2"}
-                            {:block/title "b3"
-                             :build/children [{:block/title "b3-1"}]}]}]})
+                 [{:page {:block/title (sample "page 1")}
+                   :blocks [{:block/title (sample "b1")
+                             :build/children [{:block/title (sample "b1-1")}
+                                              {:block/title (sample "b1-2")}]}
+                            {:block/title (sample "b2")}
+                            {:block/title (sample "b3")
+                             :build/children [{:block/title (sample "b3-1")}]}]}]})
           pick (fn [title] (db-test/find-block-by-content @conn title))
-          shuffled [(pick "b3-1") (pick "b2") (pick "b1-2") (pick "b1")]]
-      (is (= ["b1" "b1-2" "b2" "b3-1"]
+          shuffled [(pick (sample "b3-1")) (pick (sample "b2")) (pick (sample "b1-2")) (pick (sample "b1"))]]
+      (is (= [(sample "b1") (sample "b1-2") (sample "b2") (sample "b3-1")]
              (map :block/title (ldb/sort-page-random-blocks @conn shuffled))))))
 
   (testing "sorting a few blocks doesn't traverse the whole page"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page 1"}
+                 [{:page {:block/title (sample "page 1")}
                    :blocks (mapv (fn [i] {:block/title (str "b" i)})
                                  (range 2000))}]})
           picks (map #(db-test/find-block-by-content @conn (str "b" %))

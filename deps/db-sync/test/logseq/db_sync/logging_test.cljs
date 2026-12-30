@@ -1,5 +1,6 @@
 (ns logseq.db-sync.logging-test
-  (:require [cljs.test :refer [async deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is testing]]
             [lambdaisland.glogi :as log]
             [logseq.db-sync.logging :as logging]
             [logseq.db-sync.node.server :as node-server]
@@ -21,16 +22,16 @@
   (try
     (testing "error drops info and keeps error"
       (logging/set-root-level! "error")
-      (is (= 1 (count (logged-levels #(do (log/log "logging-test" :info "info message")
-                                          (log/log "logging-test" :error "error message")))))
+      (is (= 1 (count (logged-levels #(do (log/log "logging-test" :info (sample "info message"))
+                                          (log/log "logging-test" :error (sample "error message"))))))
           "only the error record"))
     (testing "the name is case-insensitive"
       (logging/set-root-level! "DEBUG")
-      (is (= 1 (count (logged-levels #(log/log "logging-test" :debug "debug message"))))))
+      (is (= 1 (count (logged-levels #(log/log "logging-test" :debug (sample "debug message")))))))
     (testing "an unknown name keeps the level it had"
       (logging/set-root-level! "error")
       (logging/set-root-level! "verbose")
-      (is (= [] (logged-levels #(log/log "logging-test" :info "info message")))))
+      (is (= [] (logged-levels #(log/log "logging-test" :info (sample "info message"))))))
     (finally
       (log/set-level :glogi/root :info))))
 
@@ -41,7 +42,7 @@
                                                             :data-dir (str "tmp/db-sync-logging-test/" (random-uuid))
                                                             :log-level "error"})
                        _ (reset! stop* stop!)]
-                 (is (= [] (logged-levels #(log/log "logging-test" :info "info message")))
+                 (is (= [] (logged-levels #(log/log "logging-test" :info (sample "info message"))))
                      "a server started with :log-level error drops info records"))
                (p/catch (fn [e] (is false (str e))))
                (p/finally (fn []

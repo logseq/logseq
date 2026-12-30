@@ -1,5 +1,6 @@
 (ns logseq.db-sync.index-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
@@ -84,19 +85,19 @@
          (let [raw (new node-storage/sqlite ":memory:" nil)
                db (#'node-storage/wrap-db raw)]
            (-> (p/let [_ (index/<index-init! db)
-                       first-create (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
-                       retry (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
-                       other-id (index/<create-graph! db "graph-2" "Graph" "owner-1" "65" false false)
-                       other-owner (index/<create-graph! db "graph-1" "Graph" "owner-2" "65" false false)
+                       first-create (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false false)
+                       retry (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false false)
+                       other-id (index/<create-graph! db "graph-2" (sample "Graph") "owner-1" "65" false false)
+                       other-owner (index/<create-graph! db "graph-1" (sample "Graph") "owner-2" "65" false false)
                        changed-name (index/<create-graph! db "graph-1" "Other" "owner-1" "65" false false)
-                       changed-e2ee (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" true false)
-                       changed-ready (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false true)
+                       changed-e2ee (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" true false)
+                       changed-ready (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false true)
                        graphs (index/<index-list db "owner-1")
                        unrelated (index/<index-list db "owner-2")]
                  (is (= {:graph-id "graph-1" :graph-e2ee? false :graph-ready-for-use? false}
                         first-create retry))
                  (is (every? nil? [other-id other-owner changed-name changed-e2ee changed-ready]))
-                 (is (= [{:graph-id "graph-1" :graph-name "Graph" :role "manager"
+                 (is (= [{:graph-id "graph-1" :graph-name (sample "Graph") :role "manager"
                           :graph-e2ee? false :graph-ready-for-use? false}]
                         (mapv #(select-keys % [:graph-id :graph-name :role :graph-e2ee? :graph-ready-for-use?]) graphs)))
                  (is (empty? unrelated)))
@@ -111,7 +112,7 @@
     (let [raw (new node-storage/sqlite ":memory:" nil)
           db (#'node-storage/wrap-db raw)
           id "dc4981ed-79e8-8ff3-aa9f-2480bde4538f"
-          create #(index/<create-graph! db % "Graph" "owner" "65" false false)]
+          create #(index/<create-graph! db % (sample "Graph") "owner" "65" false false)]
       (-> (p/let [_ (index/<index-init! db)
                   initial (create id)
                   _ (index/<graph-ready-for-use-set! db id true)

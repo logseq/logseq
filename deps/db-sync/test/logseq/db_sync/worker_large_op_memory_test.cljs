@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-large-op-memory-test
-  (:require ["better-sqlite3" :as sqlite3]
+  (:require [logseq.test-text :refer [sample]]
+            ["better-sqlite3" :as sqlite3]
             [clojure.string :as string]
             [datascript.core :as d]
             [logseq.db-sync.checksum :as sync-checksum]
@@ -103,8 +104,8 @@
       (let [conn (storage/open-conn sql)
             page-uuid (random-uuid)
             _ (d/transact! conn [{:block/uuid page-uuid
-                                  :block/name "large-memory-page"
-                                  :block/title "large-memory-page"}])
+                                  :block/name (sample "large-memory-page")
+                                  :block/title (sample "large-memory-page")}])
             t-before (storage/get-t sql)
             {:keys [tx-data block-uuids]} (large-block-insert-tx page-uuid 2000)
             tx-entry {:tx (protocol/tx->transit tx-data)
@@ -165,8 +166,8 @@
       (let [conn (storage/open-conn sql)
             page-uuid (random-uuid)
             _ (d/transact! conn [{:block/uuid page-uuid
-                                  :block/name "large-memory-page"
-                                  :block/title "large-memory-page"}])
+                                  :block/name (sample "large-memory-page")
+                                  :block/title (sample "large-memory-page")}])
             t-before (storage/get-t sql)
             {:keys [tx-data block-uuids]} (large-block-insert-tx page-uuid 2000)
             tx-id (random-uuid)
@@ -216,8 +217,8 @@
       (let [conn (storage/open-conn sql)
             page-uuid (random-uuid)]
         (d/transact! conn [{:block/uuid page-uuid
-                            :block/name "large-memory-page"
-                            :block/title "large-memory-page"}])
+                            :block/name (sample "large-memory-page")
+                            :block/title (sample "large-memory-page")}])
         (assert! (some? (d/entity @conn [:block/uuid page-uuid]))
                  "expected setup page to be persisted")))))
 

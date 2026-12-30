@@ -1,5 +1,6 @@
 (ns logseq.db.frontend.content-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [clojure.string :as string]
             [datascript.core :as d]
             [logseq.db.frontend.content :as db-content]
@@ -145,8 +146,8 @@
           ref-uuid #uuid "55555555-5555-5555-5555-555555555555"
           page-uuid #uuid "66666666-6666-6666-6666-666666666666"]
       (d/transact! conn [{:db/id -1
-                          :block/name "p1"
-                          :block/title "p1"
+                          :block/name (sample "p1")
+                          :block/title (sample "p1")
                           :block/uuid page-uuid}
                          {:db/id -2
                           :block/title "Target block"

@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-test
-  (:require [cljs.test :refer [deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is]]
             [clojure.string :as string]
             [datascript.core :as d]
             [logseq.db :as ldb]
@@ -46,14 +47,14 @@
     (is (nil? (sync-order/fix-duplicate-orders! conn (:tx-data report) {})))))
 
 (deftest delete-rewrites-the-current-title-test
-  (doseq [[edit expected] [[nil "See Beta"]
-                           ["New text" "New text"]
-                           ["See %s after merge" "See Beta after merge"]]]
+  (doseq [[edit expected] [[nil (str "See " (sample "Beta"))]
+                           [(sample "New text") (sample "New text")]
+                           ["See %s after merge" (str "See " (sample "Beta") " after merge")]]]
     (let [conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "Page"}
-                                     :blocks [{:block/title "Alpha"} {:block/title "Beta"}]}]})
-          target (db-test/find-block-by-content @conn "Beta")
-          id (:db/id (db-test/find-block-by-content @conn "Alpha"))
+                {:pages-and-blocks [{:page {:block/title (sample "Page")}
+                                     :blocks [{:block/title (sample "Alpha")} {:block/title (sample "Beta")}]}]})
+          target (db-test/find-block-by-content @conn (sample "Beta"))
+          id (:db/id (db-test/find-block-by-content @conn (sample "Alpha")))
           link (str "[[" (:block/uuid target) "]]")]
       (d/transact! conn [[:db/add id :block/title (str "See " link)]
                          [:db/add id :block/refs (:db/id target)]])

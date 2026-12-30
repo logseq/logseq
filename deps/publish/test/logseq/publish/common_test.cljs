@@ -1,5 +1,6 @@
 (ns logseq.publish.common-test
-  (:require [cljs.test :refer [async deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is testing]]
             [logseq.publish.common :as publish-common]
             [promesa.core :as p]))
 
@@ -43,7 +44,7 @@
   (async done
     (-> (p/let [unauthorized (publish-common/unauthorized)
                 forbidden (publish-common/forbidden)
-                bad-request (publish-common/bad-request "bad")
+                bad-request (publish-common/bad-request (sample "bad"))
                 not-found (publish-common/not-found)
                 unauthorized-body (.json unauthorized)
                 forbidden-body (.json forbidden)
@@ -55,7 +56,7 @@
           (is (= 404 (.-status not-found)))
           (is (= "unauthorized" (aget unauthorized-body "error")))
           (is (= "forbidden" (aget forbidden-body "error")))
-          (is (= "bad" (aget bad-request-body "error")))
+          (is (= (sample "bad") (aget bad-request-body "error")))
           (is (= "not found" (aget not-found-body "error")))
           (done))
         (p/catch (fn [error]
@@ -85,9 +86,9 @@
 
 (deftest hash-and-verify-password-roundtrip
   (async done
-    (-> (p/let [hashed (publish-common/hash-password "secret-value")
-                ok? (publish-common/verify-password "secret-value" hashed)
-                wrong? (publish-common/verify-password "wrong-value" hashed)]
+    (-> (p/let [hashed (publish-common/hash-password (sample "secret-value"))
+                ok? (publish-common/verify-password (sample "secret-value") hashed)
+                wrong? (publish-common/verify-password (sample "wrong-value") hashed)]
           (is (string? hashed))
           (is (true? ok?))
           (is (false? wrong?))

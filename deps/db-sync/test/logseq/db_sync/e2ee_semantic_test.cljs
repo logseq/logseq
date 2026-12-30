@@ -1,5 +1,6 @@
 (ns logseq.db-sync.e2ee-semantic-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is]]
             [datascript.core :as d]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
@@ -84,8 +85,8 @@
   (async done
     (-> (p/let [key (<key)
                 conn (sqlite-export/create-conn)
-                page-title (<encrypt key "Secret page")
-                page-name (<encrypt key "secret page")
+                page-title (<encrypt key (sample "Secret page"))
+                page-name (<encrypt key (sample "secret page"))
                 [_ page] (outliner-page/create! conn page-title
                                                 {:encrypted-title? true :encrypted-name page-name})
                 [_ other-page] (outliner-page/create! conn "Other page" {})
@@ -208,8 +209,8 @@
 (deftest encrypted-page-tag-and-property-names-round-trip-test
   (async done
          (-> (p/let [key (<key)
-                     title (<encrypt key "Secret 名称")
-                     name (<encrypt key "secret 名称")
+                     title (<encrypt key (sample "Secret 名称"))
+                     name (<encrypt key (sample "secret 名称"))
                      renamed-title (<encrypt key "Renamed 名称")
                      renamed-name (<encrypt key "renamed 名称")]
                (p/loop [routes [["pages" "page"] ["tags" "tag"] ["properties" "property"]]]
@@ -223,8 +224,8 @@
                              decrypted-title (<decrypt key (:block/title entity))
                              decrypted-name (<decrypt key (:block/name entity))]
                        (is (= 201 (.-status response)) kind)
-                       (is (= "Secret 名称" decrypted-title) kind)
-                       (is (= "secret 名称" decrypted-name) kind)
+                       (is (= (sample "Secret 名称") decrypted-title) kind)
+                       (is (= (sample "secret 名称") decrypted-name) kind)
                        (p/let [updated (sync/handle-http ctx
                                                          (request (str "/semantic/" route "/" (aget body "uuid"))
                                                                   "PATCH" {:title renamed-title :name renamed-name}))
@@ -241,8 +242,8 @@
 (deftest encrypted-page-writes-require-name-and-reject-invalid-packages-test
   (async done
          (-> (p/let [key (<key)
-                     title (<encrypt key "Secret")
-                     name (<encrypt key "secret")
+                     title (<encrypt key (sample "Secret"))
+                     name (<encrypt key (sample "secret"))
                      conn (sqlite-export/create-conn)
                      ctx (self conn)
                      before @conn
@@ -264,8 +265,8 @@
   (async done
     (-> (p/let [key (<key)
                 conn (sqlite-export/create-conn)
-                title (<encrypt key "Secret")
-                name (<encrypt key "secret")
+                title (<encrypt key (sample "Secret"))
+                name (<encrypt key (sample "secret"))
                 [_ id] (outliner-page/create! conn title {:encrypted-title? true :encrypted-name name})
                 ctx (self conn)
                 property-path (str "/semantic/blocks/" id "/properties/block%2Ftitle")
@@ -317,7 +318,7 @@
                    (when (seq keys)
                      (p/let [response (e2ee/handle
                                        {:request (request "/api/v1/graphs/graph-1/e2ee/encrypt" "POST"
-                                                          (cond-> {:texts ["Secret"]} (first keys) (assoc :key (first keys))))
+                                                          (cond-> {:texts [(sample "Secret")]} (first keys) (assoc :key (first keys))))
                                         :env #js {"DB" #js {}}
                                         :graph-id "graph-1" :handler :semantic/e2ee-encrypt})]
                        (is (= 400 (.-status response)))
@@ -367,7 +368,7 @@
                            :delete (fn [key] (swap! stored dissoc key) (p/resolved nil))}]
            (aset js/globalThis "FixedLengthStream" fixed-stream)
            (-> (p/let [key (<key)
-                       title (<encrypt key "Secret asset")
+                       title (<encrypt key (sample "Secret asset"))
                        conn (sqlite-export/create-conn)
                        [_ page-id] (outliner-page/create! conn "Disposable" {})
                        ctx (self conn bucket)

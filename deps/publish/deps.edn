@@ -16,7 +16,8 @@
   com.cognitect/transit-cljs            {:mvn/version "0.8.280"}
   hiccups/hiccups                       {:mvn/version "0.3.0"}}
  :aliases
- {:cljs {:extra-deps  {org.clojure/tools.namespace      {:mvn/version "1.5.0"}
+ {:cljs {:extra-paths ["../test-support"]
+         :extra-deps  {org.clojure/tools.namespace      {:mvn/version "1.5.0"}
                        cider/cider-nrepl                {:mvn/version "0.62.2"}
                        org.clojars.knubie/cljs-run-test {:mvn/version "1.0.1"}
                        tortue/spy                       {:mvn/version "2.15.0"}}

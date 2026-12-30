@@ -1,5 +1,6 @@
 (ns logseq.outliner.op-construct-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.uuid :as common-uuid]
@@ -13,28 +14,28 @@
 (deftest asset-paste-history-preserves-inserted-identity
   (doseq [cut? [false true]]
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "source"}
-                  :blocks [{:block/title "document"
+                [{:page {:block/title (sample "source")}
+                  :blocks [{:block/title (sample "document")
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
                                                :logseq.property.asset/size 42}
-                            :build/children [{:block/title "caption"}]}]}
-                 {:page {:block/title "dest"}
+                            :build/children [{:block/title (sample "caption")}]}]}
+                 {:page {:block/title (sample "dest")}
                   :blocks [{:block/title ""}]}])
-          asset (db-test/find-block-by-content @conn "document")
-          child (db-test/find-block-by-content @conn "caption")
+          asset (db-test/find-block-by-content @conn (sample "document"))
+          child (db-test/find-block-by-content @conn (sample "caption"))
           target (db-test/find-block-by-content @conn "")
-          source-page (ldb/get-page @conn "source")
+          source-page (ldb/get-page @conn (sample "source"))
           note-uuid (random-uuid)
           clipboard [{:block/uuid (:block/uuid asset)
-                      :block/title "document"
+                      :block/title (sample "document")
                       :logseq.property.asset/type "pdf"
                       :logseq.property.asset/checksum "abc"
                       :logseq.property.asset/size 42
                       :block/tags #{:logseq.class/Asset}}
                      {:block/uuid (:block/uuid child)
-                      :block/title "caption"
+                      :block/title (sample "caption")
                       :block/parent [:block/uuid (:block/uuid asset)]}]
           reports (atom [])]
       (when cut? (outliner-core/delete-blocks! conn [asset] {}))
@@ -43,12 +44,12 @@
        conn [[:insert-blocks [clipboard (:block/uuid target)
                              {:outliner-op :paste :sibling? true
                               :keep-uuid? cut? :replace-empty-target? true}]]
-             [:insert-blocks [[{:block/uuid note-uuid :block/title "note"}]
+             [:insert-blocks [[{:block/uuid note-uuid :block/title (sample "note")}]
                               (:block/uuid source-page) {:sibling? false :keep-uuid? true}]]] {})
       (let [{:keys [db-before db-after tx-data tx-meta]} (last @reports)
             {:keys [forward-outliner-ops inverse-outliner-ops]}
             (op-construct/derive-history-outliner-ops db-before db-after tx-data tx-meta)
-            children #(ldb/sort-by-order (:block/_parent (ldb/get-page @conn "dest")))
+            children #(ldb/sort-by-order (:block/_parent (ldb/get-page @conn (sample "dest"))))
             inserted (first (children))
             inserted-uuid (:block/uuid inserted)]
         (is (= [(cond-> #{inserted-uuid} cut? (conj (:block/uuid child))) #{note-uuid}]
@@ -73,14 +74,14 @@
 (deftest insert-history-replays-vector-tag-refs-across-databases
   (let [tag-uuid (random-uuid)
         other-tag-uuid (random-uuid)
-        tags [{:block/uuid tag-uuid :block/title "Finance Ledger"
-               :block/name "finance ledger" :block/tags :logseq.class/Tag}
-              {:block/uuid other-tag-uuid :block/title "Expense"
-               :block/name "expense" :block/tags :logseq.class/Tag}]
+        tags [{:block/uuid tag-uuid :block/title (sample "Finance Ledger")
+               :block/name (sample "finance ledger") :block/tags :logseq.class/Tag}
+              {:block/uuid other-tag-uuid :block/title (sample "Expense")
+               :block/name (sample "expense") :block/tags :logseq.class/Tag}]
         source (db-test/create-conn)
         peer (db-test/create-conn)
         _ (d/transact! source tags)
-        _ (d/transact! peer [{:block/uuid (random-uuid) :block/title "Peer-only entity"}])
+        _ (d/transact! peer [{:block/uuid (random-uuid) :block/title (sample "Peer-only entity")}])
         _ (d/transact! peer tags)
         task-uuid (:block/uuid (d/entity @source :logseq.class/Task))
         tag-id (:db/id (d/entity @source [:block/uuid tag-uuid]))
@@ -126,13 +127,13 @@
   (testing "create-page forward op keeps created uuid and reverse op deletes that page"
     (let [page-uuid (random-uuid)
           conn (db-test/create-conn-with-blocks
-                {:pages-and-blocks [{:page {:block/title "Created Page"
+                {:pages-and-blocks [{:page {:block/title (sample "Created Page")
                                             :block/uuid page-uuid}
                                      :blocks []}]})
-          tx-data [{:e 1 :a :block/title :v "Created Page" :added true}
+          tx-data [{:e 1 :a :block/title :v (sample "Created Page") :added true}
                    {:e 1 :a :block/uuid :v page-uuid :added true}]
           tx-meta {:outliner-op :create-page
-                   :outliner-ops [[:create-page ["Created Page"
+                   :outliner-ops [[:create-page [(sample "Created Page")
                                                  {:redirect? false
                                                   :split-namespace? true
                                                   :tags ()}]]]}
@@ -147,16 +148,16 @@
   (testing "replace-empty-target insert keeps source uuid and inverse deletes target placeholder"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
+                 [{:page {:block/title (sample "page")}
                    :blocks [{:block/title ""}]}]})
           empty-target (db-test/find-block-by-content @conn "")
           parent-uuid (random-uuid)
           child-uuid (random-uuid)
           tx-meta {:outliner-op :insert-blocks
                    :outliner-ops [[:insert-blocks [[{:block/uuid parent-uuid
-                                                     :block/title "paste parent"}
+                                                     :block/title (sample "paste parent")}
                                                     {:block/uuid child-uuid
-                                                     :block/title "paste child"
+                                                     :block/title (sample "paste child")
                                                      :block/parent [:block/uuid parent-uuid]}]
                                                    (:db/id empty-target)
                                                    {:sibling? true
@@ -224,8 +225,8 @@
 (deftest derive-history-outliner-ops-upsert-property-omits-many-to-one-with-values-test
   (testing "inverse of one-to-many with existing values omits :db/cardinality"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:note "text 1"}}]}])
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:note "text 1"}}]}])
           property-id :user.property/note
           before-property (d/entity @conn property-id)
           expected-schema (-> (db-property/get-property-schema (into {} before-property))
@@ -246,10 +247,10 @@
   (testing "delete-blocks inverse falls back to parent target when left sibling resolves to self"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "parent"
-                             :build/children [{:block/title "child"}]}]}]})
-          child (db-test/find-block-by-content @conn "child")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "parent")
+                             :build/children [{:block/title (sample "child")}]}]}]})
+          child (db-test/find-block-by-content @conn (sample "child"))
           child-id (:db/id child)
           child-uuid (:block/uuid child)
           parent-uuid (some-> child :block/parent :block/uuid)
@@ -270,19 +271,19 @@
 (deftest compound-history-inverses-run-in-reverse-dependency-order-test
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
-               [{:page {:block/title "page"}
-                 :blocks [{:block/title "target"}
-                          {:block/title "source"
-                           :build/children [{:block/title "nested"}]}]}]})
-        target (db-test/find-block-by-content @conn "target")
-        source (db-test/find-block-by-content @conn "source")
-        nested (db-test/find-block-by-content @conn "nested")
+               [{:page {:block/title (sample "page")}
+                 :blocks [{:block/title (sample "target")}
+                          {:block/title (sample "source")
+                           :build/children [{:block/title (sample "nested")}]}]}]})
+        target (db-test/find-block-by-content @conn (sample "target"))
+        source (db-test/find-block-by-content @conn (sample "source"))
+        nested (db-test/find-block-by-content @conn (sample "nested"))
         tx-meta {:outliner-op :delete-blocks
                  :outliner-ops [[:move-blocks [[(:db/id nested)]
                                                 (:db/id target)
                                                 {:sibling? false}]]
                                 [:delete-blocks [[(:db/id source)] {}]]
-                                [:save-block [(assoc (into {} target) :block/title "combined") nil]]]}
+                                [:save-block [(assoc (into {} target) :block/title (sample "combined")) nil]]]}
         {:keys [inverse-outliner-ops]}
         (op-construct/derive-history-outliner-ops @conn @conn [] tx-meta)]
     (is (= [:save-block :insert-blocks :move-blocks]
@@ -292,10 +293,10 @@
   (testing "delete-blocks derive-history keeps unresolved numeric ids in forward ops"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "parent"
-                             :build/children [{:block/title "child"}]}]}]})
-          child (db-test/find-block-by-content @conn "child")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "parent")
+                             :build/children [{:block/title (sample "child")}]}]}]})
+          child (db-test/find-block-by-content @conn (sample "child"))
           child-uuid (:block/uuid child)
           stale-id 99999999
           tx-meta {:outliner-op :delete-blocks
@@ -309,10 +310,10 @@
   (testing "delete-blocks derive-history should prefer tx-data retractEntity ids over stale selection ids"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "parent"
-                             :build/children [{:block/title "child"}]}]}]})
-          child (db-test/find-block-by-content @conn "child")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "parent")
+                             :build/children [{:block/title (sample "child")}]}]}]})
+          child (db-test/find-block-by-content @conn (sample "child"))
           child-id (:db/id child)
           child-uuid (:block/uuid child)
           stale-id 99999999
@@ -329,9 +330,9 @@
   (testing "move-blocks should resolve stale numeric target id using tx-data block uuid"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "child"}]}]})
-          child (db-test/find-block-by-content @conn "child")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "child")}]}]})
+          child (db-test/find-block-by-content @conn (sample "child"))
           stale-target-id 9999999
           target-uuid (random-uuid)
           tx-data [{:e stale-target-id :a :block/uuid :v target-uuid :added false}]
@@ -346,9 +347,9 @@
   (testing "save-block should canonicalize ref attrs using db-before when target ref is retracted in current tx"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "child"}]}]})
-          child (db-test/find-block-by-content @conn "child")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "child")}]}]})
+          child (db-test/find-block-by-content @conn (sample "child"))
           child-uuid (:block/uuid child)
           tag-uuid (random-uuid)
           _ (d/transact! conn [{:db/id -1
@@ -370,13 +371,13 @@
 
 (deftest derive-history-outliner-ops-preserves-unresolved-reference-creation-maps
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page"}
-                :blocks [{:block/title "child"}]}])
+              [{:page {:block/title (sample "page")}
+                :blocks [{:block/title (sample "child")}]}])
         db @conn
-        child (db-test/find-block-by-content db "child")
+        child (db-test/find-block-by-content db (sample "child"))
         ref-page {:block/uuid (random-uuid)
-                  :block/title "Referenced Page"
-                  :block/name "referenced page"
+                  :block/title (sample "Referenced Page")
+                  :block/name (sample "referenced page")
                   :block/tags :logseq.class/Page}]
     (doseq [refs [#{ref-page} (list ref-page)]]
       (let [block {:block/uuid (:block/uuid child) :block/refs refs}
@@ -390,7 +391,7 @@
         block {:block/uuid (random-uuid)
                :block/title (str "See [[" recovered-uuid "]] and [[" deleted-uuid "]]")
                :block/refs #{nil [:block/uuid deleted-uuid]}
-               op-construct/rebase-refs-key [{:block/uuid recovered-uuid :block/title "Keep"}
+               op-construct/rebase-refs-key [{:block/uuid recovered-uuid :block/title (sample "Keep")}
                                              {:block/uuid deleted-uuid :block/title "Former"}]}]
     (is (= (str "See [[" recovered-uuid "]] and Former")
            (:block/title (op-construct/rewrite-block-title-with-retracted-refs
@@ -400,9 +401,9 @@
   (testing "insert-blocks should canonicalize block ref attrs when ref entity is retracted in current tx"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "target"}]}]})
-          target (db-test/find-block-by-content @conn "target")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "target")}]}]})
+          target (db-test/find-block-by-content @conn (sample "target"))
           target-id (:db/id target)
           tag-uuid (random-uuid)
           _ (d/transact! conn [{:db/id -1
@@ -414,7 +415,7 @@
           tx-report (d/with @conn [[:db/retractEntity tag-id]] {})
           tx-meta {:outliner-op :insert-blocks
                    :outliner-ops [[:insert-blocks [[{:block/uuid (random-uuid)
-                                                     :block/title "new child"
+                                                     :block/title (sample "new child")
                                                      :block/tags #{tag-id}}]
                                                    target-id
                                                    {:sibling? true}]]]}
@@ -428,11 +429,11 @@
   (testing "apply-template undo explicit inverse should canonicalize nested template-block ref attrs"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "template"}
-                            {:block/title "target"}]}]})
-          template (db-test/find-block-by-content @conn "template")
-          target (db-test/find-block-by-content @conn "target")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "template")}
+                            {:block/title (sample "target")}]}]})
+          template (db-test/find-block-by-content @conn (sample "template"))
+          target (db-test/find-block-by-content @conn (sample "target"))
           template-uuid (:block/uuid template)
           target-uuid (:block/uuid target)
           inserted-uuid (random-uuid)
@@ -450,7 +451,7 @@
                    [[:apply-template [template-uuid
                                       target-uuid
                                       {:template-blocks [{:block/uuid inserted-uuid
-                                                          :block/title "inserted"
+                                                          :block/title (sample "inserted")
                                                           :block/tags #{tag-id}}]
                                        :sibling? true}]]]}
           {:keys [inverse-outliner-ops]}
@@ -463,15 +464,15 @@
   (testing "apply-template forward op should capture concrete template-blocks even if original op omitted them"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "template"
-                             :build/children [{:block/title "template child 1"}
-                                              {:block/title "template child 2"}]}
-                            {:block/title "target"}]}]})
-          template (db-test/find-block-by-content @conn "template")
-          template-child-1 (db-test/find-block-by-content @conn "template child 1")
-          template-child-2 (db-test/find-block-by-content @conn "template child 2")
-          target (db-test/find-block-by-content @conn "target")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "template")
+                             :build/children [{:block/title (sample "template child 1")}
+                                              {:block/title (sample "template child 2")}]}
+                            {:block/title (sample "target")}]}]})
+          template (db-test/find-block-by-content @conn (sample "template"))
+          template-child-1 (db-test/find-block-by-content @conn (sample "template child 1"))
+          template-child-2 (db-test/find-block-by-content @conn (sample "template child 2"))
+          target (db-test/find-block-by-content @conn (sample "target"))
           inserted-child-1-uuid (random-uuid)
           inserted-child-2-uuid (random-uuid)
           tx-data [{:e 900001 :a :block/uuid :v inserted-child-1-uuid :added true}
@@ -499,11 +500,11 @@
                 {:classes {:Movie {}}
                  :properties {:rating {:logseq.property/type :number}}
                  :pages-and-blocks [{:page {:build/journal today}
-                                     :blocks [{:block/title "today child"}]}]})
+                                     :blocks [{:block/title (sample "today child")}]}]})
           class-page (ldb/get-page @conn "Movie")
           property-page (d/entity @conn :user.property/rating)
           today-page (db-test/find-journal-by-journal-day @conn today)
-          today-child (db-test/find-block-by-content @conn "today child")
+          today-child (db-test/find-block-by-content @conn (sample "today child"))
           class-inverse (:inverse-outliner-ops
                          (op-construct/derive-history-outliner-ops
                           @conn @conn [] {:outliner-op :delete-page
@@ -541,23 +542,23 @@
               {:classes {:c1 {:build/class-properties [:p1]}}
                :properties {:p1 {:logseq.property/type :default}}
                :pages-and-blocks
-               [{:page {:block/title "page"}
-                 :blocks [{:block/title "parent"
-                           :build/children [{:block/title "child-a"}
-                                            {:block/title "child-b"}]}
-                          {:block/title "prop-block-1"
+               [{:page {:block/title (sample "page")}
+                 :blocks [{:block/title (sample "parent")
+                           :build/children [{:block/title (sample "child-a")}
+                                            {:block/title (sample "child-b")}]}
+                          {:block/title (sample "prop-block-1")
                            :build/properties {:p1 "before-1"}}
-                          {:block/title "prop-block-2"}]}]})
-        page (db-test/find-page-by-title @conn "page")
-        parent (db-test/find-block-by-content @conn "parent")
-        child-a (db-test/find-block-by-content @conn "child-a")
-        child-b (db-test/find-block-by-content @conn "child-b")]
+                          {:block/title (sample "prop-block-2")}]}]})
+        page (db-test/find-page-by-title @conn (sample "page"))
+        parent (db-test/find-block-by-content @conn (sample "parent"))
+        child-a (db-test/find-block-by-content @conn (sample "child-a"))
+        child-b (db-test/find-block-by-content @conn (sample "child-b"))]
     (testing ":save-block"
       (let [{:keys [inverse-outliner-ops]}
             (op-construct/derive-history-outliner-ops
              @conn @conn [] {:outliner-op :save-block
                              :outliner-ops [[:save-block [{:block/uuid (:block/uuid child-a)
-                                                           :block/title "changed"} {}]]]})]
+                                                           :block/title (sample "changed")} {}]]]})]
         (is (= :save-block (ffirst inverse-outliner-ops)))
         (is (= (:block/uuid child-a)
                (get-in inverse-outliner-ops [0 1 0 :block/uuid])))))
@@ -569,7 +570,7 @@
             (op-construct/derive-history-outliner-ops
              @conn @conn tx-data {:outliner-op :insert-blocks
                                   :outliner-ops [[:insert-blocks [[{:block/uuid inserted-uuid
-                                                                    :block/title "new"}]
+                                                                    :block/title (sample "new")}]
                                                                   (:db/id parent)
                                                                   {:sibling? false}]]]})]
         (is (= :delete-blocks (ffirst inverse-outliner-ops)))
@@ -599,15 +600,15 @@
     (testing ":create-page"
       (let [page-uuid (random-uuid)
             conn2 (db-test/create-conn-with-blocks
-                   {:pages-and-blocks [{:page {:block/title "P2"
+                   {:pages-and-blocks [{:page {:block/title (sample "P2")
                                                :block/uuid page-uuid}
                                         :blocks []}]})
-            tx-data [{:e 1 :a :block/title :v "P2" :added true}
+            tx-data [{:e 1 :a :block/title :v (sample "P2") :added true}
                      {:e 1 :a :block/uuid :v page-uuid :added true}]
             {:keys [inverse-outliner-ops]}
             (op-construct/derive-history-outliner-ops
              @conn2 @conn2 tx-data {:outliner-op :create-page
-                                    :outliner-ops [[:create-page ["P2" {:redirect? false}]]]})]
+                                    :outliner-ops [[:create-page [(sample "P2") {:redirect? false}]]]})]
         (is (= [[:delete-page [page-uuid {}]]]
                inverse-outliner-ops))))
 
@@ -635,12 +636,12 @@
   (testing "direct outdent keeps canonical indent-outdent forward and inverse ops"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "parent"
-                             :build/children [{:block/title "child-1"}
-                                              {:block/title "child-2"}
-                                              {:block/title "child-3"}]}]}]})
-          child-3 (db-test/find-block-by-content @conn "child-3")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "parent")
+                             :build/children [{:block/title (sample "child-1")}
+                                              {:block/title (sample "child-2")}
+                                              {:block/title (sample "child-3")}]}]}]})
+          child-3 (db-test/find-block-by-content @conn (sample "child-3"))
           {:keys [tx-data db-after]} (run-direct-outdent conn child-3)
           tx-meta {:outliner-op :move-blocks
                    :outliner-ops [[:indent-outdent-blocks [[(:db/id child-3)]
@@ -664,12 +665,12 @@
   (testing "direct outdent keeps semantic indent-outdent op and inverse"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "page"}
-                   :blocks [{:block/title "parent"
-                             :build/children [{:block/title "child-1"}
-                                              {:block/title "child-2"}
-                                              {:block/title "child-3"}]}]}]})
-          child-2 (db-test/find-block-by-content @conn "child-2")
+                 [{:page {:block/title (sample "page")}
+                   :blocks [{:block/title (sample "parent")
+                             :build/children [{:block/title (sample "child-1")}
+                                              {:block/title (sample "child-2")}
+                                              {:block/title (sample "child-3")}]}]}]})
+          child-2 (db-test/find-block-by-content @conn (sample "child-2"))
           {:keys [tx-data db-after]} (run-direct-outdent conn child-2)
           tx-meta {:outliner-op :move-blocks
                    :outliner-ops [[:indent-outdent-blocks [[(:db/id child-2)]
@@ -693,43 +694,43 @@
   (testing "moving a nested block and its following top-level block keeps document order"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "source"}
-                   :blocks [{:block/title "b"
-                             :build/children [{:block/title "b1"}
-                                              {:block/title "b2"}]}
-                            {:block/title "c"}]}
-                  {:page {:block/title "target"} :blocks []}]})
-          b (db-test/find-block-by-content @conn "b")
-          b2 (db-test/find-block-by-content @conn "b2")
-          c (db-test/find-block-by-content @conn "c")
+                 [{:page {:block/title (sample "source")}
+                   :blocks [{:block/title (sample "b")
+                             :build/children [{:block/title (sample "b1")}
+                                              {:block/title (sample "b2")}]}
+                            {:block/title (sample "c")}]}
+                  {:page {:block/title (sample "target")} :blocks []}]})
+          b (db-test/find-block-by-content @conn (sample "b"))
+          b2 (db-test/find-block-by-content @conn (sample "b2"))
+          c (db-test/find-block-by-content @conn (sample "c"))
           _ (d/transact! conn [{:db/id (:db/id b) :block/order "a"}
                                {:db/id (:db/id b2) :block/order "z"}
                                {:db/id (:db/id c) :block/order "m"}])]
       (outliner-core/move-blocks! conn
                                  [(d/entity @conn (:db/id b2)) (d/entity @conn (:db/id c))]
-                                 (db-test/find-page-by-title @conn "target")
+                                 (db-test/find-page-by-title @conn (sample "target"))
                                  {:sibling? false})
-      (is (= ["b2" "c"]
-             (->> (:block/_parent (db-test/find-page-by-title @conn "target"))
+      (is (= [(sample "b2") (sample "c")]
+             (->> (:block/_parent (db-test/find-page-by-title @conn (sample "target")))
                   ldb/sort-by-order
                   (mapv :block/title)))))))
 
 (deftest cut-asset-preserves-copies-through-history
   (doseq [nested? [false true]]
-    (let [asset-data {:block/title "document"
+    (let [asset-data {:block/title (sample "document")
                       :build/tags #{:logseq.class/Asset}
                       :build/properties {:logseq.property.asset/type "pdf"
                                          :logseq.property.asset/checksum "abc"
                                          :logseq.property.asset/size 42}}
           conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "source"}
+                [{:page {:block/title (sample "source")}
                   :blocks [(if nested?
-                             {:block/title "folder" :build/children [asset-data]}
+                             {:block/title (sample "folder") :build/children [asset-data]}
                              asset-data)]}
-                 {:page {:block/title "dest"} :blocks [{:block/title "anchor"}]}])
-          asset (db-test/find-block-by-content @conn "document")
-          root (if nested? (db-test/find-block-by-content @conn "folder") asset)
-          target (db-test/find-block-by-content @conn "anchor")
+                 {:page {:block/title (sample "dest")} :blocks [{:block/title (sample "anchor")}]}])
+          asset (db-test/find-block-by-content @conn (sample "document"))
+          root (if nested? (db-test/find-block-by-content @conn (sample "folder")) asset)
+          target (db-test/find-block-by-content @conn (sample "anchor"))
           asset-id (:db/id asset)
           asset-ref [:block/uuid (:block/uuid asset)]
           root-uuid (:block/uuid root)
@@ -744,7 +745,7 @@
                         (is (= (:block/uuid asset)
                                (:block/uuid (:block/link (d/entity @conn [:block/uuid copy-uuid])))))
                         (is (= "pdf" (:logseq.property.asset/type (d/entity @conn asset-ref)))))]
-      (outliner-core/insert-blocks! conn [{:block/uuid copy-uuid :block/title "document"
+      (outliner-core/insert-blocks! conn [{:block/uuid copy-uuid :block/title (sample "document")
                                          :block/link asset-id}]
                                     target {:sibling? true :keep-uuid? true})
       (d/listen! conn ::cut-asset-history #(swap! reports conj %))
@@ -755,7 +756,7 @@
                      [[:restore-recycled [root-uuid]]
                       [:move-blocks [[root-uuid] (:block/uuid target) {:sibling? true}]]])]
           (check-link!)
-          (is (= (:db/id (ldb/get-page @conn "dest"))
+          (is (= (:db/id (ldb/get-page @conn (sample "dest")))
                  (:db/id (:block/page (d/entity @conn asset-ref)))))
           (is (seq (:inverse-outliner-ops paste)))
           (outliner-op/apply-ops! conn (:inverse-outliner-ops paste) {})
@@ -763,11 +764,11 @@
           (is (ldb/recycled? (d/entity @conn [:block/uuid root-uuid])))
           (outliner-op/apply-ops! conn (:inverse-outliner-ops cut) {})
           (check-link!)
-          (is (= (:db/id (ldb/get-page @conn "source"))
+          (is (= (:db/id (ldb/get-page @conn (sample "source")))
                  (:db/id (:block/page (d/entity @conn asset-ref)))))
           (outliner-op/apply-ops! conn (:forward-outliner-ops cut) {})
           (outliner-op/apply-ops! conn (:forward-outliner-ops paste) {})
           (check-link!)
           (is (not (ldb/recycled? (d/entity @conn [:block/uuid root-uuid]))))
-          (is (= (:db/id (ldb/get-page @conn "dest"))
+          (is (= (:db/id (ldb/get-page @conn (sample "dest")))
                  (:db/id (:block/page (d/entity @conn asset-ref))))))))))

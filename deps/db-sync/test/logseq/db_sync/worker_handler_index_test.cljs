@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-handler-index-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
@@ -61,7 +62,7 @@
                url (js/URL. (.-url request))
                d1-runs (atom [])]
            (-> (p/with-redefs [common/read-json (fn [_]
-                                                  (p/resolved #js {"graph-name" "Graph 1"
+                                                  (p/resolved #js {"graph-name" (sample "Graph 1")
                                                                    "schema-version" "65"}))
                                index/<user-rsa-key-pair (fn [_db _user-id]
                                                           (p/resolved {:public-key "pk"
@@ -148,7 +149,7 @@
                url (js/URL. (.-url request))
                index-upsert-calls* (atom 0)]
            (-> (p/with-redefs [common/read-json (fn [_]
-                                                  (p/resolved #js {"graph-name" "Graph E2EE"
+                                                  (p/resolved #js {"graph-name" (sample "Graph E2EE")
                                                                    "schema-version" "65"
                                                                    "graph-e2ee?" true}))
                                index/<user-rsa-key-pair (fn [_db _user-id]
@@ -181,7 +182,7 @@
                url (js/URL. (.-url request))
                index-upsert-calls* (atom 0)]
            (-> (p/with-redefs [common/read-json (fn [_]
-                                                  (p/resolved #js {"graph-name" "Graph Plain"
+                                                  (p/resolved #js {"graph-name" (sample "Graph Plain")
                                                                    "schema-version" "65"
                                                                    "graph-e2ee?" false}))
                                index/<user-rsa-key-pair (fn [_db _user-id]
@@ -227,18 +228,18 @@
                              result (.json response)]
                        [(.-status response) (aget result "graph-id")])))]
       (-> (p/let [_ (index/<index-init! db)
-                  empty-graph (create "Empty" true reservation)
-                  retry (create "Empty" true reservation)
-                  snapshot (create "Snapshot" false reservation)
-                  snapshot-retry (create "Snapshot" false reservation)
+                  empty-graph (create (sample "Empty") true reservation)
+                  retry (create (sample "Empty") true reservation)
+                  snapshot (create (sample "Snapshot") false reservation)
+                  snapshot-retry (create (sample "Snapshot") false reservation)
                   invalid (create "Invalid" true "invalid")
-                  conflict (create "Empty" true (apply str (repeat 32 "0")))
-                  legacy (create "Legacy" true nil)
-                  duplicate (create "Legacy" true nil)
-                  another (create "Another" true nil)
+                  conflict (create (sample "Empty") true (apply str (repeat 32 "0")))
+                  legacy (create (sample "Legacy") true nil)
+                  duplicate (create (sample "Legacy") true nil)
+                  another (create (sample "Another") true nil)
                   _ (index/<graph-delete-metadata! db (second snapshot))
                   _ (index/<graph-delete-index-entry! db (second snapshot))
-                  retired (create "Snapshot" false reservation)]
+                  retired (create (sample "Snapshot") false reservation)]
             (is (= 410 (first retired)))
             ;; These IDs must match the native client's reservations.
             (is (= [200 "0e18dfba-125c-8d38-a66c-0b33705950c3"] empty-graph retry))

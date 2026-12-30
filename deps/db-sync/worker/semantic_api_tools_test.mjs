@@ -1,3 +1,4 @@
+import sample from "../../test-support/sample.cjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
@@ -104,11 +105,11 @@ test("semantic API tools forward method, path params, query, and body", async ()
   });
   assert.equal(result.content[0].text, '{\n  "ok": true\n}');
 
-  await server.registered.get("createGraph").handler({ body: { "graph-name": "g" } });
+  await server.registered.get("createGraph").handler({ body: { "graph-name": sample("g") } });
   assert.deepEqual(calls[1], {
     method: "POST",
     path: "/api/v1/graphs",
-    body: { "graph-name": "g" },
+    body: { "graph-name": sample("g") },
   });
 
   result = await server.registered.get("deletePage").handler({
@@ -152,9 +153,9 @@ test("tool argument validation follows required fields and constraints in OpenAP
   }, async () => ({}));
   const schema = z.object(server.registered.get("validateExample").config.inputSchema);
   assert.equal(schema.safeParse({ body: {} }).success, false);
-  assert.equal(schema.safeParse({ body: { texts: [], selector: "a" } }).success, false);
-  assert.equal(schema.safeParse({ body: { texts: ["a", "b", "c"], selector: 1 } }).success, false);
-  assert.equal(schema.safeParse({ body: { texts: ["a"], selector: 0 } }).success, false);
-  assert.deepEqual(schema.parse({ body: { texts: ["a"], selector: 1, extra: true } }),
-    { body: { texts: ["a"], selector: 1, extra: true } });
+  assert.equal(schema.safeParse({ body: { texts: [], selector: sample("a") } }).success, false);
+  assert.equal(schema.safeParse({ body: { texts: [sample("a"), sample("b"), sample("c")], selector: 1 } }).success, false);
+  assert.equal(schema.safeParse({ body: { texts: [sample("a")], selector: 0 } }).success, false);
+  assert.deepEqual(schema.parse({ body: { texts: [sample("a")], selector: 1, extra: true } }),
+    { body: { texts: [sample("a")], selector: 1, extra: true } });
 });

@@ -1,5 +1,6 @@
 (ns logseq.graph-parser.extract-test
-  (:require [cljs.test :refer [deftest is are]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is are]]
             [datascript.core :as d]
             [logseq.graph-parser.extract :as extract]))
 
@@ -8,6 +9,7 @@
 
 ;; Stuffs should be parsable (don't crash) when users dump some random files
 (deftest page-name-parsing-tests
+  (is (= "探𠮷👩🏽‍💻/עברית" (#'extract/tri-lb-title-parsing "探𠮷👩🏽‍💻___עברית")))
   (is (string? (#'extract/tri-lb-title-parsing  "___-_-_-_---___----")))
   (is (string? (#'extract/tri-lb-title-parsing  "_____///____---___----")))
   (is (string? (#'extract/tri-lb-title-parsing  "/_/////---/_----")))
@@ -17,11 +19,13 @@
   (is (string? (#'extract/tri-lb-title-parsing  "dsa&amp&semi;l dsalfjk jkl"))))
 
 (deftest uri-decoding-tests
+  (is (= "中😀e\u0301" (#'extract/safe-url-decode "%E4%B8%AD%F0%9F%98%80e%CC%81")))
   (is (= (#'extract/safe-url-decode "%*-sd%%%saf%=lks") "%*-sd%%%saf%=lks")) ;; Contains %, but invalid
   (is (= (#'extract/safe-url-decode "%2FDownloads%2FCNN%3AIs%5CAll%3AYou%20Need.pdf") "/Downloads/CNN:Is\\All:You Need.pdf"))
   (is (= (#'extract/safe-url-decode "asldkflksdaf啦放假啦睡觉啦啊啥的都撒娇浪费；dla") "asldkflksdaf啦放假啦睡觉啦啊啥的都撒娇浪费；dla")))
 
 (deftest page-name-sanitization-backward-tests
+  (is (= "中😀/العربية" (#'extract/tri-lb-title-parsing "中😀%2Fالعربية")))
   (is (= "abc.def.ghi.jkl" (#'extract/tri-lb-title-parsing "abc.def.ghi.jkl")))
   (is (= "abc/def/ghi/jkl" (#'extract/tri-lb-title-parsing "abc%2Fdef%2Fghi%2Fjkl")))
   (is (= "abc%/def/ghi/jkl" (#'extract/tri-lb-title-parsing "abc%25%2Fdef%2Fghi%2Fjkl")))
@@ -34,12 +38,12 @@
   (is (= multiplatform-reserved-chars (#'extract/tri-lb-title-parsing multiplatform-reserved-chars))))
 
 (deftest path-utils-tests
-  (is (= "asldk lakls " (#'extract/path->file-body "/data/app/asldk lakls .lsad")))
-  (is (= "asldk lakls " (#'extract/path->file-body "asldk lakls .lsad")))
-  (is (= "asldk lakls" (#'extract/path->file-body "asldk lakls")))
-  (is (= "asldk lakls" (#'extract/path->file-body "/data/app/asldk lakls")))
-  (is (= "asldk lakls" (#'extract/path->file-body "file://data/app/asldk lakls.as")))
-  (is (= "中文asldk lakls" (#'extract/path->file-body "file://中文data/app/中文asldk lakls.as"))))
+  (is (= (sample "asldk lakls ") (#'extract/path->file-body (str "/data/app/" (sample "asldk lakls .lsad")))))
+  (is (= (sample "asldk lakls ") (#'extract/path->file-body (sample "asldk lakls .lsad"))))
+  (is (= (sample "asldk lakls") (#'extract/path->file-body (sample "asldk lakls"))))
+  (is (= (sample "asldk lakls") (#'extract/path->file-body (str "/data/app/" (sample "asldk lakls")))))
+  (is (= (sample "asldk lakls") (#'extract/path->file-body (str "file://data/app/" (sample "asldk lakls.as")))))
+  (is (= (str "中文" (sample "asldk lakls")) (#'extract/path->file-body (str "file://中文data/app/中文" (sample "asldk lakls.as"))))))
 
 ;; Bare minimum schema to test extract
 (def file-schema
@@ -68,13 +72,13 @@
   - b
     - c")))
 
-  (is (= ["## hello" "world" "nice" "nice" "bingo" "world"]
-         (extract-block-content "## hello
+  (is (= [(str "## " (sample "hello")) "world" "nice" "nice" "bingo" "world"]
+         (extract-block-content (str "## " (sample "hello
     - world
       - nice
         - nice
       - bingo
-      - world")))
+      - world")))))
 
   (is (= ["# a" "## b" "### c" "#### d" "### e" "f" "g" "h" "i" "j"]
          (extract-block-content "# a
@@ -91,22 +95,22 @@
 (deftest parse-page-title
   (is (= nil
          (extract-title "foo.org" "")))
-  (is (= "Howdy"
-         (extract-title "foo.org" "#+title: Howdy")))
-  (is (= "Howdy"
-         (extract-title "foo.org" "#+TITLE: Howdy")))
-  (is (= "Howdy"
-         (extract-title "foo.org" "#+TiTlE: Howdy")))
-  (is (= "diagram/abcdef"
-         (extract-title "foo.org" ":PROPERTIES:
+  (is (= (sample "Howdy")
+         (extract-title "foo.org" (str "#+title: " (sample "Howdy")))))
+  (is (= (sample "Howdy")
+         (extract-title "foo.org" (str "#+TITLE: " (sample "Howdy")))))
+  (is (= (sample "Howdy")
+         (extract-title "foo.org" (str "#+TiTlE: " (sample "Howdy")))))
+  (is (= (sample "diagram/abcdef")
+         (extract-title "foo.org" (str ":PROPERTIES:
 :ID:       72289d9a-eb2f-427b-ad97-b605a4b8c59b
 :END:
-#+TITLE: diagram/abcdef")))
-  (is (= "diagram/abcdef"
-         (extract-title "foo.org" ":PROPERTIES:
+#+TITLE: " (sample "diagram/abcdef")))))
+  (is (= (sample "diagram/abcdef")
+         (extract-title "foo.org" (str ":PROPERTIES:
 :ID:       72289d9a-eb2f-427b-ad97-b605a4b8c59b
 :END:
-#+title: diagram/abcdef"))))
+#+title: " (sample "diagram/abcdef"))))))
 
 (deftest extract-blocks-with-property-pages-config
   (are [extract-args expected-refs]
@@ -116,6 +120,9 @@
                (mapcat #(->> % :block/refs (map :block/name)))
                set))
 
+    ["a.md" "foo:: [[探𠮷👩🏽‍💻]]" {:user-config {:property-pages/enabled? false}}]
+    #{"探𠮷👩🏽‍💻"}
+
     ["a.md" "foo:: #bar\nbaz:: #bing" {:user-config {:property-pages/enabled? true}}]
     #{"bar" "bing" "foo" "baz"}
 
@@ -123,14 +130,15 @@
     #{"bar" "bing"}))
 
 (deftest test-regression-1902
-  (is (= ["line1" "line2" "line3" "line4"]
+  (is (= [(sample "line1") "line2" "line3" "line4"]
          (extract-block-content
-          "- line1
+          (str "- " (sample "line1
     - line2
       - line3
-     - line4"))))
+     - line4"))))))
 
 (deftest extract-file-links-with-formatted-labels
+  (is (= ["探𠮷👩🏽‍💻"] (map :block/name (:block/refs (first (:blocks (extract "note.md" "- [**探𠮷👩🏽‍💻**](a.md)")))))))
   (doseq [content ["- [k](a.md)"
                    "- [~~k~~](a.md)"
                    "- [**k**](a.md)"

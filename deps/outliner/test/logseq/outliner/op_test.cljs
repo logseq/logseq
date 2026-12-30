@@ -1,5 +1,6 @@
 (ns logseq.outliner.op-test
-  (:require [clojure.string :as string]
+  (:require [logseq.test-text :refer [sample]]
+            [clojure.string :as string]
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.util.page-ref :as page-ref]
@@ -11,10 +12,10 @@
 
 (deftest insert-blocks-preserves-existing-reference-ids
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "Test"}
-                :blocks [{:block/title "Target"} {:block/title "Referenced"}]}])
-        target (db-test/find-block-by-content @conn "Target")
-        referenced (db-test/find-block-by-content @conn "Referenced")
+              [{:page {:block/title (sample "Test")}
+                :blocks [{:block/title (sample "Target")} {:block/title (sample "Referenced")}]}])
+        target (db-test/find-block-by-content @conn (sample "Target"))
+        referenced (db-test/find-block-by-content @conn (sample "Referenced"))
         uuid' (random-uuid)]
     (outliner-core/insert-blocks!
      conn [{:block/uuid uuid'
@@ -28,8 +29,8 @@
   (testing "toggles reactions via outliner ops"
     (let [user-uuid (random-uuid)
           conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Test"}
-                  :blocks [{:block/title "Block"}]}])
+                [{:page {:block/title (sample "Test")}
+                  :blocks [{:block/title (sample "Block")}]}])
           now 1234]
       (ldb/transact! conn
                      [{:block/uuid user-uuid
@@ -39,7 +40,7 @@
                        :block/updated-at now
                        :block/tags #{:logseq.class/Page}}]
                      {})
-      (let [block (db-test/find-block-by-content @conn "Block")
+      (let [block (db-test/find-block-by-content @conn (sample "Block"))
             target-uuid (:block/uuid block)]
         (outliner-op/apply-ops! conn
                                 [[:toggle-reaction [target-uuid "+1" user-uuid]]]
@@ -60,9 +61,9 @@
 
 (deftest collapse-expand-blocks-op
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "Test"}
-                :blocks [{:block/title "Parent"}]}])
-        block (db-test/find-block-by-content @conn "Parent")
+              [{:page {:block/title (sample "Test")}
+                :blocks [{:block/title (sample "Parent")}]}])
+        block (db-test/find-block-by-content @conn (sample "Parent"))
         block-id (:block/uuid block)]
     (outliner-op/apply-ops!
      conn
@@ -81,9 +82,9 @@
 
 (deftest resolve-indent-outdent-parent-original-test
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "Test"}
-                :blocks [{:block/title "Original"}]}])
-        original (db-test/find-block-by-content @conn "Original")
+              [{:page {:block/title (sample "Test")}
+                :blocks [{:block/title (sample "Original")}]}])
+        original (db-test/find-block-by-content @conn (sample "Original"))
         opts (#'outliner-op/resolve-indent-outdent-opts
               @conn
               {:parent-original {:block/uuid (:block/uuid original)}})]
@@ -92,9 +93,9 @@
 (deftest apply-ops-plugin-property-sequence-test
   (testing "plugin property ops remain visible after a single apply-ops! batch"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Test"}
-                  :blocks [{:block/title "Block"}]}])
-          block (db-test/find-block-by-content @conn "Block")
+                [{:page {:block/title (sample "Test")}
+                  :blocks [{:block/title (sample "Block")}]}])
+          block (db-test/find-block-by-content @conn (sample "Block"))
           block-uuid (:block/uuid block)]
       (outliner-op/apply-ops!
        conn
@@ -151,9 +152,9 @@
 (deftest remove-block-property-op-rejects-lookup-ref-block-id-test
   (testing "remove-block-property rejects lookup-ref block ids"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Test"}
-                  :blocks [{:block/title "Block"}]}])
-          block (db-test/find-block-by-content @conn "Block")
+                [{:page {:block/title (sample "Test")}
+                  :blocks [{:block/title (sample "Block")}]}])
+          block (db-test/find-block-by-content @conn (sample "Block"))
           block-uuid (:block/uuid block)]
       (outliner-property/set-block-property! conn
                                              [:block/uuid block-uuid]
@@ -171,9 +172,9 @@
 (deftest direct-plugin-many-page-property-appends-values-test
   (testing "direct property operations keep both page values"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Test"}
-                  :blocks [{:block/title "Block"}]}])
-          block (db-test/find-block-by-content @conn "Block")
+                [{:page {:block/title (sample "Test")}
+                  :blocks [{:block/title (sample "Block")}]}])
+          block (db-test/find-block-by-content @conn (sample "Block"))
           block-id (:db/id block)
           property-id :plugin.property._test_plugin/x7]
       (outliner-property/upsert-property! conn property-id
@@ -190,17 +191,17 @@
   (testing "apply-template resolves dynamic variables in block title and property values"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Target Page"}
-                   :blocks [{:block/title "target block"}]}
-                  {:page {:block/title "Templates"}
-                   :blocks [{:block/title "template root"
+                 [{:page {:block/title (sample "Target Page")}
+                   :blocks [{:block/title (sample "target block")}]}
+                  {:page {:block/title (sample "Templates")}
+                   :blocks [{:block/title (sample "template root")
                              :build/children [{:block/title "page is <% current page %>"}
-                                              {:block/title "time block"
+                                              {:block/title (sample "time block")
                                                :build/properties {:log-time "<%time%>"}}]}]}]
                  :properties {:log-time {:logseq.property/type :default}}})
-          target-page (ldb/get-page @conn "Target Page")
-          template-root (db-test/find-block-by-content @conn "template root")
-          target-block (db-test/find-block-by-content @conn "target block")
+          target-page (ldb/get-page @conn (sample "Target Page"))
+          template-root (db-test/find-block-by-content @conn (sample "template root"))
+          target-block (db-test/find-block-by-content @conn (sample "target block"))
           template-blocks (->> (ldb/get-block-and-children @conn (:block/uuid template-root)
                                                            {:include-property-block? true})
                                rest)
@@ -224,7 +225,7 @@
                                      [?b :block/title ?title]
                                      [?b :block/page ?page]
                                      [?page :block/title ?page-title]]
-                                   @conn "time block" "Target Page")
+                                   @conn (sample "time block") (sample "Target Page"))
                              first
                              (d/entity @conn))
           time-value (some (fn [[property-id value]]
@@ -239,9 +240,9 @@
 (deftest apply-ops-requires-uuid-block-ids-and-keyword-property-ids-test
   (testing "ops reject integer eids and accept UUID/keyword identifiers"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Test"}
-                  :blocks [{:block/title "Block"}]}])
-          block (db-test/find-block-by-content @conn "Block")
+                [{:page {:block/title (sample "Test")}
+                  :blocks [{:block/title (sample "Block")}]}])
+          block (db-test/find-block-by-content @conn (sample "Block"))
           block-id (:db/id block)
           block-uuid (:block/uuid block)
           property-kw :plugin.property._test_plugin/normalized-prop]

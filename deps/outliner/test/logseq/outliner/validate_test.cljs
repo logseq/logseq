@@ -1,5 +1,6 @@
 (ns logseq.outliner.validate-test
-  (:require [cljs.test :refer [are deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [are deftest is testing]]
             [datascript.core :as d]
             [logseq.db.common.entity-plus :as entity-plus]
             [logseq.db.frontend.entity-util :as entity-util]
@@ -62,15 +63,15 @@
                         :block/uuid #uuid "d246c71a-3e71-42f0-928f-afe607ee5ce0"
                         :build/keep-uuid? true
                         :build/properties {:logseq.property/built-in? true}}}
-                {:page {:block/title "n1"
+                {:page {:block/title (sample "n1")
                         :block/uuid #uuid "3aa1e950-5a9b-4efc-81d4-b6d89a504591"
                         :build/keep-uuid? true
                         :block/parent [:block/uuid #uuid "d246c71a-3e71-42f0-928f-afe607ee5ce0"]}}
-                {:page {:block/title "n2"
+                {:page {:block/title (sample "n2")
                         :block/parent [:block/uuid #uuid "3aa1e950-5a9b-4efc-81d4-b6d89a504591"]}}
-                {:page {:block/title "n3"
+                {:page {:block/title (sample "n3")
                         :block/parent [:block/uuid #uuid "3aa1e950-5a9b-4efc-81d4-b6d89a504591"]}}
-                {:page {:block/title "other"
+                {:page {:block/title (sample "other")
                         :block/parent [:block/uuid #uuid "d246c71a-3e71-42f0-928f-afe607ee5ce0"]}}
                 {:page {:block/title "Foo"}}]
                :build-existing-tx? true})]
@@ -80,15 +81,15 @@
          #"Duplicate page"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "n2"
-          (db-test/find-page-by-title @conn "n3")))
+          (sample "n2")
+          (db-test/find-page-by-title @conn (sample "n3"))))
         "Disallow duplicate namespace child")
 
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "n4"
-          (db-test/find-page-by-title @conn "n3")))
+          (db-test/find-page-by-title @conn (sample "n3"))))
         "Allow namespace child if unique")
 
     (is (thrown-with-msg?
@@ -96,38 +97,38 @@
          #"Duplicate page"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "N2"
-          (db-test/find-page-by-title @conn "n3")))
+          (sample "N2")
+          (db-test/find-page-by-title @conn (sample "n3"))))
         "Disallow renaming a namespace child to a case variant of a sibling")
 
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "Other"
-          (db-test/find-page-by-title @conn "n3")))
+          (db-test/find-page-by-title @conn (sample "n3"))))
         "Allow a namespace child to share a case-insensitive name with a different-parent page")
 
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "foo"
-          (db-test/find-page-by-title @conn "n3")))
+          (db-test/find-page-by-title @conn (sample "n3"))))
         "Allow a namespace child to share a case-insensitive name with a top-level page")
 
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "N2"
+          (sample "N2")
           (db-test/find-page-by-title @conn "Foo")))
         "Allow a top-level page to share a case-insensitive name with a namespaced page")))
 
 (deftest validate-block-title-unique-for-pages
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}}
-               {:page {:block/title "another page"}}
+              [{:page {:block/title (sample "page1")}}
+               {:page {:block/title (sample "another page")}}
                {:page {:block/title "Foo"}}
                {:page {:block/title "Apple" :build/tags [:Company]}}
-               {:page {:block/title "Another Company" :build/tags [:Company]}}
+               {:page {:block/title (sample "Another Company") :build/tags [:Company]}}
                {:page {:block/title "Banana" :build/tags [:Fruit]}}])]
 
     (is (thrown-with-msg?
@@ -136,7 +137,7 @@
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "Apple"
-          (db-test/find-page-by-title @conn "Another Company")))
+          (db-test/find-page-by-title @conn (sample "Another Company"))))
         "Disallow duplicate page with tag")
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
@@ -150,8 +151,8 @@
          #"Duplicate page"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "page1"
-          (db-test/find-page-by-title @conn "another page")))
+          (sample "page1")
+          (db-test/find-page-by-title @conn (sample "another page"))))
         "Disallow duplicate page without tag")
 
     (is (nil?
@@ -165,7 +166,7 @@
       (outliner-validate/validate-unique-by-name-and-tags
        @conn
        "foo"
-       (db-test/find-page-by-title @conn "another page"))
+       (db-test/find-page-by-title @conn (sample "another page")))
       (is false "expected a duplicate-name notification")
       (catch :default e
         (is (re-find #"Duplicate page" (ex-message e))
@@ -178,7 +179,7 @@
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "PAGE1"
-          (db-test/find-page-by-title @conn "page1")))
+          (db-test/find-page-by-title @conn (sample "page1"))))
         "Allow renaming a page to a case variant of its own title")
 
     (is (thrown-with-msg?
@@ -187,7 +188,7 @@
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
           "apple"
-          (db-test/find-page-by-title @conn "Another Company")))
+          (db-test/find-page-by-title @conn (sample "Another Company"))))
         "Disallow renaming to a case variant of another page with the same tag")
 
     (is (nil?
@@ -199,16 +200,16 @@
 
 (deftest validate-block-title-unique-checks-all-candidates
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "Foo" :build/tags [:Company]}}
-               {:page {:block/title "foo" :build/tags [:Fruit]}}
-               {:page {:block/title "Bar" :build/tags [:Fruit]}}])]
+              [{:page {:block/title (sample "Foo") :build/tags [:Company]}}
+               {:page {:block/title (sample "foo") :build/tags [:Fruit]}}
+               {:page {:block/title (sample "Bar") :build/tags [:Fruit]}}])]
     (is (thrown-with-msg?
          js/Error
          #"Duplicate page"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "FOO"
-          (db-test/find-page-by-title @conn "Bar")))
+          (sample "FOO")
+          (db-test/find-page-by-title @conn (sample "Bar"))))
         "Disallow rename when any candidate collides, even if an exempt candidate is checked first")))
 
 (deftest validate-extends-property
@@ -216,9 +217,9 @@
               {:properties {:prop1 {:logseq.property/type :default}}
                :classes {:Class1 {} :Class2 {}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}}
-                {:page {:block/title "page2"}}]})
-        page1 (db-test/find-page-by-title @conn "page1")
+               [{:page {:block/title (sample "page1")}}
+                {:page {:block/title (sample "page2")}}]})
+        page1 (db-test/find-page-by-title @conn (sample "page1"))
         class1 (db-test/find-page-by-title @conn "Class1")
         class2 (db-test/find-page-by-title @conn "Class2")
         property (db-test/find-page-by-title @conn "prop1")
@@ -252,12 +253,12 @@
         conn (db-test/create-conn-with-blocks
               {:classes {:SomeTag {:block/uuid class-uuid :build/keep-uuid? true}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
+               [{:page {:block/title (sample "page1")}
                  :blocks [{:block/title "block"
-                           :build/children [{:block/title "block - invalid location"}]}
+                           :build/children [{:block/title (sample "block - invalid location")}]}
                           {:block/title "block / invalid title"}]}
                 {:page {:block/uuid class-uuid}
-                 :blocks [{:block/title "class block"}]}]
+                 :blocks [{:block/title (sample "class block")}]}]
                :build-existing-tx? true})
         block (db-test/find-block-by-content @conn "block")
         block-invalid-title (db-test/find-block-by-content @conn #"invalid title")
@@ -312,9 +313,9 @@
   (let [conn (db-test/create-conn-with-blocks
               {:classes {:SomeTag {}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
+               [{:page {:block/title (sample "page1")}
                  :blocks [{:block/title "block" :build/tags [:logseq.class/Page]}]}]})
-        page (db-test/find-page-by-title @conn "page1")
+        page (db-test/find-page-by-title @conn (sample "page1"))
         page-with-parent (db-test/find-block-by-content @conn "block")]
 
     (is (thrown-with-msg?
@@ -353,7 +354,7 @@
            js/Error
            #"not editable"
            (outliner-validate/validate-editing-built-in-property
-            built-in-prop {:block/title "renamed"}))))
+            built-in-prop {:block/title (sample "renamed")}))))
 
     (testing "built-in property can edit allowed attribute"
       (is (nil? (outliner-validate/validate-editing-built-in-property
@@ -400,7 +401,7 @@
 (deftest validate-page-to-property-conversion
   (testing "Plain pages can convert"
     (is (nil? (outliner-validate/validate-page-to-property-conversion
-               {:block/title "Plain"
+               {:block/title (sample "Plain")
                 :block/tags [{:db/ident :logseq.class/Page}]}))))
 
   (testing "Namespaced pages are refused"
