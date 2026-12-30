@@ -679,7 +679,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
               "asset bytes do not match the current checksum")
         | None, Some aes_key ->
             let encrypted =
-              match Transit_codec.of_string (Worker_text.decode_utf8 payload) with
+              match Transit_codec.of_string (Unicode.decode_utf8 payload) with
               | value -> value
               | exception _ ->
                   (* Parser errors can include bytes from the attachment. *)

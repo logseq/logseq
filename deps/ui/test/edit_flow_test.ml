@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Behavior regressions for the shared editing pipeline — the same
    source compiles under Melange (test_main.js) and under the native
    native test entry. Scenarios drive the REAL call path:
@@ -424,7 +426,7 @@ let test_save_debounce (h : host) =
   Js.Promise.resolve ()
 
 let test_leading_blank_line (h : host) =
-  let title = {js|中😀 text|js} in
+  let title = (U.han_grin ^ " text") in
   let uuid = "b1" in
   stage_page h [Test_check.block uuid title];
   set_editing ~uuid ~buffer:title ~caret:0 ~base:title;
@@ -3205,8 +3207,8 @@ let test_comment_current_context (h : host) =
       check "an empty source body preserves the declaration"
         (Editor_actions.live_buffer "source" = source);
       check "editing the body keeps the source declaration and terminator"
-        (Editor_actions.code_source "source" "中文😀" =
-           "#+BEGIN_SRC clojure :results\n中文😀\n#+END_SRC");
+        (Editor_actions.code_source "source" U.Bytes.chinese_grin =
+           ("#+BEGIN_SRC clojure :results\n" ^ U.Bytes.chinese_grin ^ "\n#+END_SRC"));
       Comments.add_comment ());
   let* () = h.wait_ms 50 in
   check "comment on an empty source opens its own thread without changing the block"
@@ -7226,8 +7228,8 @@ let test_route_document_title (h : host) =
     ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
   check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
   check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
-  check_zoom_title "zoom never splits a combining sequence" 47 {js|éx|js} "...";
-  check_zoom_title "zoom never splits a joined emoji" 46 {js|👩‍💻x|js} "...";
+  check_zoom_title "zoom never splits a combining sequence" 47 (U.e_nfd ^ "x") "...";
+  check_zoom_title "zoom never splits a joined emoji" 46 (U.woman_technologist ^ "x") "...";
   Runtime.send (Action.Page_loaded
     { zoom_page with Model.page_title = "- Short" });
   let short_document_title : string = Stub_dom.get_field document "title" in

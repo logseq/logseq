@@ -14,8 +14,16 @@
          shared_ui_regression_test ui_dom_web_regression_test theme_web_test bug_report_drive handbook_scenarios handbook_drive
          parity_drive_test structure_sync_test)
  (module_systems commonjs)
- (libraries lui.web.dom logseq_ui_host_web logseq_plugin_api_web core_layout_web core_sidebar_web core_chats_web core_flashcards_web plugin_test_support
+ (libraries unicode_samples lui.web.dom logseq_ui_host_web logseq_plugin_api_web core_layout_web core_sidebar_web core_chats_web core_flashcards_web plugin_test_support
    core_layout_tests core_sidebar_tests core_flashcards_tests core_chats_tests core_terminal_tests
    logseq_ui_web_services logseq_ui logseq_subs logseq_ui_scenarios melange.js)
  (preprocess
   (pps melange.ppx)))
+
+(include fixtures/dune.inc)
+
+(library
+ (name unicode_samples)
+ (modules unicode_samples)
+ (modes byte native melange)
+ (preprocess (pps melange.ppx)))

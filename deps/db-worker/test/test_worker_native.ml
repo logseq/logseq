@@ -1,3 +1,15 @@
+let unicode_sample =
+  let rec load dir =
+    let path = Filename.concat dir "test/fixtures/unicode.json" in
+    if Sys.file_exists path then Json.parse (In_channel.with_open_bin path In_channel.input_all)
+    else
+      let parent = Filename.dirname dir in
+      if dir = parent then failwith "Missing test/fixtures/unicode.json";
+      load parent
+  in
+  let samples = load (Filename.dirname (Unix.realpath Sys.executable_name)) in
+  fun key -> Wire.get_exn key samples |> Wire.as_string |> Option.get
+
 (* Native smoke tests for the OCaml db-worker slice:
    wire helpers, dispatcher, and the end-to-end conn lifecycle over
    the kvs sqlite format. *)
@@ -360,9 +372,9 @@ let search_normalization_memory_tests () =
     [ "", ""
     ; "plain ASCII 123", "plain ASCII 123"
     ; "Æ Œ Ǽ café", "AE OE AE cafe"
-    ; "A̋ a̧ Ř̩ й Ё", "A a R̩ и Е"
-    ; "中文 😀 é", "中文 😀 é"
-    ; "A̋A̧ǼŒ", "AAAEOE" ];
+    ; (unicode_sample "accent_marks"), (unicode_sample "stripped_marks")
+    ; (unicode_sample "spaced_nfd"), (unicode_sample "spaced_nfd")
+    ; (unicode_sample "accent_ligatures"), "AAAEOE" ];
   List.iter
     (fun input ->
        ignore (Search_fuzzy.remove_accents input);
@@ -376,7 +388,7 @@ let search_normalization_memory_tests () =
        check "accent normalization consumes the complete input"
          (String.length normalized > 0))
     [ String.make 10000 'x'
-    ; String.concat "" (List.init 1000 (fun _ -> "A̋ café 中文 😀 ")) ]
+    ; String.concat "" (List.init 1000 (fun _ -> (unicode_sample "accent_repeat"))) ]
 
 let agent_transaction_tests repo =
   let open Wire in
@@ -974,21 +986,21 @@ let () =
 let () =
   let text = "A😀中Z" in
   check "truncation respects both UTF-8 and UTF-16 limits"
-    (Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
-     && Worker_text.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
-     && Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
-     && Worker_text.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
+    (Unicode.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
+     && Unicode.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
+     && Unicode.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
+     && Unicode.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
   check "truncated invalid input uses replacement characters"
-    (Worker_text.truncate_utf8 ~max_bytes:3 "\255x" = "�");
+    (Unicode.truncate_utf8 ~max_bytes:3 "\255x" = "�");
   let long_text = String.make 100_000 'a' in
   let before = Gc.allocated_bytes () in
-  let short = Worker_text.truncate_utf8 ~max_bytes:4 long_text in
+  let short = Unicode.truncate_utf8 ~max_bytes:4 long_text in
   let allocated = Gc.allocated_bytes () -. before in
   check "native truncation avoids allocating the full input"
     (short = "aaaa" && allocated < 4096.);
   let malformed = "\255" ^ long_text in
   let before = Gc.allocated_bytes () in
-  let short = Worker_text.truncate_utf8 ~max_bytes:3 malformed in
+  let short = Unicode.truncate_utf8 ~max_bytes:3 malformed in
   let allocated = Gc.allocated_bytes () -. before in
   check "malformed prefix does not force decoding the discarded suffix"
     (short = "�" && allocated < 4096.);
@@ -1003,7 +1015,7 @@ let () =
   check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   let key = "~E4~B8~AD~F0~9F~98~80" in
   let allocation count =
-    let input = String.concat " 中😀 " (List.init count (fun _ -> "[[Note]]")) in
+    let input = String.concat (" " ^ (unicode_sample "han_grin") ^ " ") (List.init count (fun _ -> "[[Note]]")) in
     let before = Gc.allocated_bytes () in
     let refs = Sqlite_build.extract_basic_content_refs input in
     let used = Gc.allocated_bytes () -. before in
@@ -1018,20 +1030,20 @@ let () =
     (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
      = "[[id1]] [[Noteſ]] [[id1]]");
   check "page names normalize accents and trim one slash per boundary"
-    (Common_util.page_name_sanity "/Café/中😀/" = "Café/中😀"
-     && Ldb.page_name_sanity_lc "/Café/中😀/" = "café/中😀"
+    (Common_util.page_name_sanity (unicode_sample "page_path") = (unicode_sample "page_path_nfc")
+     && Ldb.page_name_sanity_lc (unicode_sample "page_path") = (unicode_sample "page_path_lower")
      && Common_util.page_name_sanity "//Notes//" = "/Notes/");
   check "graph keys use UTF-8 and round trip"
-    (Graph_dir.encode_graph_dir_name "中😀" = key
-     && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"
+    (Graph_dir.encode_graph_dir_name (unicode_sample "han_grin") = key
+     && Graph_dir.decode_canonical_graph_dir_key key = Some (unicode_sample "han_grin")
      && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
   check "URL components encode bytes and decode exactly once"
-    (Common_util.encode_uri_component "中😀" = "%E4%B8%AD%F0%9F%98%80"
-     && Common_util.decode_uri_component "中%F0%9F%98%80%2520" = Some "中😀%20"
+    (Common_util.encode_uri_component (unicode_sample "han_grin") = "%E4%B8%AD%F0%9F%98%80"
+     && Common_util.decode_uri_component "中%F0%9F%98%80%2520" = Some ((unicode_sample "han_grin") ^ "%20")
      && Common_util.decode_uri_component "%ED%A0%80" = None
      && Common_util.decode_uri_component "%2" = None);
   check "joining a URL preserves escaped separators and encoded names"
-    (Common_path.url_join "file:///a%23b/%2F/%2520" ["中😀.pdf"]
+    (Common_path.url_join "file:///a%23b/%2F/%2520" [((unicode_sample "han_grin") ^ ".pdf")]
      = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
   check "file graph import decodes complete scalars and keeps malformed escapes"
     (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = "中%FF😀");
@@ -1040,12 +1052,12 @@ let () =
       ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
   check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
     (replace "^." "中A" = "|A"
-     && replace "[中]" "中😀" = "|😀"
+     && replace "[中]" (unicode_sample "han_grin") = "|😀"
      && replace "[一-龥]+" "中山😀" = "|😀"
-     && replace "." "中😀" = "||"
+     && replace "." (unicode_sample "han_grin") = "||"
      && replace "\\ud83d\\ude00" "😀x" = "|x"
      && replace "\\s" "a b" = "a|b"
-     && replace "(?:)" "中😀x" = "|中|😀|x|");
+     && replace "(?:)" ((unicode_sample "han_grin") ^ "x") = "|中|😀|x|");
   check "PDF annotation names preserve Unicode and remove control characters"
     (Gp_exporter.pdf_annotation_md_name "assets/中文😀.pdf" = "hls__中文😀.md");
   check "split preserves the text after a matched scalar"
@@ -1058,14 +1070,14 @@ let () =
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
-    (Unicode.nfc "Cafe\u{301} 각" = "Café 각");
+    (Unicode.nfc ((unicode_sample "upper_cafe_nfd") ^ " " ^ (unicode_sample "jamo_gag")) = "Café 각");
   check "search distinguishes canonical and compatibility normalization"
     (Unicode.nfc "Ａﬁ" = "Ａﬁ" && Unicode.nfkc "Ａﬁ" = "Afi"
-     && Unicode.nfd "é각" = "e\u{301}각");
+     && Unicode.nfd "é각" = ((unicode_sample "e_nfd") ^ (unicode_sample "jamo_gag")));
   check "malformed input after stable text still produces replacement characters"
     (Unicode.nfkc "Notes中\xff" = "Notes中\u{fffd}");
   check "page keys apply contextual final sigma"
-    (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
+    (Unicode.lowercase (unicode_sample "sigma_upper") = (unicode_sample "sigma_lower"));
   check "page lookup validates legacy sigma keys against the stored title"
     (let open Datascript in
      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in

@@ -847,7 +847,7 @@ let test_utf16_cursor () =
           let suffix = Array.sub expected i (Array.length expected - i) in
           check "streamed suffix compares code units"
             (Search_index.U16.ends_with_utf8 text suffix)) expected)
-    [""; "abc"; "中😀e\u{301}"; "\255x\240\159"]
+    [""; "abc"; (Db_test_util.unicode_sample "han_grin_nfd"); "\255x\240\159"]
 
 let test_search_cache_admission () =
   let module C = Search_fuzzy.Byte_cache in
@@ -1006,9 +1006,9 @@ let test_page_prefix_keeps_whitespace_prefixed_pages () =
 let test_highlight_unicode_case_expansion_offsets () =
   let marked s = mk_open ^ s ^ mk_close in
   check_eq "multiple original spans after astral characters and case expansion"
-    ("😀\n😀İ " ^ marked "One" ^ " é " ^ marked "TWO" ^ " 中")
+    ((Db_test_util.unicode_sample "highlight_prefix") ^ marked "One" ^ (" " ^ (Db_test_util.unicode_sample "e_nfd") ^ " ") ^ marked "TWO" ^ " 中")
     (Option.get (Search_index.ensure_highlighted_snippet None
-      (Some "😀\n😀İ One é TWO 中") "one two"));
+      (Some ((Db_test_util.unicode_sample "highlight_prefix") ^ "One " ^ (Db_test_util.unicode_sample "e_nfd") ^ " TWO 中")) "one two"));
   let terms = [ "i"; "\u{0307}" ] in
   check "both terms contribute to vector ranking on a single scalar"
     (Search_index.matched_term_set (Some "\u{0130}") terms = terms);
@@ -1041,7 +1041,7 @@ let test_normalized_snippet () =
              | [s] -> Unicode.js_length s < 250
                       && str_contains s ("😀İ " ^ mk_open ^ needle ^ mk_close ^ " last")
              | _ -> false)))
-    ["Café", "cafe"; "Cafe\u{0301}", "cafe"; "Ｘﬃ", "xffi"; "πού", "πού"]
+    ["Café", "cafe"; (Db_test_util.unicode_sample "upper_cafe_nfd"), "cafe"; "Ｘﬃ", "xffi"; "πού", "πού"]
 
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in

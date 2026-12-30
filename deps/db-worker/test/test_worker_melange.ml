@@ -1,3 +1,9 @@
+let unicode_sample =
+  let dir = Option.get [%mel.node __dirname] in
+  let path = Node.Path.resolve dir "../../../../../../../test/fixtures/unicode.json" in
+  let samples = Json.parse (Node.Fs.readFileAsUtf8Sync path) in
+  fun key -> Wire.get_exn key samples |> Wire.as_string |> Option.get
+
 (* Melange/node smoke tests mirroring test_worker_native. *)
 
 
@@ -128,7 +134,7 @@ let () =
       | _ -> failwith "Unexpected tool read response"
     in
     List.iter (fun (op, overhead) ->
-      let suffix = {js|中😀|js} in
+      let suffix = (unicode_sample "han_grin") in
       let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
       Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
       Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
@@ -136,7 +142,7 @@ let () =
       ["getBlock", 96; "inspect", 128]);
 
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
-    let text = {js|Â£中😀|js} in
+    let text = ((unicode_sample "pound_han") ^ {js|😀|js}) in
     let rows = Wire.Array [Wire.String text] in
     let json = Transit_codec.to_string rows in
     Fest.deep_equal (Transit_codec.of_string json) rows Fest.expect;
@@ -158,7 +164,7 @@ let () =
       [Wire.String text] Fest.expect);
   Fest.test "escaped JSON and EDN strings decode to text" (fun () ->
     let escaped = {|"\u4e2d\ud83d\ude00"|} in
-    let text = {js|中😀|js} in
+    let text = (unicode_sample "han_grin") in
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
@@ -172,7 +178,7 @@ let () =
     let lone_low = Js.String.fromCharCode 0xdc00 in
     List.iter
       (fun text ->
-         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+         Fest.equal (Unicode.utf8_length text) (buffer_utf8_length text) Fest.expect)
       [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
@@ -198,7 +204,7 @@ let () =
     let bmp_title = repeat_text 85 {js|日|js} in
     let percent_title = repeat_text 100 "%" in
     let astral_title = repeat_text 130 {js|😀|js} in
-    let combining_title = repeat_text 120 ({js|e|js} ^ {js|\u0301|js}) in
+    let combining_title = repeat_text 120 (unicode_sample "e_nfd") in
     let titles =
       [ exact_title; bmp_title; percent_title; astral_title; combining_title ]
     in
@@ -303,8 +309,8 @@ let () =
       empty_db ~schema ()
       |> db_with
            [ Add (e, "block/uuid", uuid)
-           ; Add (e, "block/name", String {js|𐐷-café|js})
-           ; Add (e, "block/title", String {js|中文🙂 café é|js}) ]
+           ; Add (e, "block/name", String (unicode_sample "sync_page"))
+           ; Add (e, "block/title", String (unicode_sample "sync_title")) ]
     in
     let before = Db_sync_checksum.recompute_checksum db in
     Fest.equal before "33be0e894dfdda13" Fest.expect;
@@ -322,20 +328,20 @@ let () =
       (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
        = {js|[[id1]] [[Noteſ]] [[id1]]|js});
     check "page names normalize accents and trim one slash per boundary"
-      (Common_util.page_name_sanity {js|/Café/中😀/|js} = {js|Café/中😀|js}
-       && Ldb.page_name_sanity_lc {js|/Café/中😀/|js} = {js|café/中😀|js}
+      (Common_util.page_name_sanity (unicode_sample "page_path") = (unicode_sample "page_path_nfc")
+       && Ldb.page_name_sanity_lc (unicode_sample "page_path") = (unicode_sample "page_path_lower")
        && Common_util.page_name_sanity "//Notes//" = "/Notes/");
     check "graph keys use UTF-8 and round trip"
-      (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
-       && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
+      (Graph_dir.encode_graph_dir_name (unicode_sample "han_grin") = key
+       && Graph_dir.decode_canonical_graph_dir_key key = Some (unicode_sample "han_grin")
        && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
     check "URL components encode bytes and decode exactly once"
-      (Common_util.encode_uri_component {js|中😀|js} = "%E4%B8%AD%F0%9F%98%80"
-       && Common_util.decode_uri_component {js|中%F0%9F%98%80%2520|js} = Some {js|中😀%20|js}
+      (Common_util.encode_uri_component (unicode_sample "han_grin") = "%E4%B8%AD%F0%9F%98%80"
+       && Common_util.decode_uri_component {js|中%F0%9F%98%80%2520|js} = Some ((unicode_sample "han_grin") ^ "%20")
        && Common_util.decode_uri_component "%ED%A0%80" = None
        && Common_util.decode_uri_component "%2" = None);
     check "joining a URL preserves escaped separators and encoded names"
-      (Common_path.url_join "file:///a%23b/%2F/%2520" [{js|中😀.pdf|js}]
+      (Common_path.url_join "file:///a%23b/%2F/%2520" [((unicode_sample "han_grin") ^ ".pdf")]
        = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
     check "file graph import decodes complete scalars and keeps malformed escapes"
       (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = {js|中%FF😀|js});
@@ -344,12 +350,12 @@ let () =
         ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
     check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
       (replace "^." {js|中A|js} = "|A"
-       && replace {js|[中]|js} {js|中😀|js} = {js||😀|js}
+       && replace {js|[中]|js} (unicode_sample "han_grin") = {js||😀|js}
        && replace {js|[一-龥]+|js} {js|中山😀|js} = {js||😀|js}
-       && replace "." {js|中😀|js} = "||"
+       && replace "." (unicode_sample "han_grin") = "||"
        && replace "\\ud83d\\ude00" {js|😀x|js} = "|x"
        && replace "\\s" {js|a b|js} = "a|b"
-       && replace "(?:)" {js|中😀x|js} = {js||中|😀|x||js});
+       && replace "(?:)" ((unicode_sample "han_grin") ^ "x") = {js||中|😀|x||js});
     check "PDF annotation names preserve Unicode and remove control characters"
       (Gp_exporter.pdf_annotation_md_name {js|assets/中文😀.pdf|js} = {js|hls__中文😀.md|js});
     check "split preserves the text after a matched scalar"
@@ -680,8 +686,8 @@ let () =
         "/A B/assets/x.png" Fest.expect;
       Fest.equal (Asset_store.path ~repo:"logseq_db_A%20B" ~name:"x.png")
         "/A%20B/assets-v2/x.png" Fest.expect;
-      Fest.equal (Asset_store.path ~repo:{js|logseq_db_中😀|js} ~name:"x.png")
-        {js|/中😀/assets/x.png|js} Fest.expect;
+      Fest.equal (Asset_store.path ~repo:("logseq_db_" ^ (unicode_sample "han_grin")) ~name:"x.png")
+        ("/" ^ (unicode_sample "han_grin") ^ "/assets/x.png") Fest.expect;
       Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
       Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"; "/A%20B/assets-v2"]) true Fest.expect;
@@ -1487,8 +1493,8 @@ let () =
     ; "expanding case after adjacent Latin characters",
       {js|Ã©İ|js}, {js|©|js}, {js|Ã|js} ^ marked {js|©|js} ^ {js|İ|js}
     ; "multiple original spans after astral characters and case expansion",
-      {js|😀\n😀İ One é TWO 中|js}, "one two",
-      {js|😀\n😀İ |js} ^ marked "One" ^ {js| é |js} ^ marked "TWO" ^ {js| 中|js}
+      ((unicode_sample "highlight_prefix") ^ "One " ^ (unicode_sample "e_nfd") ^ {js| TWO 中|js}), "one two",
+      (unicode_sample "highlight_prefix") ^ marked "One" ^ (" " ^ (unicode_sample "e_nfd") ^ " ") ^ marked "TWO" ^ {js| 中|js}
     ; "expanded case after an astral character",
       {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
     ; "two terms in one expanded letter",

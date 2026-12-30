@@ -1401,7 +1401,7 @@ let test_import_empty_page_file_creates_page () =
 let test_import_unicode_only_tags_convert_to_distinct_classes () =
   let file =
     write_temp_graph_file "pages/tags.md"
-      "- first #家族👨‍👩‍👧‍👦\n- second #表情😀\n"
+      ("- first #家族" ^ (Db_test_util.unicode_sample "family") ^ "\n- second #表情😀\n")
   in
   let conn = create_conn () in
   Outliner_db_pipeline.add_listener conn;
@@ -1409,7 +1409,7 @@ let test_import_unicode_only_tags_convert_to_distinct_classes () =
     (import_files_to_db [ file ] conn
        { (default_import_opts ()) with convert_all_tags = true });
   let db = Datascript.db conn in
-  let first = find_page db "家族👨‍👩‍👧‍👦" in
+  let first = find_page db ("家族" ^ (Db_test_util.unicode_sample "family")) in
   let second = find_page db "表情😀" in
   check_some "first Unicode-only tag becomes a class" first "";
   check_some "second Unicode-only tag becomes a class" second "";

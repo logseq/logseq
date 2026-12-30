@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 module Lui_text = Host_platform.Text
 
 open Lui_protocol
@@ -1520,7 +1522,7 @@ let () =
   Hashtbl.replace state.page_sizes 1 (2400., 320.);
   Hashtbl.replace state.page_sizes 2 (240., 360.);
   let frame = Lui_scene.rect 0. 0. 640. 640. in
-  let input = Pdf.handle_input store ~scale:1.
+  let input = Pdf.handle_input store ~scroll_input:Fun.id ~momentum:false ~scale:1.
     ~rect_of:(fun _ -> frame) ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
   let pointer = !Pdf.last_pointer in
   ignore (input (Lui_window.Input.Move (100., 200.)));
@@ -1533,6 +1535,35 @@ let () =
   Pdf.last_pointer := pointer;
   Hashtbl.remove Pdf.states id;
   check "Blocked PDF pans preserve the selected page; moving pans can update it" (blocked && moved)
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () and id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (id, "attrs",
+    StringValue {|{"path":"pinch-fixture.pdf","page":"1","scale":"page-width"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  Hashtbl.replace state.page_sizes 1 (600., 400.);
+  let frame = Lui_scene.rect 0. 0. 1280. 1080. in
+  let geom = Pdf.geometry (Pdf.pdf_context 2. frame) attrs frame in
+  let page attrs = List.assoc 1 (Pdf.pages_in_view state attrs geom) in
+  let before = page attrs in
+  let pinch = ref None in
+  let zoom x factor =
+    Pdf.handle_gesture ~pinch store ~scale:2. ~rect_of:(fun _ -> frame)
+      ~hit_path:(fun ~x:_ ~y:_ -> [id]) ~x ~y:150. (`Zoom factor)
+  in
+  (* SDL reports the two contacts separately, temporarily moving the midpoint. *)
+  let handled = zoom 180. 1. && zoom 177. 1.05 && zoom 180. (1.5 /. 1.05) in
+  let _, scale_text = Option.get state.pending_scale in
+  let after = page { attrs with scale_text } in
+  Hashtbl.remove Pdf.states id;
+  let near a b = abs_float (a -. b) < 0.001 in
+  check "PDF pinch compounds incremental ratios about the same high-DPI page point"
+    (handled && near after.w (1.5 *. before.w)
+     && near (360. -. after.x) (1.5 *. (360. -. before.x))
+     && near (300. -. after.y) (1.5 *. (300. -. before.y)))
 
 let () =
   let module Pdf = Host_pdf_viewer in
@@ -1564,7 +1595,7 @@ let () =
     let top = thumb () in
     check "An overflowing PDF paints a vertical scrollbar" (Option.is_some top);
     let top = Option.get top in
-    let input = Pdf.handle_input store ~scale:1. ~rect_of:(fun _ -> frame)
+    let input = Pdf.handle_input store ~scroll_input:Fun.id ~momentum:false ~scale:1. ~rect_of:(fun _ -> frame)
         ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
     let x = top.x +. top.w /. 2. and bottom = viewport.y +. viewport.h in
     Hashtbl.replace state.page_sizes 1 (1000., 800.);
@@ -2497,7 +2528,7 @@ let () =
               CreateNode (3, Button);
               InsertChild (1, 2, 0);
               InsertChild (1, 3, 1);
-              SetProp (2, TextValue, StringValue "A中😀B");
+              SetProp (2, TextValue, StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
               SetProp (2, FontSize, StringValue "14px");
               SetProp (2, LineHeight, StringValue "20px");
               SetProp (2, PaddingHorizontal, IntValue 12);
@@ -2643,21 +2674,23 @@ let () =
                      abs_float (r.x -. rect.x -. (13. *. scale)) < 0.01)
                    empty))
             [ ""; "Search" ];
-          Lui_store.apply_op store (SetProp (2, TextValue, StringValue "é👩🏽‍💻Z"));
+          let cluster = Unicode_samples.e_nfd ^ Unicode_samples.woman_technologist_medium in
+          let field = cluster ^ "Z" in
+          Lui_store.apply_op store (SetProp (2, TextValue, StringValue field));
           U.set_focused ui store 3;
           U.set_focused ui store 2;
           key I.Home;
           key I.Arrow_right;
           expect
             (name ^ "arrow splits a combining character")
-            (U.caret ui = String.length "é");
+            (U.caret ui = String.length Unicode_samples.e_nfd);
           key I.Arrow_right;
           expect
             (name ^ "arrow splits an emoji grapheme")
-            (U.caret ui = String.length "é👩🏽‍💻");
+            (U.caret ui = String.length cluster);
           let unicode = fills caret_color (paint 3.) in
           let shown =
-            if kind = SecureField then Lui_paint.secure_mask "é👩🏽‍💻Z" else "é👩🏽‍💻Z"
+            if kind = SecureField then Lui_paint.secure_mask field else field
           in
           let lay, x, y = Text_engine.text_layout engine 2 rect shown in
           let offset = if kind = SecureField then 6 else U.caret ui in
@@ -15899,7 +15932,7 @@ let () = with_test_entry (fun () ->
   let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
   let block = first (first data "pages-and-blocks") "blocks" in
   check "Native Roam JSON preserves escaped Unicode and the next character"
-    (Wire.map_get_string block "block/title" = Some "中😀x"))
+    (Wire.map_get_string block "block/title" = Some (U.han_grin ^ "x")))
 
 let () =
   let parse = Workflowy_opml.parse ~filename:"Notes.opml" in
@@ -15909,7 +15942,7 @@ let () =
   check "Native OPML uses the file stem for a missing head"
     (Wire.map_get_string (Option.get (Wire.get page "page")) "block/title" = Some "Notes");
   check "Native OPML decodes entities and Unicode"
-    (Wire.map_get_string (first page "blocks") "block/title" = Some "中😀\nA & B");
+    (Wire.map_get_string (first page "blocks") "block/title" = Some (U.han_grin ^ "\nA & B"));
   List.iter (fun xml ->
       check "Invalid OPML must fail before graph creation"
         (try ignore (parse xml); false with Invalid_argument _ -> true))
@@ -16429,7 +16462,7 @@ let () = with_test_entry (fun () ->
       (List.length paragraphs=4 && not (List.exists paragraph_ancestor paragraphs));
     check "Native Handbook media retains decoded following text"
       (List.exists (fun id -> Lui_store.string_prop store id "text"=
-        Some {js|After video [[café 中文 😀]]|js}) (Lui_store.preorder store));
+        Some ("After video [[" ^ U.cafe_chinese_grin ^ "]]")) (Lui_store.preorder store));
     let previous_scroll=find "handbook-scroll" in
     let next=List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
       Some (I18n.t "help.handbook/next-chapter")) (Lui_store.preorder store) in
@@ -16748,10 +16781,10 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
-     {js|éx@aa.ź|js},{js|é*@**.ź|js};
-     {js|👩‍💻x@a.z|js},{js|👩‍💻*@*.z|js};
-     {js|🇨🇳x@a.z|js},{js|🇨🇳*@*.z|js}];
+     U.han_grin_email,U.masked_email;
+     (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
+     (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
+     (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")];
   List.iter (fun email -> prerr_endline ("Unicode email masking failed: "^email)) (List.rev !failures);
   check "Native email masking preserves complete Unicode graphemes" (!failures=[]);
   print_endline "native Unicode email masking: OK"
@@ -17796,7 +17829,7 @@ let () =
           let store = Lui_store.create () in
           List.iter (Lui_store.apply_op store)
             [CreateNode (1,Root);CreateNode (2,TextField);InsertChild (1,2,0);
-             SetProp (2,TextValue,StringValue "A中😀B");
+             SetProp (2,TextValue,StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
              SetProp (2,FontSize,StringValue "14px");SetProp (2,LineHeight,StringValue "20px")];
           let ui = U.create () in
           let scene = Lui_scene.create
@@ -17815,7 +17848,7 @@ let () =
           ignore (U.handle ui store rects (I.Key_down (I.Arrow_right,{I.mods_none with shift=true},false)));
           let painted = try
             let ops = Text_engine.control_text_ops engine ~ui ~color_of:Theme_vars.color_of
-              2 region (Option.get (Theme_vars.color_of "foreground")) "A中😀B" in
+              2 region (Option.get (Theme_vars.color_of "foreground")) ("A" ^ Unicode_samples.han_grin ^ "B") in
             List.exists (function Lui_scene.Fill fill -> Some fill.fcolor=selection | _ -> false) ops
             with Invalid_argument _ -> false in
           expect ("Focused input selection must paint without missing-color exceptions: "^label) painted

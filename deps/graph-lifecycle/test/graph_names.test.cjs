@@ -5,6 +5,21 @@ const os = require('node:os');
 const path = require('node:path');
 const lifecycle = require('../index.cjs');
 
+async function seedClosedPlainGraph(storage, repo) {
+  await lifecycle.createGraph(storage, repo);
+  const runtime = await lifecycle.admit({ storage, repo, owner: 'cli' });
+  try {
+    fs.writeFileSync(path.join(runtime.graphDir, 'db.sqlite'), 'original');
+    await lifecycle.publish(runtime, 1, () => {
+      fs.appendFileSync(path.join(runtime.root, 'server-list'), `${process.pid} 1\n`);
+    });
+    lifecycle.recordStop(runtime);
+  } finally {
+    lifecycle.releaseOwnership(runtime);
+  }
+  return runtime;
+}
+
 test('graph creation shares trimmed identities without changing the storage root', async () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-name-trim-'));
   try {
@@ -70,4 +85,31 @@ test('graph creation rejects names that become empty after trimming', async () =
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('stopGraph preserves verified plain graph ownership before cleanup', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-plain-clean-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const storage = lifecycle.resolveStorage(root, path.join(root, 'graphs'));
+  const repo = 'Demo A';
+  const { graphDir } = await seedClosedPlainGraph(storage, repo);
+  await lifecycle.stopGraph(storage, repo, 'cli');
+  assert.equal(fs.readFileSync(path.join(graphDir, '.logseq-utf8-key'), 'utf8'), repo);
+  assert.deepEqual(lifecycle.snapshot(storage, repo).workers, []);
+});
+
+test('admission refuses a replaced database with restored modification times', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-plain-replaced-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const storage = lifecycle.resolveStorage(root, path.join(root, 'graphs'));
+  const repo = 'Demo A';
+  const { graphDir } = await seedClosedPlainGraph(storage, repo);
+  const db = path.join(graphDir, 'db.sqlite');
+  const original = fs.statSync(db);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  fs.writeFileSync(db, 'replacement');
+  fs.utimesSync(db, original.atime, Math.floor(original.mtimeMs) / 1000);
+  await assert.rejects(lifecycle.admit({ storage, repo, owner: 'cli' }), /Ambiguous graph storage/);
+  assert.equal(fs.existsSync(path.join(graphDir, '.logseq-utf8-key')), false);
+  assert.equal(fs.readFileSync(db, 'utf8'), 'replacement');
 });

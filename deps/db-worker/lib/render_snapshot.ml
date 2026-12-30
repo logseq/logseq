@@ -63,6 +63,7 @@ type batch_cache =
   ; recycled_status : (entity_id, bool) Hashtbl.t
   ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
+  ; mutable hidden_eid_walk_pred : (entity_id option -> bool) option
   }
 
 let new_batch_cache () : batch_cache =
@@ -86,7 +87,8 @@ let new_batch_cache () : batch_cache =
   ; many_attrs = Hashtbl.create 63
   ; recycled_status = Hashtbl.create 127
   ; direct_property_scans = Hashtbl.create 127
-  ; hidden_eid_pred = None }
+  ; hidden_eid_pred = None
+  ; hidden_eid_walk_pred = None }
 
 let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
   match Hashtbl.find_opt cache.entity_by_id id with
@@ -181,6 +183,15 @@ let hidden_eid_pred ~(cache : batch_cache) (db : db)
   | None ->
       let p = Db_view.hidden_eid_pred db in
       cache.hidden_eid_pred <- Some p;
+      p
+
+let hidden_eid_walk_pred ~(cache : batch_cache) (db : db)
+    : entity_id option -> bool =
+  match cache.hidden_eid_walk_pred with
+  | Some p -> p
+  | None ->
+      let p = Db_view.hidden_eid_walk_pred db in
+      cache.hidden_eid_walk_pred <- Some p;
       p
 
 let display_property_map_of ~(cache : batch_cache) (db : db) (p : entity)
@@ -702,6 +713,8 @@ let reverse_ids db attr id =
   Seq.map (fun (d : datom) -> d.e)
     (datoms db Avet ~a:attr ~v:(Ref id) ())
 
+let block_refs_count_small_sample_limit = 16
+
 let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     ~(is_class : bool) ~(entity_ident : attr option)
     ~(forward_aliases : entity_id list)
@@ -709,27 +722,65 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
   let backward_aliases = List.of_seq (lookup_reverse "block/alias" id) in
   let alias_ids = List.sort_uniq compare (forward_aliases @ backward_aliases) in
   let with_alias = id :: List.filter (( <> ) id) alias_ids in
-  let hidden_ref =
+  let make_hidden_ref ?(use_avet_fast = true) hidden_eid =
     Db_view.hidden_ref_id_pred_with db id
-      ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident
+      ~hidden_eid ~is_class ~entity_ident
       ~alias_ids
-      ~ref_eavt:cache.ref_eavt ()
+      ~ref_eavt:cache.ref_eavt ~use_avet_fast ()
   in
   let exception Over_limit in
-  try
-    let total =
-      List.fold_left
-        (fun total alias_id ->
-          Seq.fold_left
-            (fun n source_id ->
-              if n > limit then raise Over_limit
-              else if hidden_ref (Some source_id) then n
-              else n + 1)
-            total
+  let count_visible hidden_ref rows =
+    List.fold_left
+      (fun n source_id ->
+        if n > limit then raise Over_limit
+        else if hidden_ref (Some source_id) then n
+        else n + 1)
+      0 rows
+  in
+  (* Preparing the AVET exclusion/hidden tables costs several storage seeks
+     even when only one or two reverse references exist. Sample the bounded
+     reverse rows first; small batches use the lazy ancestor walk, while
+     larger batches keep the batch-optimized tables. *)
+  let exception Sample_overflow in
+  let sample =
+    let rows = ref [] and count = ref 0 in
+    try
+      List.iter
+        (fun alias_id ->
+          Seq.iter
+            (fun source_id ->
+              incr count;
+              if !count > block_refs_count_small_sample_limit then
+                raise_notrace Sample_overflow
+              else rows := source_id :: !rows)
             (lookup_reverse "block/refs" alias_id))
-        0 with_alias
-    in
-    if total > limit then None else Some total
+        with_alias;
+      Ok (List.rev !rows)
+    with Sample_overflow -> Error ()
+  in
+  try
+    match sample with
+    | Ok rows ->
+        let hidden_ref =
+          make_hidden_ref ~use_avet_fast:false (hidden_eid_walk_pred ~cache db)
+        in
+        let total = count_visible hidden_ref rows in
+        if total > limit then None else Some total
+    | Error () ->
+        let hidden_ref = make_hidden_ref (hidden_eid_pred ~cache db) in
+        let total =
+          List.fold_left
+            (fun total alias_id ->
+              Seq.fold_left
+                (fun n source_id ->
+                  if n > limit then raise Over_limit
+                  else if hidden_ref (Some source_id) then n
+                  else n + 1)
+                total
+                (lookup_reverse "block/refs" alias_id))
+            0 with_alias
+        in
+        if total > limit then None else Some total
   with Over_limit -> None
 
 let block_refs_count_scan_limit = 500
@@ -744,13 +795,10 @@ let block_refs_count ~(cache : batch_cache) (db : db)
   in
   if property_entity ~cache db tag_ids then Some 0
   else if class_entity ~cache db tag_ids then Some 0
-  else if
-    Seq.is_empty (lookup_reverse "block/refs" block_id)
-    && alias_ids = []
-    && Seq.is_empty (lookup_reverse "block/alias" block_id)
-  then Some 0
   else
-    (* is_class=false: class entities already returned Some 0 above *)
+    (* Sampling below already handles empty reverse-reference slices. The
+       adaptive small-batch path made the old is_empty preflight redundant:
+       it repeated the same storage seeks before counting. *)
     block_refs_count_bounded ~cache db ~lookup_reverse ~is_class:false ~entity_ident
       ~forward_aliases:alias_ids block_id
       block_refs_count_scan_limit

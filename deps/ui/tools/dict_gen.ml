@@ -17,15 +17,17 @@ let die fmt = Printf.ksprintf (fun s -> prerr_endline s; exit 1) fmt
 
 (* ---- minimal EDN reader: top-level { :kw value ... } ------------- *)
 
-type input = { s : string ; mutable i : int ; len : int }
+type input = { s : Moji.t ; mutable i : int ; len : int }
+
+let bytes inp = Moji.Utf8.to_string inp.s
 
 let ws inp =
   let rec go () =
     if inp.i < inp.len then
-      match inp.s.[inp.i] with
+      match (bytes inp).[inp.i] with
       | ' ' | '\t' | '\n' | '\r' | ',' -> inp.i <- inp.i + 1; go ()
       | ';' ->
-          while inp.i < inp.len && inp.s.[inp.i] <> '\n' do
+          while inp.i < inp.len && (bytes inp).[inp.i] <> '\n' do
             inp.i <- inp.i + 1
           done;
           go ()
@@ -33,8 +35,8 @@ let ws inp =
   in
   go ()
 
-let peek inp = if inp.i < inp.len then Some inp.s.[inp.i] else None
-let next inp = let c = inp.s.[inp.i] in inp.i <- inp.i + 1; c
+let peek inp = if inp.i < inp.len then Some (bytes inp).[inp.i] else None
+let next inp = let c = (bytes inp).[inp.i] in inp.i <- inp.i + 1; c
 
 (* read a string literal, returning its decoded contents *)
 let read_string inp =
@@ -52,7 +54,7 @@ let read_string inp =
          | 'f' -> Buffer.add_char b '\012'
          | 'u' ->
              let pos = ref inp.i in
-             (try Ui_unicode.add_json_escape b inp.s pos Exit
+             (try Ui_unicode.add_json_escape b (bytes inp) pos Exit
               with Exit -> die "invalid Unicode escape at byte %d" (inp.i - 2));
              inp.i <- !pos
          | c -> Buffer.add_char b c);
@@ -73,7 +75,7 @@ let read_token inp =
     | None -> ()
   in
   go ();
-  String.sub inp.s start (inp.i - start)
+  String.sub (bytes inp) start (inp.i - start)
 
 (* skip a balanced form: ( [ { and # dispatch prefixes *)
 let rec skip_form inp =
@@ -110,7 +112,9 @@ let parse_file path =
   let n = in_channel_length ic in
   let s = really_input_string ic n in
   close_in ic;
-  if Result.is_error (Moji.Utf8.of_string s) then die "%s: invalid UTF-8" path;
+  let s = match Moji.Utf8.of_string s with
+    | Ok text -> text
+    | Error _ -> die "%s: invalid UTF-8" path in
   let inp = { s; i = 0; len = n } in
   ws inp;
   if next inp <> '{' then die "%s: expected top-level map" path;

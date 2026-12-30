@@ -31,8 +31,8 @@ let boundaries units source =
     Dynarray.to_array offsets
   in
   match units with
-  | Bytes -> collect Moji.Bytes (Ui_text.of_utf8 source)
-  | U16 -> collect Moji.Units (Ui_text.of_string_lossy source)
+  | Bytes -> collect Moji.Bytes (Ui_unicode.of_utf8 source)
+  | U16 -> collect Moji.Units (Ui_unicode.of_string_lossy source)
 
 let caret_positions units source off =
   let off = clamp_caret units source off in

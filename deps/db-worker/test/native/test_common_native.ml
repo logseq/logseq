@@ -429,14 +429,8 @@ let test_worker_text_utf16_cursor_edges () =
     (Worker_text.scalar_width [| 0xD83D; 0xDE00 |] 0 = 2
      && Worker_text.scalar_width [| 0xD83D; 0xDE00 |] 1 = 1
      && Worker_text.scalar_width [| Char.code 'a' |] 0 = 1);
-  let cursor =
-    { Worker_text.text = ""
-    ; units = Some [| 0xD83D; 0xDE00 |]
-    ; pos = 0
-    ; pending_low = -1
-    ; units_read = 0 }
-  in
-  check "utf16 cursor counts provided units"
+  let cursor = Worker_text.make_unit_cursor "😀" in
+  check "utf16 cursor counts both units of an astral scalar"
     (Worker_text.next_unit cursor = 0xD83D
      && Worker_text.next_unit cursor = 0xDE00
      && Worker_text.next_unit cursor = -1

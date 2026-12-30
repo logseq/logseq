@@ -458,7 +458,7 @@ let command_item svs (c : Svs.cmd) : item =
   ; ihl = false; imouse = false; iq = "" }
 
 let query_is_blank input =
-  Moji.Space.is_blank Ecmascript (Ui_text.of_string_lossy input)
+  Moji.Space.is_blank Ecmascript (Ui_unicode.of_string_lossy input)
 
 (* cljs load-results :commands — locale + English, with initials in zh-CN. *)
 let commands_matched q : Svs.cmd list =

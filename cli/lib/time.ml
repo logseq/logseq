@@ -90,6 +90,15 @@ let rfc3339_millis time = Js.Date.toISOString time
 let valid_parsed_ms ms =
   try Some (time_of_epoch_ms_float ms) with Invalid_argument _ -> None
 
+let parse_date_as_utc text =
+  if String.length text = 10 && text.[4] = '-' && text.[7] = '-' then
+    Option.bind
+      (valid_parsed_ms (Js.Date.parseAsFloat (text ^ "T00:00:00Z")))
+      (fun time ->
+        if String.starts_with ~prefix:text (rfc3339_millis time) then Some time
+        else None)
+  else None
+
 let parse_rfc3339 text =
   let valid_shape =
     String.length text >= 20
@@ -99,12 +108,30 @@ let parse_rfc3339 text =
     && text.[13] = ':'
     && text.[16] = ':'
   in
-  if valid_shape then valid_parsed_ms (Js.Date.parseAsFloat text) else None
-
-let parse_date_as_utc text =
-  if String.length text = 10 && text.[4] = '-' && text.[7] = '-' then
-    parse_rfc3339 (text ^ "T00:00:00Z")
+  if valid_shape then
+    Option.bind
+      (parse_date_as_utc (String.sub text 0 10))
+      (fun _ -> valid_parsed_ms (Js.Date.parseAsFloat text))
   else None
+
+let max_epoch_ms = 8_640_000_000_000_000L
+
+let parse_epoch_ms text =
+  let negative = String.starts_with ~prefix:"-" text in
+  let magnitude =
+    if negative then String.sub text 1 (String.length text - 1) else text
+  in
+  let double_signed =
+    negative
+    && String.length magnitude > 0
+    && (magnitude.[0] = '+' || magnitude.[0] = '-')
+  in
+  if double_signed then None
+  else
+    Option.bind
+      (Cli_primitive.parse_nonnegative_int64 ~min:0L ~max:max_epoch_ms magnitude)
+      (fun ms ->
+        valid_parsed_ms (Int64.to_float (if negative then Int64.neg ms else ms)))
 
 let parse_time text =
   let text = String.trim text in
@@ -113,6 +140,6 @@ let parse_time text =
     match parse_rfc3339 text with
     | Some _ as time -> time
     | None -> (
-        match Int64.of_string_opt text with
-        | Some ms -> Some (time_of_epoch_ms ms)
+        match parse_epoch_ms text with
+        | Some _ as time -> time
         | None -> parse_date_as_utc text)

@@ -83,17 +83,19 @@ type search_dirty_build =
 
 let search_dirty_builds = Atomic.make Search_dirty_map.empty
 
-let update_search_dirty_builds f =
+let update_atomic state f =
   let rec loop () =
-    let current = Atomic.get search_dirty_builds in
+    let current = Atomic.get state in
     match f current with
     | `No_update result -> result
     | `Update (updated, result) ->
-        if Atomic.compare_and_set search_dirty_builds current updated then
+        if Atomic.compare_and_set state current updated then
           result
         else loop ()
   in
   loop ()
+
+let update_search_dirty_builds f = update_atomic search_dirty_builds f
 
 let begin_search_dirty_build repo build_id =
   update_search_dirty_builds (fun current ->
@@ -119,6 +121,59 @@ let mark_search_dirty repo ids =
                 ( Search_dirty_map.add repo { build with dirty_ids } current
                 , true )
           | None -> `No_update false)
+
+module Vector_state_map = Map.Make (String)
+
+type vector_index_state =
+  { vector_epoch : int
+  ; vector_pending_jobs : int
+  }
+
+let vector_index_states = Atomic.make Vector_state_map.empty
+
+let vector_state_of repo states =
+  match Vector_state_map.find_opt repo states with
+  | Some state -> state
+  | None -> { vector_epoch = 0; vector_pending_jobs = 0 }
+
+let vector_index_epoch repo =
+  (vector_state_of repo (Atomic.get vector_index_states)).vector_epoch
+
+let update_vector_index_state repo f =
+  update_atomic vector_index_states (fun current ->
+      let state, result = f (vector_state_of repo current) in
+      `Update (Vector_state_map.add repo state current, result))
+
+let bump_vector_index_epoch repo =
+  update_vector_index_state repo (fun state ->
+      { state with vector_epoch = state.vector_epoch + 1 }, ())
+
+let begin_vector_index_job repo epoch =
+  update_vector_index_state repo (fun state ->
+      if state.vector_epoch <> epoch then state, false
+      else { state with vector_pending_jobs = state.vector_pending_jobs + 1 }, true)
+
+let end_vector_index_job repo epoch =
+  update_vector_index_state repo (fun state ->
+      if state.vector_epoch <> epoch then state, ()
+      else { state with vector_pending_jobs = state.vector_pending_jobs - 1 }, ())
+
+let invalidate_inflight_vector_index_work repo =
+  let had_jobs =
+    update_atomic vector_index_states (fun current ->
+        match Vector_state_map.find_opt repo current with
+        | Some state when state.vector_pending_jobs > 0 ->
+            let next = { vector_epoch = state.vector_epoch + 1; vector_pending_jobs = 0 } in
+            `Update (Vector_state_map.add repo next current, true)
+        | _ -> `No_update false)
+  in
+  if had_jobs then Search_index.truncate_vector_index (Worker_state.vector_index repo)
+
+let current_vector_index_for_epoch repo epoch expected =
+  match Worker_state.vector_index repo with
+  | Some current when current == expected && vector_index_epoch repo = epoch ->
+      Some current
+  | _ -> None
 
 let clear_search_dirty_build repo build_id =
   update_search_dirty_builds (fun current ->
@@ -215,6 +270,9 @@ let drain_search_dirty repo build_id search_db conn =
 
 (* clear-search-index-builds! — cljs calls this from close-db-aux!. *)
 let clear_search_index_builds repo =
+  if Worker_state.search_index_build_id repo <> None
+     || Worker_state.vector_index_rebuild_id repo <> None
+  then bump_vector_index_epoch repo;
   Worker_state.clear_search_index_build_id repo;
   Worker_state.clear_vector_index_rebuild_id repo;
   update_search_dirty_builds (fun current ->
@@ -307,10 +365,8 @@ let expected_vector_index_metadata () : (string * Wire.t) list =
     ("embedding-dimension", Wire.Int (Embedding.dimension ()));
     ("context-version", Wire.Int Search_index.vector_context_version) ]
 
-let persist_vector_index_metadata repo : unit E.t =
-  match Worker_state.vector_index repo with
-  | Some index -> Vector_index.set_metadata index (expected_vector_index_metadata ())
-  | None -> E.pure ()
+let persist_vector_index_metadata index =
+  Vector_index.set_metadata index (expected_vector_index_metadata ())
 
 let vector_index_path repo =
   if Sqlite.pooled_runtime () then "search/vector"
@@ -567,59 +623,67 @@ let lt_embed_index_blocks repo (blocks : Search_index.index_item list) :
     lt_embed_index_batches (vector_embedding_batches blocks)
   else E.pure []
 
-(* schedule-vector-index-upsert! *)
-let schedule_vector_index_upsert repo (blocks : Search_index.index_item list)
-    : unit =
-  if blocks <> [] && Option.is_some (Worker_state.vector_index repo) then
+let run_vector_index_job repo epoch vi run =
+  if Option.is_some (current_vector_index_for_epoch repo epoch vi)
+     && begin_vector_index_job repo epoch then
     E.async (fun () ->
-        E.catch
-          (E.bind (lt_embed_index_blocks repo blocks)
-             (fun vector_blocks ->
-                (match vector_blocks, Worker_state.vector_index repo with
-                 | _ :: _, Some vi ->
-                     Search_index.upsert_vector_blocks vi vector_blocks
-                 | _ -> ());
-                E.pure ()))
-          (fun exn ->
-             Worker_log.error "search/vector-index-upsert-failed"
-               [ ("repo", repo); ("error", Printexc.to_string exn) ];
-             clear_vector_index_metadata ~path:(vector_index_path repo)))
+        let task =
+          try run () with exn ->
+            end_vector_index_job repo epoch;
+            raise exn
+        in
+        E.finally task (fun () ->
+            end_vector_index_job repo epoch;
+            E.pure ()))
+
+(* schedule-vector-index-upsert! *)
+let schedule_vector_index_upsert repo vector_index (blocks : Search_index.index_item list)
+    : unit =
+  match blocks, vector_index with
+  | _ :: _, Some vi ->
+      let epoch = vector_index_epoch repo in
+      run_vector_index_job repo epoch vi (fun () ->
+          E.catch
+            (E.map (fun vector_blocks ->
+                 match vector_blocks, current_vector_index_for_epoch repo epoch vi with
+                 | _ :: _, Some current -> Search_index.upsert_vector_blocks current vector_blocks
+                 | _ -> ())
+               (lt_embed_index_blocks repo blocks))
+            (fun exn ->
+               match current_vector_index_for_epoch repo epoch vi with
+               | None -> E.pure ()
+               | Some _ ->
+                   Worker_log.error "search/vector-index-upsert-failed"
+                     [ ("repo", repo); ("error", Printexc.to_string exn) ];
+                   clear_vector_index_metadata ~path:(vector_index_path repo)))
+  | _ -> ()
 
 (* schedule-vector-index-rebuild! *)
-let schedule_vector_index_rebuild repo build_id
+let schedule_vector_index_rebuild repo build_id ~vector_epoch vector_index
     (indexed_blocks : Search_index.index_item list) : unit =
-  match Worker_state.vector_index repo with
+  match vector_index with
   | None -> ()
-  | Some _ ->
-      start_vector_index_rebuild repo build_id;
-      let completed = ref false in
-      E.async (fun () ->
+  | Some vi ->
+      run_vector_index_job repo vector_epoch vi (fun () ->
+          start_vector_index_rebuild repo build_id;
+          let active () =
+            active_vector_index_rebuild repo build_id
+            && Option.is_some (current_vector_index_for_epoch repo vector_epoch vi)
+          in
           E.finally
             (E.catch
-               (E.bind
-                  (if indexed_blocks = [] then E.pure []
-                   else
-                     lt_embed_index_batches
-                       (vector_embedding_batches indexed_blocks))
+               (E.bind (lt_embed_index_batches (vector_embedding_batches indexed_blocks))
                   (fun vector_blocks ->
-                     if active_vector_index_rebuild repo build_id then
-                       match Worker_state.vector_index repo with
-                       | Some vi ->
-                           Search_index.upsert_vector_blocks vi vector_blocks;
-                           completed := true;
-                           E.pure ()
-                       | None -> E.pure ()
-                     else E.pure ()))
+                     if active () then Search_index.upsert_vector_blocks vi vector_blocks;
+                     if active () then persist_vector_index_metadata vi else E.pure ()))
                (fun exn ->
-                  if active_vector_index_rebuild repo build_id then
+                  if active () then
                     Worker_log.error "search/vector-index-rebuild-failed"
                       [ ("repo", repo); ("error", Printexc.to_string exn) ];
                   E.pure ()))
             (fun () ->
-               if active_vector_index_rebuild repo build_id && !completed then
-                 E.map (fun _ -> ()) (persist_vector_index_metadata repo)
-               else E.pure ())
-          |> E.map (fun _ -> clear_vector_index_rebuild repo build_id))
+               clear_vector_index_rebuild repo build_id;
+               E.pure ()))
 
 (* fts-rowid-migration-pause-ratio — the move waits this many times as
    long as its last batch took before the next one, so it takes at most
@@ -714,6 +778,7 @@ let schedule_fts_rowid_migration repo search_db : unit =
 
 let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
   ensure_active_search_index_build repo build_id;
+  let vector_epoch = vector_index_epoch repo in
   let db = Datascript.db conn in
   (* Visibility walks parent and page indexes. Do that inside each batch
      so the browser can release weakly cached nodes between tasks. Count
@@ -766,10 +831,16 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
             end
           else []
         in
-        schedule_vector_index_rebuild repo build_id vector_blocks;
-        Sqlite.exec search_db
-          ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version)
-          ~bind:[||];
+        schedule_vector_index_rebuild repo build_id ~vector_epoch vector_index vector_blocks;
+        (* close-db-aux cancels active builds before invalidating a partially
+           indexed search db. Keep the active-build check and the completion
+           stamp in one sqlite transaction so a close cannot be overwritten
+           by a stale finishing build. *)
+        Sqlite.transaction search_db (fun () ->
+            ensure_active_search_index_build repo build_id;
+            Sqlite.exec search_db
+              ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version)
+              ~bind:[||]);
         E.map
           (fun _ -> ())
           (report_search_index_progress repo
@@ -984,7 +1055,7 @@ let search_navigation args =
 let upsert_search_items repo db items =
   E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
       Search_index.upsert_blocks db items;
-      schedule_vector_index_upsert repo items;
+      schedule_vector_index_upsert repo (Worker_state.vector_index repo) items;
       E.pure Wire.nil)
 
 let search_upsert_blocks args : Wire.t E.t =
@@ -1190,57 +1261,113 @@ let invalidate_search_db args : Wire.t E.t =
    normal user-visible transaction, so they use this transaction-scoped
    listener like ordinary edits. *)
 
-let search_listener repo (r : tx_report) : unit =
-  (* cljs wraps the whole handler in p/do! — the index update is deferred
-     so it does not block the commit's broadcast to the main thread.
-     Db_worker_effect.async runs its thunk eagerly, so the body is moved
-     behind a zero-delay sleep to keep the sync work off the commit path. *)
-  Db_worker_effect.async (fun () ->
-      Db_worker_effect.bind (Db_worker_effect.sleep 0.) (fun () ->
-      try
-        let meta k =
-          match List.assoc_opt k r.tx_meta with
-          | Some (Bool b) -> b
-          | _ -> false
+module Search_listener_map = Map.Make (String)
+
+type search_listener_queue =
+  { owner : unit ref
+  ; pending_rev : tx_report list
+  }
+
+let search_listener_states = Atomic.make Search_listener_map.empty
+
+let enqueue_search_listener repo r =
+  update_atomic search_listener_states (fun current ->
+      match Search_listener_map.find_opt repo current with
+      | None ->
+          let queue = { owner = ref (); pending_rev = [ r ] } in
+          `Update (Search_listener_map.add repo queue current, Some queue.owner)
+      | Some queue ->
+          let queue = { queue with pending_rev = r :: queue.pending_rev } in
+          `Update (Search_listener_map.add repo queue current, None))
+
+let current_search_listener repo owner =
+  match Search_listener_map.find_opt repo (Atomic.get search_listener_states) with
+  | Some queue -> queue.owner == owner
+  | None -> false
+
+(* Only the owner may take more work or retire the queue. Close can remove
+   it and a new graph session can enqueue work under the same repo name. *)
+let take_search_listener_batch repo owner =
+  update_atomic search_listener_states (fun current ->
+      match Search_listener_map.find_opt repo current with
+      | Some queue when queue.owner == owner ->
+          (match queue.pending_rev with
+           | [] -> `Update (Search_listener_map.remove repo current, [])
+           | reports ->
+               `Update (Search_listener_map.add repo { queue with pending_rev = [] } current,
+                        reports))
+      | _ -> `No_update [])
+  |> List.rev
+
+let discard_search_listener_work repo =
+  let had_work =
+    update_atomic search_listener_states (fun current ->
+        if Search_listener_map.mem repo current then
+          `Update (Search_listener_map.remove repo current, true)
+        else `No_update false)
+  in
+  if had_work then begin
+    bump_vector_index_epoch repo;
+    (match Worker_state.sqlite_conn_of repo Worker_state.Search with
+     | Some db -> Search_index.truncate_table db
+     | None -> ());
+    Search_index.truncate_vector_index (Worker_state.vector_index repo)
+  end
+
+let run_search_listener_report repo owner (r : tx_report) : unit E.t =
+  try
+    let vector_index = Worker_state.vector_index repo in
+    let include_vector_title = Option.is_some vector_index in
+    match Search_index.sync_search_indice ~include_vector_title r with
+    | None -> E.pure ()
+    | Some { Search_index.blocks_to_remove; blocks_to_add } ->
+        let dirty_ids =
+          List.sort_uniq compare
+            (blocks_to_remove
+             @ List.map (fun (item : Search_index.index_item) -> item.item_id) blocks_to_add)
         in
-        if meta "from-disk?"
-           || meta "logseq.graph-parser.exporter/imported-data?"
-        then Db_worker_effect.pure ()
-        else
-          let include_vector_title =
-            Option.is_some (Worker_state.vector_index repo)
-          in
-          match Search_index.sync_search_indice ~include_vector_title r with
-          | None -> Db_worker_effect.pure ()
-          | Some { Search_index.blocks_to_remove; blocks_to_add } ->
-              let dirty_ids =
-                List.sort_uniq compare
-                  (blocks_to_remove
-                  @ List.map
-                      (fun (item : Search_index.index_item) -> item.item_id)
-                      blocks_to_add)
-              in
-              ignore (mark_search_dirty repo dirty_ids);
-              Db_worker_effect.catch
-                (Db_worker_effect.bind
-                   (search_delete_blocks
-                      [ Wire.String repo
-                      ; Wire.Array
-                          (List.map (fun s -> Wire.String s) blocks_to_remove) ])
-                   (fun _ ->
-                     (* The listener already has names from the transaction
-                        snapshot. Only external wire input needs enrichment. *)
-                     match get_search_db repo with
-                     | None -> E.pure ()
-                     | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
-                (fun e ->
-                  Worker_log.error "search/sync-search-indice-failed"
-                    [ ("repo", repo); ("error", Printexc.to_string e) ];
-                  Db_worker_effect.pure ())
-      with e ->
-        Worker_log.error "search/search-listener-failed"
-          [ ("repo", repo); ("error", Printexc.to_string e) ];
-        Db_worker_effect.pure ()))
+        match get_search_db repo with
+        | Some db when current_search_listener repo owner ->
+            ignore (mark_search_dirty repo dirty_ids);
+            E.catch
+              (E.map (fun () ->
+                   if current_search_listener repo owner then begin
+                     Search_index.delete_vector_blocks vector_index blocks_to_remove;
+                     Search_index.delete_blocks db blocks_to_remove;
+                     Search_index.upsert_blocks db blocks_to_add;
+                     schedule_vector_index_upsert repo vector_index blocks_to_add
+                   end)
+                 (invalidate_vector_metadata_when_unindexed repo))
+              (fun e ->
+                 Worker_log.error "search/sync-search-indice-failed"
+                   [ ("repo", repo); ("error", Printexc.to_string e) ];
+                 E.pure ())
+        | _ -> E.pure ()
+  with e ->
+    Worker_log.error "search/search-listener-failed"
+      [ ("repo", repo); ("error", Printexc.to_string e) ];
+    E.pure ()
+
+let schedule_search_listener_drain repo owner =
+  let rec process reports =
+    match reports with
+    | [] ->
+        (match take_search_listener_batch repo owner with
+         | [] -> ()
+         | batch -> ignore (Timers.set_timeout 0 (fun () -> process batch)))
+    | report :: rest when current_search_listener repo owner ->
+        let task = run_search_listener_report repo owner report in
+        if E.is_pending task then
+          E.on_any task (fun () -> process rest) (fun _ -> process rest)
+        else process rest
+    | _ -> ()
+  in
+  ignore (Timers.set_timeout 0 (fun () -> process (take_search_listener_batch repo owner)))
+
+let search_listener repo (r : tx_report) : unit =
+  let flagged k = List.assoc_opt k r.tx_meta = Some (Bool true) in
+  if not (flagged "from-disk?" || flagged "logseq.graph-parser.exporter/imported-data?") then
+    Option.iter (schedule_search_listener_drain repo) (enqueue_search_listener repo r)
 
 (* ---- init wiring ---- *)
 

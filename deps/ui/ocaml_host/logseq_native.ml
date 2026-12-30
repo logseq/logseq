@@ -1618,7 +1618,6 @@ let () =
     |> List.filter Sys.file_exists
     |> Host_platform.register_font_directories
   in
-  if not accessory then register_fonts ();
   Platform.text_width_hook := (fun ~font_family ~font_size labels ->
     let size =
       Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
@@ -1657,6 +1656,7 @@ let () =
   let init_sdl () =
     let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
     sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_ALLOW_SCREENSAVER" "1" priority);
+    if Host_platform.is_macos then Sdl.request_scroll_momentum ();
     sdl_ok (Sdl.init Sdl.Init.(video + events))
   in
   let prefers_dark =
@@ -1675,19 +1675,17 @@ let () =
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
-    if accessory then register_fonts ();
     Virt_list.enable_table_windows ();
-    Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
-      {|{"paintsCaret":true}|}
+    let patches =
+      Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+        {|{"paintsCaret":true}|}
+    in
+    register_fonts ();
+    patches
   in
   (* Load shared preferences before the initialization domain reads them. *)
   let content_zoom = ref (Platform_native.content_zoom ()) in
-  let initial_patches =
-    if accessory then Host_requests.start_accessory initialize
-    else
-      let domain = Domain.spawn initialize in
-      fun () -> Domain.join domain
-  in
+  let initial_patches = Host_requests.start_accessory initialize in
   if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
@@ -1850,7 +1848,7 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    if not (offscreen_test || Settings_window.accessory) then begin
+    if not Host_platform.is_macos && not (offscreen_test || Settings_window.accessory) then begin
       Sdl.raise_window !win;
       native_activate ()
     end;
@@ -3024,7 +3022,7 @@ let () =
            moved_row := None;
            if Lui_store.mem store id then
              outline_scroll_actions := !outline_scroll_actions @ Ui.scroll_show ui store id);
-      Asset_dom.apply_lightbox_wheel_anchor ();
+      Asset_dom.apply_lightbox_zoom_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
       if runs > 0 && stat_steps t = before_steps then layout_rebuilt := true;
@@ -3420,12 +3418,16 @@ let () =
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
   in
+  let touch = Sdl.Touch.create () in
+  let canceled_touch = ref [] in
   let sync_display_scale ~preserve_scroll () =
     let backing, display_scale = window_scales () in
     if display_scale > 0. then display_scale_cell := display_scale
     else warn "Window display scale unavailable; retaining %.2f" !display_scale_cell;
     let scale = !display_scale_cell *. !content_zoom in
     let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+    if scale <> !scale_cell || layout_width <> !win_w || layout_height <> !win_h then
+      canceled_touch := Sdl.Touch.cancel touch @ !canceled_touch;
     win_w := layout_width;
     win_h := layout_height;
     backing_scale := backing;
@@ -4000,6 +4002,20 @@ let () =
     window_id = Sdl.get_window_id !win &&
     pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
       (if image then `Png data else `Text (data, Some url)));
+  let module Wheel = Lui_scroll.Wheel in
+  let wheel_motion = Wheel.create () in
+  let native_wheel = ref None in
+  let momentum () = !native_wheel = Some Native_window.Momentum in
+  (* Only normalize scrollable content. Terminals, plugin canvases and
+     zoom commands consume the original event, not animation frames. *)
+  let scroll_input = function
+    | Input.Wheel_mods (dx, dy, mods) when Option.is_some !native_wheel ->
+        let precise = !native_wheel <> Some Native_window.Line in
+        let dx, dy = Wheel.feed wheel_motion ~now:(perf_s ()) ~precise
+          ~reduced_motion:(not precise && Native_window.reduced_motion ()) ~dx ~dy ~mods in
+        Input.Wheel_mods (dx, dy, mods)
+    | input -> input
+  in
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -4044,7 +4060,7 @@ let () =
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
            fst (pdf_canvas_present ())
-           && Host_pdf_viewer.handle_input store ~scale:!scale_cell
+           && Host_pdf_viewer.handle_input store ~scroll_input ~momentum:(momentum ()) ~scale:!scale_cell
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
@@ -4102,7 +4118,7 @@ let () =
           | None -> false
           | Some (node, key) ->
               let r = Rects.get rects node in
-              Plugin_surface_view.dispatch_wheel key
+              Plugin_surface_view.dispatch_wheel ~momentum:(momentum ()) key
                 ~x:(x -. (r.Lui_scene.x /. scale))
                 ~y:(y -. (r.Lui_scene.y /. scale))
                 ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta
@@ -4165,7 +4181,7 @@ let () =
       | Input.Wheel _ | Input.Wheel_mods _ ->
         let x, y = Ui.pointer ui in
         let spatial = spatial_index_at ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
-        Ui.handle ~spatial ~on_component_input ui store rects input
+        Ui.handle ~spatial ~on_component_input ui store rects (scroll_input input)
       | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
         on_component_input ();
         []
@@ -6262,12 +6278,11 @@ let () =
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
-  let emit_pinch phase scale =
-    Native_embed.platform_event
-      (Printf.sprintf "image-lightbox-pinch\n{\"phase\":%d,\"scale\":%.6f}"
-         phase scale)
-  in
-  Callback.register "logseq_host_pinch" emit_pinch;
+  (* The SDL watch can run during a blocking wait. Route gestures only
+     from the main event loop, where layout and hit testing are current. *)
+  let trackpad_pinches = Queue.create () in
+  Callback.register "logseq_host_pinch" (fun phase scale ->
+    Queue.add (phase, scale) trackpad_pinches);
   (* Cache the document scroller across key repeats until it remounts. *)
   let main_scroller = ref 0 in
   let main_scroller_id () =
@@ -6548,12 +6563,15 @@ let () =
       let drag grab y =
         let r, thumb = track () in
         request ~thumb:true ((y *. !scale_cell -. r.y -. grab) *. cap /. max 1. (r.h -. thumb)) in
-      let wheel dx dy =
+      let wheel dy =
         let x, y = Ui.pointer ui in
         if dy = 0. || not (on_scroll x y) then false
         else begin
+          let dx, dy = match scroll_input input with
+            | Input.Wheel (x, y) | Input.Wheel_mods (x, y, _) -> x, y
+            | _ -> assert false in
           if dx <> 0. then apply_actions (handle_input (Input.Wheel (dx, 0.)));
-          request (target -. dy *. 44. *. !scale_cell)
+          request (target -. Wheel.points dy *. !scale_cell)
         end in
       match input with
       | Input.Move (_, y) when !window_drag <> None ->
@@ -6574,8 +6592,8 @@ let () =
             window_drag := Some (list, grab);
             drag grab y
           end
-      | Input.Wheel (dx, dy) -> wheel dx dy
-      | Input.Wheel_mods (dx, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dx dy
+      | Input.Wheel (_, dy) -> wheel dy
+      | Input.Wheel_mods (_, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dy
       | Input.Key_down (key, mods, _)
         when not (Keyboard_capture.active ())
              && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
@@ -6595,17 +6613,23 @@ let () =
       | _ -> false in
   (* The fitted image and the scroll view have different geometry.
      Capture the image-space point now and use the next layout to place it. *)
-  let capture_lightbox_wheel_anchor () =
+  let capture_lightbox_anchor ?pinch (x, y) () =
     let find = Lui_store.find_identifier store in
     let image = match find Asset_dom.lightbox_zoomed_image_id with
       | Some _ as zoomed -> zoomed
       | None -> find Asset_dom.lightbox_image_id in
     match Option.bind image shifted_layout_rect with
     | Some before when not (Lui_scene.rect_empty before) ->
-        let x, y = Ui.pointer ui in
         let x = x *. !scale_cell and y = y *. !scale_cell in
-        let u = (x -. before.x) /. before.w in
-        let v = (y -. before.y) /. before.h in
+        (* Keep the original image point, but follow the moving midpoint. *)
+        let u, v =
+          match pinch with
+          | Some { contents = Some point } -> point
+          | _ ->
+              let point = (x -. before.x) /. before.w, (y -. before.y) /. before.h in
+              Option.iter (fun slot -> slot := Some point) pinch;
+              point
+        in
         Some (fun () ->
           match find Asset_dom.lightbox_scroll_id,
                 find Asset_dom.lightbox_zoomed_image_id with
@@ -6691,7 +6715,8 @@ let () =
         []
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
-           && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
+           && Asset_dom.zoom_lightbox_by_wheel ~momentum:(momentum ())
+                ~capture_anchor:(capture_lightbox_anchor (Ui.pointer ui)) dy ->
         on_component_input (); []
     | _ when Host_interaction.handle_key_or_default input
                 ~handle_key:(handle_pdf_key ?key_name) ~handle_default:handle_windowed_input ->
@@ -7025,10 +7050,34 @@ let () =
   (* A key that moved focus belongs to the host through its release, even
      when its keydown has already handed the keyboard to a webview. *)
   let browser_keys = Hashtbl.create 4 in
+  let pdf_pinch = ref None and image_pinch = ref None in
+  let pinch ~phase ~x ~y ~scale =
+    if phase = `Begin then Wheel.cancel wheel_motion;
+    if phase <> `Update then begin
+      pdf_pinch := None;
+      image_pinch := None
+    end;
+    let capture_anchor = capture_lightbox_anchor ~pinch:image_pinch (x, y) in
+    if Native_embed.with_entry_lock (fun () ->
+         Asset_dom.pinch_lightbox ~capture_anchor ~phase ~scale) then
+      host_req_repaint := true
+    else if phase <> `End
+         && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+         && fst (pdf_canvas_present ())
+         && Host_pdf_viewer.handle_gesture ~pinch:pdf_pinch store ~scale:!scale_cell
+              ~rect_of:shifted_rect
+              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+              ~x ~y (`Zoom (if phase = `Begin then 1. else scale))
+    then invalidate_component_paint ()
+  in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
         component_input := false;
         let event = Sdl.Event.value e in
+        (match event.kind with
+         | Sdl.Event.Mouse_button_down _ | Key_down _
+         | Window (Focus_lost, _, _) -> Wheel.cancel wheel_motion
+         | _ -> ());
         if event.window_id = Sdl.get_window_id !win then
           (match event.kind with
            | Sdl.Event.Drop_begin -> dropped_files := []
@@ -7154,7 +7203,16 @@ let () =
             | Some (Input.Move (x, y)), _ ->
                 if event.window_id = Sdl.get_window_id !win then
                   note_window_motion x y;
-                Some (Input.Move (window_to_layout x, window_to_layout y))
+                let x, y = window_to_layout x, window_to_layout y in
+                if Wheel.active wheel_motion then begin
+                  let target (x, y) =
+                    dom_hit_path ~x ~y () |> List.find_opt (fun id ->
+                      Ui.scrollable store id || Lui_store.kind store id = "extension:logseq-pdf"
+                      || Option.is_some (Lui_query.data_attr store id "data-plugin-canvas-wheel"))
+                  in
+                  if target (Ui.pointer ui) <> target (x, y) then Wheel.cancel wheel_motion
+                end;
+                Some (Input.Move (x, y))
             | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
                 Some (Input.Button_down
                   (window_to_layout x, window_to_layout y, button, clicks, mods))
@@ -7407,6 +7465,10 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
+            | _, Input.Wheel_mods _ when Host_platform.is_macos && not injected ->
+                native_wheel := Some (Native_window.wheel_source event.window_id event.timestamp_ns);
+                dispatch_input ?key_name input;
+                native_wheel := None
             | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
@@ -7476,9 +7538,68 @@ let () =
         | Sdl.Event.Window (Exposed, _, _) when use_cocoa -> 0
         | _ -> 1
     in
+    let drag_at ~x ~y =
+      Option.is_some (scrollbar_hit x y) ||
+      List.exists (fun id ->
+        (pointer_capture_enabled id &&
+         Lui_store.string_prop store id "style-class" = Some "image-resize") ||
+        (Lui_store.kind store id = "extension:logseq-pdf" &&
+         Host_pdf_viewer.scrollbar_hit store id ~scale:!scale_cell ~rect_of:shifted_rect ~x ~y))
+        (scrollbar_path x y)
+    in
+    let dispatch_touch action =
+      let send kind =
+        let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
+          ~window_id:(Sdl.get_window_id !win) kind in
+        ignore (handle_event ~injected:false (Sdl.Event.of_event event))
+      in
+      let move x y =
+        let to_window v = v *. (!scale_cell /. !backing_scale) in
+        let x = to_window x and y = to_window y in
+        send (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+        x, y
+      in
+      let button x y : Sdl.Event.button =
+        let x, y = move x y in
+        { x; y; button = 1; clicks = 1 }
+      in
+      match action with
+      | Sdl.Touch.Mouse event ->
+          ignore (handle_event ~injected:false (Sdl.Event.of_event event))
+      | Sdl.Touch.Tap { x; y } ->
+          let button = button x y in
+          send (Mouse_button_down button);
+          send (Mouse_button_up button)
+      | Drag { phase; x; y } ->
+          (match phase with
+           | `Begin -> send (Mouse_button_down (button x y))
+           | `Update -> ignore (move x y)
+           | `End -> send (Mouse_button_up (button x y)))
+      | Scroll { x; y; dx; dy } ->
+          ignore (move x y);
+          (* LUI wheel units are 44 layout points; drag moves the content. *)
+          let wheel = Input.Wheel (-.dx /. 44., dy /. 44.) in
+          note_input wheel;
+          dispatch_input wheel
+      | Pinch { phase; x; y; scale } -> pinch ~phase ~x ~y ~scale
+    in
+    let poll_input e =
+      let event = Sdl.Event.value e in
+      if use_cocoa || (event.window_id <> 0 && event.window_id <> Sdl.get_window_id !win) then
+        handle_event ~injected:false e
+      else begin
+        (match event.kind with
+         | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _) ->
+             List.iter dispatch_touch (Sdl.Touch.cancel touch)
+         | _ -> ());
+        match Sdl.Touch.handle ~drag_at touch ~width:(float !win_w) ~height:(float !win_h) e with
+        | None -> handle_event ~injected:false e
+        | Some actions -> List.iter dispatch_touch actions; 1
+      end
+    in
     let rec drain n =
       if Sdl.poll_event (Some e) then begin
-        let activity = handle_event ~injected:false e in
+        let activity = poll_input e in
         drain (n + activity)
       end else
         match Queue.take_opt test_events with
@@ -7486,7 +7607,22 @@ let () =
             let activity = handle_event ~injected:true event in
             drain (n + activity)
         | None -> n in
+    List.iter dispatch_touch !canceled_touch;
+    canceled_touch := [];
     let n = drain 0 in
+    while not (Queue.is_empty trackpad_pinches) do
+      let phase, scale = Queue.take trackpad_pinches in
+      let phase = match phase with 0 -> `Begin | 1 -> `Update | _ -> `End in
+      let x, y = match !last_window_ptr with
+        | Some (x, y) -> window_to_layout x, window_to_layout y
+        | None -> Ui.pointer ui in
+      pinch ~phase ~x ~y ~scale
+    done;
+    let inertia =
+      if Sdl.Touch.active touch then Sdl.Touch.tick touch ~now_ns:(Sdl.get_ticks_ns ())
+      else [] in
+    List.iter dispatch_touch inertia;
+    let n = n + List.length inertia in
     (match !pending_composition_cancel with
      | Some tgt ->
        pending_composition_cancel := None;
@@ -7516,16 +7652,20 @@ let () =
         Keymap_data.on_shortcuts_changed update_close_keys)
     end
   end;
+  let updater_started = ref false in
   let start_updater () =
-    if Host_platform.is_macos && not capture_window && test_control = None then
-      match Native_window.updater_start () with
-      | 0 -> ()
-      | mode ->
-          Daemon_client.boot_mark "Sparkle started";
-          Settings_page.install_updater ~automatic:(mode = 2)
-            ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    if not !updater_started then begin
+      updater_started := true;
+      if Host_platform.is_macos && not capture_window && test_control = None then
+        match Native_window.updater_start () with
+        | 0 -> ()
+        | mode ->
+            Daemon_client.boot_mark "Sparkle started";
+            Settings_page.install_updater ~automatic:(mode = 2)
+              ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    end
   in
-  start_updater ();
+  if window <> Boot.Main || accessory then start_updater ();
   if not capture_window then
     Settings_window.install ~accessory_enabled:mac_main_window ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
       ~control:desktop_server_control;
@@ -9277,10 +9417,18 @@ let () =
     if Atomic.exchange capture_close_requested false then request_quit ();
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
-    (* First raise_window call blocks ~70ms on macOS; defer the
-       boot-time re-raises until the journal frame has painted so
-       they run off the critical path. *)
-    if !raises_left > 0 && !frame >= 3 then begin
+    (* On macOS, raise_window + activate blocks the main thread on startup;
+       defer activation until after the first frame is presented so it runs
+       off the critical path. If a Metal/OpenGL window starts fully occluded,
+       should_paint skips painting until it is exposed, so raise immediately
+       to avoid deadlocking activation and updater startup. *)
+    let mac_occluded_before_first_frame =
+      Host_platform.is_macos && !frame = 0 && not use_cocoa
+      && not (Native_window.presentable (Sdl.get_window_id !win))
+    in
+    if !raises_left > 0
+       && ((!frame >= 1 && Host_platform.is_macos)
+           || mac_occluded_before_first_frame || !frame >= 3) then begin
       decr raises_left;
       Daemon_client.boot_mark "raise begin";
       Sdl.raise_window !win;
@@ -9288,6 +9436,8 @@ let () =
       native_activate ();
       Daemon_client.boot_mark "raise end"
     end;
+    if not !updater_started && (!frame >= 1 || mac_occluded_before_first_frame) then
+      start_updater ();
     Host_interaction.advance_frame ui host ~now:(perf_s ())
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
@@ -9310,6 +9460,9 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
+    (match Wheel.advance wheel_motion ~now:(perf_s ()) with
+     | None -> ()
+     | Some (dx, dy, mods) -> dispatch_input (Input.Wheel_mods (dx, dy, mods)));
     if mac_main_window then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
@@ -9940,7 +10093,9 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
-        let timeout = if mac_main_window then min timeout 500 else timeout in
+        let timeout = if Sdl.Touch.active touch then min timeout 16 else timeout in
+        let timeout = if Wheel.active wheel_motion then min timeout 8
+          else if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;

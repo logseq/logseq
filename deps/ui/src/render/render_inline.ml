@@ -2586,8 +2586,9 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
     if i = 0 && stop = String.length s then asset_context
     else nested_asset_context asset_context in
   if Str_util.starts_at s i "[[" then
-    match find (i + 2) "]]" with
-    | j when j > i + 2 ->
+    if find (i + 2) "]]" < 0 then None else
+    match Str_util.page_ref_close s (i + 2) with
+    | Some j when j > i + 2 ->
         let inner = sub s (i + 2) (j - i - 2) in
         Some
           ( page_ref ~asset_reference:(asset_reference (j + 2)) ~refs ~self ~table inner
@@ -3138,8 +3139,8 @@ and try_hiccup s i =
 (* #[[page]] / #tag *)
 and try_hash ~refs ~self ~table s i =
   if Str_util.starts_at s i "#[[" then
-    match find_sub s (i + 3) "]]" with
-    | j when j > i + 3 ->
+    match Str_util.page_ref_close s (i + 3) with
+    | Some j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
         if Wire.is_uuid_string inner then
           let tag = resolved_tag_ref ~refs ~self ~table ~preview:true inner in

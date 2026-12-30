@@ -1515,7 +1515,7 @@ let select_view inst v =
   | V.KQuery _ -> run_query ~configure inst
   | _ -> load_view_data inst ~selecting:true ~configure
 
-let load_views ?(on_error = fun () -> ()) inst ~on_done =
+let rec load_views ?(on_error = fun () -> ()) ?(retry_missing = true) inst ~on_done =
   let gen = V.new_fetch inst in
   V.clear_catalog_watch inst;
   let fail () =
@@ -1545,16 +1545,24 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
                 (fun e ->
                   match Wr.decode_view_ent e with
                   | Some v -> Hashtbl.replace by_uuid v.Wr.vu v
-                  | None -> invalid_arg "Invalid view catalog entity")
+                  | None -> ())
                 ents;
-              if not (List.for_all (Hashtbl.mem by_uuid) us) then
-                invalid_arg "Incomplete view catalog entities";
-              V.update inst (fun s ->
-                  { s with
-                    V.views = List.filter_map (Hashtbl.find_opt by_uuid) us
-                  });
-              V.set_catalog_watch inst watch_keys watch_all;
-              if V.fetch_fresh inst gen then on_done () end
+              if not (List.for_all (Hashtbl.mem by_uuid) us) then begin
+                if retry_missing then
+                  (* The catalog snapshot and entity fetch are separate worker
+                     calls. A concurrently deleted view can legitimately be
+                     missing only in the second snapshot; reload once so the
+                     catalog is read after that deletion commits. *)
+                  load_views ~on_error ~retry_missing:false inst ~on_done
+                else invalid_arg "Incomplete view catalog entities"
+              end else begin
+                V.update inst (fun s ->
+                    { s with
+                      V.views = List.filter_map (Hashtbl.find_opt by_uuid) us
+                    });
+                V.set_catalog_watch inst watch_keys watch_all;
+                if V.fetch_fresh inst gen then on_done ()
+              end end
           in
           if us = [] then accept []
           else Db.get_blocks us ~on_error:fail accept)

@@ -43,12 +43,11 @@ let trim = trim_side `Both
 let triml = trim_side `Left
 let trimr = trim_side `Right
 
-let search_mapped ~remove_accents s =
-  let key, project = Unicode_common.search_mapped ~remove_accents (Utf8.of_string_lossy s) in
-  Utf8.to_string key, project
-
-let lowercase_source_range s =
-  Unicode_common.lowercase_source_range (Utf8.of_string_lossy s)
+include Unicode_common.Make (struct
+  let of_string_lossy = Utf8.of_string_lossy
+  let to_string = Utf8.to_string
+  let decode = Utf8.of_string
+end)
 
 let capitalize s =
   if s = "" then s
@@ -70,32 +69,19 @@ let utf8_byte_to_string_index s =
     else pos
 
 let utf16_units s = Utf8.of_string_lossy s |> Utf16.to_units
-let of_utf16_units units = Utf16.of_units_lossy units |> Utf8.to_string
 
 (* Round each UTF-16 endpoint down when it splits a surrogate pair. *)
 let js_sub s start stop =
   let text = Utf8.of_string_lossy s in
   let prefix n =
     let max_units = length_of_int Units (max 0 n) |> Result.get_ok in
-    truncate ~max_units text |> Utf8.to_string
+    truncate ~max_units text |> measure Bytes |> length_to_int
   in
-  let before = String.length (prefix start) in
-  let through = prefix stop in
-  if before >= String.length through then ""
-  else String.sub through before (String.length through - before)
+  let first = prefix start and last = prefix stop in
+  if first >= last then "" else String.sub (Utf8.to_string text) first (last - first)
 
 let encode_utf8 s =
   if String.is_valid_utf_8 s then s else invalid_arg "invalid UTF-8 text"
-
-let decode_utf8_strict s =
-  match Utf8.of_string s with
-  | Ok text -> Some (Utf8.to_string text)
-  | Error _ -> None
-
-let decode_utf8 s =
-  match decode_utf8_strict s with
-  | Some text -> text
-  | None -> invalid_arg "invalid UTF-8 payload"
 
 let utf8_length = String.length
 

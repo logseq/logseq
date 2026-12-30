@@ -216,7 +216,6 @@ let highlight_key ~remove_accents s =
 let mapped_highlight_text ~remove_accents text =
   let open Moji in
   let mapped = highlight_key ~remove_accents text in
-  let output = Ui_text.to_string (Case.output mapped) in
   let project metric first last =
     let offset i = Result.get_ok (offset_of_int metric i) in
     let output_span =
@@ -231,7 +230,7 @@ let mapped_highlight_text ~remove_accents text =
   let source_range =
     if Sys.backend_type = Other "Melange" then project Units else project Bytes
   in
-  output, source_range
+  Case.output mapped, source_range
 
 let highlight_matches ~remove_accents query text =
   let query = String.trim query in
@@ -239,7 +238,9 @@ let highlight_matches ~remove_accents query text =
   let matcher remove_accents =
     let output, source_range =
       if ascii text then Fuzzy.lowercase text, (fun i j -> i, j)
-      else mapped_highlight_text ~remove_accents text
+      else
+        let output, project = mapped_highlight_text ~remove_accents text in
+        Ui_text.to_string output, project
     in
     fun term ->
       let i = S.find_sub term output 0 in

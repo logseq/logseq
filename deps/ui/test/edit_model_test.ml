@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Unit tests for the shared editor model layer:
    Edit_runs (byte-exact run splitting over Render_inline tokens) and
    Edit_model (caret arithmetic, reveal, deletes, keymap, IME, shape). *)
@@ -46,8 +48,8 @@ let test_byte_exact () =
     ; "newline", "line1\nline2"
     ; "html tag", "<u>under</u> and <mark>hi</mark>"
     ; "timestamp", "due <2026-10-05 Mon> soon"
-    ; "unicode", "unicode 中文测试 é😀 tail"
-    ; "zwj emoji", "a 👩‍💻 b"
+    ; "unicode", ("unicode " ^ U.Bytes.editor_mixed ^ " tail")
+    ; "zwj emoji", ("a " ^ U.Bytes.woman_technologist ^ " b")
     ; "mixed", "中文 **粗体** [[页]] #标签 `代`码 tail" ]
 
 let run_desc (r : R.run) =
@@ -60,14 +62,14 @@ let show_runs rs = String.concat " " (List.map run_desc rs)
 
 let test_rendered_copy () =
   let link = "[site](https://example.org)" in
-  let source = "中文😀 " ^ link ^ " and **bold** with `code`" in
+  let source = (U.Bytes.chinese_grin ^ " ") ^ link ^ " and **bold** with `code`" in
   let copy = R.rendered_copy ~source in
   eqs "Full title preserves Markdown" source
-    (copy ~before:"" ~selected:"中文😀 site and bold with code" ~after:"");
+    (copy ~before:"" ~selected:(U.Bytes.chinese_grin ^ " site and bold with code") ~after:"");
   eqs "Complete link and emphasis retain delimiters" (link ^ " and **bold**")
-    (copy ~before:"中文😀 " ~selected:"site and bold" ~after:" with code");
+    (copy ~before:(U.Bytes.chinese_grin ^ " ") ~selected:"site and bold" ~after:" with code");
   eqs "Partial link uses the selected letters" "it"
-    (copy ~before:"中文😀 s" ~selected:"it" ~after:"e and bold with code");
+    (copy ~before:(U.Bytes.chinese_grin ^ " s") ~selected:"it" ~after:"e and bold with code");
   eqs "Repeated labels retain the selected destination" link
     (R.rendered_copy ~source:("[site](https://other.org) vs " ^ link)
        ~before:"site vs " ~selected:"site" ~after:"");
@@ -275,20 +277,20 @@ let test_utf8 () =
   eqi "emoji prev" 1 (M.prev_off M.Bytes s2 5);
   eqi "emoji clamp" 1 (M.clamp_caret M.Bytes s2 3);
   (* combining mark cluster: e + U+0301 = "é" (3 bytes) *)
-  let s3 = "e\xcc\x81x" in
+  let s3 = (U.Bytes.e_nfd ^ "x") in
   eqi "combining next" 3 (M.next_off M.Bytes s3 0);
   eqi "combining prev" 0 (M.prev_off M.Bytes s3 3);
   (* ZWJ family emoji *)
-  let s4 = "👩‍💻x" in
+  let s4 = (U.Bytes.woman_technologist ^ "x") in
   eqi "zwj next" 11 (M.next_off M.Bytes s4 0);
   eqi "zwj prev" 0 (M.prev_off M.Bytes s4 11);
   eqi "zwj step to x" 12 (M.next_off M.Bytes s4 11);
   (* flag: two regional indicators pair up *)
-  let s5 = "🇫🇷x" in
+  let s5 = (U.Bytes.fr_flag ^ "x") in
   eqi "flag next" 8 (M.next_off M.Bytes s5 0);
   eqi "flag prev" 0 (M.prev_off M.Bytes s5 8);
   (* three RIs: first pair clusters, third lone *)
-  let s6 = "🇫🇷🇺🇸x" in
+  let s6 = (U.Bytes.fr_flag ^ U.Bytes.us_flag ^ "x") in
   eqi "ri3 prev lands at third" 8 (M.prev_off M.Bytes s6 12)
 
 (* B1: the create sites run under the backend's unit system — Bytes on
@@ -296,7 +298,7 @@ let test_utf8 () =
    insert, and delete on codepoint boundaries (no mid-codepoint caret,
    no invalid-UTF-8 splice). *)
 let test_units_multibyte () =
-  let m = M.create ~units:M.Bytes "中a😀b文" in
+  let m = M.create ~units:M.Bytes U.Bytes.editor_bytes in
   (* byte offsets: 中=0-3, a=3-4, 😀=4-8, b=8-9, 文=9-12 *)
   eqi "mb len" 12 (String.length m.M.source);
   let r1 = M.apply m (M.Caret_move M.Right) in
@@ -307,25 +309,25 @@ let test_units_multibyte () =
   eqi "right over emoji" 8 r3.M.caret;
   (* insert at a boundary: valid utf-8, caret lands on next boundary *)
   let mi = M.insert_text r3 "字" in
-  eqs "insert at boundary" "中a😀字b文" mi.M.source;
+  eqs "insert at boundary" U.Bytes.editor_inserted mi.M.source;
   eqi "insert caret" 11 mi.caret;
   (* backspace removes the whole inserted codepoint, not one byte *)
   let md = M.delete_backward mi in
-  eqs "del restores source" "中a😀b文" md.M.source;
+  eqs "del restores source" U.Bytes.editor_bytes md.M.source;
   eqi "del caret" 8 md.caret;
   (* a grapheme cluster steps and deletes as one unit *)
-  let mz = { (M.create ~units:M.Bytes "a👩‍💻x") with M.caret = 1 } in
+  let mz = { (M.create ~units:M.Bytes ("a" ^ U.Bytes.woman_technologist ^ "x")) with M.caret = 1 } in
   let mz' = M.apply mz (M.Caret_move M.Right) in
   eqi "zwj cluster one step" 12 mz'.caret;
   let mz'' = M.delete_forward mz in
   eqs "fwd del drops cluster" "ax" mz''.M.source;
   (* Devanagari spacing marks are not internal caret stops. *)
-  let md = { (M.create ~units:M.Bytes "AकिB") with M.caret = 8 } in
+  let md = { (M.create ~units:M.Bytes ("A" ^ U.Bytes.ki ^ "B")) with M.caret = 8 } in
   let md = M.apply md (M.Caret_move M.Left) in
   let md = M.apply md (M.Caret_move M.Left) in
   eqi "devanagari cluster one caret step" 1 md.M.caret;
   let md = M.insert_text md "X" in
-  eqs "insert before devanagari cluster" "AXकिB" md.M.source
+  eqs "insert before devanagari cluster" ("AX" ^ U.Bytes.ki ^ "B") md.M.source
 
 let test_caret_moves () =
   let m = M.create "中a文" in (* bytes: 中=0-3, a=3-4, 文=4-7 *)
@@ -389,7 +391,7 @@ let test_deletes () =
   let m5 = M.delete_backward m5 in
   eqs "emoji backspace" "ab" m5.M.source;
   (* combining char backspace removes base+mark *)
-  let m6 = { (M.create "e\xcc\x81x") with M.caret = 3 } in
+  let m6 = { (M.create (U.Bytes.e_nfd ^ "x")) with M.caret = 3 } in
   let m6 = M.delete_backward m6 in
   eqs "combining backspace" "x" m6.M.source;
   List.iter (fun (text, backward, forward) ->
@@ -397,7 +399,7 @@ let test_deletes () =
     eqs ("backspace " ^ text) backward
       (M.delete_backward { m with caret = 1 + String.length text }).source;
     eqs ("delete " ^ text) forward (M.delete_forward { m with caret = 1 }).source)
-    [ "한", "AB", "AB"; "X‍Y", "AX‍B", "AYB"; "कि", "AकB", "AिB" ];
+    [ U.Bytes.jamo_han, "AB", "AB"; ("X" ^ U.Bytes.zwj ^ "Y"), ("AX" ^ U.Bytes.zwj ^ "B"), "AYB"; U.Bytes.ki, "AकB", "AिB" ];
   (* word delete *)
   let m7 = { (M.create "foo bar baz") with M.caret = 11 } in
   let m7 = M.delete_word_backward m7 in

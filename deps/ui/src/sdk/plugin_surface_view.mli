@@ -1,11 +1,13 @@
 type dispatch = slot:int -> args:Json.t -> unit
 val asset_url_hook : (string -> string) ref
 type wheel_handler =
+    momentum:bool ->
     x:float ->
     y:float ->
     delta_x:float ->
     delta_y:float -> ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
 val dispatch_wheel :
+  ?momentum:bool ->
   string ->
   x:float ->
   y:float ->
