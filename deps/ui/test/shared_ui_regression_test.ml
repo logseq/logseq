@@ -8072,7 +8072,8 @@ let run_views ~registry ~profile ~finish =
   check "Loading, blank and failed queries do not display the settled empty state"
     (Views_view.query_content_key {empty_query with loading=true}=`Loading
      && Views_view.query_content_key {empty_query with qsrc=""}=`Blank
-     && Views_view.query_content_key {empty_query with query_error=Some "query unavailable"}=`Error "query unavailable");
+     && Views_view.query_content_key {empty_query with query_error=Some "query unavailable"}=`Error "query unavailable"
+     && Views_view.query_content_key {empty_query with qsrc="";query_error=Some "source unavailable"}=`Error "source unavailable");
   let cell = List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "table-width-fixture") (nodes sorting) in
   check "The final table column retains both its own width and minimum"
     (Hashtbl.find_opt cell.M.props "min-width"=Some (P.IntValue 160)

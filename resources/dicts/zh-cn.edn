@@ -1950,7 +1950,9 @@
  :query/examples-desc "在 {{查询文档}} 查看更多示例。"
  :query/examples-title "查询示例："
  :query/results-for "{1} 的结果"
+ :query/run-error "无法运行该查询：{1}"
  :query/timeout "查询超时。请添加筛选条件，缩小查询范围后重试。"
+ :query/worker-stopped-error "数据库进程已停止，因此该查询没有结果。如果反复出现此问题，可能是该查询或页面上的其他查询导致的。"
 
  :query.builder/add-filter-or-operator-placeholder "搜索条件、任务状态或优先级…"
  :query.builder/all-values-label "全部"
@@ -2403,6 +2405,7 @@
  :view/error "视图错误："
  :view/export-edn "导出 EDN"
  :view/linked-references "已链接的引用"
+ :view/load-error "无法加载此视图的数据。"
  :view/move-left "左移"
  :view/move-right "右移"
  :view/new "新建"

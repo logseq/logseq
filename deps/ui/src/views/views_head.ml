@@ -702,7 +702,7 @@ let filter_value_phase inst ~anchor ?align_end ?index (c : V.column) =
           | Some (W.Uuid uuid) -> Some (uuid, item.si_label)
           | _ -> None) items in
         let on_error () =
-          if current () then V.update inst (fun s -> {s with V.view_error = Some ""}) in
+          if current () then V.update inst (fun s -> {s with V.view_error = Some (I.t "view/load-error")}) in
         Views_db.pull_node_labels ~on_error choices (fun labels ->
           if current () && (V.get inst).V.filters = filters then
             show (List.map (fun item -> match item.P.si_extra with
@@ -1015,8 +1015,8 @@ let load_ref_count inst =
   let current = V.current_view inst in
   Option.iter (fun uuid ->
     Views_db.snapshots
-      ~on_error:(fun () -> if current () then
-        V.update inst (fun s -> {s with V.view_error = Some ""}))
+      ~on_error:(fun _ -> if current () then
+        V.update inst (fun s -> {s with V.view_error = Some (I.t "view/load-error")}))
       ~f:(fun snap -> if current () then
         match Views_db.snapshot_value snap (Views_db.key_ref_count uuid) with
         | Some (W.Int n) -> V.update inst (fun s -> {s with V.refs_total = n})
@@ -1390,7 +1390,7 @@ let load_ref_filters inst =
   let current = V.current_view inst in
   let on_error () =
     if current () then
-      V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
+      V.update inst (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") })
   in
   match V.owner_uuid inst with
   | Some uuid ->
@@ -1457,7 +1457,7 @@ let ref_filter_dialog ~owner_scope inst anchor =
               set_counts
                 (Ui_effect.Failed (Failure "Linked-reference page counts failed"))
           in
-          Views_db.snapshots ~on_error:fail
+          Views_db.snapshots ~on_error:(fun _ -> fail ())
             ~f:(fun snap ->
               if current () then
                 let value = match Views_db.snapshot_value snap key with

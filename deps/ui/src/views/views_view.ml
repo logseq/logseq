@@ -244,7 +244,9 @@ let full_text_query = function
 let query_content_key (s : V.vstate) =
   match Views_query.parse_src_result s.V.qsrc with
   | Error message -> `Error message
-  | Ok Views_query.QBlank -> `Blank
+  | Ok Views_query.QBlank ->
+      (* The source is still empty when its first read fails. *)
+      (match s.V.query_error with Some message -> `Error message | None -> `Blank)
   | Ok source ->
       let plain_text = full_text_query source in
       match s.V.query_error, s.V.query_view with
@@ -474,7 +476,7 @@ let share_journal_result =
 
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
-    V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
+    V.update inst (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") })
 
 let collapsed_updates_for_list_rows rows =
   let add = ref Editor_state.String_set.empty in
@@ -638,7 +640,7 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         let* () = areas in
         apply ?collapse_updates blocks list_models;
         Js.Promise.resolve () end)
-        |> Db.catch_quiet ~on_error:fail))
+        |> Db.catch_quiet ~on_error:(fun _ -> fail ())))
 
 let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
@@ -673,7 +675,7 @@ let fetch_column_properties ?asset_class:known_asset_class inst ~fresh ~on_error
         | _ -> ()
       in
       (if !asset_class = None then
-         Db.pull_many "[:db/ident]" [ owner_uuid ] ~on_error (fun ents ->
+         Db.pull_many "[:db/ident]" [ owner_uuid ] ~on_error:(fun _ -> on_error ()) (fun ents ->
            if fresh () then begin
              asset_class := Some (
                match ents with
@@ -811,7 +813,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
     if row_offset > 0 then begin
       if fresh () then inst.V.pending_data := None
     end else
-      finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
+      finish (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") }) no_collapse
   in
   let apply ?(windows = []) ?known_asset_class = function
     | _ when not (fresh ()) -> ()
@@ -1033,8 +1035,8 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         (W.Array (List.map (fun uuid -> W.Array [W.kw "block/uuid"; W.Uuid uuid])
           state.V.query_rows)) in
       Outliner_ops.check_loader_result entities;
-      if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error));
-      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
+      if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error:(fun _ -> on_error ())));
+      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error:(fun _ -> on_error ()))
   end else if view_uuid = "" && (Ui_services.env_publishing ()
       || (inst.V.kind = V.KLinkedRefs && Option.is_some on_ready)
       || (match inst.V.kind with V.KTagPage _ | V.KPropertyPage _ -> true | _ -> false)) then
@@ -1063,7 +1065,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
       apply ~known_asset_class (Some data);
-      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
+      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error:(fun _ -> on_error ()))
   else
     match ctx with
     | W.Map fields when V.windowed_objects inst
@@ -1086,7 +1088,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           in
           (* The worker accepts at most 25 resource slots per snapshot. *)
           let next, keys = batch offset 25 [] in
-          Db.snapshots ~on_error keys ~f:(fun snap ->
+          Db.snapshots ~on_error:(fun _ -> on_error ()) keys ~f:(fun snap ->
             if fresh () then begin
               remember_watch snap keys;
               let values = List.rev_append (List.map (Db.snapshot_value snap) keys) values in
@@ -1105,7 +1107,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
             end)
         in
         fetch row_offset []
-    | _ -> Db.snapshots ~on_error
+    | _ -> Db.snapshots ~on_error:(fun _ -> on_error ())
         ~f:(fun snap ->
           if fresh () then remember_watch snap [key];
           apply (Db.snapshot_value snap key))
@@ -1122,7 +1124,7 @@ let load_query_results ?visible_rows ?(built_in=false) ?(resume = fun f -> f ())
     let on_error () =
       if fresh () then begin
         V.update inst (fun s ->
-          { (Views_query.query_error "" (configure s)) with V.loading = false });
+          { (Views_query.query_error (I.t "view/load-error") (configure s)) with V.loading = false });
         after ()
       end in
     fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks list_models _ ->
@@ -1525,7 +1527,7 @@ let rec load_views ?(on_error = fun () -> ()) ?(retry_missing = true) inst ~on_d
     end in
   let key = Db.key_views inst.V.owner inst.V.feature in
   Db.snapshots
-    ~on_error:fail
+    ~on_error:(fun _ -> fail ())
     ~f:(fun snap ->
       if V.fetch_fresh inst gen then begin
       let watch_keys, watch_all = Wr.snapshot_slot_watch snap key in
@@ -1579,7 +1581,7 @@ let owner_uuid inst ~on_error f =
   | W.String name -> (
       let key = Db.key_page_identity name in
       Db.snapshots
-        ~on_error
+        ~on_error:(fun _ -> on_error ())
         ~f:(fun snap ->
           match Db.snapshot_value snap key with
           | Some (W.Uuid u) -> f (Some u)
@@ -1593,7 +1595,7 @@ let owner_uuid inst ~on_error f =
 let views_page_uuid ~on_error f =
   let key = Db.key_page_identity "$$$views" in
   Db.snapshots
-    ~on_error
+    ~on_error:(fun _ -> on_error ())
     ~f:(fun snap ->
       match Db.snapshot_value snap key with
       | Some (W.Uuid u) -> f (Some u)
@@ -1633,7 +1635,7 @@ let move_view inst uuid to_index =
       (let* result = Outliner_ops.apply_result [ op ] in
        if result = None then reload ();
        Js.Promise.resolve ())
-      |> Db.catch_quiet ~on_error:reload |> ignore
+      |> Db.catch_quiet ~on_error:(fun _ -> reload ()) |> ignore
 
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
@@ -1652,7 +1654,7 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
   in
   let on_error () =
     if current () then
-      settle (fun s -> { s with V.loading = false; view_error = Some "" })
+      settle (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") })
   in
   let load () =
     match on_ready with
@@ -1698,7 +1700,7 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
             if inst.V.kind = V.KLinkedRefs then
               let key = Db.key_ref_count ouuid in
               let cache = Db.Journal_refs.table (Runtime.repo ()) in
-              Db.snapshots ~on_error [Db.res key] ~f:(fun snap ->
+              Db.snapshots ~on_error:(fun _ -> on_error ()) [Db.res key] ~f:(fun snap ->
                 if current () then
                   match Db.snapshot_value snap key with
                   | Some (W.Int count) when count > 0 && defer_creation ->
@@ -1879,7 +1881,7 @@ let ensure_full_action_rows inst on_done =
   else
     let key = Db.key_view_data view_uuid ctx in
     let fetch () = Db.snapshots
-      ~on_error:(fun () -> finish (Error "Full view data is unavailable"))
+      ~on_error:(fun _ -> finish (Error "Full view data is unavailable"))
       ~f:(fun snap ->
         if not (fresh ()) then finish (Error "View context changed")
         else

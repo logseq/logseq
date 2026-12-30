@@ -451,6 +451,51 @@ let query_result_replacement () =
         [], Some "invalid query"
     ]
 
+(* A call that never got a result still has to say what went wrong. *)
+let failed_query_calls (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let module V = Views_state in
+  let previous_worker = !Runtime.worker in
+  let uuid = "failed-query-call" in
+  Hashtbl.replace query_src uuid "(property :block/title)";
+  install_worker ();
+  let worker = Option.get !Runtime.worker in
+  let error_of rejected_call error next =
+    Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+      if name = rejected_call then Js.Promise.reject error
+      else worker.Worker_client.invoke_fn name args) };
+    let inst = V.make ~sched:(Signal.scheduler ())
+        ~kind:(V.KQuery { block_uuid = uuid }) ~feature:"query-result" ~owner:W.Nil in
+    Views_view.refresh inst;
+    h.after 30 (fun () -> next (V.get inst)) in
+  let snapshots = "thread-api/get-render-snapshots" and pull = "thread-api/pull-many" in
+  let rec run = function
+    | [] ->
+        Hashtbl.replace query_rows uuid ["failed-query-row"];
+        Hashtbl.replace view_rows uuid ["failed-query-row", "Row"];
+        error_of "thread-api/get-blocks" Worker_client.Worker_stopped (fun state ->
+          check "failed query call: rows that do not load name the failure"
+            (state.V.view_error = Some (I18n.t "view/load-error"));
+          Hashtbl.remove query_src uuid; Hashtbl.remove query_rows uuid;
+          Hashtbl.remove view_rows uuid;
+          Runtime.worker := previous_worker; finish ())
+    | (label, call, error, expected) :: rest ->
+        error_of call error (fun state ->
+          check ("failed query call: " ^ label) (state.V.query_error = Some expected);
+          check ("failed query call is shown: " ^ label)
+            (Views_view.query_content_key state = `Error expected);
+          run rest) in
+  let stopped = I18n.t "query/worker-stopped-error" in
+  let detail text = I18n.tf "query/run-error" [text] in
+  run
+    [ "worker stops during the query", snapshots, Worker_client.Worker_stopped, stopped
+    ; "worker stops before the query source loads", pull, Worker_client.Worker_stopped, stopped
+    ; "worker rejects the query", snapshots, Failure "graph is locked", detail "graph is locked"
+    ; "worker returns an error value", snapshots,
+        Outliner_ops.Worker_load_error (W.Tagged ("error", W.Map [ kw "message", W.String "no such graph" ])),
+        detail "no such graph"
+    ; "unnamed failure", snapshots, Not_found, detail (Printexc.to_string Not_found)
+    ]
+
 let grouped_entity_value uuid =
   W.Map [ kw "kind", kw "entity"; kw "uuid", W.Uuid uuid ]
 
@@ -1484,11 +1529,11 @@ let run ~session ~finish =
   query_result_replacement ();
   query_filter_title_collapse ();
   let h = host () in
-  plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
+  failed_query_calls h ~finish:(fun () -> plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
         transient_missing_catalog_view h ~finish:(fun () ->
           class_objects_beyond_worker_limit h ~finish:(fun () ->
-            view_tab_order h ~finish))))))))))
+            view_tab_order h ~finish)))))))))))

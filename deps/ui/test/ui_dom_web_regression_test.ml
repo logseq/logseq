@@ -208,6 +208,35 @@ let set_desktop_host : (string -> string Js.Promise.t) -> Js.Json.t = [%mel.raw
 let clear_desktop_host : unit -> unit = [%mel.raw
   "function () { delete window.luiDesktop; }"]
 
+let reject_with_code : string -> string -> string Js.Promise.t = [%mel.raw
+  "function (code, message) { return Promise.reject({code, message}); }"]
+
+(* The shell reports a lost worker connection with its own code, so a
+   query can say that the worker stopped. *)
+let desktop_worker_disconnect ~finish =
+  let open Promise_ext in
+  let rejection code =
+    ignore (set_desktop_host (fun _ -> reject_with_code code "worker reply failed"));
+    let transport = Desktop_client.create_transport () in
+    transport.Desktop_client.repo <- "logseq_db_target";
+    Desktop_client.invoke transport "thread-api/q" []
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve None)
+    |> Js.Promise.catch (fun error ->
+        Js.Promise.resolve (Some (Worker_client.rejection error))) in
+  let task =
+    let* closed = rejection "closed" in
+    check "A closed desktop worker connection reads as a stopped worker"
+      (match closed with Some Worker_client.Worker_stopped -> true | _ -> false);
+    let* failed = rejection "command_failed" in
+    check "Other desktop command failures keep their message"
+      (match failed with Some (Failure message) -> message = "worker reply failed" | _ -> false);
+    Js.Promise.resolve () in
+  ignore (task |> Js.Promise.catch (fun error ->
+    check "Desktop worker disconnect test completes" false;
+    Ui_services.log_error ("Desktop worker disconnect test failed", error);
+    Js.Promise.resolve ()) |> Js.Promise.then_ (fun () ->
+      clear_desktop_host (); finish (); Js.Promise.resolve ()))
+
 let desktop_create_reservation ~finish =
   let open Promise_ext in
   let create_method = "thread-api/create-or-open-db" in

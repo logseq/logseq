@@ -9,10 +9,14 @@ type transport = {
   mutable stopped : bool;
 }
 
+(* The desktop shell lost its connection to the database worker. *)
+exception Disconnected
+
 let call command request =
   let* result = Lui_web_desktop.invoke command request in
   match result with
   | Ok value -> Js.Promise.resolve value
+  | Error { Lui_command.code = Closed; _ } -> Js.Promise.reject Disconnected
   | Error error -> Js.Promise.reject (Failure error.Lui_command.message)
 
 let json fields = Js.Json.stringify (Js.Json.object_ (Js.Dict.fromList fields))

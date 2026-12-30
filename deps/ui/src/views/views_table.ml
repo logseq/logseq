@@ -876,7 +876,7 @@ let backlink_count inst uuid =
     let live () = Ui_effect.alive ctx.ui_scope && current () in
     let fail () = if live () then Toast.error (I.t "view/error") in
     let load () =
-      Views_db.snapshots [Views_db.resource_ref_count uuid] ~on_error:fail ~f:(fun snap ->
+      Views_db.snapshots [Views_db.resource_ref_count uuid] ~on_error:(fun _ -> fail ()) ~f:(fun snap ->
         if live () then match Views_db.snapshot_value snap (Views_db.key_ref_count uuid) with
           | Some (W.Int n) -> Runtime.signal_set count (Some n)
           | _ -> fail ()) in
@@ -2061,7 +2061,7 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
       | Some (start, data) -> loaded start data
       | None ->
           Ui_services.perf_mark "all-pages.window.request";
-          Views_db.snapshots ~on_error:(fun () -> finish None) [Views_db.res key]
+          Views_db.snapshots ~on_error:(fun _ -> finish None) [Views_db.res key]
             ~f:(fun snapshot ->
               Ui_services.perf_mark "all-pages.window.response";
               match Views_db.snapshot_value snapshot key with

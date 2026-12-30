@@ -6,6 +6,13 @@
 open Promise_ext
 let supports_markdown_mirror () = true
 
+(* The worker went away, so the call has no reply and no error text. *)
+exception Worker_stopped
+
+let rejection = function
+  | End_of_file | Sys_error _ | Unix.Unix_error _ -> Worker_stopped
+  | error -> error
+
 type message_handler = string -> Wire.t -> unit
 
 type t =
