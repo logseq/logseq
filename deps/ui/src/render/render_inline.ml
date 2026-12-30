@@ -3514,6 +3514,7 @@ and try_url s i =
       else
         match s.[j] with
         | ' ' | '\t' | '\n' | ']' | '"' -> j
+        | '[' when j + 1 < n && s.[j + 1] = '^' -> j
         | '(' -> stop (j + 1) (depth + 1)
         | ')' when depth > 0 -> stop (j + 1) (depth - 1)
         | ')' -> j
