@@ -53,19 +53,23 @@ let submit name_st cloud e2ee keys creating =
     Signal.set creating true;
     Runtime.flush ();
     ignore
-      (let* repo =
-        (if cloud then
-           let* _ =
-             if e2ee && not Platform.desktop then Rtc_ops.ensure_rsa_keys ()
-             else Js.Promise.resolve true
-           in
-           Graphs_ops.create_remote name e2ee
-         else Graph.create_graph name)
-      in
-      Graphs_ops.remember_open repo;
-      Dialogs_state.close_named "new-graph";
-      ignore (Graphs_ops.navigate_journal repo);
-      Js.Promise.resolve ()))
+      (let* rsa_keys_ready =
+         if cloud && e2ee && not Platform.desktop then Rtc_ops.prepare_rsa_keys ()
+         else Js.Promise.resolve true
+       in
+       if not rsa_keys_ready then begin
+         Signal.set creating false;
+         Runtime.flush ();
+         Js.Promise.resolve ()
+       end else
+         let* repo =
+           if cloud then Graphs_ops.create_remote name e2ee
+           else Graph.create_graph name
+         in
+         Graphs_ops.remember_open repo;
+         Dialogs_state.close_named "new-graph";
+         ignore (Graphs_ops.navigate_journal repo);
+         Js.Promise.resolve ()))
 
 let body (_ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->

@@ -317,7 +317,8 @@ let close_top () =
 let open_ui_request r =
   set (fun d ->
     let dialogs =
-      if Platform.desktop && r.ur_reason = "generate-user-rsa-key-pair" then
+      if r.ur_reason = "generate-user-rsa-key-pair"
+         || r.ur_reason = "decrypt-user-rsa-private-key" then
         List.filter (function "new-graph" | "add-graph" -> true | _ -> false) d.dialogs
       else [] in
     { initial with dialogs; order = List.map (fun name -> Named name) dialogs @ [Ui_request];
