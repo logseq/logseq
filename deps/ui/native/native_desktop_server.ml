@@ -313,18 +313,25 @@ let rec start t config =
       Http_server.close server;
       Error (Printexc.to_string exn)
   | Ok port ->
-      let transport =
+      let transport_result =
         if config.mcp_enabled then
-          Some (Native_mcp_backend.create_desktop_transport ~invoke:t.invoke ~host:config.host ~port)
-        else None
+          try
+            Ok (Some (Native_mcp_backend.create_desktop_transport ~invoke:t.invoke ~host:config.host ~port))
+          with exn -> Error (Printexc.to_string exn)
+        else Ok None
       in
-      Mutex.lock t.lock;
-      t.server <- Some server;
-      t.transport <- transport;
-      t.bound_port <- Some port;
-      Mutex.unlock t.lock;
-      Option.iter (fun extension -> extension.announce port) endpoint;
-      Ok port
+      match transport_result with
+      | Error message ->
+          Http_server.close server;
+          Error message
+      | Ok transport ->
+          Mutex.lock t.lock;
+          t.server <- Some server;
+          t.transport <- transport;
+          t.bound_port <- Some port;
+          Mutex.unlock t.lock;
+          Option.iter (fun extension -> extension.announce port) endpoint;
+          Ok port
 
 and stop t =
   Mutex.lock t.lock;
