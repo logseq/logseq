@@ -2573,8 +2573,13 @@ test('chat access follows the selected pane when its page changes',
     for (const name of ['read', 'graph', 'once', 'issue']) await click('agent-' + name);
     await click(chat('access'));
     const grant = async () => (await nodes()).find(n => n.text?.includes('This session'))?.text;
-    assert.match(await grant(), /Contents/);
+    assert.match(await grant(), /Contents · pane 1 of 2/);
     await send('click', { target: { text: journal.title } });
     await waitFor('new source title', 5000, async () => (await grant())?.includes(journal.title));
     assert.ok((await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+    await click(chat('access-back'));
+    const label = async () => (await nodes()).find(n => n.identifier === chat('access'))?.text;
+    assert.equal(await label(), journal.title + ' · pane 1 of 2');
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('composer source title', 5000, async () => await label() === 'Contents · pane 1 of 2');
   }));
