@@ -121,6 +121,9 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
+      WINDOWS_TERMINAL_TESTS: >-
+        core_plugins/terminal/test/ghostty_test.exe
+        core_plugins/terminal/test/terminal_pty_test.exe
     defaults:
       run:
         shell: bash
@@ -363,7 +366,13 @@ jobs:
         run: |
           mkdir -p builds
           if [[ "$DUNE_CACHE" == disabled ]]; then
-            python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build"
+            arguments=(--build-root "$RUNNER_TEMP/native-build")
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              for target in ${WINDOWS_TERMINAL_TESTS:?}; do
+                arguments+=(--host-target "$target")
+              done
+            fi
+            python deps/ui/ocaml_host/build.py "${arguments[@]}"
           else
             python3 deps/ui/ocaml_host/build.py
             opam exec -- dune cache trim --size=150MB
@@ -373,12 +382,12 @@ jobs:
         working-directory: deps/ui
         timeout-minutes: 10
         run: |
-          dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
-          export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
           sdl=$(cygpath -u "$SDL3_DIR")
           export PATH="$sdl/bin:$PATH"
-          for test in ghostty_test terminal_pty_test; do
-            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "core_plugins/terminal/test/$test.exe"
+          build=$(cygpath -m "$RUNNER_TEMP")/native-build/ui/default
+          for target in ${WINDOWS_TERMINAL_TESTS:?}; do
+            echo "Running $target"
+            opam exec -- "$build/$target"
           done
       - name: Persist validated desktop toolchains
         continue-on-error: true
