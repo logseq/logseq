@@ -106,7 +106,7 @@ let source_end_containing ranges i = source_end_containing_scan i ranges
 
 let in_source ranges i = source_end_containing ranges i <> None
 
-(* returns (ordered deduped ref names, tag names, hash names).
+(* Collect ref, tag and hash names in reverse order and whether the title ends in a bare tag.
    `#name` lands in `hash` and `tags`: a bare hashtag creates the
    tag-class entity, joins block/refs AND block/tags, and the stored
    title is rewritten to `#[[uuid]]` — identical to `#[[name]]`
@@ -117,7 +117,7 @@ let scan_tokens ~ranges (title : string) =
   let n = String.length title in
   let protected = ranges title in
   let rec go i refs tags hash =
-    if i >= n then (refs, tags, hash, None)
+    if i >= n then (refs, tags, hash, false)
     else
       match source_end_containing protected i with
       | Some finish -> go finish refs tags hash
@@ -150,13 +150,13 @@ let scan_tokens ~ranges (title : string) =
           done;
           let name = String.sub title (i + 1) (!j - i - 1) in
           if name = "" then go !j refs tags hash
-          else if !j = n then (name :: refs, name :: tags, name :: hash, Some name)
+          else if !j = n then (name :: refs, name :: tags, name :: hash, true)
           else go !j (name :: refs) (name :: tags) (name :: hash)
       else go (i + 1) refs tags hash
   in
   go 0 [] [] []
 
-let trailing_bare_tag title =
+let ends_in_bare_tag title =
   let _, _, _, trailing = scan_tokens ~ranges:title_ranges title in
   trailing
 

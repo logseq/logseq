@@ -430,6 +430,7 @@ let test_merge_source () =
     check ("merge token separator " ^ left)
       (merged = left ^ " suffix" && caret = String.length left + 1)
   ) [ "[[node]]"; "#tag"; "#[[tag name]]"; "https://example.test/path"
+    ; "#A+B"; "#+"; "#!"
     ; U.e_nfd ^ " #" ^ U.chinese; "prefix #" ^ U.hebrew
     ; "notes,#" ^ U.chinese
     ; "[label](https://example.test)"; "**[[node]]**" ];
@@ -439,6 +440,8 @@ let test_merge_source () =
   ) [ "plain", "suffix", "plainsuffix"
     ; U.chinese, "suffix", U.chinese ^ "suffix"
     ; "#" ^ U.hebrew, " suffix", "#" ^ U.hebrew ^ " suffix"
+    ; "#+ ", "suffix", "#+ suffix"
+    ; "#!", " suffix", "#! suffix"
     ; "C#" ^ U.chinese, "suffix", "C#" ^ U.chinese ^ "suffix"
     ; "#" ^ U.chinese ^ ",", "suffix", "#" ^ U.chinese ^ ",suffix"
     ; "[[#" ^ U.chinese, "suffix]]", "[[#" ^ U.chinese ^ "suffix]]"

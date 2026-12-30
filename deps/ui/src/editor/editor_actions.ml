@@ -2036,26 +2036,21 @@ let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
 
 let merge_source left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
-  (* Inline rendering leaves non-ASCII bare tags as plain text. Use the
-     save parser's name boundaries without changing existing tag links. *)
-  let ends_in_unicode_tag () =
-    String.contains left '#'
-    && match Title_refs.trailing_bare_tag left with
-       | Some name -> String.exists (fun c -> Char.code c >= 0x80) name
-       | None -> false
+  let ends_in_link () =
+    match List.find_opt
+      (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
+      (List.rev (Edit_runs.runs left)) with
+      | Some { Edit_runs.cls; _ } ->
+          List.exists
+            (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
+            (String.split_on_char ' ' cls)
+      | _ -> false
   in
   let separator =
     left <> "" && right <> ""
     && not (whitespace left.[String.length left - 1] || whitespace right.[0])
-    && match List.find_opt
-      (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
-      (List.rev (Edit_runs.runs left)) with
-      | Some { Edit_runs.cls; kind; end_off; _ } ->
-          List.exists
-            (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
-            (String.split_on_char ' ' cls)
-          || (kind = Edit_runs.Plain && end_off = String.length left && ends_in_unicode_tag ())
-      | _ -> false
+    (* Some bare tags render as plain text or span multiple runs. *)
+    && (ends_in_link () || (String.contains left '#' && Title_refs.ends_in_bare_tag left))
   in
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
