@@ -15,12 +15,13 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SUFFIX = "中𠮷かな한글éե́عربيאहिंदीไทย👩🏽‍💻🇺🇳"
+SAMPLES = ROOT.parents[1] / "test/fixtures/unicode.json"
 # These tests embed the same word in markup and in decoded results.
 EMBEDDED = {"gp_extract", "gp_property", "gp_text", "gp_mldoc", "markdown_mirror"}
 
 
-def expand(path, values):
+def expand(path, values, samples):
+    suffix = samples["worker_text"]
     source = path.read_text()
     # {} places text inside syntax such as [[page references]].
     replacements = {}
@@ -28,10 +29,10 @@ def expand(path, values):
         if template.endswith("{graph}"):
             # Graph names must fit a percent-encoded path component.
             name = template.removesuffix("{graph}")
-            replacements[name] = name + "中𠮷éع👩🏽‍💻"
+            replacements[name] = name + samples["worker_graph"]
         else:
             replacements[template.replace("{}", "")] = (
-                template.replace("{}", SUFFIX) if "{}" in template else template + SUFFIX
+                template.replace("{}", suffix) if "{}" in template else template + suffix
             )
     choices = "|".join(map(re.escape, sorted(replacements, key=len, reverse=True)))
     seen = set()
@@ -69,12 +70,13 @@ def run(root, baseline):
         (root / "deps" / sibling).symlink_to(ROOT.parent / sibling, target_is_directory=True)
     (root / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
     if not baseline:
+        samples = json.loads(SAMPLES.read_text(encoding="utf-8"))
         fixtures = json.loads((ROOT / "scripts/unicode-fixtures.json").read_text())
         for file, values in fixtures.items():
             path = (work / file).resolve()
             if not path.is_relative_to(work):
                 raise ValueError(f"Fixture outside test workspace: {file}")
-            expand(path, values)
+            expand(path, values, samples)
 
     subprocess.run(["dune", "build", "js_api", "@test/test_node"], cwd=work, check=True)
     env = os.environ.copy()
