@@ -200,7 +200,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
+          cache: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15-intel') && 'pnpm' || '' }}
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            ${{ matrix.os == 'macos-15-intel' && 'deps/ui/pnpm-lock.yaml' || '' }}
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -226,9 +229,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TREE_KEY: ${{ steps.inputs.outputs.key }}
         run: python .github/scripts/desktop_toolchain.py --tree "$TREE_KEY"
+      # An exact SDL3 hit lets Intel select the switch before downloading the Dune tree.
+      - name: Restore Intel SDL3
+        if: matrix.os == 'macos-15-intel'
+        id: intel-sdl
+        uses: actions/cache/restore@v5
+        with: &sdl-cache
+          path: ${{ runner.temp }}/sdl3
+          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
       - name: Download native build artifact
         id: download
-        if: steps.tree.outputs.artifact
+        if: steps.tree.outputs.artifact && steps.intel-sdl.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/download-artifact@v7
         with:
@@ -244,13 +255,11 @@ jobs:
         env:
           MSYS: winsymlinks:nativestrict
         run: bash .github/scripts/desktop-tree.sh restore
-      - name: Restore pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success'
+      - name: Restore Linux SDL3
+        if: runner.os == 'Linux' && steps.dune.outcome != 'success'
         uses: actions/cache/restore@v5
         id: sdl
-        with:
-          path: ${{ runner.temp }}/sdl3
-          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+        with: *sdl-cache
       - name: Apple silicon libraries
         if: matrix.os == 'macos-15'
         run: |
@@ -291,7 +300,7 @@ jobs:
           sudo apt-get install -y pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
       - name: Build pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true'
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true' && steps.intel-sdl.outputs.cache-hit != 'true'
         run: python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3"
       - name: Configure pinned SDL3
         if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
@@ -305,11 +314,12 @@ jobs:
             if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
           } >> "$GITHUB_ENV"
       - name: Save pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true'
+        # Also seed the Intel SDK cache when the tree supplied it.
+        if: (runner.os == 'Linux' && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true') || (matrix.os == 'macos-15-intel' && steps.intel-sdl.outputs.cache-hit != 'true')
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/sdl3
-          key: ${{ steps.sdl.outputs.cache-primary-key }}
+          key: ${{ steps.sdl.outputs.cache-primary-key || steps.intel-sdl.outputs.cache-primary-key }}
       - name: Install Windows build libraries
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -352,6 +362,7 @@ jobs:
         id: deps
         uses: ./.github/actions/restore-desktop-switch
         with:
+          tree-artifact: ${{ steps.intel-sdl.outputs.cache-hit == 'true' && steps.tree.outputs.artifact || '' }}
           base: &switch-base ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
           worker: ${{ steps.switch.outputs.worker }}
           root: ${{ steps.switch.outputs.root }}
@@ -433,7 +444,7 @@ jobs:
           worker: ${{ (steps.deps.outputs.cache-hit != 'true' || steps.deps.outputs.reindex == 'true') && steps.switch.outputs.worker || '' }}
           family: ${{ steps.switch.outputs.family }}
       - name: Check native build SDK
-        if: steps.dune.outcome == 'success'
+        if: steps.dune.outcome == 'success' || steps.deps.outputs.tree-restored == 'true'
         id: build-tree
         env:
           SDK: ${{ steps.switch.outputs.sdk }}
