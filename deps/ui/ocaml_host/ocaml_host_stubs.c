@@ -867,7 +867,7 @@ CAMLprim value logseq_windows_caption_size(value id_v, value dark_v) {
   SIZE size;
   if (!caption_bounds(hwnd, &size)) CAMLreturn(Val_none);
   BOOL dark = Bool_val(dark_v);
-  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  set_caption_theme(hwnd, dark);
   pair = caml_alloc_tuple(2);
   Store_field(pair, 0, Val_long(size.cx));
   Store_field(pair, 1, Val_long(size.cy));
@@ -901,6 +901,10 @@ typedef struct {
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
   double webview_x, webview_y;
+#if defined(__APPLE__)
+  struct { Uint64 timestamp; bool momentum; } wheel_sources[128];
+  unsigned wheel_source_index;
+#endif
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -1176,9 +1180,41 @@ CAMLprim value logseq_native_drag_regions(value id, value regions) {
   CAMLreturn(Val_unit);
 }
 
+CAMLprim value logseq_native_wheel_source(value window_id, value timestamp) {
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id));
+  LogseqWindowState *state = window ? logseq_get_window_data(window, logseq_window_key) : NULL;
+  if (state && Int64_val(timestamp) != 0) {
+    for (size_t i = 0; i < SDL_arraysize(state->wheel_sources); ++i)
+      if (state->wheel_sources[i].timestamp == (Uint64)Int64_val(timestamp))
+        return Val_int(state->wheel_sources[i].momentum ? 2 : 1);
+  }
+#else
+  (void)window_id;
+  (void)timestamp;
+#endif
+  return Val_int(0);
+}
+
 static bool logseq_expose_watch(void *userdata, SDL_Event *event) {
   LogseqWindowState *state = userdata;
 #if defined(__APPLE__)
+  /* SDL drops precision and phase. Capture line and momentum events during
+     scrollWheel:, before polling a batch changes NSApp.currentEvent. */
+  if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.windowID == state->window_id
+      && SDL_GetCurrentThreadID() == state->thread) {
+    id app = ((id (*)(Class, SEL))objc_msgSend)(
+        objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    id current = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("currentEvent"));
+    if (((unsigned long (*)(id, SEL))objc_msgSend)(current, sel_registerName("type")) == 22) {
+      bool momentum = ((unsigned long (*)(id, SEL))objc_msgSend)(current, sel_registerName("momentumPhase")) != 0;
+      if (momentum || !((BOOL (*)(id, SEL))objc_msgSend)(current, sel_registerName("hasPreciseScrollingDeltas"))) {
+        unsigned i = state->wheel_source_index++ % SDL_arraysize(state->wheel_sources);
+        state->wheel_sources[i].timestamp = event->wheel.timestamp;
+        state->wheel_sources[i].momentum = momentum;
+      }
+    }
+  }
   if (SDL_GetCurrentThreadID() == state->thread && event->type == SDL_EVENT_WINDOW_FOCUS_LOST
       && event->window.windowID == state->window_id) {
     logseq_cancel_titlebar_drag(state);
@@ -7229,7 +7265,7 @@ CAMLprim value logseq_native_cpu_presenter_present(value window_id_v, value capt
     caml_failwith(SDL_GetError());
 #if defined(_WIN32)
   int width = Int_val(Field(caption_v, 0)), height = Int_val(Field(caption_v, 1));
-  if (width && !reveal_caption(presenter->renderer, width, height))
+  if (width && !reveal_caption(presenter->renderer, width, height, Bool_val(Field(caption_v, 2))))
     caml_failwith(SDL_GetError());
 #endif
   if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());

@@ -7,6 +7,8 @@ external updater_check : unit -> unit = "logseq_updater_check"
 external updater_auto : bool -> unit = "logseq_updater_auto"
 external performance_time : unit -> float = "logseq_native_performance_time"
 external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
+type wheel_source = Precise | Line | Momentum
+external wheel_source : int -> int64 -> wheel_source = "logseq_native_wheel_source"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
@@ -17,7 +19,7 @@ external cpu_presenter_resize : int -> int -> int -> string option
   = "logseq_native_cpu_presenter_resize"
 external cpu_presenter_update : int -> int * int * int * int -> bytes -> int -> string option
   = "logseq_native_cpu_presenter_update"
-external cpu_presenter_present : int -> int * int -> unit = "logseq_native_cpu_presenter_present"
+external cpu_presenter_present : int -> int * int * bool -> unit = "logseq_native_cpu_presenter_present"
 external set_metal_layer_style : int -> float -> int * int * int * int -> unit
   = "logseq_native_set_metal_layer_style"
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"

@@ -2575,11 +2575,10 @@ let handle_gesture ?pinch store ~scale ~rect_of ~hit_path ~x ~y gesture =
             | `Zoom factor ->
               if Float.is_finite factor && factor > 0. then
                 zoom_at_pointer ?pinch id attrs current_attrs state geom ~x ~y ~factor
-            | `Scroll (dx, dy) ->
-              (* Match Lui_scroll's points per SDL wheel unit. *)
-              let wheel_scale = 44. *. scale in
-              scroll_document id attrs state geom
-                ~dx:(dx *. wheel_scale) (`By (-1. *. dy *. wheel_scale))
+            | `Scroll deltas ->
+              let dx, dy = deltas () in
+              let points delta = Lui_scroll.Wheel.points delta *. scale in
+              scroll_document id attrs state geom ~dx:(points dx) (`By (-. (points dy)))
           end;
           true)
 
@@ -2603,7 +2602,7 @@ let scrollbar_hit store id ~scale ~rect_of ~x ~y =
       state.menu = None &&
       Option.is_some (scrollbar_at state attrs ~scale (rect_of id) (x *. scale) (y *. scale))
 
-let handle_input store ~scale ~rect_of ~hit_path input =
+let handle_input store ~scroll_input ~momentum ~scale ~rect_of ~hit_path input =
   let find_pdf = find_pdf store ~scale ~hit_path in
   let scroll_thumb id attrs state x y =
     match scrollbar_at state attrs ~scale (rect_of id) x y with
@@ -2846,15 +2845,21 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           )
         states;
       !result)
-  | (Lui_window.Input.Wheel (dx, dy) | Lui_window.Input.Wheel_mods (dx, dy, _)) as wheel -> (
+  | (Lui_window.Input.Wheel (_, dy) | Lui_window.Input.Wheel_mods (_, dy, _)) as wheel -> (
       let zoom = match wheel with
         | Lui_window.Input.Wheel_mods (_, _, mods) -> mods.ctrl || mods.meta
         | _ -> false
       in
       let x, y = !last_pointer in
       let gesture =
-        if not zoom then `Scroll (dx, dy)
-        else `Zoom (if dy > 0. then 1.05 else if dy < 0. then 1. /. 1.05 else 1.)
+        if zoom then
+          `Zoom (if momentum || dy = 0. then 1. else if dy > 0. then 1.05 else 1. /. 1.05)
+        else
+          `Scroll (fun () ->
+            match scroll_input wheel with
+            | Lui_window.Input.Wheel (dx, dy)
+            | Lui_window.Input.Wheel_mods (dx, dy, _) -> dx, dy
+            | _ -> assert false)
       in
       handle_gesture store ~scale ~rect_of ~hit_path ~x ~y gesture)
   | _ -> false

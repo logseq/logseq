@@ -67,6 +67,7 @@ val pinch_lightbox :
   capture_anchor:(unit -> (unit -> unit) option) ->
   phase:[ `Begin | `Update | `End ] -> scale:float -> bool
 val zoom_lightbox_by_wheel :
+  momentum:bool ->
   capture_anchor:(unit -> (unit -> unit) option) -> float -> bool
 val open_image_lightbox :
   numbering:[< `Document_order | `From_clicked ] ->

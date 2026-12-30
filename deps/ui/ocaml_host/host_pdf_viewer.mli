@@ -149,12 +149,14 @@ val handle_gesture :
   scale:float ->
   rect_of:(int -> Lui_scene.rect) ->
   hit_path:(x:float -> y:float -> int list) -> x:float -> y:float ->
-  [ `Zoom of float | `Scroll of float * float ] -> bool
+  [ `Zoom of float | `Scroll of (unit -> float * float) ] -> bool
 val scrollbar_hit :
   Lui_store.t -> int -> scale:float -> rect_of:(int -> Lui_scene.rect) ->
   x:float -> y:float -> bool
 val handle_input :
   Lui_store.t ->
+  scroll_input:(Lui_window.Input.t -> Lui_window.Input.t) ->
+  momentum:bool ->
   scale:float ->
   rect_of:(int -> Lui_scene.rect) ->
   hit_path:(x:float -> y:float -> int list) -> Lui_window.Input.t -> bool

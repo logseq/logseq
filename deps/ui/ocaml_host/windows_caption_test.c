@@ -7,13 +7,13 @@ static SDL_HitTestResult SDLCALL drag(SDL_Window *window, const SDL_Point *p, vo
   return p->y < 48 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 
-static void paint(SDL_Renderer *renderer, HWND hwnd) {
+static void paint(SDL_Renderer *renderer, HWND hwnd, bool dark) {
   for (int i = 0; i < 24; i++) {
     SDL_PumpEvents();
     SIZE size;
     SDL_Surface *surface = SDL_GetWindowSurface(SDL_GetRenderWindow(renderer));
-    if (!surface || !SDL_FillSurfaceRect(surface, NULL, 0xfffafafa)) exit(1);
-    if (caption_bounds(hwnd, &size) && !reveal_caption(renderer, size.cx, size.cy))
+    if (!surface || !SDL_FillSurfaceRect(surface, NULL, dark ? 0xff002b36 : 0xfffafafa)) exit(1);
+    if (caption_bounds(hwnd, &size) && !reveal_caption(renderer, size.cx, size.cy, dark))
       exit(1);
     SDL_RenderPresent(renderer);
     SDL_Delay(20);
@@ -84,14 +84,14 @@ int main(void) {
   HWND hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
   if (!hwnd || !install_caption(hwnd)) return 1;
   SDL_ShowWindow(window);
-  paint(renderer, hwnd);
+  paint(renderer, hwnd, false);
   bool ok = check_buttons(hwnd);
   click_button(hwnd, 3);
-  paint(renderer, hwnd);
+  paint(renderer, hwnd, false);
   printf("Maximized %d\n", IsZoomed(hwnd));
   ok = check_buttons(hwnd) && IsZoomed(hwnd) && ok;
   click_button(hwnd, 3);
-  paint(renderer, hwnd);
+  paint(renderer, hwnd, false);
   printf("Restored %d\n", !IsZoomed(hwnd));
   ok = check_buttons(hwnd) && !IsZoomed(hwnd) && ok;
   click_button(hwnd, 2);
@@ -101,9 +101,9 @@ int main(void) {
   SIZE size;
   ok = IsIconic(hwnd) && !caption_bounds(hwnd, &size) && ok;
   BOOL dark = TRUE;
-  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  set_caption_theme(hwnd, dark);
   SDL_RestoreWindow(window);
-  paint(renderer, hwnd);
+  paint(renderer, hwnd, true);
   ok = check_buttons(hwnd) && ok;
   click_button(hwnd, 5);
   SDL_Delay(250);
