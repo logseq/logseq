@@ -178,27 +178,6 @@ let title_of_name name ext =
       f.hours f.minutes f.seconds
   else n
 
-let find_by_checksum ~upload checksum k =
-  let repo = upload.Editor_actions.upload_repo in
-  (let* w =
-    Runtime.invoke2 "thread-api/q" (W.String repo)
-      (W.Array
-         [ Editor_actions.asset_checksum_query upload
-         ; W.String checksum ])
-  in
-  let* v =
-    Js.Promise.resolve
-      ( match
-          ( W.map_get_uuid w "block/uuid"
-          , W.map_get_string w "block/title"
-          , W.map_get_string w "logseq.property.asset/type" )
-      with
-      | Some u, Some t, Some asset_type -> Some (u, t, asset_type)
-      | _ -> None )
-  in
-  k v)
-  |> Js.Promise.catch (fun _ -> k None)
-
 (* cljs new-asset-block — the block/tags ident resolves through
    db/ident uniqueness in the worker *)
 let asset_block_map ~block_id ~title ~ext ~size ~checksum =
@@ -209,21 +188,6 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/size", W.Int64 (Int64.of_float size)
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
-
-let repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 =
-  if asset_type = "" then Js.Promise.resolve ()
-  else
-    let* ready =
-      A.repair_asset ~repo:upload.Editor_actions.upload_repo
-        ~name:(uuid ^ "." ^ asset_type) ~checksum ~u8
-    in
-    if ready then ignore
-      (Runtime.invoke2 "thread-api/db-sync-retry-asset-upload"
-         (W.String upload.Editor_actions.upload_repo) (W.String uuid)
-       |> Js.Promise.catch (fun error ->
-            Ui_services.log_error ("Asset upload retry scheduling failed", error);
-            Js.Promise.resolve Wire.Nil));
-    Js.Promise.resolve ()
 
 (* one file -> block map option; writes the pfs file on the way. idx=0
    reuses the editing block's uuid when its content is empty
@@ -247,41 +211,31 @@ let asset_of_file ~upload ~idx ~collected f =
        List.exists (fun block -> W.map_get_string block "logseq.property.asset/checksum"
                                  = Some checksum) collected then
       Js.Promise.resolve None
-    else find_by_checksum ~upload checksum (function
-      | Some (uuid, _, asset_type) when Option.is_some upload.upload_property ->
-          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 in
-          Js.Promise.resolve (Some (W.Uuid uuid))
-      | Some (uuid, t, asset_type) ->
-          let* () = repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~checksum ~u8 in
-          if Editor_actions.asset_upload_current upload then
-            Toast.warning (I18n.asset_already_exists t uuid);
-          (* cljs existing-asset-ref-block: duplicate uploads still insert a
-             reference block pointing at the already stored asset. *)
-          let block_id =
-            match idx = 0, upload.upload_empty with
-            | true, true -> upload.upload_target
-            | _ -> Ui_services.env_random_uuid ()
-          in
-          Js.Promise.resolve
-            (Some
-               (W.Map
-                  [ W.String "block/uuid", W.Uuid block_id
-                  ; W.String "block/title", W.String ("[[" ^ uuid ^ "]]") ]))
-      | None ->
+    else
+      let* existing = Editor_actions.find_asset_by_checksum upload checksum in
+      Editor_actions.check_asset_upload upload;
+      let new_block_id () =
+        if idx = 0 && upload.upload_empty then upload.upload_target
+        else Ui_services.env_random_uuid () in
+      match existing with
+      | Some (uuid, title, asset_type) ->
+          let* retry = match asset_type with
+            | None | Some "" -> Js.Promise.resolve false
+            | Some ext -> A.repair_asset ~repo:upload.upload_repo
+                ~name:(uuid ^ "." ^ ext) ~checksum ~u8 in
+          if retry then Editor_actions.retry_asset_upload upload uuid;
           Editor_actions.check_asset_upload upload;
-          let block_id =
-            match idx = 0, upload.upload_empty with
-            | true, true -> upload.upload_target
-            | _ -> Ui_services.env_random_uuid ()
-          in
-          let* () =
-            A.write_asset ~repo:upload.upload_repo
-              ~name:(block_id ^ "." ^ ext) ~u8
-          in
-          Js.Promise.resolve
-            (Some
-               (asset_block_map ~block_id ~title ~ext
-                  ~size ~checksum)))
+          if Option.is_some upload.upload_property then Js.Promise.resolve (Some (W.Uuid uuid))
+          else (
+            Toast.warning (I18n.asset_already_exists title uuid);
+            Js.Promise.resolve
+              (Some (W.Map
+                 [ W.String "block/uuid", W.Uuid (new_block_id ())
+                 ; W.String "block/title", W.String ("[[" ^ uuid ^ "]]") ])))
+      | None ->
+          let block_id = new_block_id () in
+          let* () = A.write_asset ~repo:upload.upload_repo ~name:(block_id ^ "." ^ ext) ~u8 in
+          Js.Promise.resolve (Some (asset_block_map ~block_id ~title ~ext ~size ~checksum))
 
 let collect_files upload files =
   let rec go i acc =

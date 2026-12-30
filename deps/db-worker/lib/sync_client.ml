@@ -735,16 +735,6 @@ let download_missing_assets repo graph_id =
     Db_worker_effect.pure Wire.Nil
   end else Sync_assets.download_missing_remote_assets repo graph_id
 
-let retry_asset_upload repo : unit Db_worker_effect.t =
-  Sync_assets.clear_upload_retries repo;
-  (match current_client repo with
-   | Some client ->
-       Sync_assets.enqueue_asset_sync repo client
-         ~enqueue_asset_task:Sync_assets.enqueue_asset_task ~current_client
-         ~broadcast_rtc_state:broadcast_rtc_state_client
-   | None -> ());
-  Db_worker_effect.pure ()
-
 let repair_asset_upload repo asset_uuid : unit Db_worker_effect.t =
   (match Worker_state.datascript_conn repo with
    | Some conn ->
@@ -754,7 +744,14 @@ let repair_asset_upload repo asset_uuid : unit Db_worker_effect.t =
              [ Wire.Keyword "update-asset"; Wire.Int t
              ; Wire.Map [ Wire.Keyword "block-uuid", Wire.Uuid asset_uuid ] ] ]
    | None -> ());
-  retry_asset_upload repo
+  Sync_assets.clear_upload_retries_for_asset repo asset_uuid;
+  (match current_client repo with
+   | Some client ->
+       Sync_assets.enqueue_asset_sync repo client
+         ~enqueue_asset_task:Sync_assets.enqueue_asset_task ~current_client
+         ~broadcast_rtc_state:broadcast_rtc_state_client
+   | None -> ());
+  Db_worker_effect.pure ()
 
 let rehydrate_large_titles_from_db repo graph_id =
   Sync_apply.rehydrate_large_titles_from_db repo graph_id

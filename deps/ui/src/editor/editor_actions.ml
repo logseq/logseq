@@ -5446,10 +5446,24 @@ let track_asset_upload upload promise =
         saving false;
         Js.Promise.resolve ()) promise
 
-let asset_checksum_query upload =
+let find_asset_by_checksum upload checksum =
   let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
-  Wire.String ("[:find (pull ?b [:block/uuid :block/title :logseq.property.asset/type]) . :in $ ?c \
-                :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]")
+  let query = Wire.String
+      ("[:find (pull ?b [:block/uuid :block/title :logseq.property.asset/type]) . :in $ ?c \
+        :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]") in
+  let* asset = Runtime.invoke2 "thread-api/q" (Wire.String upload.upload_repo)
+      (Wire.Array [query; Wire.String checksum]) in
+  Js.Promise.resolve
+    (match Wire.map_get_uuid asset "block/uuid", Wire.map_get_string asset "block/title" with
+     | Some uuid, Some title -> Some (uuid, title, Wire.map_get_string asset "logseq.property.asset/type")
+     | _ -> None)
+
+let retry_asset_upload upload uuid =
+  ignore (Runtime.invoke2 "thread-api/db-sync-retry-asset-upload"
+    (Wire.String upload.upload_repo) (Wire.String uuid)
+    |> Js.Promise.catch (fun error ->
+      Ui_services.log_error ("Asset upload retry scheduling failed", error);
+      Js.Promise.resolve Wire.Nil))
 
 let block_title_empty uuid =
   match S.find uuid with

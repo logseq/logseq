@@ -278,7 +278,9 @@ type asset_upload = {
 }
 val active_asset_clauses : string
 val track_asset_upload : asset_upload -> unit Js.Promise.t -> unit Js.Promise.t
-val asset_checksum_query : asset_upload -> Wire.t
+val find_asset_by_checksum :
+  asset_upload -> string -> (string * string * string option) option Js.Promise.t
+val retry_asset_upload : asset_upload -> string -> unit
 val capture_asset_upload :
   ?drop_target:String.t -> unit -> asset_upload option
 val asset_upload_current : asset_upload -> bool
