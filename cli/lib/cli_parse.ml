@@ -903,11 +903,13 @@ let parsed_list_command options = function
            (List_command.Parsed_page
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
                 include_journal = optional_flag "include-journal" options;
-                journal_only = option_present "journal-only" options;
-                include_hidden = option_present "include-hidden" options;
+                journal_only =
+                  bool_option_value "journal-only" options = Some true;
+                include_hidden =
+                  bool_option_value "include-hidden" options = Some true;
                 updated_after = time_option "updated-after" options;
                 created_after = time_option "created-after" options;
               }))
@@ -917,10 +919,12 @@ let parsed_list_command options = function
            (Parsed_tag
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
-                with_properties = option_present "with-properties" options;
-                with_extends = option_present "with-extends" options;
+                with_properties =
+                  bool_option_value "with-properties" options = Some true;
+                with_extends =
+                  bool_option_value "with-extends" options = Some true;
               }))
   | "property" ->
       Some
@@ -928,9 +932,10 @@ let parsed_list_command options = function
            (Parsed_property
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
-                with_classes = option_present "with-classes" options;
+                with_classes =
+                  bool_option_value "with-classes" options = Some true;
                 with_type = true;
               }))
   | "task" ->
@@ -1144,7 +1149,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "page" |] ->
         make [| "search"; "page" |]
@@ -1153,7 +1159,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "property" |] ->
         make [| "search"; "property" |]
@@ -1162,7 +1169,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "tag" |] ->
         make [| "search"; "tag" |]
@@ -1171,7 +1179,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "query"; "list" |] ->
         make [| "query"; "list" |] (Query Query.Parsed_list)
