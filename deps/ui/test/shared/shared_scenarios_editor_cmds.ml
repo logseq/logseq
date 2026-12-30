@@ -49,6 +49,9 @@ let run (h : host) =
   c "copy handled"
     (h.run ~command:"copy" ~block:(Some "c1") ~value:None = "handled");
   c "copy writes block title to clipboard" (has "Copy me" (h.clipboard ()));
+  c "Unicode copy handled"
+    (h.run ~command:"copy" ~block:(Some "c2") ~value:None = "handled");
+  c "copy preserves a Unicode block title" (has {js|𠮷é👩🏽‍💻|js} (h.clipboard ()));
   c "cut handled"
     (h.run ~command:"cut" ~block:(Some "c1") ~value:None = "handled");
   c "delete handled"

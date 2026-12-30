@@ -788,8 +788,11 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['tag', 'prefix #merge-tag'],
     ['URL', 'prefix https://example.test/path'],
     ['plain', 'prefix'],
+    ['reference', '𠮷 [[עברית 가👩🏽‍💻]]'],
+    ['tag', 'é #中文'],
+    ['plain', '𠮷가🇺🇳'],
   ]) for (const direction of ['Backspace', 'Delete']) {
-    await test('Merge separator ' + kind + ' ' + direction, async () => {
+    await test('Merge separator ' + kind + ' ' + direction + ': ' + left, async () => {
       const {page, blocks} = await fixture([left, 'suffix']);
       const prefix = (await logseq.api.get_block(blocks[0].uuid)).content;
       if (direction === 'Backspace') {
@@ -834,6 +837,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   for (const [title, prefix, lo, hi, remaining] of [
     ['selected suffix', '', 0, 9, 'suffix'],
     ['original', '  ', 2, 2, 'original'],
+    ['𠮷é👩🏽‍💻 עברית🇺🇳', '', 0, 4, 'עברית🇺🇳'],
     ['selected suffix', '  ', 2, 11, 'suffix'],
   ]) await test('Enter before nonblank suffix preserves identity ' + prefix + title, async () => {
     const {page, blocks} = await fixture([title], true);
@@ -1926,6 +1930,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 'world'],
     ['hello **bold** finalword', 'finalword'],
     ['hello 世界', '世界'],
+    ['𠮷👩🏽‍💻 café', 'café'],
+    ['🇺🇳 가 かな', 'かな'],
     ['hello finalword!', 'finalword'],
     ['hello finalword  ', 'finalword'],
   ]) {

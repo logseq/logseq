@@ -705,59 +705,63 @@ let () = Native_embed.with_entry_lock (fun () ->
     S.active_frame := previous_frame; Runtime.load_gen := previous_generation)
     (fun () ->
       Host.set_host_op (fun name payload -> Queue.add (name,payload) requests);
-      List.iter (fun scenario ->
-        let scheduler = Signal.scheduler () in
-        let editing () =
-          let e = S.mk_editing ~uuid:"clipboard-block" ~buffer:"alpha"
-              ~scope:"main" ~base:"alpha" () in
-          S.with_model e (Edit_model.select e.S.model ~anchor:1 ~focus:3) in
-        S.st := Some (Signal.state scheduler {S.initial with editing = Some (editing ())});
-        S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame);
-        let outcome = ref None in
-        let task = A.cut_editing_text "clipboard-block" in
-        ignore (Ui_task.catch
-          (Ui_task.bind task (fun () -> outcome := Some (Ok ()); Ui_task.resolve ()))
-          (fun error -> outcome := Some (Error error); Ui_task.resolve ()));
-        Host.drain ();
-        check (scenario ^ ": cut deleted before ownership ACK")
-          (A.live_buffer "clipboard-block" = "alpha" && !outcome = None);
-        let name,payload = Queue.take requests in
-        check "Cut bypassed the shared clipboard task" (name = "clipboard-write");
-        let id = Yojson.Safe.Util.(Yojson.Safe.from_string payload |> member "request-id" |> to_string) in
-        let change f = S.set_silent (fun st ->
-          {st with S.editing = Option.map f st.S.editing}) in
-        (match scenario with
-         | "source-ABA" ->
-             change (fun e -> S.with_model e (Edit_model.set_source e.S.model "other"));
-             change (fun e -> S.with_model e (Edit_model.set_source e.S.model "alpha"))
-         | "selection-ABA" ->
-             change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:0 ~focus:0));
-             change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:1 ~focus:3))
-         | "owner-ABA" -> S.set_silent (fun st -> {st with S.editing = Some (editing ())})
-         | "mount-ABA" -> S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame)
-         | "route-generation-ABA" -> Runtime.load_gen := !Runtime.load_gen + 2
-         | "dispose" -> A.cancel_clipboard_actions ()
-         | "cancel" -> Ui_task.cancel task
-         | "success" | "failure" -> ()
-         | _ -> assert false);
-        let fields = if scenario = "failure" then
-          ["ok",`Bool false; "error",`String "ownership refused"] else ["ok",`Bool true] in
-        Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
-          (`Assoc (("request-id",`String id)::fields)));
-        Host.drain ();
-        check (scenario ^ ": cut mutated a stale or failed source")
-          (A.live_buffer "clipboard-block" = (if scenario = "success" then "aha" else "alpha"));
-        check (scenario ^ ": cut terminal outcome is incorrect")
-          (match scenario, !outcome with
-           | "success",Some (Ok ()) -> true
-           | "failure",Some (Error (Failure _)) -> true
-           | ("source-ABA" | "selection-ABA" | "owner-ABA" | "mount-ABA"
-             | "route-generation-ABA" | "dispose" | "cancel"),
-             Some (Error Ui_task.Cancelled) -> true
-           | _ -> false);
-        Outliner_ops.cancel_pending_save ())
-        ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
-         "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"]);
+      let cut (prefix, selected, suffix) =
+        let buffer = prefix ^ selected ^ suffix in
+        let anchor = String.length prefix and focus = String.length (prefix ^ selected) in
+        List.iter (fun scenario ->
+          let scheduler = Signal.scheduler () in
+          let editing () =
+            let e = S.mk_editing ~uuid:"clipboard-block" ~buffer
+                ~scope:"main" ~base:buffer () in
+            S.with_model e (Edit_model.select e.S.model ~anchor ~focus) in
+          S.st := Some (Signal.state scheduler {S.initial with editing = Some (editing ())});
+          S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame);
+          let outcome = ref None in
+          let task = A.cut_editing_text "clipboard-block" in
+          ignore (Ui_task.catch
+            (Ui_task.bind task (fun () -> outcome := Some (Ok ()); Ui_task.resolve ()))
+            (fun error -> outcome := Some (Error error); Ui_task.resolve ()));
+          Host.drain ();
+          check (scenario ^ ": cut deleted before ownership ACK")
+            (A.live_buffer "clipboard-block" = buffer && !outcome = None);
+          let name,payload = Queue.take requests in
+          check "Cut bypassed the shared clipboard task" (name = "clipboard-write");
+          let id = Yojson.Safe.Util.(Yojson.Safe.from_string payload |> member "request-id" |> to_string) in
+          let change f = S.set_silent (fun st ->
+            {st with S.editing = Option.map f st.S.editing}) in
+          (match scenario with
+           | "source-ABA" ->
+               change (fun e -> S.with_model e (Edit_model.set_source e.S.model "other"));
+               change (fun e -> S.with_model e (Edit_model.set_source e.S.model buffer))
+           | "selection-ABA" ->
+               change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:0 ~focus:0));
+               change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor ~focus))
+           | "owner-ABA" -> S.set_silent (fun st -> {st with S.editing = Some (editing ())})
+           | "mount-ABA" -> S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame)
+           | "route-generation-ABA" -> Runtime.load_gen := !Runtime.load_gen + 2
+           | "dispose" -> A.cancel_clipboard_actions ()
+           | "cancel" -> Ui_task.cancel task
+           | "success" | "failure" -> ()
+           | _ -> assert false);
+          let fields = if scenario = "failure" then
+            ["ok",`Bool false; "error",`String "ownership refused"] else ["ok",`Bool true] in
+          Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
+            (`Assoc (("request-id",`String id)::fields)));
+          Host.drain ();
+          check (scenario ^ ": cut mutated a stale or failed source")
+            (A.live_buffer "clipboard-block" = (if scenario = "success" then prefix ^ suffix else buffer));
+          check (scenario ^ ": cut terminal outcome is incorrect")
+            (match scenario, !outcome with
+             | "success",Some (Ok ()) -> true
+             | "failure",Some (Error (Failure _)) -> true
+             | ("source-ABA" | "selection-ABA" | "owner-ABA" | "mount-ABA"
+               | "route-generation-ABA" | "dispose" | "cancel"),
+               Some (Error Ui_task.Cancelled) -> true
+             | _ -> false);
+          Outliner_ops.cancel_pending_save ())
+          ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
+           "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"] in
+      List.iter cut ["a", "lp", "ha"; "𠮷é", "가👩🏽‍💻", "עברית🇺🇳"]);
   print_endline "native deferred cut source and owner freshness: OK")
 
 let () = Native_embed.with_entry_lock (fun () ->

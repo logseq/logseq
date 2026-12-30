@@ -12,6 +12,11 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(command, check=True)
     assert "中😀x" in output.read_text(encoding="utf-8")
 
+    for label in ("𠮷é👩🏽‍💻", "가 עברית العربية 🇺🇳 नमस्ते"):
+        source.write_text('{:label "' + label + '"}', encoding="utf-8")
+        subprocess.run(command, check=True)
+        assert label in output.read_text(encoding="utf-8")
+
     for invalid in (r"\ud83dx", r"\ude00", r"\ud83d\u0041", r"\u00zz"):
         source.write_text('{:label "' + invalid + '"}', encoding="utf-8")
         assert subprocess.run(command, capture_output=True).returncode != 0, invalid

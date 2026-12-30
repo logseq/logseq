@@ -135,6 +135,7 @@ test('Toggling a folded checklist updates its visible item and keeps the hidden 
 
 for (const [kind, prefix, label] of [
   ['a footnote definition', '[^one]: Notes 😀\n', 'Review[^one]'],
+  ['a Unicode footnote', '[^two]: 👩🏽‍💻𠮷é\n', 'עברית 가🇺🇳[^two]'],
   ['a code fence', '~~~sh\n- [ ] literal\n~~~\n', 'Review'],
 ]) {
   test('A checklist after ' + kind + ' updates the original marker', async t => {
@@ -153,7 +154,8 @@ for (const [kind, prefix, label] of [
 
 test('Checklist and callout decks keep their Practice buttons', async t => {
   const { page, api, insert } = await openGraph(t);
-  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP']) {
+  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP',
+    '- [ ] 𠮷é👩🏽‍💻', '#+BEGIN_TIP\nעברית 가 नमस्ते 🇺🇳\n#+END_TIP']) {
     const { uuid } = await insert(title);
     await api('add_block_tag', uuid, 'Cards');
     const row = page.locator('#ls-block-' + uuid);

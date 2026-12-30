@@ -99,6 +99,12 @@ let test_manifest_kind () =
     [ "id", str "night-owl"; "name", str "Night Owl"; "version", str "1.0.0"
     ; "kind", str "theme" ]
   in
+  List.iter (fun name ->
+    let fields = ("name", str name) :: List.remove_assoc "name" base in
+    match Plugin_manifest.validate (manifest_json fields) with
+    | Ok manifest -> check "theme manifest preserves name" (manifest.name = name)
+    | Error error -> failwith (Plugin_manifest.error_name error))
+    ["𠮷é👩🏽‍💻"; "עברית العربية"; "नमस्तेไทย"];
   (match Plugin_manifest.validate (manifest_json base) with
    | Error error -> failwith ("theme manifest rejected: " ^ Plugin_manifest.error_name error)
    | Ok manifest ->

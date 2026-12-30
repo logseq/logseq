@@ -29,6 +29,7 @@ class IconGeneratorTest(unittest.TestCase):
         source = r'''{
             "nested": [["path", {"d": "M0 0\\] }", "nested": "{x: [1, true, null]}"}]],
             "a\"b": [["circle", {"r": "2", "label": "你好\n\t\u0000"}]],
+            "𠮷é👩🏽‍💻": [["text", {"label": "가 עברית العربية 🇺🇳 नमस्ते"}]],
             "empty": [], "z": [], "z": [["path", {"d": "M1 2"}]]
         }'''
         root, result = self.generate(source)

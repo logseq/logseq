@@ -136,6 +136,8 @@ let () =
       "file:///C:/Graphs/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
     ; false, "/tmp/" ^ escaped ^ "/assets",
       "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "/tmp/é𠮷👩🏽‍💻", "file:///tmp/e%CC%81%F0%A0%AE%B7%F0%9F%91%A9%F0%9F%8F%BD%E2%80%8D%F0%9F%92%BB"
+    ; true, {|C:\Graphs\가🇺🇳|}, "file:///C:/Graphs/%E1%84%80%E1%85%A1%F0%9F%87%BA%F0%9F%87%B3"
     ; false, "//server/share/assets", "file:////server/share/assets" ];
   let asset_dir = "//server/share (1)/" ^ escaped ^ "/assets" in
   let file = "10000000-0000-4000-8000-000000000015.png" in

@@ -38,6 +38,7 @@ let html_scenarios ~check =
     ["&#91;&#91;page&#93;&#93; &#40;block&#41;","[[page]] (block)";
      "&#x4E2D;&#25991; &#X1F600;",{js|中文 😀|js};
      "&#128512; &#x10FFFF;",{js|😀 􏿿|js};
+     "&#x20bb7;e&#x301;&#x1f469;&#x1f3fd;&#x200d;&#x1f4bb;",{js|𠮷é👩🏽‍💻|js};
      "&#00000000000000000065;","A";
      "&lt;&gt;&amp;&quot;&apos;&nbsp;",{js|<>&"' |js};
      "&amp;#91; &#91;","&#91; [";

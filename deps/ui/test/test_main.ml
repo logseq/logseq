@@ -363,7 +363,7 @@ let test_editor_cmds () =
   Runtime.read_model := (fun () ->
       { Model.initial with
         Model.repo = Some "logseq_db_test"
-      ; Model.journals = [ page [ block "c1" "Copy me" ] ]
+      ; Model.journals = [ page [ block "c1" "Copy me"; block "c2" {js|𠮷é👩🏽‍💻|js} ] ]
       });
   Web_dom.on_document_event "ls:open-dialog" (fun ev ->
       match

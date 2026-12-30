@@ -389,6 +389,7 @@ test('Rich title selections cover styled Unicode text across every wrapped row',
   browser('wait', '--fn', "document.activeElement === document.querySelector('.ls-table-block .ed-input')");
   try {
     for (const source of [
+      '𠮷 **é가** العربية नमस्ते 👩🏽‍💻🇺🇳 with enough words to overflow the entire table column',
       'A **bold title** 汉字 café 👋 with enough words to overflow the entire table column',
       'A `code` ==marked== 汉字 café 👋 with enough words to overflow the entire table column'
     ]) {
@@ -478,10 +479,12 @@ test('Page name filters retain rapid input, persist Unicode and normalize operat
   browser('wait','--fn',"document.querySelector('[id^=vchip-input-]') !== null");
   browser('type','[id^=vchip-input-]','x'.repeat(200));
   assert.equal(evaluate("document.querySelector('[id^=vchip-input-]').value"),'x'.repeat(200));
-  browser('fill','[id^=vchip-input-]','café 中文 😀');
-  browser('wait','--fn',"[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='All')");
-  browser('reload');
-  browser('wait','--fn',"document.querySelector('[id^=vchip-input-]')?.value === 'café 中文 😀'");
+  for (const query of ['café 中文 😀', '𠮷é العربية 가 👩🏽‍💻🇺🇳']) {
+    browser('fill','[id^=vchip-input-]',query);
+    browser('wait','--fn',"[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='All')");
+    browser('reload');
+    browser('wait','--fn',`document.querySelector('[id^=vchip-input-]')?.value === ${JSON.stringify(query)}`);
+  }
   browser('click','[id^=vchip-op-]');
   browser('find','role','menuitem','click','--name','is','--exact');
   browser('wait','--fn',"document.querySelector('[id^=vchip-input-]') === null && document.querySelector('[id^=vchip-value-]')?.textContent === 'All'");
