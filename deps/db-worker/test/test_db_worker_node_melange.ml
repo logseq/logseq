@@ -552,6 +552,15 @@ let with_db_exists v thunk =
 (* ============================== tests ============================== *)
 
 let () =
+  let refused ~root_dir ~repo =
+    start_daemon ~root_dir ~repo ~create_empty_db:true ()
+    |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun e ->
+        let blocked = match exn_of_rejection e with
+          | Failure message -> contains message "Ambiguous graph storage"
+          | _ -> false in
+        Js.Promise.resolve blocked)
+  in
   Fest.Promise.test "Unicode daemon refuses ambiguous or displaced legacy databases" (fun () ->
       let probe repo key =
         let root_dir = create_tmp_dir "unicode-ownership-" in
@@ -559,23 +568,62 @@ let () =
         mkdir_recursive dir;
         let db = Filename.concat dir "db.sqlite" in
         write_file_sync db "untouched";
-        let* blocked =
-          start_daemon ~root_dir ~repo ~create_empty_db:true ()
-          |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
-          |> Js.Promise.catch (fun e ->
-              let blocked = match exn_of_rejection e with
-                | Failure message -> contains message "Ambiguous graph storage"
-                | _ -> false in
-              Js.Promise.resolve blocked)
-        in
+        let* blocked = refused ~root_dir ~repo in
         Fest.equal blocked true Fest.expect;
         Fest.equal (read_file_utf8 db) "untouched" Fest.expect;
         Fest.equal (exists_sync (db ^ "-wal")) false Fest.expect;
         promise_of_task (File_sys.remove root_dir)
       in
+      let* () = probe "logseq_db_EXPERIMENTAL Demo en" "EXPERIMENTAL Demo en" in
+      let* () = probe {js|logseq_db_EXPERIMENTALȍemo en|js} "EXPERIMENTAL Demo en" in
       let* () = probe {js|logseq_db_é|js} "~C3~A9" in
       let* () = probe {js|logseq_db_Ã©|js} "~C3~A9" in
       probe {js|logseq_db_中|js} "~4E2D");
+  Fest.Promise.test "Unicode daemon reopens a pre-marker graph after a clean shutdown" (fun () ->
+      let root_dir = create_tmp_dir "unicode-upgrade-" in
+      let repo = "logseq_db_EXPERIMENTAL Demo en" in
+      let graph_dir =
+        Filename.concat (Filename.concat root_dir "graphs") "EXPERIMENTAL Demo en"
+      in
+      let marker = Filename.concat graph_dir ".logseq-utf8-key" in
+      let uuid = Uuid_gen.uuid () in
+      let* d = start_daemon ~root_dir ~repo () in
+      let* _ =
+        invoke d.host d.port "thread-api/create-or-open-db"
+          [ str repo; Wire.Map [] ]
+      in
+      let* _ =
+        invoke d.host d.port "thread-api/transact"
+          (transact_args repo
+             [ page_entity ~title:"Demo" ~name:"demo" ~uuid ~now:(now_ms ()) ])
+      in
+      let* () = stop_daemon d in
+      (* Simulate the last clean shutdown before the marker was introduced. *)
+      let* () = promise_of_task (File_sys.remove marker) in
+      let storage = Graph_lifecycle.resolve_storage ~root:root_dir
+          ~graphs_dir:(Filename.concat root_dir "graphs") in
+      let state = Filename.concat storage.lifecycle_dir "EXPERIMENTAL Demo en/state.json" in
+      let original = read_file_utf8 state in
+      let other = Graph_dir.str_replace_all original "EXPERIMENTAL Demo en" "Another graph" in
+      write_file_sync state other;
+      let* blocked = refused ~root_dir ~repo in
+      Fest.equal blocked true Fest.expect;
+      Fest.equal (exists_sync marker) false Fest.expect;
+      write_file_sync state original;
+      let reopen () =
+        let* d = start_daemon ~root_dir ~repo () in
+        let* rows =
+          invoke d.host d.port "thread-api/q"
+            (q_args repo uuid_query [ Wire.Uuid uuid ])
+        in
+        let* () = stop_daemon d in
+        Fest.equal (seq_nonempty rows) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = reopen () in
+      Fest.equal (read_file_utf8 marker) "EXPERIMENTAL Demo en" Fest.expect;
+      let* () = reopen () in
+      promise_of_task (File_sys.remove root_dir));
   Fest.Promise.test "Unicode daemon writes and reopens the UTF-8 graph directory" (fun () ->
       let root_dir = create_tmp_dir "unicode-daemon-" in
       let repo = {js|logseq_db_中😀|js} in
