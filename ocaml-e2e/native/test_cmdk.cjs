@@ -1343,13 +1343,25 @@ test('navigation choices follow the Flashcards setting', () => withHost(async fi
     await click({ kind: 'switch', label: 'Flashcards' });
     await send('navigate', { path: '#/page/Contents' });
     await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
-    await click({ label: 'Edit' });
+    await send('wait');
+    await click({ identifier: 'nav-edit-trigger' });
     const menu = await waitFor('navigation menu', 5000, async () => {
       const choices = (await nodes()).filter(n => n.dataAttrs?.includes('menuitemcheckbox'));
       return choices.some(n => n.text === 'Tasks') && choices;
     });
     assert.equal(menu.some(n => n.text === 'Flashcards'), enabled);
     await send('key', { key: 'Escape' });
+    await send('key', { key: 'p', modifiers: [mod, 'Shift'] });
+    await send('type', { text: 'flashcards' });
+    const command = await waitFor('command results', 5000, async () => {
+      const tree = await nodes();
+      return tree.find(n => n.cmdkItemKey === 'cmd-go/flashcards' || n.text === 'No matched result');
+    });
+    assert.equal(command.cmdkItemKey === 'cmd-go/flashcards', enabled);
+    if (!enabled) {
+      await fixture.restart();
+      await waitFor('reopened graph', 15000, async () => (await send('state')).repo);
+    }
   }
 }));
 
