@@ -1731,12 +1731,12 @@ export function offlineTodayJournalClientCount(opts = {}) {
 }
 
 function liveBlocksQuery(page) {
-  return `[:find [(pull ?b [:db/id :block/uuid]) ...] :where [?p :block/name ${ednString(page.toLowerCase())}] [?b :block/page ?p] (not [?b :block/name])]`;
+  return `[:find [(pull ?b [:db/id :block/uuid {:block/tags [:db/ident]}]) ...] :where [?p :block/name ${ednString(page.toLowerCase())}] [?b :block/page ?p] (not [?b :block/name])]`;
 }
 
 function liveBlocksQueryForPages(pages) {
   const names = pages.map((page) => ednString(page.toLowerCase())).join(" ");
-  return `[:find [(pull ?b [:db/id :block/uuid]) ...] :where [?p :block/name ?n] [(contains? #{${names}} ?n)] [?b :block/page ?p] (not [?b :block/name])]`;
+  return `[:find [(pull ?b [:db/id :block/uuid {:block/tags [:db/ident]}]) ...] :where [?p :block/name ?n] [(contains? #{${names}} ?n)] [?b :block/page ?p] (not [?b :block/name])]`;
 }
 
 export function blockByUuidQuery(uuidValue) {
@@ -1774,9 +1774,27 @@ function liveBlocksFromQueryResult(response) {
     .map((row) => {
       const id = row?.["db/id"];
       const uuid = normalizedUuidString(row?.["block/uuid"]);
-      return Number.isInteger(id) && uuid ? { id, uuid } : null;
+      return Number.isInteger(id) && uuid ? { id, uuid, tags: row?.["block/tags"] } : null;
     })
     .filter(Boolean);
+}
+
+
+function identifiedBlock(state, id) {
+  const uuid = state.activeBlockUuids.get(id);
+  return Number.isInteger(id) && uuid ? { id, uuid } : null;
+}
+
+function chooseIdentifiedBlock(state, ids = state.activeIds) {
+  const candidates = [...ids].map((id) => identifiedBlock(state, id)).filter(Boolean);
+  return chooseArray(candidates) || null;
+}
+
+function chooseManyIdentifiedBlocks(state, maxCount) {
+  return chooseMany(state.activeIds, maxCount * 4)
+    .map((id) => identifiedBlock(state, id))
+    .filter(Boolean)
+    .slice(0, maxCount);
 }
 
 async function findPageUuid(opts, page, context = {}) {
@@ -1806,12 +1824,17 @@ async function refreshLiveIds(opts, state, reason) {
     ["query", "--graph", opts.graph, "--query", query],
     { op: "refresh-live-ids", reason, sampledPages: pages.length, totalPages: state.pageNames.length },
   );
+  const taskIds = new Set();
   for (const block of liveBlocksFromQueryResult(response)) {
     ids.add(block.id);
     blockUuids.set(block.id, block.uuid);
+    if ((Array.isArray(block.tags) ? block.tags : []).some((tag) => tag?.["db/ident"] === "logseq.class/Task")) {
+      taskIds.add(block.id);
+    }
   }
   state.activeIds = ids;
   state.activeBlockUuids = blockUuids;
+  state.taskIds = taskIds;
   state.lastRefreshSeq = state.nextSeq;
   logEvent(opts, {
     event: "refresh-live-ids",
@@ -1873,9 +1896,6 @@ async function createBlock(opts, state, content, targetArgs, context) {
     context,
   );
   pruneStaleIds(state, response, context);
-  for (const id of resultIds(response)) {
-    state.activeIds.add(id);
-  }
 }
 
 async function createStressTree(opts, state, page, stamp, context) {
@@ -1885,9 +1905,6 @@ async function createStressTree(opts, state, page, stamp, context) {
     ["upsert", "block", "--graph", opts.graph, "--target-page", page, "--blocks", blocks],
     { ...context, page },
   );
-  for (const id of resultIds(response)) {
-    state.activeIds.add(id);
-  }
   return response;
 }
 
@@ -2773,12 +2790,6 @@ async function offlineTodayJournalRace(opts, state, context) {
         );
       }),
     );
-    for (const response of responses) {
-      for (const id of resultIds(response)) {
-        state.activeIds.add(id);
-      }
-    }
-
     await delay(opts.offlineMs);
     const start = await runSyncStart(opts, { ...context, phase: "start", page });
     if (!start.ok && opts.failFast) {
@@ -3175,17 +3186,21 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
       return;
 
     case "create-child": {
-      const parentId = choose(state.activeIds);
+      const parent = chooseIdentifiedBlock(state);
+      if (!parent) {
+        return;
+      }
       await createBlock(
         opts,
         state,
-        `child ${stamp} parent=${parentId}`,
-        ["--target-id", String(parentId), "--pos", Math.random() < 0.5 ? "first-child" : "last-child"],
+        `child ${stamp} parent=${parent.id}`,
+        ["--target-uuid", parent.uuid, "--pos", Math.random() < 0.5 ? "first-child" : "last-child"],
         {
           workerId,
           seq,
           op,
-          parentId,
+          parentId: parent.id,
+          parentUuid: parent.uuid,
         },
       );
       return;
@@ -3198,11 +3213,14 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "update": {
-      const id = choose(state.activeIds);
-      const context = { workerId, seq, op, id };
+      const block = chooseIdentifiedBlock(state);
+      if (!block) {
+        return;
+      }
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--content", `updated ${stamp} id=${id}`],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--content", `updated ${stamp} id=${block.id}`],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3210,15 +3228,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "move-child": {
-      const id = choose(state.activeIds);
-      const targetId = choose(state.activeIds);
-      if (!id || !targetId || id === targetId) {
+      const block = chooseIdentifiedBlock(state);
+      const target = chooseIdentifiedBlock(state);
+      if (!block || !target || block.id === target.id) {
         return;
       }
-      const context = { workerId, seq, op, id, targetId };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, targetId: target.id, targetUuid: target.uuid };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--target-id", String(targetId), "--pos", "last-child"],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--target-uuid", target.uuid, "--pos", "last-child"],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3226,15 +3244,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "move-page": {
-      const id = choose(state.activeIds);
+      const block = chooseIdentifiedBlock(state);
       const page = randomPage(state);
-      if (!id) {
+      if (!block) {
         return;
       }
-      const context = { workerId, seq, op, id, page };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, page };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--target-page", page],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--target-page", page],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3242,15 +3260,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "move-sibling": {
-      const id = choose(state.activeIds);
-      const targetId = choose(state.activeIds);
-      if (!id || !targetId || id === targetId) {
+      const block = chooseIdentifiedBlock(state);
+      const target = chooseIdentifiedBlock(state);
+      if (!block || !target || block.id === target.id) {
         return;
       }
-      const context = { workerId, seq, op, id, targetId };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, targetId: target.id, targetUuid: target.uuid };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--target-id", String(targetId), "--pos", "sibling"],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--target-uuid", target.uuid, "--pos", "sibling"],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3258,15 +3276,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "block-tags-add": {
-      const id = choose(state.activeIds);
+      const block = chooseIdentifiedBlock(state);
       const tag = stressTag(state);
-      if (!id || !tag) {
+      if (!block || !tag) {
         return;
       }
-      const context = { workerId, seq, op, id, tag };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, tag };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--update-tags", `[${ednString(tag)}]`],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--update-tags", `[${ednString(tag)}]`],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3274,15 +3292,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "block-tags-remove": {
-      const id = choose(state.activeIds);
+      const block = chooseIdentifiedBlock(state);
       const tag = stressTag(state);
-      if (!id || !tag) {
+      if (!block || !tag) {
         return;
       }
-      const context = { workerId, seq, op, id, tag };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, tag };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--remove-tags", `[${ednString(tag)}]`],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--remove-tags", `[${ednString(tag)}]`],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3290,15 +3308,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "block-properties-add": {
-      const id = choose(state.activeIds);
+      const block = chooseIdentifiedBlock(state);
       const property = stressProperty(state);
-      if (!id || !property) {
+      if (!block || !property) {
         return;
       }
-      const context = { workerId, seq, op, id, property };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, property };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--update-properties", propertyMap(property, `value ${stamp}`)],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--update-properties", propertyMap(property, `value ${stamp}`)],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3306,15 +3324,15 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
     }
 
     case "block-properties-remove": {
-      const id = choose(state.activeIds);
+      const block = chooseIdentifiedBlock(state);
       const property = stressProperty(state);
-      if (!id || !property) {
+      if (!block || !property) {
         return;
       }
-      const context = { workerId, seq, op, id, property };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid, property };
       const response = await runCli(
         opts,
-        ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--remove-properties", propertyVector(property)],
+        ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--remove-properties", propertyVector(property)],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3341,22 +3359,18 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
         ],
         { workerId, seq, op, page },
       );
-      for (const id of resultIds(response)) {
-        state.activeIds.add(id);
-        state.taskIds.add(id);
-      }
       return;
     }
 
     case "task-update": {
-      const id = choose(state.taskIds.size > 0 ? state.taskIds : state.activeIds);
-      if (!id) {
+      const block = chooseIdentifiedBlock(state, state.taskIds.size > 0 ? state.taskIds : state.activeIds);
+      if (!block) {
         return;
       }
-      const context = { workerId, seq, op, id };
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid };
       const response = await runCli(
         opts,
-        ["upsert", "task", "--graph", opts.graph, "--id", String(id), "--status", "doing", "--priority", "low"],
+        ["upsert", "task", "--graph", opts.graph, "--uuid", block.uuid, "--status", "doing", "--priority", "low"],
         context,
       );
       pruneStaleIds(state, response, context);
@@ -3594,59 +3608,76 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
       return;
 
     case "delete-single": {
-      const id = choose(state.activeIds);
-      if (!id) {
+      const block = chooseIdentifiedBlock(state);
+      if (!block) {
         return;
       }
-      const context = { workerId, seq, op, id };
-      const response = await runCli(opts, ["remove", "block", "--graph", opts.graph, "--id", String(id)], context);
+      const context = { workerId, seq, op, id: block.id, uuid: block.uuid };
+      const response = await runCli(opts, ["remove", "block", "--graph", opts.graph, "--uuid", block.uuid], context);
       pruneStaleIds(state, response, context);
-      state.activeIds.delete(id);
+      state.activeIds.delete(block.id);
+      state.activeBlockUuids.delete(block.id);
+      state.taskIds.delete(block.id);
       return;
     }
 
     case "delete-batch": {
-      const ids = chooseMany(state.activeIds, 4);
-      if (ids.length === 0) {
+      const blocks = chooseManyIdentifiedBlocks(state, 4);
+      if (blocks.length === 0) {
         return;
       }
+      const ids = blocks.map((block) => block.id);
       const context = {
         workerId,
         seq,
         op,
         ids,
+        uuids: blocks.map((block) => block.uuid),
       };
-      const response = await runCli(opts, ["remove", "block", "--graph", opts.graph, "--id", JSON.stringify(ids)], context);
-      pruneStaleIds(state, response, context);
-      for (const id of ids) {
-        state.activeIds.delete(id);
+      const responses = await Promise.all(
+        blocks.map((block) => runCli(
+          opts,
+          ["remove", "block", "--graph", opts.graph, "--uuid", block.uuid],
+          { ...context, id: block.id, uuid: block.uuid },
+        )),
+      );
+      for (const [index, response] of responses.entries()) {
+        pruneStaleIds(state, response, { ...context, id: blocks[index].id, uuid: blocks[index].uuid });
+      }
+      for (const block of blocks) {
+        state.activeIds.delete(block.id);
+        state.activeBlockUuids.delete(block.id);
+        state.taskIds.delete(block.id);
       }
       return;
     }
 
     case "delete-update-race": {
-      const id = choose(state.activeIds);
-      if (!id) {
+      const block = chooseIdentifiedBlock(state);
+      if (!block) {
         return;
       }
       const deleteContext = {
           workerId,
           seq,
           op: `${op}:delete`,
-          id,
+          id: block.id,
+          uuid: block.uuid,
         };
-      const updateContext = { workerId, seq, op: `${op}:update`, id };
+      const updateContext = { workerId, seq, op: `${op}:update`, id: block.id, uuid: block.uuid };
       const responses = await Promise.all([
-        runCli(opts, ["remove", "block", "--graph", opts.graph, "--id", String(id)], deleteContext),
+        runCli(opts, ["remove", "block", "--graph", opts.graph, "--uuid", block.uuid], deleteContext),
         runCli(
           opts,
-          ["upsert", "block", "--graph", opts.graph, "--id", String(id), "--content", `race update ${stamp} id=${id}`],
+          ["upsert", "block", "--graph", opts.graph, "--uuid", block.uuid, "--content", `race update ${stamp} id=${block.id}`],
           updateContext,
         ),
       ]);
       pruneStaleIds(state, responses[0], deleteContext);
       pruneStaleIds(state, responses[1], updateContext);
-      state.activeIds.delete(id);
+      state.activeIds.delete(block.id);
+      state.activeBlockUuids.delete(block.id);
+      state.taskIds.delete(block.id);
       return;
     }
 
