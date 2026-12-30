@@ -296,7 +296,7 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
                 let spec = W.Map (add_function_spec inst pairs) in
                 let key = Db.key_query spec in
                 Db.snapshots
-                  ~on_failure:fail
+                  ~on_error:fail
                   ~f:(fun snap ->
                     if V.fetch_fresh inst gen then
                       match Db.snapshot_value snap key with
@@ -310,7 +310,7 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
             |> Js.Promise.then_ (fun cfg ->
                    resume (fun () -> run_with_cfg cfg);
                    Js.Promise.resolve ())
-            |> Db.catch_quiet ~on_failure:fail
+            |> Db.catch_quiet ~on_error:fail
             |> ignore
           else run_with_cfg (W.Map []))
   | _ -> f Fun.id
@@ -345,7 +345,7 @@ let refresh_block inst f =
   | V.KQuery { block_uuid } ->
       let gen = V.new_fetch inst in
       Db.pull_many query_block_selector [ block_uuid ]
-        ~on_failure:(fun error ->
+        ~on_error:(fun error ->
           if V.fetch_fresh inst gen then begin
             set_query_error inst (failure_message error);
             V.update inst (fun s -> { s with V.loading = false })

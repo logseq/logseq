@@ -1015,7 +1015,7 @@ let load_ref_count inst =
   let current = V.current_view inst in
   Option.iter (fun uuid ->
     Views_db.snapshots
-      ~on_error:(fun () -> if current () then
+      ~on_error:(fun _ -> if current () then
         V.update inst (fun s -> {s with V.view_error = Some (I.t "view/load-error")}))
       ~f:(fun snap -> if current () then
         match Views_db.snapshot_value snap (Views_db.key_ref_count uuid) with
@@ -1457,7 +1457,7 @@ let ref_filter_dialog ~owner_scope inst anchor =
               set_counts
                 (Ui_effect.Failed (Failure "Linked-reference page counts failed"))
           in
-          Views_db.snapshots ~on_error:fail
+          Views_db.snapshots ~on_error:(fun _ -> fail ())
             ~f:(fun snap ->
               if current () then
                 let value = match Views_db.snapshot_value snap key with

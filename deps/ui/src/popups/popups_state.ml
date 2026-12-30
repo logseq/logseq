@@ -1514,7 +1514,7 @@ let load_templates t =
            set_ac t (Some (refresh_items t ac))
        | _ -> ());
       Js.Promise.resolve ())
-     |> Views_db.catch_quiet ~on_error:(fun () ->
+     |> Views_db.catch_quiet ~on_error:(fun _ ->
           if current () then Toast.error (U.t "editor/template-load-error")))
 ;;
 
@@ -2412,7 +2412,7 @@ let run_query t ac ~advanced =
             Editor_state.notify_edit_exit ~scope:editing.scope buuid
           end;
           Js.Promise.resolve ())
-        |> Views_db.catch_quiet ~on_error:(fun () ->
+        |> Views_db.catch_quiet ~on_error:(fun _ ->
           if editor_current () then begin
             if advanced then
               Editor_actions.update_model buuid (fun _ -> model);
