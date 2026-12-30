@@ -19,57 +19,7 @@ module E = Edit_runs
    [Bytes] — UTF-8 encoded text (native OCaml, test corpora);
    [U16] — proper JS strings (web: Melange strings are UTF-16, so one
    "char" is one code unit and astral codepoints span two). *)
-type units = Block_document.units = Bytes | U16
-
-(* does the unit at i continue a codepoint that started before it —
-   UTF-8 continuation byte, or UTF-16 low surrogate *)
-let is_cont u s i =
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes -> b land 0xC0 = 0x80
-  | U16 -> b >= 0xDC00 && b <= 0xDFFF
-
-let decode_cp u s i =
-  let n = String.length s in
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes ->
-    let cont k =
-      if i + k < n then Char.code s.[i + k] land 0x3F else 0
-    in
-    if b < 0x80 || b < 0xC2 then b
-    else if b < 0xE0 then (b land 0x1F) lsl 6 lor cont 1
-    else if b < 0xF0 then
-      (b land 0x0F) lsl 12 lor (cont 1 lsl 6) lor cont 2
-    else if b < 0xF8 then
-      (b land 0x07) lsl 18 lor (cont 1 lsl 12) lor (cont 2 lsl 6)
-      lor cont 3
-    else b
-  | U16 ->
-    if Uchar.is_valid b || i + 1 = n then b
-    else
-      match Moji.Utf16.scalar ~first:b ~second:(Some (Char.code s.[i + 1])) with
-      | Ok scalar -> Uchar.to_int scalar
-      | Error _ -> b
-
-let cp_len u s i =
-  match u with
-  | Bytes -> Block_document.utf8_width s i
-  | U16 -> if decode_cp U16 s i > 0xFFFF then 2 else 1
-
-(* start offset of the codepoint whose last unit is at/left of c - 1 *)
-let prev_cp u s c =
-  let i = ref (c - 1) in
-  while !i > 0 && is_cont u s !i do
-    decr i
-  done;
-  !i
-
-(* clamp to [0, len] and snap back to a codepoint boundary *)
-let clamp_caret u s off =
-  let n = String.length s in
-  let off = max 0 (min n off) in
-  if off < n && is_cont u s off then prev_cp u s off else off
+include Block_text
 
 (* Built on the first arrow move, shared until the source changes. *)
 let boundaries units source =
@@ -235,7 +185,7 @@ type t =
   ; folded_entry : bool      (* keep the read layout through pointer entry, dragging and typing *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ]
+  ; pending_closer : Block_pairs.pending
   ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
@@ -276,9 +226,6 @@ let is_block_ref (r : E.run) =
 let editable_page_ref (r : E.run) =
   r.kind = E.Atomic && r.page_ref_range = None
   && List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
-
-let display_runs markup source =
-  if markup then E.runs source else E.literal_runs source
 
 let snap_ref m off ~forward =
   let rec find = function
@@ -329,7 +276,7 @@ let rebuild m transaction source ~caret ~anchor ~dirty =
   let document = Codemirror_ml_state.Transaction.state transaction in
   let next =
     { m with source; document; stops = ref None; version = m.version + 1
-    ; runs = display_runs m.markup source
+    ; runs = Block_syntax.runs document source
     ; folded_entry = m.folded_entry && Option.is_some dirty
     ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
@@ -340,11 +287,11 @@ let rebuild m transaction source ~caret ~anchor ~dirty =
   with_selection next ~caret:next_caret ~anchor
 
 let create ?(markup = true) ?(units = Bytes) source =
-  { source
-  ; document = Block_document.create ~markup units source
+  let document = Block_document.create ~markup units source in
+  { source; document
   ; stops = ref None
   ; version = 0
-  ; runs = display_runs markup source
+  ; runs = Block_syntax.runs document source
   ; markup
   ; units
   ; caret = 0
@@ -362,9 +309,10 @@ let create ?(markup = true) ?(units = Bytes) source =
 let set_markup m markup =
   if m.markup = markup then m
   else
+    let document = Block_document.configure markup m.document in
     let next =
-      { m with markup; document = Block_document.configure markup m.document
-      ; runs = display_runs markup m.source
+      { m with markup; document; pending_closer = `None
+      ; runs = Block_syntax.runs document m.source
       ; lines = lines_of_source m.source; vertical_goal_x = None }
     in
     let caret = snap_ref next next.caret ~forward:true in
@@ -537,15 +485,16 @@ let shape m =
 (* replace source[lo, hi) with [text]; caret lands at end of insert.
    [text] must share [source]'s unit representation — the conduit hands
    over host text already in the model's units. *)
-let splice m lo hi text =
+let edit_range m lo hi =
   let lo = clamp_caret m.units m.source lo
   and hi = clamp_caret m.units m.source hi in
   let lo, hi = min lo hi, max lo hi in
-  let lo, hi =
-    if lo = hi then
-      let off = snap_ref m lo ~forward:true in (off, off)
-    else (snap_ref m lo ~forward:false, snap_ref m hi ~forward:true)
-  in
+  if lo = hi then
+    let off = snap_ref m lo ~forward:true in off, off
+  else snap_ref m lo ~forward:false, snap_ref m hi ~forward:true
+
+let splice m lo hi text =
+  let lo, hi = edit_range m lo hi in
   let transaction = Block_document.replace m.units m.source m.document lo hi text in
   let source = Block_document.project m.units m.source lo hi transaction in
   let inserted = String.length text in
@@ -587,15 +536,44 @@ let apply_command m transaction =
       rebuild m transaction source ~caret ~anchor
         ~dirty:(Some (lo, hi - lo, String.length text))
 
+let run m (command : Codemirror_ml_state.Editor_state.command) =
+  let result = ref m in
+  let dispatch tr = result := apply_command m tr in
+  ignore (command ~state:m.document ~dispatch);
+  !result
+
 let run_command id m =
   if Option.is_some m.composition then m else
   match Block_commands.find m.document id with
   | None -> m
-  | Some command ->
-      let result = ref m in
-      let dispatch tr = result := apply_command m tr in
-      ignore (command ~state:m.document ~dispatch);
-      !result
+  | Some command -> run m command
+
+let close_reference m at =
+  match Block_completion.get m.document with
+  | Some rules when Option.is_none m.composition && at >= 0 && at <= String.length m.source ->
+      run m (rules.close_reference ~at:(Block_document.position m.units m.source m.document at))
+  | _ -> m
+
+let complete m lo hi text ~back =
+  match Block_completion.get m.document with
+  | None -> m
+  | Some _ when Option.is_some m.composition -> m
+  | Some rules ->
+      let lo, hi = edit_range m lo hi in
+      let pos = Block_document.position m.units m.source m.document in
+      let text = Block_document.encode m.units text in
+      run m (rules.replace ~from:(pos lo) ~to_:(pos hi) ~text ~back)
+
+let complete_block m source ~caret =
+  match Block_completion.get m.document with
+  | Some rules when Option.is_none m.composition ->
+      let text = Block_document.encode m.units source in
+      let length = Codemirror_ml_state.Utf16.length text in
+      let caret = clamp_caret m.units source caret in
+      let head = Block_text.position m.units source ~length caret in
+      let to_ = Codemirror_ml_state.Text.length (Codemirror_ml_state.Editor_state.doc m.document) in
+      run m (rules.replace ~from:0 ~to_ ~text ~back:(length - head))
+  | _ -> m
 
 let insert_text m text =
   match selection_range m with
@@ -776,30 +754,38 @@ let select_all m =
     pending_closer = `None; pointer_anchor_upstream = None
   ; caret_upstream = false; vertical_goal_x = None }
 
-(* IMEs may insert both sides of a pair and leave the caret inside it.
-   Prefer the longest matching sequence that straddles or ends at the caret. *)
-let fullwidth_ref_patterns =
-  [ {js|【【】】|js}; {js|【】【】|js}; {js|【【】|js}; {js|【】【|js}; {js|【【|js} ]
+let fullwidth_opener m text =
+  Option.bind (Block_pairs.get m.document) (fun rules ->
+    let lo, hi = Option.value (selection_range m) ~default:(m.caret, m.caret) in
+    rules.fullwidth_opener ~source:m.source ~lo ~hi text)
 
 let normalize_fullwidth_ref ~insert_end m =
-  let find pattern =
-    let len = String.length pattern in
-    let rec search start =
-      if start < 0 || start + len < m.caret then None
-      (* A previous opener can be on the left. Only closers or openers
-         supplied by this edit may be consumed to the right of the caret. *)
-      else if start + len <= insert_end && Str_util.starts_at m.source start pattern
-      then Some (start, start + len)
-      else search (start - String.length {js|【|js})
-    in
-    search (m.caret - String.length {js|【|js})
-  in
-  if has_selection m then m
-  else match List.find_map find fullwidth_ref_patterns with
-    | None -> m
-    | Some (start, stop) ->
-        let caret = start + 2 in
-        select (splice m start stop "[[]]") ~anchor:caret ~focus:caret
+  if has_selection m then m else
+  match Block_pairs.get m.document with
+  | None -> m
+  | Some rules ->
+      match rules.fullwidth_ref ~source:m.source ~caret:m.caret ~insert_end with
+      | None -> m
+      | Some (start, stop) -> complete m start stop "[[]]" ~back:2
+
+let type_text ~popup m text =
+  if Option.is_some m.composition then m else
+  match Block_pairs.get m.document with
+  | None -> insert_text m text
+  | Some rules ->
+      let lo, hi = match selection_range m with
+        | Some range -> range
+        | None -> m.caret, m.caret in
+      match rules.classify ~source:m.source ~lo ~hi ~pending:m.pending_closer ~popup text with
+      | Consume pending_closer -> { m with pending_closer }
+      | Skip -> select m ~anchor:(lo + 1) ~focus:(lo + 1)
+      | (Literal | Wrap _) as action ->
+          let next = match action with
+            | Literal -> insert_text m text
+            | Wrap command -> run m command
+            | _ -> assert false in
+          let pending_closer = rules.after_input ~source:next.source ~lo ~hi ~caret:next.caret ~wrapped:(action <> Literal) text in
+          if pending_closer = next.pending_closer then next else { next with pending_closer }
 
 (* --- IME composition -----------------------------------------------------------
    Contract: the conduit does NOT insert marked text into [source];

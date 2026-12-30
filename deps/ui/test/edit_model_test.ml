@@ -130,11 +130,11 @@ let test_page_alias_autocomplete_range () =
   let source = "[Atlas alias]([[Project Atlas]])" in
   let model = M.create source in
   check "page alias label does not trigger page autocomplete"
-    (Popups_state.page_reference_at model 4 = None);
+    (Block_syntax.page_reference_at ~source model.runs 4 = None);
   let target_start = String.length "[Atlas alias](" in
   let target_end = target_start + String.length "[[Project Atlas]]" in
   let target_caret = target_start + 2 + String.length "Pro" in
-  (match Popups_state.page_reference_at model target_caret with
+  (match Block_syntax.page_reference_at ~source model.runs target_caret with
    | None -> check "page alias target remains autocomplete range" false
    | Some range ->
        eqi "page alias autocomplete starts at target" target_start range.start_off;
@@ -648,6 +648,30 @@ let test_block_commands units emoji =
   check "source has no Logseq shortcuts"
     (List.for_all (fun (key, shift) -> Block_commands.shortcut literal.document ~shift key = None)
        ["b", false; "i", false; "s", true; "h", true; "enter", false]);
+  let rich = M.set_markup literal true in
+  let removed = M.set_markup rich false in
+  let enabled m = let state = m.M.document in
+    [ Option.is_some (Block_completion.get state); Option.is_some (Block_pairs.get state)
+    ; Option.is_some (Block_links.get state); Option.is_some (Block_macros.get state)
+    ; Block_syntax.runs state "**a**" <> Edit_runs.literal_runs "**a**" ] in
+  check "rich compartment installs all block features" (List.for_all Fun.id (enabled rich));
+  check "source removes all block features" (not (List.exists Fun.id (enabled removed)));
+  check "source ignores stale completion" (M.complete removed 0 1 "y" ~back:0 == removed);
+  let trigger = emoji ^ "/cloze" in
+  let m = select trigger 0 0 in
+  updates := 0;
+  let m = M.complete m (String.length emoji) (String.length trigger) "{{cloze }}" ~back:2 in
+  check "macro and caret in one transaction"
+    (!updates = 1 && m.source = emoji ^ "{{cloze }}" && m.caret = String.length m.source - 2);
+  let m = select ("[[" ^ emoji) (2 + String.length emoji) 2 in
+  updates := 0;
+  let m = M.close_reference m 2 in
+  check "bracket completion keeps reverse selection in one transaction"
+    (!updates = 1 && m.anchor = Some (2 + String.length emoji) && m.caret = 2
+     && m.source = "[[" ^ emoji ^ "]]" && M.close_reference m 2 == m);
+  let preedit = M.composition_begin (select emoji 0 (String.length emoji)) 0 in
+  check "a typed opener cannot commit preedit"
+    (M.type_text ~popup:false preedit "[" == preedit);
   let pair = run "[" (select emoji 0 (String.length emoji)) in
   eqs "pair keeps emoji" ("[" ^ emoji ^ "]") pair.source;
   let link = run "editor/insert-link" (select emoji 0 (String.length emoji)) in
@@ -655,12 +679,18 @@ let test_block_commands units emoji =
   eqs "clear" "" (run "editor/clear-block" link).source
 
 let run () =
+  check "commas and escaped parentheses in macro links preserve argument boundaries"
+    (Macro_syntax.macro_arguments {|[x](a,b), [y](a(b,c)d), [z](a\),b), next|}
+     = ["[x](a,b)"; "[y](a(b,c)d)"; {|[z](a\),b)|}; "next"]);
   test_block_commands M.Bytes "🦉";
   test_block_commands M.U16 {js|🦉|js};
   test_unicode_sequences ();
   test_set_markup_collapsed_caret ();
   test_document_transactions M.Bytes "中" "🦉" "文";
   test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
+  let trailing = "a" ^ Js.String.slice ~start:1 {js|🦉|js} in
+  check "a lone low surrogate does not consume the previous character"
+    (M.prev_cp M.U16 trailing 2 = 1 && M.clamp_caret M.U16 trailing 1 = 1);
   let lone = Js.String.fromCharCode 0xd800 ^ "x" in
   let label = M.select (M.create ~units:M.U16 lone) ~anchor:0 ~focus:2 in
   eqs "keep unpaired UTF-16 in a link label" ("[" ^ lone ^ "]()")

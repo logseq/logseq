@@ -3564,36 +3564,6 @@ let cut_selection ev =
    by blank lines becomes one block per paragraph; anything else is a
    plain text insert. *)
 
-(* extensions/video.cljs's host set — the regexes also pin the path
-   shape, but for macro-wrapping a url the host check is what matters *)
-let is_video_url url =
-  let s = String.lowercase_ascii (String.trim url) in
-  let host =
-    let s =
-      if Str_util.starts_with s "http://" then String.sub s 7 (String.length s - 7)
-      else if Str_util.starts_with s "https://" then
-        String.sub s 8 (String.length s - 8)
-      else s
-    in
-    match String.index_opt s '/' with
-    | Some i -> String.sub s 0 i
-    | None -> s
-  in
-  let host =
-    List.fold_left
-      (fun h p -> if Str_util.starts_with h p then String.sub h (String.length p) (String.length h - String.length p) else h)
-      host [ "www."; "m."; "player." ]
-  in
-  List.mem host
-    [ "youtube.com"; "youtu.be"; "y2u.be"; "youtube-nocookie.com"
-    ; "bilibili.com"; "vimeo.com" ]
-
-let wrap_macro_url url =
-  if is_video_url url then Some ("{{video " ^ url ^ "}}")
-  else if Str_util.starts_with url "https://twitter.com" || Str_util.starts_with url "https://x.com"
-  then Some ("{{twitter " ^ url ^ "}}")
-  else None
-
 (* cljs markdown-blocks?: "(^|\n)\s*(?:[-+*]|#+)\s+", a ``` fence line,
    or a $$ line makes the clipboard block-structured *)
 let markdown_blocks text =
@@ -3711,8 +3681,7 @@ let normalize_clipboard_newlines text =
 
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
-let paste_source_text ~text ~html =
-  let text = normalize_clipboard_newlines text in
+let paste_payload ~macros ~text ~html =
   let html_md =
     match String.trim html with
     | "" -> None
@@ -3722,7 +3691,7 @@ let paste_source_text ~text ~html =
   | Some s when String.trim s <> "" -> s
   | _ -> (
       if Str_util.is_url text then
-        match wrap_macro_url text with
+        match Option.bind macros (fun (rules : Block_macros.rules) -> rules.from_url text) with
         | Some m -> m
         | None -> text
       else
@@ -3730,54 +3699,18 @@ let paste_source_text ~text ~html =
         | Some outline -> outline
         | None -> text)
 
-let link_selection source lo hi =
-  let n = String.length source in
-  let rec scan i start =
-    if i >= n || (i > lo && start = None) then `Outside else
-    match source.[i], start with
-    | '\n', _ -> scan (i + 1) None
-    | '[', None -> scan (i + 1) (Some i)
-    | ']', Some first when Str_util.starts_at source i "](" ->
-        (match Str_util.markdown_destination source (i + 2) with
-         | Some (_, stop) ->
-             if i + 2 <= lo && hi <= stop then `Destination
-             else if first <= lo && hi <= stop + 1 then `Link
-             else scan (stop + 1) None
-         | None -> scan (i + 2) None)
-    | _ -> scan (i + 1) start
-  in
-  scan 0 None
-
-let enclosed_at source pos left right =
-  let left_len = String.length left and right_len = String.length right in
-  pos >= left_len
-  && pos + right_len <= String.length source
-  && String.sub source (pos - left_len) left_len = left
-  && String.sub source pos right_len = right
-
-let block_ref_id text =
-  let n = String.length text in
-  if n = 40 && String.sub text 0 2 = "((" && String.sub text (n - 2) 2 = "))"
-     && Wire.is_canonical_uuid_string (String.sub text 2 36)
-  then Some (String.sub text 2 36)
-  else None
+let paste_source_text ~text ~html =
+  paste_payload ~macros:(Some Block_macros.defaults) ~text:(normalize_clipboard_newlines text) ~html
 
 let paste_editor_text (model : Edit_model.t) ~text ~html =
-  let lo, hi = sel_span_of model in
-  let selected = String.sub model.source lo (hi - lo) in
   let text = normalize_clipboard_newlines text in
-  let text_url = Str_util.is_url text and selected_url = Str_util.is_url selected in
-  match block_ref_id text with
-  | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
-  | _ ->
-  if String.trim selected <> "" && (text_url || selected_url) then
-    match link_selection model.source lo hi with
-    | `Destination when text_url -> Str_util.escape_markdown_destination text
-    | `Destination | `Link -> text
-    | `Outside when text_url && selected_url -> text
-    | `Outside when selected_url -> Str_util.markdown_link ~label:text selected
-    | `Outside -> Str_util.markdown_link ~label:selected text
-  else paste_source_text ~text ~html
+  match Block_links.get model.document with
+  | None -> text
+  | Some links ->
+      let lo, hi = sel_span_of model in
+      match links.paste ~source:model.source ~lo ~hi text with
+      | Some value -> value
+      | None -> paste_payload ~macros:(Block_macros.get model.document) ~text ~html
 
 (* cljs edit-last-block-after-inserted! — after a paste, editing moves to
    the last inserted block so sequential pastes append in order *)

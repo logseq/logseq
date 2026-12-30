@@ -6,14 +6,19 @@ module State = Cm.Editor_state
 module Selection = Cm.Editor_selection
 module Range = Cm.Selection_range
 
-type units = Bytes | U16
+type units = Block_text.units = Bytes | U16
 type t = State.t
 
 (* Only LF is structural. Normalizing CRLF here would change stored text
    and invalidate selections and the offsets of every subsequent run. *)
 let line_separator = Cm.Facet.of_ State.line_separator (Cm.Utf16.of_utf8 "\n")
 let block = Cm.Compartment.create ()
-let commands markup = if markup then Block_commands.extension else Cm.Extension.empty
+let rich_extensions =
+  Cm.Extension.group
+    [ Block_syntax.extension; Block_commands.extension; Block_pairs.extension
+    ; Block_links.extension; Block_macros.extension; Block_completion.extension ]
+
+let commands markup = if markup then rich_extensions else Cm.Extension.empty
 let extensions markup = Cm.Extension.group [line_separator; Cm.Compartment.of_ block (commands markup)]
 let rich = extensions true
 let plain = extensions false
@@ -43,26 +48,8 @@ let decode units doc =
       let text = Cm.Text.to_string doc in
       String.init (Cm.Utf16.length text) (fun i -> Char.unsafe_chr (Cm.Utf16.get text i))
 
-let utf8_width s i =
-  let b = Char.code s.[i] in
-  if b < 0xC2 then 1
-  else if b < 0xE0 then 2
-  else if b < 0xF0 then 3
-  else if b < 0xF8 then 4
-  else 1
-
-(* Arguments are already clamped to scalar boundaries by the edit model.
-   Count the shorter side for native text. ASCII and web offsets are free. *)
 let position units source state off =
-  let n = String.length source and length = Cm.Text.length (State.doc state) in
-  if units = U16 || length = n then off
-  else
-    let rec count i stop total =
-      if i = stop then total else
-      let width = utf8_width source i in
-      count (i + width) stop (total + if width = 4 then 2 else 1)
-    in
-    if off <= n / 2 then count 0 off 0 else length - count off n 0
+  Block_text.position units source ~length:(Cm.Text.length (State.doc state)) off
 
 let select units source state ~anchor ~caret =
   let current = Selection.main (State.selection state) in

@@ -130,12 +130,6 @@ let uuid_of_prefixed prefix id =
    key with no visible item picked *)
 let ac_popup_open () = Popups_state.ac_attached ()
 
-(* Autocomplete handles activation/navigation; Tab is left to browser
-   focus traversal while the editor action is active. *)
-let ac_owned_key = function
-  | "Enter" | "Escape" | "ArrowUp" | "ArrowDown" | "Tab" -> true
-  | _ -> false
-
 (* -- line-editing ops (cljs editor/clear-block, kill-line-before,
    forward/backward-word) — pure Edit_model transforms returned to
    the keymap; buffer publishing happens in apply_input -- *)
@@ -351,114 +345,10 @@ let source_editor = function
       target.Ui_services.attr "data-native-code-editor" = Some "true"
   | target -> closest ".CodeMirror, .code-editor, [data-native-code-editor]" target <> None
 
-let overtype (m : Edit_model.t) text =
-  let pos, _ = A.sel_span_of m in
-  match m.pending_closer, text with
-  | `Ref n, "]" ->
-      { m with pending_closer = if n = 1 then `None else `Ref (n - 1) }
-  | _ when
-    text <> "`" && List.exists (fun (_, closer) -> closer = text) Block_commands.pairs
-    && pos < String.length m.Edit_model.source
-    && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
-         pos
-       = Char.code text.[0] ->
-      let c = pos + 1 in
-      Edit_model.select m ~anchor:c ~focus:c
-  | _ -> m
-
 let delete_pair = Edit_model.run_command "delete-pair"
 
-(* Master's dollar rule distinguishes the middle of an empty pair from
-   the second character of an existing display-math closer. Backtick
-   runs only open code if a matching closing run exists. *)
-let closing_display_math_dollar source pos =
-  let length = String.length source in
-  let rec run_end mark i =
-    if i < length && source.[i] = mark then run_end mark (i + 1) else i in
-  let last_backticks = lazy (
-    let positions = Hashtbl.create 4 in
-    let rec collect i =
-      match String.index_from_opt source i '`' with
-      | None -> positions
-      | Some start ->
-          let stop = run_end '`' (start + 1) in
-          Hashtbl.replace positions (stop - start) start;
-          collect stop
-    in
-    collect 0) in
-  let rec scan i code_width display_math =
-    if i > pos || i >= length then false
-    else
-      match source.[i], code_width with
-      | '`', Some width ->
-          let stop = run_end '`' (i + 1) in
-          scan stop (if stop - i = width then None else code_width) false
-      | _, Some _ -> scan (i + 1) code_width false
-      | '\\', None -> scan (i + 2) None display_math
-      | '`', None ->
-          let stop = run_end '`' (i + 1) in
-          let width = stop - i in
-          let opens_code = not display_math &&
-            match Hashtbl.find_opt (Lazy.force last_backticks) width with
-            | Some last -> i < last
-            | None -> false in
-          scan stop (if opens_code then Some width else None) display_math
-      | '$', None ->
-          let stop = run_end '$' (i + 1) in
-          if pos < stop then display_math && pos = i + 1
-          else
-            let display_math = match stop - i with
-              | 1 -> display_math
-              | 2 -> not display_math
-              | _ -> false in
-            scan stop None display_math
-      | _, None -> scan (i + 1) None display_math
-  in
-  scan 0 None false
-
-let insert_autopair (m : Edit_model.t) text =
-  let lo, hi = A.sel_span_of m in
-  let insert () =
-    let updated = Edit_model.insert_text m text in
-    let stop = lo + String.length text in
-    if updated.caret = stop + 2 && Str_util.starts_at updated.source stop "]]" then
-      { updated with pending_closer = `Ref 2 }
-    else updated in
-  let selected = String.sub m.source lo (hi - lo) in
-  let selected_nonblank = String.trim selected <> "" in
-  let pair () =
-    let model =
-      if hi = lo || selected_nonblank then m
-      else Edit_model.select m ~anchor:lo ~focus:lo in
-    Edit_model.run_command text model
-  in
-  if text = "$" && not selected_nonblank then
-    if Str_util.starts_at m.source lo "$"
-       && (not (Str_util.starts_at m.source (lo - 1) "$")
-           || closing_display_math_dollar m.source lo)
-    then overtype m text
-    else
-      let paired = pair () in
-      if lo = 0 && hi = 0 then { paired with pending_closer = `Leading_dollar }
-      else paired
-  else
-    let skipped = overtype m text in
-    if skipped != m then skipped
-    else if List.mem text [ "*"; "^"; "_"; "="; "+"; "/" ] && not selected_nonblank
-         || Popups_state.ac_open () then insert ()
-    else
-      match List.assoc_opt text Block_commands.pairs with
-      | None -> insert ()
-      | Some _ ->
-          let pos = lo in
-          let prev = if pos = 0 then ' ' else m.source.[pos - 1] in
-          if text = "(" && not selected_nonblank
-             && not (List.mem prev [ ' '; '\n'; ']'; '(' ])
-          then Edit_model.insert_text m text
-          else if text = "`" && pos < String.length m.source
-                  && m.source.[pos] = '`' && prev <> '`' then
-            Edit_model.select m ~anchor:(pos + 1) ~focus:(pos + 1)
-          else pair ()
+let insert_autopair model text =
+  Edit_model.type_text ~popup:(Popups_state.ac_open ()) model text
 
 (* paste clipboard text into the editing block at the caret as a single
    block (cljs editor/paste-text-in-one-block-at-point) *)
@@ -514,88 +404,8 @@ let nav r =
    so palette and keymap stay on one code path *)
 let run_cid = Cmdk_state.dispatch_id
 
-(* editor/follow-link: the link construct around the caret — [[title]],
-   [text](url) or a bare http(s):// token *)
-let link_at_caret buf pos =
-  let n = String.length buf in
-  let index_from pat from =
-    let pl = String.length pat in
-    let rec go i =
-      if i + pl > n then -1
-      else if String.sub buf i pl = pat then i
-      else go (i + 1)
-    in
-    if from > n then -1 else go (max from 0)
-  in
-  let rindex pat from =
-    let pl = String.length pat in
-    let rec go i =
-      if i < 0 then -1
-      else if String.sub buf i pl = pat then i
-      else go (i - 1)
-    in
-    go (min from (n - pl))
-  in
-  (* inner text of the nearest open..close pair bracketing the caret *)
-  let between openp closep =
-    match rindex openp pos with
-    | o when o < 0 -> None
-    | o -> (
-        let c = index_from closep (o + String.length openp) in
-        if c >= 0 && pos <= c + String.length closep then
-          Some
-            (String.trim
-               (String.sub buf (o + String.length openp)
-                  (c - o - String.length openp)))
-        else None)
-  in
-  match between "[[" "]]" with
-  | Some t when t <> "" ->
-      (match String.index_opt t ']' with
-       | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
-           let target = String.sub t 0 close in
-           if Str_util.starts_with_ci target "http://"
-              || Str_util.starts_with_ci target "https://"
-           then Some (`Url target)
-           else Some (`Page t)
-       | _ -> Some (`Page t))
-  | _ -> (
-      let md =
-        match rindex "[" pos with
-        | o when o < 0 -> None
-        | o -> (
-            let p_open = index_from "](" o in
-            if p_open < 0 then None else
-            match Str_util.markdown_destination buf (p_open + 2) with
-            | Some (url, stop) when pos <= stop + 1 -> Some url
-            | _ -> None)
-      in
-      match md with
-      | Some u when u <> "" -> Some (`Url u)
-      | _ -> (
-          let is_break c = c = ' ' || c = '\n' || c = '\t' in
-          let l = ref pos and r = ref pos in
-          while !l > 0 && not (is_break buf.[!l - 1]) do
-            decr l
-          done;
-          while !r < n && not (is_break buf.[!r]) do
-            incr r
-          done;
-          let tok = String.sub buf !l (!r - !l) in
-          if
-            String.length tok > 8
-            && (String.sub tok 0 7 = "http://"
-               || String.sub tok 0 8 = "https://")
-          then Some (`Url tok)
-          else if String.length tok > 1 && tok.[0] = '#' then
-            let tag = String.sub tok 1 (String.length tok - 1) in
-            if Str_util.starts_with_ci tag "[[" && Str_util.ends_with tag "]]"
-            then Some (`Page (String.sub tag 2 (String.length tag - 4)))
-            else Some (`Page tag)
-          else None))
-
 let follow_link (m : Edit_model.t) =
-  match link_at_caret m.Edit_model.source m.Edit_model.caret with
+  match Option.bind (Block_links.get m.document) (fun rules -> rules.target m.source m.caret) with
   | Some (`Page t) ->
       ignore (nav (Model.Page t))
   | Some (`Url u) -> Ui_services.env_open_url u
@@ -787,7 +597,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   else if edit_context_menu_key kev then (
     if not repeat then open_edit_context_menu uuid;
     m)
-  else if ac_popup_open () && ac_owned_key key then m
+  else if ac_popup_open () && Block_completion.owns_key key then m
   else if visual_line_key kev then
     let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
     Edit_model.move ~keep_end_row:true m direction ~extend:shift
@@ -1631,29 +1441,20 @@ let is_other_block_editor uuid target =
    inserted its closer, so the second keystroke consumes the empty pair. *)
 let block_prefix uuid (model : Edit_model.t) inserted =
   let lo, hi = A.sel_span_of model in
-  let number = "1. " in
-  let size = String.length number in
-  let display kind stop =
-    match S.find uuid with
-    | Some { Model.block_display_type = None; _ } ->
-        Some (stop, "", kind)
-    | _ -> None in
-  if Edit_model.composing model || not (Block_commands.enabled model.document) then None
-  else match inserted with
-    | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
-    | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
-    | "$$" when lo = 0 && hi = 0 -> display `Math 0
-    | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
-        display `Math 2
-    | _ when lo < size && String.length inserted >= size - lo
-             && not (String.starts_with ~prefix:number model.source)
-             && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number ->
-        (match S.find uuid with
-         | Some block when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
-             let consumed = size - lo in
-             Some (hi, String.sub inserted consumed (String.length inserted - consumed), `Number)
-         | _ -> None)
-    | _ -> None
+  if Edit_model.composing model then None else
+  match Block_syntax.get model.document with
+  | None -> None
+  | Some syntax ->
+      match syntax.prefix ~source:model.source ~lo ~hi
+              ~leading_dollar:(model.pending_closer = `Leading_dollar) inserted with
+      | None -> None
+      | Some (stop, text, kind) ->
+          match S.find uuid, kind with
+          | Some { Model.block_display_type = None; _ }, (`Quote | `Math) ->
+              Some (stop, text, (kind :> [ `Quote | `Math | `Number | `Undo_quote ]))
+          | Some block, `Number when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
+              Some (stop, text, `Number)
+          | _ -> None
 
 (* Keep editing the mounted buffer during an optimistic splice. Only
    structural operations that join the same commit queue can bypass its
@@ -1947,7 +1748,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
      Enter after autocomplete has closed would split the block even
      though that physical key already chose a command. *)
   if (match ev with
-      | Edit_input.Key (key, _) -> ac_popup_open () && ac_owned_key key.Edit_model.key
+      | Edit_input.Key (key, _) -> ac_popup_open () && Block_completion.owns_key key.Edit_model.key
       | _ -> false)
   then ()
   else
@@ -2187,6 +1988,12 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             | _ -> ())
        | _ -> ());
       let vertical_outcome = ref Vertical_inside in
+      let opener = match ev with
+        | Edit_input.Insert _ when Edit_model.composing m0 -> None
+        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
+          when Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
+            Edit_model.fullwidth_opener m0 text
+        | _ -> None in
       let m' =
         match ev with
         | _ when prefix = Some (0, ">", `Undo_quote) -> Edit_model.insert_text m0 ">"
@@ -2196,14 +2003,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if vertical_retry && visual_line_key kev then
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
-        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
-          when m0.Edit_model.markup && (text = {js|【|js} || text = {js|（|js})
-               && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
-            let lo, hi = A.sel_span_of m0 in
-            if String.trim (String.sub m0.source lo (hi - lo)) = "" then
-              Edit_input.handle ~route ~conduit m0 ev
-            else insert_autopair (Edit_model.composition_cancel m0)
-              (if text = {js|【|js} then "[" else "(")
+        | _ when Option.is_some opener ->
+            insert_autopair (Edit_model.composition_cancel m0) (Option.get opener)
         | Edit_input.Insert text when not m0.markup -> Edit_model.insert_text m0 text
         | Edit_input.Insert text ->
             (match prefix with
@@ -2234,7 +2035,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         && (match ev with
             | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
             | _ -> false)
-        && (m'.Edit_model.source = "```" || m'.Edit_model.source = "``````")
+        && Option.exists (fun (rules : Block_syntax.rules) -> rules.fence m'.source)
+             (Block_syntax.get m'.document)
       in
       let m' =
         if typed_code_fence then Edit_model.set_source m' "" else m'
@@ -2469,8 +2271,10 @@ let dispatch_command cid =
        | Runtime.No_video | Runtime.Player_pending ->
            Toast.warning (I18n.t "youtube/player-not-ready")
        | Runtime.Playback_time seconds ->
-           update (fun model -> Edit_model.insert_text model
-             (Printf.sprintf "{{youtube-timestamp %d}} " seconds)))
+           update (fun model ->
+             match Block_macros.get model.document with
+             | None -> model
+             | Some macros -> Edit_model.insert_text model (macros.timestamp seconds ^ " ")))
   | _, "editor/kill-line-before" -> update kill_line_before
   | _, "editor/kill-line-after" -> update kill_line_after
   | _, "editor/backward-kill-word" -> update kill_word_backward
@@ -2740,7 +2544,7 @@ let on_keydown ev =
   if S.ready () then begin
     (* During a focus handoff, the pending-editor route would stop
        propagation before autocomplete's document listener sees Enter. *)
-    if ac_popup_open () && ac_owned_key (ev_key ev) then ()
+    if ac_popup_open () && Block_completion.owns_key (ev_key ev) then ()
     else if Editor_commands.popup_key ~key:(ev_key ev) ~shift:ev.shift
          ~inside:(fun () ->
            closest "#date-time-picker" ev.Ui_services.target <> None)
@@ -3163,40 +2967,6 @@ let on_click ev =
     end
   end
 
-(* -- ls:editor-insert channel (autocomplete pick: replace the typed
-   trigger range with the chosen text) -- *)
-
-let detail_num ev name =
-  Option.bind (ev.Ui_services.detail name) float_of_string_opt
-
-let on_editor_insert ev =
-  if S.ready () then
-    match S.editing () with
-    | Some e -> (
-        match
-          ( ev.Ui_services.detail "text"
-          , detail_num ev "from"
-          , detail_num ev "to" )
-        with
-        | Some text, Some from, Some to_ ->
-            let n = String.length e.S.buffer in
-            let f = Int.max 0 (Int.min (int_of_float from) n) in
-            let t = Int.max f (Int.min (int_of_float to_) n) in
-            let back =
-              Option.value
-                (Option.map int_of_float (detail_num ev "back"))
-                ~default:0
-            in
-            let caret = f + String.length text - back in
-            A.update_model e.S.uuid (fun m ->
-                Edit_model.select
-                  (Edit_model.splice m f t text)
-                  ~anchor:caret ~focus:caret);
-            Outliner_ops.schedule_save e.S.uuid
-              (A.live_buffer e.S.uuid)
-        | _ -> ())
-    | None -> ()
-
 (* -- ls:editor-command channel is owned by editor_commands.ml -- *)
 (* clicking outside the editor commits the buffer; clicks inside the
    autocomplete/context-menu popups keep editing — the apply action
@@ -3394,8 +3164,6 @@ let install_once () =
         (fun _ -> drag_cancel ());
       Ui_services.dom_on_window_event "blur" (fun _ -> drag_cancel ())
     end;
-    Ui_services.dom_on_document_event ~capture:true "ls:editor-insert"
-      on_editor_insert;
     Ui_services.dom_on_document_event ~capture:true "dragstart" on_dragstart;
     Ui_services.dom_on_document_event ~capture:true "dragover"
       on_file_dragover;

@@ -1,6 +1,6 @@
 module S = String
 module U = I18n
-type ac_kind =
+type ac_kind = Block_completion.ac_kind =
     Slash
   | Page_ref
   | Tag_search
@@ -18,6 +18,7 @@ type tag_choice = {
 }
 type item_action =
     Journal of string
+  | Template of Block_macros.template
   | Emit of string * int
   | Insert_emoji of string
   | Switch of ac_kind
@@ -196,10 +197,6 @@ val open_ac :
   ?autopair:bool ->
   ?query:String.t ->
   ?replaced_source:string -> ?tag_ref:bool -> t -> ac_kind -> unit
-val query_closed : ac -> string -> bool
-val emoji_trigger_at : Edit_model.units -> string -> int -> bool
-type page_ref_range = { start_off : int; end_off : int; }
-val page_reference_at : Edit_model.t -> int -> page_ref_range option
 val on_model_input :
   ?before:Edit_model.t -> ?typing:bool -> deleted:bool -> string -> unit
 val detail_obj : (string * Json.t) list -> Json.t

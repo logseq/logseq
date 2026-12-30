@@ -672,6 +672,18 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['a]bc']); await select(1, 3); insert(']');
     assert(text() === 'a]bc' && input().__lsEd.caret_off === 2, {value: text(), offset: input().__lsEd.caret_off});
   });
+  await test('Block completion inserts a cloze and keeps the caret inside after Unicode', async () => {
+    const {blocks: [block]} = await fixture(['中🦉']);
+    key('End');
+    for (const char of ' /Cloze') insert(char);
+    await wait(() => document.querySelector('a.menu-link.chosen[id^="ac-"]')?.innerText.includes('Cloze'));
+    key('Enter');
+    await wait(() => input().__lsEd.caret_off === '中🦉 {{cloze '.length);
+    insert('答案');
+    key('Escape');
+    const expected = '中🦉 {{cloze 答案}}';
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === expected);
+  });
   await test('Regression: master slash Backspace deletes only the trigger', async () => {
     await fixture(['//']); key('Home', {metaKey: true}); key('ArrowRight'); key('Backspace');
     await wait(() => text() === '/');

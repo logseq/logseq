@@ -23,7 +23,7 @@ type t = {
   folded_entry : bool;
   caret_upstream : bool;
   anchor : int option;
-  pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ];
+  pending_closer : Block_pairs.pending;
   pointer_anchor_upstream : bool option;
   composition : (int * int) option;
   composition_text : string;
@@ -54,6 +54,11 @@ val atomic_expanded : t -> E.run -> bool
 val pointer_offset : ?extend:bool -> t -> int -> int
 val revealed_delims : t -> E.run list
 val shape : t -> string
+val close_reference : t -> int -> t
+val complete_block : t -> string -> caret:int -> t
+val complete : t -> int -> int -> string -> back:int -> t
+val fullwidth_opener : t -> string -> string option
+val type_text : popup:bool -> t -> string -> t
 val run_command : string -> t -> t
 val splice : t -> int -> int -> string -> t
 val insert_text : t -> string -> t

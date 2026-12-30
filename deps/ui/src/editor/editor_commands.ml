@@ -50,14 +50,9 @@ let replace_range uuid from to_ text =
       let n = String.length m.Edit_model.source in
       let f = max 0 (min from n) in
       let t = max f (min to_ n) in
-      let caret = f + String.length text in
-      let m' =
-        Edit_model.select
-          (Edit_model.splice m f t text)
-          ~anchor:caret ~focus:caret
-      in
-      A.update_model uuid (fun _ -> m');
-      (m'.Edit_model.source, caret)
+      let updated = Edit_model.splice m f t text in
+      A.update_model uuid (fun _ -> updated);
+      (updated.source, updated.caret)
   | None -> (A.live_buffer uuid, 0)
 
 (* ---------- property batches ---------- *)
@@ -189,7 +184,8 @@ let owns_popup p =
   | None -> false
 
 let popup_current p =
-  owns_popup p && match p.configured with
+  owns_popup p
+  && match p.configured with
   | None -> true
   | Some checkpoint -> Popups_state.configured_checkpoint_current checkpoint
 
@@ -999,14 +995,12 @@ let submit_link p =
         (String.trim url, String.trim label, image)
     | _ -> invalid_arg "submit_link: not a link popup"
   in
-  let label = if label = "" then url else label in
-  let bang = if image then "!" else "" in
-  let nv, caret =
-    insert_at_trigger p
-      (bang ^ Str_util.markdown_link ~label url)
-  in
-  Ops.schedule_save p.uuid nv;
-  close_popup p ~focus_caret:caret
+  match Option.bind (A.edit_model p.uuid) (fun model -> Block_links.get model.document) with
+  | None -> close_popup p
+  | Some links ->
+      let nv, caret = insert_at_trigger p (links.form ~image ~label ~url) in
+      Ops.schedule_save p.uuid nv;
+      close_popup p ~focus_caret:caret
 
 let link_form_body ps : t =
   column ~key:"link" ~style_class:"ls-editor-link-form" ~gap:8
@@ -1508,7 +1502,19 @@ let toggle_children_list uuid caret =
 let run_editor_cmd uuid command from to_ =
   (* Master leaves /link in the editor while the link form is open.
      Submitting replaces it, while cancelling leaves it in the block. *)
-  let replacement = match command with "link" | "image-link" -> "/link" | _ -> "" in
+  let replacement =
+    match command with
+    | "link" | "image-link" ->
+        Option.bind (A.edit_model uuid) (fun model ->
+          Option.map (fun _ -> "/link") (Block_links.get model.document))
+    | "query" | "advanced-query" ->
+        Option.bind (A.edit_model uuid) (fun model ->
+          Option.map (fun (rules : Block_macros.rules) -> (rules.template Query).text)
+            (Block_macros.get model.document))
+    | _ -> Some "" in
+  match replacement with
+  | None -> ()
+  | Some replacement ->
   let buffer, caret = replace_range uuid from to_ replacement in
   Ops.schedule_save uuid buffer;
   match command with
@@ -1543,12 +1549,6 @@ let run_editor_cmd uuid command from to_ =
   | "number-list" -> toggle_own_list uuid caret
   | "number-children" -> toggle_children_list uuid caret
   | "query" | "advanced-query" ->
-      (* cljs run-query-command! tags the block Query + opens the query
-         view; a {{query }} title produces the same surface *)
-      let nv, _ =
-        replace_range uuid caret caret "{{query }}"
-      in
-      Ops.schedule_save uuid nv;
       A.exit_edit ~select:false
   | "add-property" -> Properties_dialog.open_for_block uuid
   | _ ->

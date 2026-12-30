@@ -337,6 +337,16 @@ let test_composition (h : host) =
   check "comp cancel not composing" (not (EM.composing (m ())));
   let* () = Ops.flush_pending_save () in
   check "comp cancel schedules no save" (save_ops () = []);
+  A.update_model "b1" (fun model -> EM.select model ~anchor:0 ~focus:5);
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
+  Editor_keys.apply_input "b1" (EI.Insert {js|【|js});
+  check "A fullwidth insert during preedit cannot wrap the selection early"
+    (EM.composing (m ()) && (m ()).source = "hello");
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, {js|【|js}));
+  check "A committed fullwidth opener wraps the selection once" ((m ()).source = "[hello]");
+  let* () = Ops.flush_pending_save () in
+  ops := [];
+  set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   (* blur mid-composition: cancels the composition, keeps source +
      caret, reports the blur *)
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
@@ -1550,12 +1560,12 @@ let test_external_paste_text_transforms () =
     let target = url ^ suffix in
     let _, replaced = paste_result ("[x](" ^ url ^ ")") 4 (4 + String.length url) ~text:target in
     check "replacement destinations round-trip inside a link"
-      (Editor_keys.link_at_caret replaced 1 = Some (`Url target));
+      (Block_links.link_at_caret replaced 1 = Some (`Url target));
     let _, plain = paste_result url 0 (String.length url) ~text:target in
     eqs "bare URLs stay plain" target plain;
     let _, link = paste_result "#123" 0 4 ~text:target in
     check "pasted destinations round-trip with a hashtag label"
-      (Editor_keys.link_at_caret link 2 = Some (`Url target));
+      (Block_links.link_at_caret link 2 = Some (`Url target));
     let _, tags, _ = Title_refs.scan_title link in
     check "pasted link label does not become a tag" (tags = []))
     ["/search?q=foo("; "/search?q=foo)"; "/foo(1)bar"];
@@ -5121,13 +5131,11 @@ let test_code_conversion_focus (h : host) =
   in
   let* () = math ["",false;"Existing content ",false;"Existing content ",true] in
   let services = Ui_services.get () and previous_popup = !Popups_state.active in
-  let off_insert = services.dom.subscribe_document_event ~capture:true
-    "ls:editor-insert" Editor_keys.on_editor_insert in
   let off_command = services.dom.subscribe_document_event ~capture:true
     "ls:editor-command" Editor_commands.on_command in
   let rec slash = function
     | [] ->
-        off_insert (); off_command (); Popups_state.active:=previous_popup;
+        off_command (); Popups_state.active:=previous_popup;
         reset_editor (); install_worker ~repo:h.repo h; Js.Promise.resolve ()
     | (command,title,query,typed,sibling)::rest ->
         reset_editor ();
@@ -7933,6 +7941,53 @@ let test_template_does_not_save_search_title (h : host) =
   in
   run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","stale"; "/","rejected"]
 
+let test_plugin_slash_input (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "note /test"];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"note /test" ~caret:10 ~base:"note /test";
+  let popup = Option.get !Popups_state.active in
+  let ac : Popups_state.ac =
+    { kind = Slash; anchor = None; previous_results = None; flip = None; flipx = None;
+      query = "test"; tpos = 5; tlen = 1; items = []; chosen = 0; auuid = "b1";
+      editor = S.editing (); title_editor = None; replaced_source = None } in
+  let pid = "test-multiple-inputs" in
+  let remove : Js.Json.t Js.Dict.t -> string -> bool = [%mel.raw {|Reflect.deleteProperty|}] in
+  let cleanup () =
+    ignore ((List.assoc "unregister_plugin_slash_command" Plugin_host.api_methods)
+      (Js.Json.string pid) Js.Json.null Js.Json.null Js.Json.null);
+    ignore (remove Plugin_host.installed pid) in
+  Js.Dict.set Plugin_host.installed pid (Js.Json.object_ (Js.Dict.empty ()));
+  Fun.protect ~finally:cleanup (fun () ->
+    let input text = Js.Json.array [|Js.Json.string "editor/input"; Js.Json.string text|] in
+    ignore ((List.assoc "register_plugin_slash_command" Plugin_host.api_methods)
+      (Js.Json.string pid)
+      (Js.Json.array [|Js.Json.string "test"; Js.Json.array [|input "A"; input "B"|]|])
+      Js.Json.null Js.Json.null);
+    Popups_state.set_ac popup (Some ac);
+    Popups_state.apply_item popup ac ~meta:false
+      (Popups_state.mk_item ~key:"plugin-test" ~label:"" (Plugin_slash (pid, "test")));
+    check "Plugin inputs append at the new caret after erasing a slash trigger once"
+      (A.live_buffer "b1" = "note AB"));
+  Ops.flush_pending_save ()
+
+let test_stale_link_form (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "/link"];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"/link" ~caret:5 ~base:"/link";
+  Editor_commands.open_link_form false "b1" 0;
+  A.update_model "b1" (fun m -> Edit_model.set_markup m false);
+  ignore (Editor_commands.popup_key ~shift:false ~key:"Enter"
+    ~inside:(fun () -> true) ~prevent_default:ignore);
+  List.iter (fun command -> Editor_commands.run_editor_cmd "b1" command 0 0)
+    ["link"; "image-link"; "query"; "advanced-query"];
+  check "Link submission after switching to source leaves the raw document untouched"
+    (Option.is_none !Editor_commands.active && A.live_buffer "b1" = "/link");
+  Js.Promise.resolve ()
+
 let test_slash_cancellation_titles (h : host) =
   let rec next = function
     | [] -> Js.Promise.resolve ()
@@ -8298,6 +8353,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_code_conversion_focus h in
   let* () = test_calculator_exit_structure h in
   let* () = test_template_does_not_save_search_title h in
+  let* () = test_plugin_slash_input h in
+  let* () = test_stale_link_form h in
   let* () = test_slash_cancellation_titles h in
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h in

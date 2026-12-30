@@ -1039,6 +1039,7 @@ let configured_popup_ownership () =
            (Editor_state.mk_editing ~uuid ~scope:"main" ~buffer:"/link" ~base:"/link" ~caret:5 ())})
        | `Scope -> Editor_state.set (fun state -> {state with editing=Some {editor with scope="right"}})
        | `Input -> Editor_state.note_input ()
+       | `Plain -> Editor_actions.update_model uuid (fun m -> Edit_model.set_markup m false)
        | `Source -> Editor_actions.update_model uuid (fun value -> Edit_model.set_source value "newer text")
        | `Caret -> Editor_actions.set_caret uuid 2
        | `Popup -> open_popup ()
@@ -1056,7 +1057,7 @@ let configured_popup_ownership () =
       Outliner_ops.pending_save := None;
       Editor_commands.active := None;
       Runtime.editor_popup_open := false)
-      [`Unchanged; `Epoch; `Scope; `Input; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
+      [`Unchanged; `Epoch; `Scope; `Input; `Plain; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
 
 let hidden_property_scope () =
   let previous = !Properties_state.show_empty in

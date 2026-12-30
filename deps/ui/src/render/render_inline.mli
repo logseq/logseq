@@ -207,7 +207,6 @@ val heading_lines :
   ?highlight:string ->
   Js.String.t -> Lui_elements.t list * Lui_elements.t list option
 val match_tokens : Js.String.t -> span_tok list
-val cloze_answer_cue : string -> string * string option
 val zotero_has_parent_segment : string -> bool
 val zotero_edn_string : string -> string
 val video_embed_shell : macro_name:string -> macro_id:string -> uuid:string -> arguments:string list -> occurrence:int -> ?width:int -> Lui_elements.t -> Lui_elements.t

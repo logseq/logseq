@@ -1165,19 +1165,19 @@ let test_block_parse2 () =
     (Block_parse.parse_title (literal ^ " [[" ^ uu ^ "]]")
      = (literal ^ " [[" ^ uu ^ "]]", refs, [], []));
   check "follow link keeps the entire parenthesized destination"
-    (Editor_keys.link_at_caret "[label](link(abc)def)" 18 = Some (`Url "link(abc)def")
-     && Editor_keys.link_at_caret "[label](url(a(b)c)d)" 3 = Some (`Url "url(a(b)c)d")
-     && Editor_keys.link_at_caret {js|[字😀](link\\)end)|js} 2 = Some (`Url "link)end")
-     && Editor_keys.link_at_caret "[label](missing(close)" 2 = None);
+    (Block_links.link_at_caret "[label](link(abc)def)" 18 = Some (`Url "link(abc)def")
+     && Block_links.link_at_caret "[label](url(a(b)c)d)" 3 = Some (`Url "url(a(b)c)d")
+     && Block_links.link_at_caret {js|[字😀](link\\)end)|js} 2 = Some (`Url "link)end")
+     && Block_links.link_at_caret "[label](missing(close)" 2 = None);
   let _, labels, _ = Title_refs.scan_title "[x](https://example.org/a(b)#chapter) #outside" in
   check "a fragment after balanced parentheses stays inside the URL" (labels = ["outside"]);
   check "follow link ignores double parentheses"
-    (Editor_keys.link_at_caret literal 4 = None
-     && Editor_keys.link_at_caret "((plain))" 4 = None);
+    (Block_links.link_at_caret literal 4 = None
+     && Block_links.link_at_caret "((plain))" 4 = None);
   check "follow link still recognizes node references and URLs"
-    (Editor_keys.link_at_caret ("[[" ^ uu ^ "]]") 4 = Some (`Page uu)
-     && Editor_keys.link_at_caret "[site](https://example.org)" 2 = Some (`Url "https://example.org")
-     && Editor_keys.link_at_caret "https://example.org" 4 = Some (`Url "https://example.org"));
+    (Block_links.link_at_caret ("[[" ^ uu ^ "]]") 4 = Some (`Page uu)
+     && Block_links.link_at_caret "[site](https://example.org)" 2 = Some (`Url "https://example.org")
+     && Block_links.link_at_caret "https://example.org" 4 = Some (`Url "https://example.org"));
   (* same page twice: one ref map, both occurrences share the uuid *)
   let t3, refs3, _, _ = Block_parse.parse_title "[[X]] and [[X]]" in
   (match refs3 with
@@ -4523,6 +4523,10 @@ let test_popups_state () =
       "{:backward-truncate-number 0}", Some ("ab/cd", 5)
     ; "truncate", Edit_model.U16, "ab/cd", 5, "X",
       "{:backward-truncate-number 2}", Some ("ab/X", 4)
+    ; "web split surrogate truncate", Edit_model.U16, {js|A😀|js}, 3, "X",
+      "{:backward-truncate-number 1}", None
+    ; "web whole surrogate truncate", Edit_model.U16, {js|A😀|js}, 3, "X",
+      "{:backward-truncate-number 2}", Some ("AX", 2)
     ; "native split surrogate truncate", Edit_model.Bytes, "A\240\159\152\128", 5, "X",
       "{:backward-truncate-number 1}", None
     ; "native whole surrogate truncate", Edit_model.Bytes, "A\240\159\152\128", 5, "X",
@@ -4619,22 +4623,25 @@ let test_popups_state () =
   check "filter_slash whitespace closes"
     (Popups_state.filter_slash_result " " items = Popups_state.Slash_close);
   (* query_closed per kind *)
-  let closed kind q = Popups_state.query_closed (mk_ac kind) q in
+  let closed kind q = Block_completion.query_closed kind (mk_ac kind).tlen q in
   check "emoji allows shortcode characters"
     (List.for_all (fun q -> not (closed Popups_state.Emoji_search q))
        [""; "smile"; "+1"; "-1"; "heart_eyes"; "woman-technologist"]);
   check "emoji ends on whitespace, punctuation and a second colon"
     (List.for_all (closed Popups_state.Emoji_search) [" "; "smile:"; ":"; ")"; "/"; "x\n"]);
-  let triggers s = Popups_state.emoji_trigger_at Edit_model.U16 s (String.length s - 1) in
+  let emoji_trigger_at units source pos =
+    let previous i = Edit_model.decode_cp units source (Edit_model.prev_cp units source i) in
+    Block_completion.emoji_trigger_at previous (Edit_runs.runs source) source pos in
+  let triggers s = emoji_trigger_at Edit_model.U16 s (String.length s - 1) in
   check "emoji starts at a word boundary"
     (List.for_all triggers [":"; "Hello :"; "line\n:"; "tab\t:"]);
   check "emoji accepts Unicode whitespace on web and native"
     (triggers {js|　:|js} && triggers {js| :|js}
-     && Popups_state.emoji_trigger_at Edit_model.Bytes "\227\128\128:" 3
-     && Popups_state.emoji_trigger_at Edit_model.Bytes "\194\160:" 2);
+     && emoji_trigger_at Edit_model.Bytes "\227\128\128:" 3
+     && emoji_trigger_at Edit_model.Bytes "\194\160:" 2);
   check "emoji leaves times, URLs, properties and inline code alone"
     (not (List.exists triggers ["10:"; "https:"; "property:"; "::"])
-     && not (Popups_state.emoji_trigger_at Edit_model.U16 "`code :`" 6));
+     && not (emoji_trigger_at Edit_model.U16 "`code :`" 6));
   check "qc page_ref"
     (closed Popups_state.Page_ref "a]" && not (closed Popups_state.Page_ref "ab"));
   check "qc slash"
@@ -6639,21 +6646,20 @@ let test_edn3 () =
    link extraction recognizes page refs, tags, block refs, bare URLs and
    markdown/org links. *)
 let test_editor_nearest_link () =
-  let open Editor_keys in
   check "nearest link finds the first page ref"
-    (link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
+    (Block_links.link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
   check "nearest link finds the second page ref"
-    (link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+    (Block_links.link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
   check "nearest link finds a tag"
-    (link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
+    (Block_links.link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
   check "nearest link finds a bare URL"
-    (link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
+    (Block_links.link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
      = Some (`Url "https://github.com/logseq/logseq"));
   check "nearest link finds a markdown URL"
-    (link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
+    (Block_links.link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
      = Some (`Url "https://github.com/logseq/logseq"));
   check "nearest link finds an org URL"
-    (link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
+    (Block_links.link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
      = Some (`Url "https://github.com/logseq/logseq"))
 
 let test_block_parse3 () =

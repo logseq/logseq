@@ -3,9 +3,6 @@
    src/main/frontend/components/content.cljs (custom context menu).
 
    Documented cross-area hooks dispatched on document:
-   - "ls:editor-insert"  CustomEvent {text, from, to, back}
-     replace buffer range [from,to) (the typed trigger text) with text;
-     `back` pulls the caret back (cljs backward-pos).
    - "ls:editor-command" CustomEvent {command, block, from?, to?}
      editor-owned side effect (heading/status/priority/color/…) consumed
      by editor/editor_commands.ml. `from`/`to` is the slash-command range
@@ -16,7 +13,7 @@ open Promise_ext
 module S = String
 module U = I18n
 
-type ac_kind =
+type ac_kind = Block_completion.ac_kind =
     Slash | Page_ref | Tag_search
   | Template_search | Embed_ref | Emoji_search
 type tag_choice =
@@ -31,7 +28,8 @@ type tag_choice =
 
 type item_action =
   | Journal of string
-  | Emit of string * int (* ls:editor-insert {text, back} *)
+  | Template of Block_macros.template
+  | Emit of string * int
   | Insert_emoji of string
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
@@ -587,10 +585,7 @@ let ac_class_of_kind = function
       -> "black"
 ;;
 
-let trigger_len_of_kind = function
-  | Slash | Tag_search | Template_search | Emoji_search -> 1
-  | Page_ref -> 2
-  | Embed_ref -> 0 (* only reachable via Switch — no typed trigger *)
+let trigger_len_of_kind = Block_completion.trigger_len_of_kind
 
 (* cljs data-editor-popup-ref values drive popup sizing in editor.css *)
 let popup_ref_of_kind = function
@@ -600,13 +595,7 @@ let popup_ref_of_kind = function
   | Tag_search -> "page-search-hashtag"
 ;;
 
-let trigger_text_of_kind = function
-  | Page_ref -> "[["
-  | Embed_ref -> ""
-  | Tag_search -> "#"
-  | Emoji_search -> ":"
-  | Slash | Template_search -> "/"
-;;
+let trigger_text_of_kind = Block_completion.trigger_text_of_kind
 
 (* ---- slash command table ---- *)
 
@@ -692,7 +681,7 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
         ; "editor.slash/image-link", "photoLink"
           , Desc_key "editor.slash/image-link-desc", cmd "image-link"
         ; "editor.slash/underline", "underline"
-          , Desc_key "editor.slash/underline-desc", Emit ("<ins></ins>", 6)
+          , Desc_key "editor.slash/underline-desc", Template Underline
         ; "editor.slash/code-block", "code"
           , Desc_key "editor.slash/code-block-desc", cmd "code-block"
         ; "class.built-in/quote-block", "quote"
@@ -772,7 +761,7 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
           , Desc_key "editor.slash/advanced-query-desc", Run_query true
         ; "editor.slash/query-function", "queryCode"
           , Desc_key "editor.slash/query-function-desc"
-          , Emit ("{{function }}", 2)
+          , Template Function
         ; "editor.slash/calculator", "calculator"
           , Desc_key "editor.slash/calculator-desc", cmd "calculator"
         ; "editor.slash/upload-asset", "upload"
@@ -780,13 +769,13 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
         ; "class.built-in/template", "template"
           , Desc_key "editor.slash/template-desc", Switch Template_search
         ; "editor.slash/embed-html", "htmlEmbed", Desc_none
-          , Emit ("@@html: @@", 2)
+          , Template Html
         ; "editor.slash/embed-video-url", "videoEmbed", Desc_none
-          , Emit ("{{video }}", 2)
+          , Template Video
         ; "editor.slash/embed-youtube-timestamp", "videoEmbed", Desc_none
           , cmd "youtube-timestamp"
         ; "editor.slash/embed-twitter-tweet", "xEmbed", Desc_none
-          , Emit ("{{tweet }}", 2)
+          , Template Tweet
         ; "command.editor/add-property", "cube-plus", Desc_none
           , cmd "add-property" ]
     ; configured_slash_items ()
@@ -826,7 +815,7 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
              xs)
     ; [mk_item ~key:"editor.slash/cloze" ~label:(U.t "editor.slash/cloze")
          ~english:(U.en_text "editor.slash/cloze") ~icon:"brackets-contain"
-         (Emit ("{{cloze }}", 2))]
+         (Template Cloze)]
     ] in
   let items =
     if Settings_state.config_bool "ui/show-command-doc?" ~default:true then items
@@ -1182,11 +1171,9 @@ let emoji_items ids =
 
 (* An untouched selection is already a complete reference. Give its
    literal name priority over prefix matches and journal shortcuts. *)
-let wrapped_end ac m =
-  match Edit_model.selection_range m with
-  | Some (lo, hi) when lo = ac.tpos + ac.tlen && hi - lo = S.length ac.query
-                       && Str_util.starts_at m.source hi "]]" -> Some (hi + 2)
-  | _ -> None
+let wrapped_end ac (m : Edit_model.t) =
+  Block_completion.wrapped_end ~source:m.source ~first:(ac.tpos + ac.tlen)
+    ~query:ac.query (Edit_model.selection_range m)
 
 let wrapped_page ac =
   ac.kind = Page_ref && Option.is_some (Option.bind (edit_model ac.auuid) (wrapped_end ac))
@@ -1640,9 +1627,8 @@ let ac_update t ac q =
     set_ac t (Some (refresh_items t ac)))
 ;;
 
-let tag_ref_trigger = "#[["
-
-let bracketed_tag ac = ac.kind = Tag_search && ac.tlen = S.length tag_ref_trigger
+let tag_ref_trigger = Block_syntax.tag_ref_trigger
+let bracketed_tag ac = Block_completion.bracketed ac.kind ac.tlen
 
 let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
     ?(tag_ref = false) t kind =
@@ -1683,20 +1669,8 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   if autopair && (kind = Page_ref || tag_ref) then
     (match edit_model auuid with
      | Some m ->
-         let source = m.Edit_model.source in
-         let source_len = S.length source in
-         let pos = ac.tpos + tlen in
-         let sel_start, sel_end = Editor_actions.sel_span_of m in
-         let close_pos = if sel_start = pos then sel_end else pos in
-         if not (close_pos + 1 < source_len
-                 && S.sub source close_pos 2 = "]]") then
-           update_model auuid (fun _ ->
-               let updated = Edit_model.splice m close_pos close_pos "]]" in
-               match m.Edit_model.anchor with
-               | Some anchor ->
-                   Edit_model.select updated ~anchor ~focus:m.Edit_model.caret
-               | None ->
-                   Edit_model.select updated ~anchor:close_pos ~focus:close_pos)
+         let next = Edit_model.close_reference m (ac.tpos + tlen) in
+         if next != m then update_model auuid (fun _ -> next)
      | None -> ());
   (match kind with
    | Page_ref -> load_page_titles t
@@ -1720,68 +1694,22 @@ let open_reference ?replaced_source t uuid source ~start ~stop ~autopair =
       ~tag_ref:true t Tag_search
   else open_ac ~auuid:uuid ~tpos:start ~autopair ~query ?replaced_source t Page_ref
 
-let query_closed_kind kind q =
-  match kind with
-  | Page_ref -> S.contains q ']'
-  | Emoji_search ->
-      not (S.for_all (function
-        | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '-' | '+' -> true
-        | _ -> false) q)
-  | Slash | Tag_search | Template_search | Embed_ref -> S.contains q '\n'
-;;
+let active_trigger (ac : ac) =
+  Block_completion.{ kind = ac.kind; start = ac.tpos; len = ac.tlen }
 
-let query_closed ac q =
-  query_closed_kind ac.kind q
-  || (bracketed_tag ac && S.contains q ']')
-  (* An input event may insert the entire Org directive after the hash. *)
-  || (ac.kind = Tag_search && (q = " " || (not (bracketed_tag ac) && S.starts_with ~prefix:"+" q)))
-
-let title_tag_matches ac source =
-  let tag = "#" ^ ac.query in
-  ac.tpos >= 0 && ac.tpos + S.length tag <= S.length source
-  && S.sub source ac.tpos (S.length tag) = tag
-
-(* A title can be edited on either side of an open tag. Keep those edits
-   outside the query even when the caret moves across existing text. *)
 let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
-  let start = ac.tpos + ac.tlen in
-  let stop = start + S.length ac.query in
-  let delta = S.length after.source - S.length before.source in
-  let next_stop = stop + delta in
-  if not (title_tag_matches ac before.source) then close_ac t
-  else if after.caret >= start && after.caret <= next_stop
-          && S.starts_with ~prefix:(S.sub before.source 0 start) after.source
-          && S.ends_with ~suffix:(S.sub before.source stop (S.length before.source - stop))
-               after.source then begin
-    let query = S.sub after.source start (next_stop - start) in
-    if query_closed ac query then close_ac t
-    else ac_update t ac query
-  end else if after.caret <= ac.tpos + delta then begin
-    let shifted = { ac with tpos = ac.tpos + delta } in
-    if title_tag_matches shifted after.source then begin
+  match Block_completion.title_change ~before:before.source ~after:after.source
+          ~caret:after.caret ~pos:ac.tpos ~len:ac.tlen ~query:ac.query with
+  | `Close -> close_ac t
+  | `Update query -> ac_update t ac query
+  | `Shift tpos ->
+      let shifted = { ac with tpos } in
       set_ac t (Some shifted);
       position_ac t shifted
-    end else close_ac t
-  end else if not (title_tag_matches ac after.source) then close_ac t
+  | `Ignore -> ()
 
-let whitespace cp =
-  (cp >= 0x09 && cp <= 0x0D) || cp = 0x20 || cp = 0xA0 || cp = 0x1680
-  || (cp >= 0x2000 && cp <= 0x200A) || cp = 0x2028 || cp = 0x2029
-  || cp = 0x202F || cp = 0x205F || cp = 0x3000 || cp = 0xFEFF
-
-let bare_slash_before_whitespace units source pos =
-  let after = pos + 1 in
-  after < S.length source && source.[pos] = '/'
-  && (pos = 0 || whitespace (Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)))
-  && String.trim (S.sub source after (S.length source - after)) = ""
-
-let emoji_trigger_at units source pos =
-  source.[pos] = ':'
-  && (pos = 0 || whitespace (Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)))
-  && not (List.exists (fun (run : Edit_runs.run) ->
-       run.start_off <= pos && pos < run.end_off
-       && List.mem "ed-code" (S.split_on_char ' ' run.cls))
-       (Edit_runs.runs source))
+let previous_cp units source pos =
+  Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)
 
 (* after a buffer change in the open block editor — the model carries
    the new text/caret. Deletion can update or close a popup without
@@ -1791,178 +1719,39 @@ let on_buffer_change ?before t ~deleted uuid =
     match Edit_model.selection_range model with
     | Some _ -> Some model.source
     | _ -> None) in
-  let open_for_change kind = open_ac ~auuid:uuid ?replaced_source t kind in
-  let title_input = title_editing uuid in
+  let current = (get t).ac in
   match edit_model uuid with
   | None -> ()
-  | Some m when not m.Edit_model.markup ->
-      (match (get t).ac with
-       | Some ac when ac.auuid = uuid -> close_ac t
-       | _ -> ())
   | Some m ->
-      let v = m.Edit_model.source in
-      let pos, stop = Editor_actions.sel_span_of m in
-      let open_typed_reference () =
-        open_reference ?replaced_source t uuid v ~start:(pos - 2) ~stop ~autopair:true
-      in
-      match (get t).ac with
-      | Some ac when Option.is_some ac.title_editor ->
+      match Block_completion.get m.document, current with
+      | None, Some ac when ac.auuid = uuid -> close_ac t
+      | None, _ -> ()
+      | Some _, Some ac when Option.is_some ac.title_editor ->
           (match before with
            | Some previous when ac_current ac -> update_title_tag t ac previous m
            | _ -> close_ac t)
-      | Some ac ->
-          let trig_missing =
-            ac.tpos + ac.tlen > S.length v
-            || S.sub v ac.tpos ac.tlen <>
-               (if bracketed_tag ac then tag_ref_trigger else trigger_text_of_kind ac.kind)
-          in
-          if pos < ac.tpos + ac.tlen then close_ac t
-          else if ac.kind = Slash && not trig_missing && bare_slash_before_whitespace m.units v ac.tpos then close_ac t
-          else
-            (* cljs handle-last-input runs the /, [[ and # openers
-               regardless of an open popup, so a trigger char typed
-               while an ac is open replaces it (e.g. / inside a #tag
-               query starts the slash menu); # followed by another #
-               clears instead *)
-            let c =
-              if pos >= 1 && pos <= S.length v then Some (S.get v (pos - 1))
-              else None
-            in
-            let two ch = pos >= 2 && S.get v (pos - 2) = ch in
-            let bounded =
-              pos < 2 || (let p = S.get v (pos - 2) in p = ' ' || p = '\n')
-            in
-            let switched =
-              match (if deleted then None else c) with
-              | Some '/' when bounded ->
-                  close_ac t;
-                  open_for_change Slash;
-                  true
-              | Some '[' when two '[' ->
-                  close_ac t;
-                  open_typed_reference ();
-                  true
-              | Some '#' when bounded || two '#' ->
-                  if bounded && not (two '#') then open_for_change Tag_search
-                  else close_ac t;
-                  true
-              | _ -> false
-            in
-            if switched then ()
-            else if trig_missing && ac.kind = Emoji_search then close_ac t
-            else if trig_missing then
-              (* cljs ac state isn't tied to the trigger still being in
-                 the buffer: a whole-buffer replacement wipes the
-                 trigger but the popup stays open with the buffer as
-                 its query. Only a real delete removes it *)
-              if deleted then close_ac t
-              else
-                ac_update t { ac with tpos = 0; tlen = 0 }
-                  (S.sub v 0 pos)
-            else
-              let qend = pos - ac.tpos - ac.tlen in
-              if qend > S.length v then close_ac t
-              else
-                let q = S.sub v (ac.tpos + ac.tlen) qend in
-                if query_closed ac q then close_ac t
-                else ac_update t ac q
-      | None when deleted -> ()
-      | None ->
-          if pos < 1 || pos > S.length v then ()
-          else
-            let c = S.get v (pos - 1) in
-            let two = pos >= 2 && S.get v (pos - 1) = S.get v (pos - 2) in
-            (* cljs opens "/" / "#" menus when any line already starts
-               with the trigger, or when the char starts a new word
-               (preceded by space or tab); "#" also opens right after
-               "]]" *)
-            let line_starts_with ch =
-              (S.length v > 0 && S.get v 0 = ch)
-              ||
-                let rec scan i =
-                  if i + 1 >= S.length v then false
-                  else if S.get v i = '\n' && S.get v (i + 1) = ch then true
-                  else scan (i + 1)
-                in
-                scan 0
-            in
-            let word_before =
-              pos >= 2
-              &&
-                let p = S.get v (pos - 2) in
-                p = ' ' || p = '\t'
-            in
-            let url_before =
-              (* A slash command immediately after a pasted or typed bare URL
-                 must remain reachable; treating "/" as literal text there
-                 makes conversion commands impossible without a space. *)
-              let stop = pos - 1 in
-              let rec start i =
-                if i <= 0 then 0
-                else
-                  let ch = S.get v (i - 1) in
-                  if ch = ' ' || ch = '\t' || ch = '\n' then i else start (i - 1)
-              in
-              let first = start stop in
-              let len = stop - first in
-              len > 7
-              && (S.sub v first (min len 7) = "http://"
-                  || (len > 8 && S.sub v first 8 = "https://"))
-            in
-            let ref_before =
-              pos >= 3 && S.get v (pos - 2) = ']' && S.get v (pos - 3) = ']'
-            in
-            if c = '/' && not title_input
-               && (line_starts_with '/' || word_before || url_before) then
-              open_for_change Slash
-            else if not title_input && emoji_trigger_at m.units v (pos - 1) then
-              open_for_change Emoji_search
-            else if c = '[' && two && not title_input then open_typed_reference ()
-            else if
-              c = '#' && (line_starts_with '#' || word_before || ref_before)
-              && not (pos < S.length v && S.get v pos = '+')
-            then open_for_change Tag_search
-            else ()
+      | Some rules, _ ->
+          let pos, stop = Editor_actions.sel_span_of m in
+          let active = Option.map active_trigger current in
+          match rules.change ~previous:(previous_cp m.units m.source) ~runs:m.runs
+                  ~source:m.source ~pos ~stop ~title_input:(title_editing uuid) ~deleted active with
+          | Ignore -> ()
+          | Close -> close_ac t
+          | Start kind ->
+              if Option.is_some current then close_ac t;
+              open_ac ~auuid:uuid ?replaced_source t kind
+          | Reference (start, stop, autopair) ->
+              if Option.is_some current then close_ac t;
+              let replaced_source = if autopair then replaced_source else None in
+              open_reference ?replaced_source t uuid m.source ~start ~stop ~autopair
+          | Update query -> ac_update t (Option.get current) query
+          | Reset query -> ac_update t { (Option.get current) with tpos = 0; tlen = 0 } query
 
-type page_ref_range = { start_off : int; end_off : int }
-
-let page_reference_at (m : Edit_model.t) pos : page_ref_range option =
-  let rec find = function
-    | [] -> None
-    | (r : Edit_runs.run) :: rest ->
-        let start_off, end_off =
-          Option.value r.page_ref_range ~default:(r.start_off, r.end_off)
-        in
-        if r.start_off > pos then None
-        else if r.kind <> Edit_runs.Atomic || pos > end_off - 2 then find rest
-        else if start_off + 2 <= pos && Str_util.contains r.cls "ed-page-ref" then
-          Some { start_off; end_off }
-        else if start_off + S.length tag_ref_trigger <= pos
-                && Str_util.contains r.cls "ed-tag"
-                && Str_util.starts_at m.source start_off tag_ref_trigger then
-          Some { start_off = start_off + 1; end_off }
-        else find rest
-  in
-  find m.runs
-
-(* When editing an existing reference, use its actual opening brackets
-   and leave the closing brackets in place. *)
 let on_model_input ?before ?(typing = true) ~deleted uuid =
   match !active with
   | None -> ()
   | Some t when not typing -> close_ac t
-  | Some t ->
-      let edited_reference =
-        match (get t).ac, edit_model uuid with
-        | None, Some m
-          when not deleted && not (title_editing uuid) && not (Edit_model.has_selection m) ->
-            Option.map (fun range -> m, range) (page_reference_at m m.caret)
-        | _ -> None
-      in
-      match edited_reference with
-      | None -> on_buffer_change ?before t ~deleted uuid
-      | Some (m, range) ->
-          open_reference t uuid m.source ~start:range.start_off ~stop:m.caret ~autopair:false
+  | Some t -> on_buffer_change ?before t ~deleted uuid
 
 (* Navigation invalidates the query prefix. Only a buffer change may
    start a search, even when the new caret is inside another reference. *)
@@ -1987,43 +1776,19 @@ let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 let detail_obj pairs = Json.Object pairs;;
 
-let reference_end ac (m : Edit_model.t) pos =
-  (* A selected name can itself end in a bracket. The selection gives
-     the exact span even when the parser sees an earlier closing pair. *)
-  match wrapped_end ac m with
-  | Some stop -> stop
-  | None ->
-      match page_reference_at m pos with
-      | Some range when range.start_off + 2 = ac.tpos + ac.tlen -> range.end_off
-      | _ when Str_util.starts_at m.source pos "]]" -> pos + 2
-      | _ -> pos
+let reference_end ac (m : Edit_model.t) =
+  Block_completion.reference_end ~source:m.source ~runs:m.runs
+    ~first:(ac.tpos + ac.tlen) ~wrapped:(wrapped_end ac m)
 
-(* replace [tpos, caret) with text in the editing model — equivalent
-   to cljs's ls:editor-insert handler *)
+(* Apply the selected item to the editor session that opened the popup. *)
 let insert_text (ac : ac) text back =
   if ac_current ac then
   match edit_model ac.auuid with
   | Some m ->
-      let v = m.Edit_model.source in
-      let n = S.length v in
-      let tpos = max 0 (min ac.tpos n) in
-      (* Title navigation can move the caret beyond an open tag query.
-         Never consume existing title text after the query. *)
-      let pos = match ac.title_editor with
-        | Some _ -> min n (tpos + ac.tlen + S.length ac.query)
-        | None -> max tpos (min (fst (Editor_actions.sel_span_of m)) n) in
-      (* consume the autopaired ]] sitting right after the caret *)
-      let pos =
-        if ac.kind = Page_ref || bracketed_tag ac then
-          reference_end ac m pos
-        else pos
-      in
-      let caret = tpos + S.length text - back in
-      let updated_model =
-        Edit_model.select
-          (Edit_model.splice m tpos pos text)
-          ~anchor:caret ~focus:caret
-      in
+      let tpos, pos = Block_completion.replacement_span ~source:m.source ~runs:m.runs
+          ~selection:(Edit_model.selection_range m) ~caret:(fst (Editor_actions.sel_span_of m))
+          ~title_input:(Option.is_some ac.title_editor) ~query:ac.query (active_trigger ac) in
+      let updated_model = Edit_model.complete m tpos pos text ~back in
       update_model ac.auuid (fun _ -> updated_model);
       if Option.is_none ac.title_editor && updated_model.source <> m.source then begin
         (* Tag attachment flushes this save immediately. Keep the separator
@@ -2035,18 +1800,6 @@ let insert_text (ac : ac) text back =
       end;
       Editor_sink.focus_input ac.auuid
   | None -> ()
-
-let emit auuid tpos text =
-  Ui_services.dom_dispatch_json "ls:editor-insert"
-    (detail_obj
-       [ "text", Json.String text
-       ; "from", Json.Number (float_of_int tpos)
-       ; "to"
-         , Json.Number
-             (float_of_int (fst (Editor_actions.sel_span auuid))) ]);
-  (* cljs refocuses the editor input after a chosen item *)
-  Editor_sink.focus_input auuid
-;;
 
 let emit_cmd ?range command extra =
   Ui_services.dom_dispatch_json "ls:editor-command"
@@ -2077,9 +1830,7 @@ let erase_trigger_text (ac : ac) =
         else pos
       in
       update_model ac.auuid (fun _ ->
-          Edit_model.select
-            (Edit_model.splice m tpos pos "")
-            ~anchor:tpos ~focus:tpos);
+          Edit_model.complete m tpos pos "" ~back:0);
       Editor_sink.focus_input ac.auuid
   | None -> ()
 ;;
@@ -2138,8 +1889,7 @@ let trim_page_title_after_cancel ac =
         done;
         let caret = max 0 (min (S.length trimmed) (m.caret - !leading)) in
         update_model ac.auuid (fun _ ->
-          Edit_model.select (Edit_model.splice m 0 (S.length source) trimmed)
-            ~anchor:caret ~focus:caret)
+          Edit_model.complete_block m trimmed ~caret)
       end
 
 (* Only an immediately preceding [[reference]] owns a completed tag.
@@ -2421,106 +2171,15 @@ let run_query t ac ~advanced =
           end))
   | _ -> ()
 
-exception Unsupported_configured_input
+exception Unsupported_configured_input = Block_completion.Unsupported_configured_input
 
-let configured_blank units text =
-  let rec blank index =
-    index = S.length text ||
-    let cp = Edit_model.decode_cp units text index in
-    whitespace cp
-    && blank (index + Edit_model.cp_len units text index) in
-  blank 0
-
-let configured_cjk cp =
-  (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x3400 && cp <= 0x4DBF)
-  || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF)
-  || (cp >= 0xFF66 && cp <= 0xFF9F)
-
-let configured_has_cjk units text =
-  let rec has index =
-    index < S.length text
-    && (configured_cjk (Edit_model.decode_cp units text index)
-        || has (index + Edit_model.cp_len units text index)) in
-  has 0
-
-let configured_concat ~units left right =
-  let horizontal = function ' ' | '\t' | '\r' -> true | _ -> false in
-  let end_ = ref (S.length left) and start = ref 0 in
-  while !end_ > 0 && horizontal left.[!end_ - 1] do decr end_ done;
-  while !start < S.length right && horizontal right.[!start] do incr start done;
-  let left = S.sub left 0 !end_ in
-  left ^ (if configured_blank units left || left.[S.length left - 1] = '\n' then "" else " ")
-    ^ S.sub right !start (S.length right - !start)
-
-let configured_last_index text pattern =
-  if pattern = "" then Some (S.length text) else
-  let rec find start found = match Str_util.index_from text start pattern with
-    | None -> found
-    | Some index -> find (index + 1) (Some index) in
-  find 0 None
-
-let configured_input ?(backward_pos = 0) ?(last_pattern = Some "/")
-    ?end_pattern ?backward_truncate_number ?(only_breakline = false)
-    ?(block_input = false) ?(at_block_start = false) ?(page_ref = false)
-    value (model : Edit_model.t) =
-  let text =
-    if block_input && not at_block_start && model.caret > 0
-       && model.source.[model.caret - 1] <> '\n'
-    then "\n" ^ value else value in
-  let rewind ?(truncate = false) text count =
-    match model.units with
-    | Edit_model.U16 -> max 0 (S.length text - count)
-    | Edit_model.Bytes ->
-        let rec back pos count =
-          if count <= 0 || pos = 0 then pos else
-          let prev = Edit_model.prev_cp model.units text pos in
-          let width = if Edit_model.decode_cp model.units text prev > 0xFFFF then 2 else 1 in
-          if truncate && count < width then raise Unsupported_configured_input;
-          back prev (count - width) in
-        back (S.length text) count in
-  let pos = match end_pattern with
-    | None -> model.caret
-    | Some pattern ->
-        Option.value (Str_util.index_from model.source model.caret pattern)
-          ~default:model.caret in
-  let last_pattern = if backward_truncate_number = None then last_pattern else None in
-  let prefix = S.sub model.source 0 pos in
-  let suffix = S.sub model.source pos (S.length model.source - pos) in
-  let index = Option.bind last_pattern (configured_last_index prefix) in
-  let cjk_adjacent =
-    page_ref && configured_has_cjk model.units text
-    && ((prefix <> "" && configured_cjk (Edit_model.decode_cp model.units prefix
-           (Edit_model.prev_cp model.units prefix (S.length prefix))))
-        || (suffix <> "" && configured_cjk (Edit_model.decode_cp model.units suffix 0))) in
-  let space = match last_pattern with
-    | None -> false
-    | Some pattern ->
-        not (cjk_adjacent || Str_util.starts_with pattern "::" || Str_util.ends_with pattern "::"
-             || Str_util.starts_with pattern "#[[" || Str_util.starts_with pattern "```"
-             || Option.fold ~none:false ~some:(fun index ->
-                  let before = S.sub prefix 0 index in
-                  (Str_util.ends_with before "("
-                   && Str_util.starts_with pattern "[[")
-                  || (Str_util.ends_with before "#" && Str_util.starts_with pattern "[[")) index) in
-  let concat left right = if space then configured_concat ~units:model.units left right else left ^ right in
-  let prefix = match backward_truncate_number with
-    | Some 0 -> prefix
-    | Some count -> S.sub prefix 0 (rewind ~truncate:true prefix count) ^ text
-    | None ->
-        (match last_pattern, index with
-         | None, _ -> prefix ^ text
-         | Some pattern, _ when configured_blank model.units pattern -> concat prefix text
-         | Some _, Some index -> concat (S.sub prefix 0 index) text
-         | Some _, None -> prefix) in
-  let suffix =
-    if only_breakline && Str_util.starts_with suffix "\n" then
-      S.sub suffix 1 (S.length suffix - 1)
-    else suffix in
-  let source = if configured_blank model.units suffix then prefix else concat prefix suffix in
-  let pos = rewind prefix backward_pos in
-  if not (configured_blank model.units text) && configured_blank model.units source then model else
-    Edit_model.select (Edit_model.splice model 0 (S.length model.source) source)
-      ~anchor:pos ~focus:pos
+let configured_input ?backward_pos ?last_pattern ?end_pattern ?backward_truncate_number
+    ?only_breakline ?block_input ?at_block_start ?page_ref value (model : Edit_model.t) =
+  match Block_completion.configured_input ?backward_pos ?last_pattern ?end_pattern
+          ?backward_truncate_number ?only_breakline ?block_input ?at_block_start ?page_ref
+          ~units:model.units ~source:model.source ~caret:model.caret value with
+  | None -> model
+  | Some (source, caret) -> Edit_model.complete_block model source ~caret
 
 let configured_steps ?(at_block_start = false) output =
   let move direction count model =
@@ -2563,8 +2222,7 @@ let configured_steps ?(at_block_start = false) output =
         input text fields
     | Wire.Array [Wire.Keyword "editor/replace-block"; Wire.String text] ->
         Some (fun (model : Edit_model.t) ->
-          Edit_model.select (Edit_model.splice model 0 (S.length model.source) text)
-            ~anchor:(S.length text) ~focus:(S.length text))
+          Edit_model.complete model 0 (S.length model.source) text ~back:0)
     | Wire.Array [Wire.Keyword "editor/cursor-back"; Wire.Int count] when count >= 0 ->
         Some (move Edit_model.Left count)
     | Wire.Array [Wire.Keyword "editor/cursor-forward"; Wire.Int count] when count >= 0 ->
@@ -2578,18 +2236,16 @@ let configured_steps ?(at_block_start = false) output =
           let prefix = S.sub model.source 0 model.caret in
           match S.rindex_opt prefix '/' with
           | None -> model
-          | Some index -> Edit_model.select (Edit_model.splice model index model.caret "")
-              ~anchor:index ~focus:index)
+          | Some index -> Edit_model.complete model index model.caret "" ~back:0)
     | Wire.Array [Wire.Keyword "editor/clear-current-slash"; Wire.Bool true] ->
         Some (fun (model : Edit_model.t) ->
           let prefix = S.sub model.source 0 model.caret in
           match S.rindex_opt prefix '/' with
           | None -> model
           | Some index ->
-              let prefix = configured_concat ~units:model.units (S.sub prefix 0 index) "" in
+              let prefix = Block_completion.configured_concat ~units:model.units (S.sub prefix 0 index) "" in
               let suffix = S.sub model.source model.caret (S.length model.source - model.caret) in
-              Edit_model.select (Edit_model.splice model 0 (S.length model.source) (prefix ^ suffix))
-                ~anchor:(S.length prefix) ~focus:(S.length prefix))
+              Edit_model.complete_block model (prefix ^ suffix) ~caret:(S.length prefix))
     | _ -> None in
   match output with
   | Wire.String text -> Some [configured_input text]
@@ -2624,6 +2280,9 @@ type configured_checkpoint =
   ; configured_lease : unit -> bool
   }
 
+let accepts_completion (model : Edit_model.t) =
+  Option.is_some (Block_completion.get model.document) && not (Edit_model.composing model)
+
 let configured_checkpoint_current checkpoint =
   checkpoint.configured_lease ()
   && checkpoint.configured_repo = Runtime.repo ()
@@ -2638,7 +2297,7 @@ let configured_checkpoint_current checkpoint =
          && live.buffer = before.buffer
          && live.model.caret = checkpoint.configured_caret
          && live.model.anchor = before.model.anchor
-         && not (Edit_model.composing live.model)
+         && accepts_completion live.model
      | None -> false
 
 type configured_ui_entry =
@@ -2871,7 +2530,7 @@ let open_configured_search t checkpoint kind =
   | None -> false
   | Some start ->
       let query = S.sub prefix (start + length) (caret - start - length) in
-      if query_closed_kind kind query
+      if Block_completion.query_closed_kind kind query
       then false else begin
         open_ac ~tpos:start ~autopair:false ~query t kind;
         Option.is_some (get t).ac
@@ -2879,7 +2538,7 @@ let open_configured_search t checkpoint kind =
 
 let prepare_configured ?(lease = fun () -> true) t ac =
   match Editor_state.editing (), Runtime.capture_reload_origin () with
-  | Some editor, Some origin when editor.uuid = ac.auuid
+  | Some editor, Some origin when editor.uuid = ac.auuid && accepts_completion editor.model
       && (match ac.editor with
           | Some captured -> captured.epoch == editor.epoch && captured.scope = editor.scope
               && captured.uuid = editor.uuid
@@ -2898,7 +2557,7 @@ let prepare_configured ?(lease = fun () -> true) t ac =
                && live.scope = editor.scope && live.model.source = (!expected).source
                && live.buffer = (!expected).source
                && live.model.caret = (!expected).caret && live.model.anchor = (!expected).anchor
-               && not (Edit_model.composing live.model)
+               && accepts_completion live.model
            | None -> false
       in
       let execute ~unsupported steps =
@@ -3043,8 +2702,11 @@ let run_portable_command t ac handle =
   | Ok ticket -> invoke_command ticket
 
 let apply_item t ac ~meta it =
+  let with_macros f =
+    Option.iter f (Option.bind (edit_model ac.auuid) (fun model ->
+      Block_macros.get model.document)) in
   let draft_allowed = match it.ai_act with
-    | Journal _ | Emit _ | Noop -> true
+    | Journal _ | Emit _ | Template _ | Noop -> true
     | Switch kind -> draft_ac_kind kind
     | _ -> false in
   if not (ac_current ac) || (draft_editing () && not draft_allowed) then close_ac t else
@@ -3092,11 +2754,15 @@ let apply_item t ac ~meta it =
         Icon_picker.remember_emoji id) (Emoji_mart.emoji_char id);
       close_ac t
   | Emit (text, back) -> insert_text ac text back; close_ac t
+  | Template template ->
+      with_macros (fun rules ->
+        let edit = rules.template template in
+        insert_text ac edit.text edit.back);
+      close_ac t
   | Editor_cmd "youtube-timestamp" ->
       (match !(Runtime.video_timestamp) () with
        | Runtime.Playback_time seconds ->
-           insert_text ac
-             (Printf.sprintf "{{youtube-timestamp %d}}" seconds) 0
+           with_macros (fun macros -> insert_text ac (macros.timestamp seconds) 0)
        | Runtime.Player_pending | Runtime.No_video ->
            (* Without a ready player there is no timestamp to insert. Keep
               the typed slash command and caret exactly as they were. *)
@@ -3111,11 +2777,15 @@ let apply_item t ac ~meta it =
       (* cljs handle-steps — strip the "/tag" trigger like an Emit ""
          insert, then run each step (editor/input inserts text;
          editor/hook fires the plugin's event) *)
-      emit ac.auuid ac.tpos "";
+      insert_text ac "" 0;
       close_ac t;
-      Plugin_host.exec_slash_command
-        ~insert:(fun text -> insert_text ac text 0)
-        pid tag
+      let insert text =
+        match edit_model ac.auuid with
+        | Some model when accepts_completion model ->
+            let tpos = fst (Editor_actions.sel_span_of model) in
+            insert_text { ac with tpos; tlen = 0; query = "" } text 0
+        | _ -> () in
+      Plugin_host.exec_slash_command ~insert pid tag
   | Run_query advanced -> run_query t ac ~advanced
 
   | Tag_apply choice -> apply_tag t ac ~existing:(Some choice) ~inline:meta choice.title
@@ -3216,13 +2886,11 @@ let ac_on_enter t ac =
 let ac_position_closed ac =
   match edit_model ac.auuid with
   | None -> true
-  | Some m when Option.is_some ac.title_editor -> not (title_tag_matches ac m.source)
   | Some m ->
-      let pos = fst (Editor_actions.sel_span_of m) in
-      let v = m.Edit_model.source in
-      let qend = pos - ac.tpos - ac.tlen in
-      qend < 0 || qend > S.length v
-      || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
+      Option.is_none (Block_completion.get m.document)
+      || Block_completion.position_closed ~source:m.source
+          ~pos:(fst (Editor_actions.sel_span_of m)) ~title_input:(Option.is_some ac.title_editor)
+          ~query:ac.query (active_trigger ac)
 ;;
 
 let dismiss_ac t =
@@ -3253,31 +2921,28 @@ let ac_keydown t ev =
       else if emoji_without_choices ac then
         (match ev.Ui_services.key with
          | Some "Escape" -> close_ac t; ac_visible (Some ac)
-         | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> close_ac t; false
+         | Some key when Block_completion.owns_key key -> close_ac t; false
          | _ -> false)
       else (
-        match Keymap_data.match_event ~editing:true ac_keys
-            ~ids:["auto-complete/next"; "auto-complete/prev"; "auto-complete/complete";
-              "auto-complete/meta-complete"; "auto-complete/shift-complete"] ev with
-        | Keymap_data.Command "auto-complete/next" -> move_chosen t 1; true
-        | Keymap_data.Command "auto-complete/prev" -> move_chosen t (-1); true
-        (* cljs enter/meta-complete/shift-complete: apply the chosen
-           item — mod+enter inlines a tag — or the kind's on-enter when
-           no item matched. shift+enter shares enter: no AC supplies
-           on-shift-chosen. Tab is not an ac binding; master's active
-           editor action leaves browser focus traversal intact. *)
-        | Keymap_data.Command command ->
+        let resolve ids = Keymap_data.match_event ~editing:true ac_keys ~ids ev in
+        let action = match Option.bind (edit_model ac.auuid)
+                                   (fun m -> Block_completion.get m.document) with
+          | Some rules -> rules.key ~resolve ~escape:(ev.key = Some "Escape")
+          | None -> Block_completion.Pass in
+        match action with
+        | Move delta -> move_chosen t delta; true
+        | Choose meta ->
             let complete ac =
               match List.nth_opt ac.items ac.chosen with
-              | Some it -> apply_item t ac ~meta:(command = "auto-complete/meta-complete") it
+              | Some it -> apply_item t ac ~meta it
               | None -> ac_on_enter t ac
             in
             if ac.kind = Embed_ref && Option.is_some ac.previous_results then
               defer_embed t ac complete
             else complete ac;
             true
-        | Keymap_data.Prefix -> true
-        | Keymap_data.No_match when ev.Ui_services.key = Some "Escape" ->
+        | Prefix -> true
+        | Dismiss ->
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)

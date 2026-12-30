@@ -222,6 +222,20 @@
 (rule
  (copy ../src/editor/block_commands.ml block_commands.ml))
 (rule
+ (copy ../src/editor/block_syntax.ml block_syntax.ml))
+(rule
+ (copy ../src/editor/block_pairs.ml block_pairs.ml))
+(rule
+ (copy ../src/editor/block_links.ml block_links.ml))
+(rule
+ (copy ../src/editor/macro_syntax.ml macro_syntax.ml))
+(rule
+ (copy ../src/editor/block_macros.ml block_macros.ml))
+(rule
+ (copy ../src/editor/block_text.ml block_text.ml))
+(rule
+ (copy ../src/editor/block_completion.ml block_completion.ml))
+(rule
  (copy ../src/editor/block_document.ml block_document.ml))
 (rule
  (copy ../src/editor/edit_input.mli edit_input.mli))

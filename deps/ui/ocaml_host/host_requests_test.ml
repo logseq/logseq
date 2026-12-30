@@ -2033,11 +2033,11 @@ let () =
 
 let () =
   check "Cloze cues use only the last separator"
-    (Render_inline.cloze_answer_cue "a\\\\b\\\\c" = ("a\\\\b", Some "c")
-     && Render_inline.cloze_answer_cue "answer" = ("answer", None)
-     && Render_inline.cloze_answer_cue ("a" ^ String.make 3 '\\')
+    (Macro_syntax.cloze_answer_cue "a\\\\b\\\\c" = ("a\\\\b", Some "c")
+     && Macro_syntax.cloze_answer_cue "answer" = ("answer", None)
+     && Macro_syntax.cloze_answer_cue ("a" ^ String.make 3 '\\')
         = ("a", Some (String.make 1 '\\'))
-     && Render_inline.cloze_answer_cue ("a" ^ String.make 2 '\\')
+     && Macro_syntax.cloze_answer_cue ("a" ^ String.make 2 '\\')
         = ("a", None))
 
 let () =
