@@ -628,7 +628,12 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
             sdl_libdir = subprocess.check_output(
                 ["pkg-config", "--variable=libdir", "sdl3"],
                 text=True, env=build_environment).strip()
-            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-s", sdl_libdir,
+            chats_plugin_source = host_build / "default/core_plugins/chats/plugin/logseq_chats_plugin.cmxs"
+            chats_plugin = frameworks / chats_plugin_source.name
+            shutil.copy2(chats_plugin_source, chats_plugin)
+            chats_plugin.chmod(chats_plugin.stat().st_mode | 0o200)
+            run("strip", "-S", chats_plugin)
+            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-x", chats_plugin, "-s", sdl_libdir,
                 "-d", frameworks, "-p", "@executable_path/../Frameworks/",
                 input=b"quit\n")
             # Both launchers are one directory below Contents. Load the same
@@ -643,13 +648,14 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
             code_editor.chmod(code_editor.stat().st_mode | 0o200)
             run("strip", "-S", code_editor)
             run("install_name_tool", "-id", f"@rpath/{code_editor.name}", code_editor)
+            run("install_name_tool", "-id", f"@rpath/{chats_plugin.name}", chats_plugin)
             runtimes = [path for path in frameworks.glob("libSDL3*.dylib") if not path.is_symlink()]
             if len(runtimes) != 1:
                 raise ValueError("The release must contain exactly one SDL3 runtime")
             alias = frameworks / "libSDL3.dylib"
             if alias != runtimes[0] and not alias.exists():
                 alias.symlink_to(runtimes[0].name)
-            for binary in [launcher, worker, code_editor, *frameworks.glob("*.dylib")]:
+            for binary in [launcher, worker, code_editor, chats_plugin, *frameworks.glob("*.dylib")]:
                 dependencies = subprocess.check_output(["otool", "-L", binary], text=True)
                 if "libSDL2" in dependencies:
                     raise ValueError("SDL2 is forbidden in SDL3 native releases")
@@ -664,7 +670,7 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
             # from the Dock. Sign a standalone entry with the same rpaths.
             editor = helpers / "LogseqQuickAdd"
             shutil.copy2(launcher, editor)
-            for binary in [worker, capture, editor, code_editor, *frameworks.glob("*.dylib")]:
+            for binary in [worker, capture, editor, code_editor, chats_plugin, *frameworks.glob("*.dylib")]:
                 if not binary.is_symlink():
                     run(*sign, binary)
             run(*sign, staged)
