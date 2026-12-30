@@ -2208,8 +2208,10 @@ let dispatch_command cid =
   let input ?(synthetic = true) key = Option.iter (fun editing ->
       let apply () = apply_input ?frame:!S.active_frame editing.S.uuid
           (Edit_input.Key (Edit_model.key_ev ~synthetic key, false)) in
-      if Ui_services.env_edit_units () = `U16 then Runtime.publish_together apply
-      else apply ()) (S.editing ())
+      (* The split owns its focus handoff. An extra flush here would unmount
+         the input before it can capture same-turn typing for the new row. *)
+      if key = "Enter" || Ui_services.env_edit_units () = `Bytes then apply ()
+      else Runtime.publish_together apply) (S.editing ())
   in
   match S.editing (), cid with
   | Some e, _ when not e.S.model.markup -> ()
