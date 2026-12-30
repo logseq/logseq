@@ -1143,11 +1143,6 @@ let ref_attrs_for_cleanup db : attr list =
   in
   List.sort_uniq String.compare (Db_schema.ref_type_attributes @ dynamic)
 
-let is_node_wrapper value =
-  match Ldb.ref_ent value "logseq.property/created-from-property" with
-  | Some property -> ent_property_type property = Some "node"
-  | None -> false
-
 (* retract-value-blocks-tx — only retract leaf value blocks with no
    incoming references outside the nodes releasing them. Child blocks,
    node-property wrappers, history records and cross-property links all
@@ -1173,7 +1168,10 @@ let retract_value_blocks_tx db (values : entity list) ~(releasing_attr : attr)
              List.exists
                (fun (d : datom) ->
                   match Ldb.ent_of_id db d.e with
-                  | Some wrapper -> is_node_wrapper wrapper
+                  | Some wrapper -> (
+                      match Ldb.ref_ent wrapper "logseq.property/created-from-property" with
+                      | Some property -> ent_property_type property = Some "node"
+                      | None -> false)
                   | None -> false)
                (List.of_seq (datoms db Avet ~a:"block/title" ~v:(String uuid) ()))
          | _ -> false

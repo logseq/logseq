@@ -3114,15 +3114,6 @@ let history_keys ?confirmed ?(for_overwrite = false) db scope items =
     match tx_item_entity_block_uuid ~temp_id_uuid db item with
     | None -> ()
     | Some id ->
-        (* A node property can store its target UUID as the value block's
-           title. Only the confirmed wrapper makes that text a reference. *)
-        (match scope, confirmed, attr, item_nth item 3 with
-         | Incoming, Some graph, Wire.Keyword "block/title", Wire.String target
-           when tx_item_add item && Sync_state.uuid_string target ->
-             (match Outliner_op.entity_of_uuid graph id with
-              | Some wrapper when Outliner_property.is_node_wrapper wrapper -> reference target
-              | _ -> ())
-         | _ -> ());
         if not relocatable && attr <> Wire.keyword "block/updated-at" then reference id;
         match attr with
         | Wire.Keyword ("block/uuid" | "logseq.property/deleted-at") | Wire.Nil ->

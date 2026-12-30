@@ -485,8 +485,7 @@
 
 (defn sort-by-order
   [blocks]
-  ;; Match duplicate-order repair even when replicas allocated different eids.
-  (sort-by (juxt :block/order :block/uuid) blocks))
+  (sort-by :block/order blocks))
 
 (defn- get-block-and-children-aux
   [entity & {:keys [include-property-block?]
