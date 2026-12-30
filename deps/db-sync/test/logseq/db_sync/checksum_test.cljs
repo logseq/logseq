@@ -1,5 +1,5 @@
 (ns logseq.db-sync.checksum-test
-  (:require [logseq.test-text :refer [sample sync-page sync-title]]
+  (:require [logseq.test-text :as u :refer [sample sync-page sync-title]]
             ["fs" :as fs]
             [cljs.reader :as reader]
             [cljs.test :refer [deftest is testing]]
@@ -79,7 +79,7 @@
                         [{:db/id 1 :block/uuid u :block/name sync-page
                           :block/title sync-title}])
         initial (checksum/recompute-checksum base)
-        edited (assert-incremental=full! base initial [[:db/add 1 :block/title "漢字🚀 hélène"]])
+        edited (assert-incremental=full! base initial [[:db/add 1 :block/title (str u/han-rocket " hélène")]])
         encrypted (assert-incremental=full! (:db edited) (:checksum edited)
                                            [{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value true}])]
     (is (= "33be0e894dfdda13" initial))

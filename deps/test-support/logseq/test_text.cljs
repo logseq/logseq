@@ -37,3 +37,6 @@
 (def page-label (str rare-han technologist))
 (def sync-page (fixture "sync_page"))
 (def sync-title (fixture "sync_title"))
+(def heart (fixture "heart"))
+(def thumb-medium (fixture "thumb_medium"))
+(def han-rocket (fixture "han_rocket"))

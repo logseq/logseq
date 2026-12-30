@@ -104,9 +104,9 @@
                                                                         :cognito-client-id "desktop-client"})
                          _ (reset! stop-server! stop!)
                          db (aget env "DB")
-                         _ (index/<create-graph! db graph-id "Test graph" "owner" nil false true)
+                         _ (index/<create-graph! db graph-id (sample "Test graph") "owner" nil false true)
                          _ (index/<graph-member-upsert! db graph-id "manager" "manager" "owner")
-                         _ (index/<create-graph! db shared-graph-id "Shared graph" "another-owner" nil false true)
+                         _ (index/<create-graph! db shared-graph-id (sample "Shared graph") "another-owner" nil false true)
                          _ (index/<graph-member-upsert! db shared-graph-id "owner" "manager" "another-owner")
                          path (str base-url "/api/v1/personal-access-tokens")
                          body {:graph-id graph-id :permission "read"}
@@ -340,7 +340,7 @@
             (aset env "DB_SYNC_ADMIN_TOKEN" "local-test")
             (-> (p/let [db (aget env "DB")
                         _ (index/<create-graph! db "active" (sample "Active") "owner" nil false true)
-                        _ (index/<create-graph! db "pending" "Pending" "owner" nil true false)
+                        _ (index/<create-graph! db "pending" (sample "Pending") "owner" nil true false)
                         response (js/fetch (str base-url "/sync/active/pull?graph-id=pending")
                                            #js {:headers #js {"x-db-sync-admin-token" "local-test"
                                                               "x-graph-id" "pending"}})]

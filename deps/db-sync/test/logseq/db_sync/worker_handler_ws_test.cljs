@@ -1,5 +1,5 @@
 (ns logseq.db-sync.worker-handler-ws-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :as u :refer [sample]]
             ["better-sqlite3" :as sqlite3]
             ["node:fs" :as fs]
             [cljs-bean.core :as bean]
@@ -295,7 +295,7 @@
              (into {} (map (juxt :event (comp set :recipients))) routes)))
       (is (= {(str comment-id) "comment" (str reaction) "reaction"}
              (into {} (map (juxt :event :kind)) routes)))
-      (is (= {"comment" [(sample "Ada") (sample "Thanks! Looks good.") nil] "reaction" [(sample "Ada") nil "❤️"]}
+      (is (= {"comment" [(sample "Ada") (sample "Thanks! Looks good.") nil] "reaction" [(sample "Ada") nil u/heart]}
              (into {} (map (juxt :kind (juxt :sender-name :comment-preview :reaction))) routes)))
       (is (empty? (discussion-push/event-routes db-before db-after tx-data (str owner)))))))
 

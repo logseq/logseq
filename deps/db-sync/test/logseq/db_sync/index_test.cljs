@@ -140,7 +140,7 @@
           profile #(js->clj (.get (.prepare raw "select email, email_verified, username from users where id = ?") id)
                             :keywordize-keys true)]
       (-> (p/let [_ (index/<index-init! db)
-                  _ (index/<user-upsert! db #js {"sub" id "email" email "email_verified" true "cognito:username" "owner"})
+                  _ (index/<user-upsert! db #js {"sub" id "email" email "email_verified" true "cognito:username" (sample "owner")})
                   _ (index/<user-upsert! db #js {:sub id})
                   invited (index/<user-id-by-email db email)
                   retained (profile)
@@ -149,9 +149,9 @@
                   _ (index/<user-upsert! db #js {:sub id :email email :email_verified true})
                   _ (index/<user-upsert! db #js {:sub id :email "new@example.org"})]
             (is (= id invited))
-            (is (= {:email email :email_verified 1 :username "owner"} retained))
+            (is (= {:email email :email_verified 1 :username (sample "owner")} retained))
             (is (= 0 (:email_verified unverified)))
-            (is (= {:email "new@example.org" :email_verified nil :username "owner"} (profile))))
+            (is (= {:email "new@example.org" :email_verified nil :username (sample "owner")} (profile))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally (fn [] (.close raw) (done)))))))
 

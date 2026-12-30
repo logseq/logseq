@@ -1,5 +1,5 @@
 (ns ^:node-only logseq.graph-parser.exporter-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :as u :refer [sample]]
             ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
@@ -1203,14 +1203,16 @@ abc
           "Missing OG block ref placeholder is removed"))))
 
 (deftest file-import-error-is-transit-safe-and-names-file
-  (let [error (gp-exporter/file-import-error
-               "pages/T.md"
-               (ex-info "No property schema found for nil" {:errors [#js {:fn (fn [])}]}))
+  (let [path (str "pages/" (sample "T.md"))
+        reason (sample "No property schema found for nil")
+        error (gp-exporter/file-import-error
+               path
+               (ex-info reason {:errors [#js {:fn (fn [])}]}))
         roundtrip (-> error ldb/write-transit-str ldb/read-transit-str)]
-    (is (= "pages/T.md: No property schema found for nil" (ex-message error)))
+    (is (= (str path ": " reason) (ex-message error)))
     (is (= :file-graph-import/file-failed (:code (ex-data error))))
-    (is (= "pages/T.md" (:path (ex-data error))))
-    (is (= "No property schema found for nil" (:reason (ex-data error))))
+    (is (= path (:path (ex-data error))))
+    (is (= reason (:reason (ex-data error))))
     (is (= (ex-message error) (ex-message roundtrip)))
     (is (= (ex-data error) (ex-data roundtrip)))))
 
@@ -3396,11 +3398,11 @@ abc
         "importable emoji icons are not ignored")))
 
 (deftest-async export-files-preserves-icon-skin-tone
-  (p/let [file (write-temp-graph-file "pages/skin-tone.md" (str "icon:: 👍🏽\n\n- " (sample "note\n")))
+  (p/let [file (write-temp-graph-file "pages/skin-tone.md" (str "icon:: " u/thumb-medium "\n\n- " (sample "note\n")))
           conn (db-test/create-conn)
           _ (import-files-to-db [(path/path-normalize file)] conn {})
           page (db-test/find-page-by-title @conn "skin-tone")]
-    (is (= {:type :emoji :id "👍🏽" :skin 4}
+    (is (= {:type :emoji :id u/thumb-medium :skin 4}
            (:logseq.property/icon (db-test/readable-properties page))))))
 
 (deftest-async export-files-with-unmappable-icon-properties
@@ -3475,15 +3477,15 @@ abc
   (let [split-fn #'gp-exporter/split-title-by-code-fences]
     (testing "standalone code fence with language"
       (is (= {:text-parts []
-              :code-segs [{:text "it's an individual code snippet with language tag"
+              :code-segs [{:text (sample "it's an individual code snippet with language tag")
                            :lang "markdown"}]}
-             (split-fn "```markdown\nit's an individual code snippet with language tag\n```"))))
+             (split-fn (str "```markdown\n" (sample "it's an individual code snippet with language tag") "\n```")))))
 
     (testing "standalone code fence without language"
       (is (= {:text-parts []
-              :code-segs [{:text "it's an individual code snippet without language tag"
+              :code-segs [{:text (sample "it's an individual code snippet without language tag")
                            :lang nil}]}
-             (split-fn "```\nit's an individual code snippet without language tag\n```"))))
+             (split-fn (str "```\n" (sample "it's an individual code snippet without language tag") "\n```")))))
 
     (testing "one code fence with leading text"
       (is (= {:text-parts [(sample "before code snippet")]
@@ -3527,18 +3529,22 @@ abc
         (is (and (= (count text-parts) 1) (not= (first text-parts) title) (empty? code-segs)) "not pure single code and no mixed content")))
 
     (testing "edge: plain text without any code fence"
-      (is (= {:text-parts ["plain text only"]
+      (is (= {:text-parts [(sample "plain text only")]
               :code-segs []}
-             (split-fn "plain text only"))))
+             (split-fn (sample "plain text only")))))
 
     (testing "edge: empty title"
       (is (= {:text-parts [""]
               :code-segs []}
              (split-fn ""))))))
 
+(defn- code-snippet-journal []
+  (let [journal "journals/2026_03_01.md"
+        content (fs/readFileSync (path/path-join "test/resources/exporter-test-graph" journal) "utf8")]
+    (write-temp-graph-file journal (string/replace content "it's an individual" (sample "it's an individual")))))
+
 (deftest-async export-files-with-extract-code-snippet
-  (p/let [file-graph-dir "test/resources/exporter-test-graph"
-          files (mapv #(path/path-join file-graph-dir %) ["journals/2026_03_01.md"])
+  (p/let [files [(code-snippet-journal)]
           conn (db-test/create-conn)
           _ (import-files-to-db files conn {:extract-code-snippets? true})
           journal-page-eid (d/q '[:find ?p . :where [?p :block/journal-day 20260301]] @conn)
@@ -3560,7 +3566,7 @@ abc
 
     (testing "standalone code block with language tag"
       (let [b (nth top-blocks 0)]
-        (is (= "it's an individual code snippet with language tag" (:block/title b))
+        (is (= (sample "it's an individual code snippet with language tag") (:block/title b))
             "Standalone code block title has fences stripped")
         (is (= 0 (count (get-direct-children b)))
             "Standalone code block has no children")
@@ -3571,7 +3577,7 @@ abc
 
     (testing "standalone code block without language tag"
       (let [b (nth top-blocks 1)]
-        (is (= "it's an individual code snippet without language tag" (:block/title b))
+        (is (= (sample "it's an individual code snippet without language tag") (:block/title b))
             "Standalone code block title has fences stripped")
         (is (= 0 (count (get-direct-children b)))
             "Standalone code block has no children")
@@ -3639,8 +3645,7 @@ abc
             "Both child blocks have bash language property")))))
 
 (deftest-async export-files-without-extract-code-snippet
-  (p/let [file-graph-dir "test/resources/exporter-test-graph"
-          files (mapv #(path/path-join file-graph-dir %) ["journals/2026_03_01.md"])
+  (p/let [files [(code-snippet-journal)]
           conn (db-test/create-conn)
           _ (import-files-to-db files conn {:extract-code-snippets? false})
           journal-page-eid (d/q '[:find ?p . :where [?p :block/journal-day 20260301]] @conn)
@@ -3662,7 +3667,7 @@ abc
 
     (testing "standalone code block with language tag is still tagged as Code-block"
       (let [b (nth top-blocks 0)]
-        (is (= "it's an individual code snippet with language tag" (:block/title b))
+        (is (= (sample "it's an individual code snippet with language tag") (:block/title b))
             "Standalone code block title has fences stripped")
         (is (= 0 (count (get-direct-children b)))
             "Standalone code block has no children")
@@ -3673,7 +3678,7 @@ abc
 
     (testing "standalone code block without language tag is still tagged as Code-block"
       (let [b (nth top-blocks 1)]
-        (is (= "it's an individual code snippet without language tag" (:block/title b))
+        (is (= (sample "it's an individual code snippet without language tag") (:block/title b))
             "Standalone code block title has fences stripped")
         (is (= 0 (count (get-direct-children b)))
             "Standalone code block has no children")

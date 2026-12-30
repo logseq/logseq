@@ -90,8 +90,8 @@
                 entry (fn [id u title]
                         {:tx-id id :outliner-op :save-block
                          :tx (protocol/tx->transit [{:block/uuid u :block/title title}])})
-                accepted (entry first-id first-uuid "accepted user content")
-                rejected (entry failed-id failed-uuid "retryable user content")
+                accepted (entry first-id first-uuid (sample "accepted user content"))
+                rejected (entry failed-id failed-uuid (sample "retryable user content"))
                 original-exec (.-exec sql)
                 armed? (atom false)
                 _ (d/listen! conn ::arm-failure (fn [_] (reset! armed? true)))
@@ -120,7 +120,7 @@
             (let [retry (with-redefs [ws/broadcast! (fn [& _] nil)]
                           (sync-handler/handle-tx-batch! self nil [rejected] 1))]
               (is (= "tx/batch/ok" (:type retry)))
-              (is (= "retryable user content"
+              (is (= (sample "retryable user content")
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
 
 (deftest rejected-write-does-not-reappear-after-an-unrelated-write-and-reopen
@@ -693,9 +693,9 @@
                                                     {:position "append"
                                                      :blocks [{:title (str "New block links to [[Reference]], [[New Reference]], and [["
                                                                            block-id "]]")
-                                                               :children [{:title "Nested block links to [[Reference]]"}]}]})
+                                                               :children [{:title (sample "Nested block links to [[Reference]]")}]}]})
                              (semantic-json-request (str "/semantic/blocks/" block-id "?graph-id=graph-1") "PATCH"
-                                                    {:title "Edited block links to [[Reference]]"})
+                                                    {:title (sample "Edited block links to [[Reference]]")})
                              (semantic-json-request (str "/semantic/blocks/" block-id "?graph-id=graph-1") "DELETE" nil)]]
                (-> (p/with-redefs [outliner-core/insert-blocks! (fn [_ blocks target opts]
                                                                   (swap! calls conj [:insert blocks target opts])
@@ -725,10 +725,10 @@
                                 (:block/title (first inserted-blocks))))
                          (is (= (set (map #(vector :block/uuid %) expected-refs))
                                 (set (:block/refs (first inserted-blocks)))))
-                         (is (= (str "Nested block links to [[" reference-id "]]")
+                         (is (= (str (sample "Nested block links to [[") reference-id "]]")
                                 (:block/title (first nested-blocks))))
                          (is (= #{[:block/uuid reference-id]} (set (:block/refs (first nested-blocks)))))
-                         (is (= (str "Edited block links to [[" reference-id "]]")
+                         (is (= (str (sample "Edited block links to [[") reference-id "]]")
                                 (:block/title saved-block)))
                          (is (= #{[:block/uuid reference-id]} (set (:block/refs saved-block)))))
                        (is (= #{:insert :save :delete} (set (map first @calls))))))
@@ -1567,7 +1567,7 @@
           (d/listen! conn ::creator-reports #(swap! reports conj %))
           (-> (p/let [page (call alice "/semantic/pages?graph-id=graph-1" "POST" {:title (sample "Authored page")})
                       inserted (call alice (str "/semantic/blocks/" (:uuid page) "/children?graph-id=graph-1") "POST"
-                                     {:position "append" :blocks [{:title "First [[New reference]]"} {:title (sample "Second")}]})
+                                     {:position "append" :blocks [{:title (sample "First [[New reference]]")} {:title (sample "Second")}]})
                       block-id (get-in inserted [:blocks 0 :uuid])
                       blank-id (get-in inserted [:blocks 1 :uuid])
                       _cleared (d/transact! conn [[:db/add [:block/uuid (uuid blank-id)] :block/title ""]])
@@ -3278,7 +3278,7 @@
             _ (d/transact! conn [{:block/uuid page :block/name (sample "nested paste")
                                   :block/title (sample "Nested paste")}])
             before (storage/get-t sql)
-            items (vec (concat (block-tx (str child) child "Nested block" (str parent))
+            items (vec (concat (block-tx (str child) child (sample "Nested block") (str parent))
                                (large-block-insert-tx page 72)
                                (block-tx (str parent) parent "Pasted parent" page-ref)))
             expected (:db-after (d/with @conn items))
@@ -4011,7 +4011,7 @@
 
 (deftest import-snapshot-stream-reads-the-visible-bytes-of-each-chunk-test
   (async done
-         (let [rows [[42 "payload" nil] [43 "fragmented" nil]]
+         (let [rows [[42 (sample "payload") nil] [43 (sample "fragmented") nil]]
                frame (#'sync-handler/frame-bytes (snapshot/encode-rows [(first rows)]))
                second-frame (#'sync-handler/frame-bytes (snapshot/encode-rows [(second rows)]))
                backing (js/Uint8Array. (+ 11 (.-byteLength frame)))
