@@ -62,6 +62,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           base=$BASE
+          if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+            base=$(git rev-parse HEAD^1)
+          fi
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$base"
