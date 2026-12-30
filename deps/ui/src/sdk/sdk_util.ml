@@ -102,9 +102,9 @@ let page_ref_names (title : string) : string list =
     match find_from title pos "[[" with
     | i when i < 0 -> List.rev acc
     | i -> (
-        match find_from title (i + 2) "]]" with
-        | j when j < 0 -> List.rev acc
-        | j ->
+        match Str_util.page_ref_close title (i + 2) with
+        | None -> List.rev acc
+        | Some j ->
             let inner = String.trim (String.sub title (i + 2) (j - i - 2)) in
             go (j + 2)
               (if inner = "" || Wire.is_uuid_string inner || List.mem inner acc
