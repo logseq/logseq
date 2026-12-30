@@ -2203,9 +2203,13 @@ let dispatch_command cid =
          | _ -> ())
     | None -> ()
   in
-  let input key = Option.iter (fun editing ->
-      apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev ~synthetic:true key, false))) (S.editing ())
+  (* Web shortcuts bypass the editor surface's synchronous flush. Publish
+     the edit and its caret together before the next key sees the DOM. *)
+  let input ?(synthetic = true) key = Option.iter (fun editing ->
+      let apply () = apply_input ?frame:!S.active_frame editing.S.uuid
+          (Edit_input.Key (Edit_model.key_ev ~synthetic key, false)) in
+      if Ui_services.env_edit_units () = `U16 then Runtime.publish_together apply
+      else apply ()) (S.editing ())
   in
   match S.editing (), cid with
   | Some e, _ when not e.S.model.markup -> ()
@@ -2239,17 +2243,12 @@ let dispatch_command cid =
        | None -> A.extend_selection up)
   | _, ("editor/select-block-up" | "editor/select-block-down") ->
       A.shift_arrow_select (cid = "editor/select-block-up")
-  | Some editing, ("editor/up" | "editor/down" | "editor/left" | "editor/right") ->
+  | Some _, ("editor/up" | "editor/down" | "editor/left" | "editor/right") ->
       let key = match cid with
         | "editor/up" -> "ArrowUp" | "editor/down" -> "ArrowDown"
         | "editor/left" -> "ArrowLeft" | _ -> "ArrowRight"
       in
-      (* Web shortcuts bypass the surface event handler and its synchronous
-         flush. Publish the measured caret with the movement in one pass. *)
-      let move () = apply_input ?frame:!S.active_frame editing.S.uuid
-          (Edit_input.Key (Edit_model.key_ev key, false)) in
-      if Ui_services.env_edit_units () = `U16 then Runtime.publish_together move
-      else move ()
+      input ~synthetic:false key
   | Some editing, "editor/follow-link" ->
       follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid

@@ -896,6 +896,19 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       insert('X'); assert(text() === opener + 'X' + closer, {opener, replaced: text()});
     });
   }
+  await test('Regression: deletion commands publish text and caret in the key event', async () => {
+    await fixture(['abc']);
+    key('End');
+    insert('[');
+    key('Backspace');
+    assert(text() === 'abc' && input().__lsEd.caret_off === 3, {value: text(), offset: input().__lsEd.caret_off});
+    key('Backspace');
+    assert(text() === 'ab' && input().__lsEd.caret_off === 2, {value: text(), offset: input().__lsEd.caret_off});
+    key('Home');
+    key('Delete');
+    assert(text() === 'b' && input().__lsEd.caret_off === 0, {value: text(), offset: input().__lsEd.caret_off});
+  });
+
   await test('Regression: nested reference autopair deletion and overtype', async () => {
     await fixture(['']); insert('['); insert('['); await pause(50);
     assert(text() === '[[]]' && input().__lsEd.caret_off === 2, {value: text(), offset: input().__lsEd.caret_off});
