@@ -16,4 +16,6 @@
       :title-key :view.table/live-query-title
       :view-uuid (:block/uuid view-entity)
       :view-feature-type :query-result
-      :query-row-uuids result*}))])
+      :query-row-uuids result*
+      :collapsed-view-uuids (when (true? (:logseq.property.view/collapsed? view-entity))
+                              #{(:block/uuid view-entity)})}))])

@@ -1632,4 +1632,52 @@
           "Collapsed state from :views is on the pending entity before use-block.")
       (is (false? (#'views/view-start-active? {} (first @rendered)))))))
 
+(deftest option-after-placeholder-expand-overrides-default-collapsed-test
+  (is (= {:foldable-options {:default-collapsed? false}}
+         (#'views/option-after-placeholder-expand {})))
+  (is (= {:foldable-options {:default-collapsed? false
+                             :title-trigger? false}}
+         (#'views/option-after-placeholder-expand
+          {:foldable-options {:default-collapsed? true
+                              :title-trigger? false}}))
+      "Linked References settings must not re-collapse the foldable after an explicit expand."))
+
+(deftest collapsed-placeholder-resolves-view-parent-for-new-tabs-test
+  (let [owner-uuid (random-uuid)
+        view-uuid (random-uuid)
+        owner {:db/id 99 :block/uuid owner-uuid}
+        captured (atom nil)]
+    (with-redefs [db-hooks/use-block (fn [uuid]
+                                       (when (= uuid owner-uuid) owner))
+                  views/views-tab (fn [view-parent _current _opts]
+                                    (reset! captured view-parent)
+                                    [:div.views "tabs"])]
+      (render-static
+       (views/view-aux {:block/uuid view-uuid
+                        :logseq.property.view/collapsed? true}
+                       {:view-feature-type :class-objects
+                        :view-parent-uuid owner-uuid
+                        :view-uuids [view-uuid]
+                        :set-current-view-uuid! identity}))
+      (is (= owner @captured)
+          "A collapsed revisit must resolve the tag owner so Add new view can insert a tab."))))
+
+(deftest query-result-honors-collapsed-view-uuids-before-mount-test
+  (let [view-uuid (random-uuid)
+        rendered (atom nil)]
+    (with-redefs [db-hooks/use-resource (constantly nil)
+                  db-hooks/use-block (constantly nil)
+                  views/view-aux (fn [view option]
+                                   (reset! rendered [view option])
+                                   [:span "view"])]
+      (render-static
+       (views/view {:view-uuid view-uuid
+                    :view-feature-type :query-result
+                    :collapsed-view-uuids #{view-uuid}}))
+      (is (= {:block/uuid view-uuid
+              :logseq.property.view/collapsed? true}
+             (first @rendered))
+          "Query results pass persisted collapse in before view-aux mounts.")
+      (is (false? (#'views/view-start-active? {} (first @rendered)))))))
+
 
