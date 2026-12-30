@@ -44,6 +44,7 @@ val asset_file_label : title:string -> uuid:string -> ext:string -> string
 val gallery_asset_ident :
   asset_class:bool ->
   infer:bool -> cover_idents:string list -> view_ent option -> string option
+val gallery_display_property : asset_ident:string option -> string -> bool
 val gallery_display_idents :
   column_idents:string list ->
   asset_ident:string option -> view_ent option -> string list

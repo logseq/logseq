@@ -178,7 +178,7 @@ let on_sync ?(watch = watch_all) run : sync_sub =
 let off_sync sub =
   sync_subs := List.filter (fun candidate -> candidate != sub) !sync_subs
 
-(* watches that follow live data (e.g. sidebar items) re-declare after
+(* watches that follow live data (e.g. pane documents) re-declare after
    each refresh *)
 let set_watch s w = s.watch <- w
 
@@ -196,6 +196,8 @@ let key_tag (k : Wire.t) =
    on non-empty keys would suppress the common case. Spurious edges are
    harmless — the signal is advisory and rate-limited downstream. *)
 let graph_changed_hook : (unit -> unit) ref = ref (fun () -> ())
+let graph_config_dirty_gen = ref 0
+let mark_graph_config_dirty () = incr graph_config_dirty_gen
 
 let run_sync_subs (affected : Wire.t list) =
   !graph_changed_hook ();
@@ -260,7 +262,7 @@ let take_nav_mark () =
 
 (* Worker_events clears its stashed broadcast deltas on every route
    change (avoids a Runtime -> Worker_events cycle) *)
-let on_navigate : (unit -> unit) ref = ref (fun () -> ())
+let on_navigate : (Model.route option -> unit) ref = ref (fun _ -> ())
 
 (* the rest of the cycle-breaking callbacks, one documented record —
    each field is registered once by its owning module *)

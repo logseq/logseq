@@ -48,6 +48,10 @@ val request_pdf_export :
   ref
 val doc_elements_provider : (unit -> Js.Json.t list) ref
 val subtree_elements_provider : (int -> Js.Json.t list) ref
+val node_by_id_provider :
+  ((unit -> Js.Json.t list) * (string -> Js.Json.t option)) option ref
+val simple_selector_provider :
+  ((unit -> Js.Json.t list) * (string list -> string list -> all:bool -> Js.Json.t list)) option ref
 val node_alive_provider : (int -> bool) ref
 val node_snapshot_provider : (int -> Js.Json.t option) ref
 val query_selector : element -> string -> element option
@@ -56,7 +60,7 @@ val doc_query_selector : string -> element option
 val doc_query_selector_all : string -> element list
 val note_input_event : event -> unit
 val get_attribute : element -> string -> string option
-val default_event : string -> event -> unit
+val default_event : open_link:(shift:bool -> string -> unit) -> string -> event -> unit
 val value : element -> string
 val set_value : element -> string -> unit
 val set_selection_range : element -> int -> int -> unit
@@ -102,9 +106,9 @@ val button : Js.Json.t -> int
 val el_set_attr : element -> string -> string -> unit
 val el_class_add : element -> string -> unit
 val el_class_remove : element -> string -> unit
-val el_scroll_into_view : element -> unit
+val el_scroll_into_view : ?edge:[ `Start | `End ] -> element -> unit
 val el_scroll_by : element -> float -> float -> unit
-val el_set_scroll_top : element -> float -> unit
+val el_set_scroll_top : ?clamp:bool -> element -> float -> unit
 val el_click : element -> unit
 val el_select_text : element -> unit
 val el_set_checked : element -> bool -> unit

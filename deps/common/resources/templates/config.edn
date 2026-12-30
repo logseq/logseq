@@ -70,21 +70,10 @@
  ;; Default value: false
  ;; :publishing/all-pages-public? false
 
- ;; Define the default home page and sidebar status.
- ;; If unspecified, the journal page will be loaded on startup and the right sidebar will stay hidden.
- ;; The `:page` value represents the name of the page displayed at startup.
- ;; Available options for `:sidebar` are:
- ;; - "Contents" to display the Contents page in the right sidebar.
- ;; - A specific page name to display in the right sidebar.
- ;; - An array of multiple pages, e.g., ["Contents" "Page A" "Page B"].
- ;; If `:sidebar` remains unset, the right sidebar will stay hidden.
- ;; Examples:
- ;; 1. Set "Changelog" as the home page and display "Contents" in the right sidebar:
- ;; :default-home {:page "Changelog", :sidebar "Contents"}
- ;; 2. Set "Jun 3rd, 2021" as the home page without the right sidebar:
- ;; :default-home {:page "Jun 3rd, 2021"}
- ;; 3. Set "home" as the home page and display multiple pages in the right sidebar:
- ;; :default-home {:page "home", :sidebar ["Page A" "Page B"]}
+ ;; Define the default home page.
+ ;; If unspecified, the journal page will be loaded on startup.
+ ;; Example:
+ ;; :default-home {:page "Changelog"}
 
  ;; Configure custom shortcuts.
  ;; Syntax:

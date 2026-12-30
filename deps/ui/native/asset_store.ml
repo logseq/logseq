@@ -63,6 +63,9 @@ let unlink pfs path =
   (try Sys.remove (abs_path pfs path) with _ -> ());
   Js.Promise.resolve ()
 
+let response_binary (response : Fetch.Response.t) =
+  Js.Promise.resolve response.body
+
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   Js.Promise.resolve
     (Digestif.SHA256.(to_hex (digest_bytes u8)))
@@ -76,31 +79,15 @@ let read_asset ~repo ~name =
     Js.Promise.resolve (Bytes.unsafe_of_string data)
   with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
 
-let backup_entries ~repo =
+let validate_restore_paths ~repo:_ paths =
   let promise, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
-      let result =
-        try
-          let dir = asset_dir repo in
-          let names =
-            match Unix.lstat dir with
-            | { Unix.st_kind = Unix.S_DIR; _ } -> Some (Sys.readdir dir)
-            | _ -> failwith "Graph assets path is not a directory"
-            | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None
-          in
-          Ok (match names with
-              | None -> []
-              | Some names ->
-                  Array.sort String.compare names;
-                  Array.to_list names |> List.filter_map (fun name ->
-                      let path = asset_path repo name in
-                      if (Unix.lstat path).Unix.st_kind <> Unix.S_REG then None
-                      else Some ("assets/" ^ name,
-                        In_channel.with_open_bin path In_channel.input_all)))
-        with exn -> Error exn
-      in
-      Host.enqueue (fun () ->
-        match result with Ok entries -> resolve entries | Error exn -> reject exn)) ());
+      let result = try
+        let root = graphs_dir () in
+        Daemon_client.mkdir_p root;
+        Ok (Graph_assets.validate_paths root paths)
+      with error -> Error error in
+      Host.enqueue (fun () -> match result with Ok () -> resolve () | Error e -> reject e)) ());
   promise
 
 let image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) option ref =
@@ -128,16 +115,6 @@ let publish_image_variants ~mime data =
           match result with Ok variants -> resolve variants | Error exn -> reject exn)) ());
       promise
 
-let utf16_length text =
-  let rec count offset length =
-    if offset >= String.length text then length
-    else
-      let decoded = String.get_utf_8_uchar text offset in
-      let width = if Uchar.to_int (Uchar.utf_decode_uchar decoded) > 0xffff then 2 else 1 in
-      count (offset + Uchar.utf_decode_length decoded) (length + width)
-  in
-  count 0 0
-
 let make_url (_ : Webapi.Blob.t) : string = ""
 
 let write_asset ~repo ~name ~u8 =
@@ -148,7 +125,16 @@ let write_asset ~repo ~name ~u8 =
   close_out oc;
   Js.Promise.resolve ()
 
+let write_asset_path ~repo ~path ~u8 =
+  try
+    if repo = "" || not (Str_util.valid_relative_path path) then invalid_arg "Invalid graph asset path";
+    Graph_assets.restore (asset_dir repo) path (Bytes.unsafe_to_string u8);
+    Js.Promise.resolve ()
+  with error -> Js.Promise.reject error
+
 let delete_asset ~(repo : string) ~(name : string) : unit Js.Promise.t =
   let path = asset_path repo name in
   (try Sys.remove path with _ -> ());
   Js.Promise.resolve ()
+
+let clear_repo_urls ~repo:_ = ()

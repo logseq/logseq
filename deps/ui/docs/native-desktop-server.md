@@ -16,7 +16,8 @@ Configuration is stored as EDN in `configs.edn` under the native app support dir
 
 - `server/autostart` starts the HTTP server when the native app boots, provided the desktop HTTP server feature is enabled in settings.
 - `server/mcp-enabled?` registers the `/mcp` route on that server.
-- API and MCP requests require `Authorization: Bearer <token>` when the server is enabled. `/` is the only unauthenticated route.
+- API and MCP requests require `Authorization: Bearer <token>` when the server is enabled. The landing page at `/` is public.
+- Set `LOGSEQ_CHATS_ORIGIN` to the exact trusted web origin to enable the optional `/chats` WebSocket on `127.0.0.1`. The browser and server verify a per-start pairing code before sending chat data. Pairing grants no API, MCP or graph access. See [Chats](../README.md#chats).
 - The native settings UI exposes the same runtime controls as the desktop app: the HTTP server feature switch in Features, the MCP switch in AI settings, and the header server menu for start/stop/restart, tokens, host, port, and autostart. Manual file edits are read when the app boots; UI edits are saved back to the same file.
 
 ## HTTP API

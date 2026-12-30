@@ -85,22 +85,32 @@ let panel ~key ?(style_class = "panel-wrap") ?margin_bottom children =
   C.group ~key ~style_class ?margin_bottom ~dividers:false ~gap:14 children
 
 let file_row ~key ~label ~button file =
-  C.action_row ~key ~label:(T.t label)
+  C.action_row ~key ~label
     ~actions:[Ui_components.button ~key:(key ^ "-open") ~variant:`outline ~size:`sm
-       ~text:(T.t button) ~on_press:(fun _ ->
+       ~text:button ~on_press:(fun _ ->
          Dialogs_state.close_named "settings";
          !S.open_file file) []] ()
 
+let titlebar = ref None
+let install_titlebar ~get ~set = titlebar := Some (get, set)
+
 let general_pane ctx =
   column ~key:"pane-general" ~style_class:"panel-wrap" ~gap:18 ~min_width:0
-    [ C.group ~key:"about" [version_row (); language_row ctx]
+    [ C.group ~key:"about" ([version_row (); language_row ctx] @
+        match !titlebar with
+        | None -> []
+        | Some (get, set) ->
+            [C.toggle_row ~key:"native-titlebar" ~label:(T.t "settings.general/native-titlebar")
+               ~detail:[Ui_components.form_desc ~key:"native-titlebar-detail"
+                 ~value:(T.t "settings.general/native-titlebar-new-windows")]
+               ~on:(get ()) ~on_checked:(fun on -> set on; S.poke ()) ()])
     ; A.group ~shortcut_hint ~compact:false ctx
     ; C.group ~key:"typography" [A.editor_font_row ()]
     ; C.group ~key:"configuration"
-      [ file_row ~key:"cfg" ~label:"settings.general/custom-configuration"
-          ~button:"settings.general/edit-config-edn" `Config
-      ; file_row ~key:"css" ~label:"settings.general/custom-theme"
-          ~button:"settings.general/edit-custom-css" `Css ] ]
+      [ file_row ~key:"cfg" ~label:(T.t "settings.general/custom-configuration")
+          ~button:(T.t "settings.general/edit-config-edn") `Config
+      ; file_row ~key:"css" ~label:(T.t "settings.general/custom-theme")
+          ~button:(T.t "settings.general/edit-custom-css") `Css ] ]
 
 (* ---- editor pane ---- *)
 
@@ -179,6 +189,8 @@ let date_format_row ctx =
          ])
     ()
 
+let toggle_detail ~key label = Ui_components.form_desc ~key ~value:(T.t label)
+
 let editor_pane ctx =
   panel ~key:"pane-editor"
     [ date_format_row ctx
@@ -192,6 +204,12 @@ let editor_pane ctx =
     ; cfg_row ~key:"fullb"
         ~label:(T.t "settings.editor/show-full-blocks")
         ~cfg:"ui/show-full-blocks?" ~default:false ()
+    ; C.toggle_row ~key:"task-history"
+        ~label:(T.t "settings.editor/show-task-history")
+        ~detail:[toggle_detail ~key:"task-history-desc" "settings.editor/show-task-history-desc"]
+        ~on:(S.config_bool "ui/show-task-history?" ~default:false)
+        ~on_checked:(S.config_set_bool "ui/show-task-history?")
+        ()
     ; cfg_row ~key:"pasting"
         ~label:(T.t "settings.editor/preferred-pasting-file")
         ~label_extra:[ C.info_icon ~key:"pasting-i" ~title:(T.t "settings.editor/preferred-pasting-file-hint") ]
@@ -233,8 +251,6 @@ let storage_url key default =
       if String.trim v = "" then default else v
   | None -> default
 
-let toggle_detail ~key label = Ui_components.form_desc ~key ~value:(T.t label)
-
 let advanced_pane () =
   panel ~key:"pane-advanced"
     [ (match !updater with
@@ -245,12 +261,11 @@ let advanced_pane () =
                service.set_auto automatic;
                updater := Some {service with automatic};
                S.poke ()) ())
-    ; C.toggle_row ~key:"usage"
-        ~label:(T.t "settings.advanced/disable-sentry")
-        ~detail:
-          [ toggle_detail ~key:"usage-d" "settings.advanced/disable-sentry-desc" ]
-        ~on:(not (S.instrument_disabled ()))
-        ~on_checked:S.set_usage_diagnostics ()
+    ; (if S.supports_automatic_backups () then
+         C.toggle_row ~key:"automatic-backups" ~label:(T.t "settings.advanced/automatic-backups")
+           ~detail:[toggle_detail ~key:"automatic-backups-desc" "settings.advanced/automatic-backups-desc"]
+           ~on:(S.automatic_backups ()) ~on_checked:S.set_automatic_backups ()
+       else Logseq_el.fragment [])
     ; C.action_row ~key:"syncurl"
         ~label:(T.t "settings.sync-server/url")
         ~actions:
@@ -358,13 +373,14 @@ let features_pane ctx =
           else [])
         ~on:(S.plugin_system ()) ~on_checked:S.set_plugin_system ()
     ; (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then markdown_mirror_row ctx else Logseq_el.fragment [])
-    ; C.toggle_row ~key:"cards"
-        ~label:(T.t "settings.features/enable-flashcards")
-        ~on:(S.config_bool "feature/enable-flashcards?" ~default:true)
-        ~on_checked:(fun checked ->
-          S.config_set_bool "feature/enable-flashcards?" checked)
-        ()
     ]
+
+let core_plugins_pane () =
+  let row (plugin : Core_plugins.plugin) =
+    cfg_row ~key:plugin.key ~label:(T.t plugin.label)
+      ~detail:[toggle_detail ~key:(plugin.key ^ "-description") plugin.description]
+      ~cfg:plugin.config ~default:true () in
+  panel ~key:"pane-core-plugins" (List.map row (Core_plugins.available ()))
 
 module Account_settings = struct
   let enabled = false
@@ -646,6 +662,7 @@ module Account_settings = struct
     in
     let revoke id =
       Dialogs_state.ask ~title:(pat "revoke") ~desc:(pat "revoke-confirm")
+        ~destructive:true ~confirm_label:(pat "revoke")
         ~on_confirm:(fun () ->
           set pending true;
           run ctx (graph_token_request Fetch.Delete (url ^ "/" ^ Ui_services.uri_encode_component id))
@@ -918,7 +935,8 @@ let nav_items () =
     ; item "editor" "writing" "#287bd3"
     ; item "keymap" "keyboard" "#7354c6"
     ; item "advanced" "bulb" "#b58a15"
-    ; item "features" "app-feature" "#d76a22" ]
+    ; item "features" "app-feature" "#d76a22"
+    ; item "core-plugins" "puzzle" "#287bd3" ]
   @ (if Rtc_flows.logged_in () then
        [ item "collaboration" "users" "#159486"; item "encryption" "lock" "#36934e" ]
      else [])
@@ -933,6 +951,7 @@ let pane_of ~keymap ms ctx tab =
       Settings_shortcuts.keymap_pane ~state:keymap ~placement:`Settings ()
   | "advanced" -> advanced_pane ()
   | "features" -> features_pane ctx
+  | "core-plugins" -> core_plugins_pane ()
   | "developer" -> developer_pane ()
   | "account" when Account_settings.enabled -> Account_settings.account
   | "encryption" when Rtc_flows.logged_in () -> Account_settings.encryption
@@ -981,7 +1000,10 @@ let inner ?(window = false) ms : t =
      Only consume the requested tab and read journal settings once ready. *)
   if not window || (Runtime.model ()).Model.phase = Model.Ready then S.activate ();
   let items = nav_items () in
-  let field, query, clear, results = N.search_settings ~updates:(Option.is_some !updater) items ctx in
+  let field, query, clear, results =
+    N.search_settings ~updates:(Option.is_some !updater)
+      ~titlebar:(Option.is_some !titlebar) items ctx
+  in
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in

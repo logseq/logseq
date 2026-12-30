@@ -105,24 +105,6 @@ let hex_of_rgba { r; g; b; a } =
   if a >= 0.999 then base
   else base ^ Printf.sprintf "%02x" (int_of_float (Float.round (clamp01 a *. 255.)))
 
-let hsl_to_rgb h s l =
-  let h = Float.rem h 360. /. 60. in
-  let h = if h < 0. then h +. 6. else h in
-  let s = clamp01 (s /. 100.) and l = clamp01 (l /. 100.) in
-  let c = (1. -. Float.abs ((2. *. l) -. 1.)) *. s in
-  let x = c *. (1. -. Float.abs (Float.rem h 2. -. 1.)) in
-  let m = l -. (c /. 2.) in
-  let r, g, b =
-    if h < 1. then c, x, 0.
-    else if h < 2. then x, c, 0.
-    else if h < 3. then 0., c, x
-    else if h < 4. then 0., x, c
-    else if h < 5. then x, 0., c
-    else c, 0., x
-  in
-  let channel v = int_of_float (Float.round ((v +. m) *. 255.)) in
-  channel r, channel g, channel b
-
 let rgb_to_hsl { r; g; b; _ } =
   let rf = float_of_int r /. 255. and gf = float_of_int g /. 255. and bf = float_of_int b /. 255. in
   let maxc = Float.max rf (Float.max gf bf) and minc = Float.min rf (Float.min gf bf) in
@@ -159,7 +141,7 @@ let color_of_literal json =
       let number key = Option.bind (List.assoc_opt key entries) Json.as_number in
       (match number "h", number "s", number "l" with
        | Some h, Some s, Some l ->
-           let r, g, b = hsl_to_rgb h s l in
+           let r, g, b = Ui_theme.Contrast.hsl_to_rgb h s l in
            let a = Option.value (number "alpha") ~default:1. in
            Some { r; g; b; a }
        | _ -> None)
@@ -703,7 +685,8 @@ let compile_mode mode document tree =
       ; editor = e
       ; scene
       ; components = Ui_theme.components c
-      ; vars = base.vars @ canonical @ opt_in_vars
+      ; vars =
+          base.vars @ canonical @ Ui_theme.workspace_vars_for mode c @ opt_in_vars
       ; palette_overrides = List.rev !palette
       } )
 

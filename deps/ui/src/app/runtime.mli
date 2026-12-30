@@ -9,6 +9,7 @@ val model_source : Model.t Signal.signal option ref
 val app_scheduler : Signal.scheduler option ref
 val model_signal : unit -> Model.t Signal.signal
 val repo : unit -> string
+val short_graph_name : string -> string
 val route : unit -> Model.route
 val current_repo : string option ref
 val current_page : Model.page option ref
@@ -67,7 +68,7 @@ val reload_result_current : reload_result -> bool
 val remote_graph_gone : (unit -> unit) ref
 val add_repo : (string -> unit) ref
 val local_graph_gone : (string -> unit) ref
-val on_navigate : (unit -> unit) ref
+val on_navigate : (Model.route option -> unit) ref
 val journal_item_key : Model.page -> string
 val journals_sig : Signal.scheduler -> Model.page array Signal.state
 val push_journals_items : Model.page list -> unit
@@ -86,6 +87,8 @@ val push_journal_page : Model.page -> unit
 val clear_journal_items : unit -> unit
 val after_page_load : (string * (unit -> unit)) option ref
 val on_page_loaded : string -> (unit -> unit) -> unit
+val add_nav_load_done_listener : (unit -> unit) -> unit -> unit
+val notify_nav_load_done : unit -> unit
 val schedule_flush : ((unit -> unit) -> unit) ref
 val flush_is_deferred : unit -> bool
 val flush_now : unit -> unit

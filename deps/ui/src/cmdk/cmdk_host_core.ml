@@ -1,7 +1,7 @@
 (* Shared cmdk services implementation — the full services record the
    portable cmdk_state/cmdk_view need, written once against Ui_services
    and the app modules both runtimes share. The genuinely
-   platform-divergent pieces (regex/normalize/random primitives, promise
+   platform-divergent pieces (regex/normalize primitives, promise
    rejection semantics, the keydown extraction, the theme backends, and
    a handful of command wirings) arrive through the [env] record each
    runtime supplies: src/cmdk/cmdk_host.ml for the browser,
@@ -10,8 +10,7 @@
 module Svs = Cmdk_services
 
 type env =
-  { random : unit -> float
-  ; normalize : string -> string
+  { normalize : string -> string
   ; first_url : string -> string option
   ; publishing : unit -> bool
   ; is_mac : unit -> bool
@@ -25,7 +24,6 @@ type env =
   ; install_keydown : Signal.scope -> (Svs.key_ev -> Svs.key_answer) -> unit
   ; editor_command : string -> unit
   ; cycle_todo : string list -> unit
-  ; sidebar_scroller_selector : string
   }
 
 let cmd_of (c : Commands_data.cmd) : Svs.cmd =
@@ -40,23 +38,38 @@ let route_page () =
   | Model.Page p | Model.Block_zoom p -> Some p
   | _ -> None
 
+let editing_target_of (e : Editor_state.editing) : Svs.editor_target =
+  let caret = (e.Editor_state.model).Edit_model.caret in
+  { Svs.target_uuid = e.Editor_state.uuid
+  ; target_scope = e.Editor_state.scope
+  ; target_caret =
+      Outliner_ops.caret_after_title_trim e.Editor_state.uuid
+        e.Editor_state.buffer caret
+  ; target_submit_on_enter = e.Editor_state.submit_on_enter
+  ; target_reopen = e.Editor_state.reopen
+  }
+
+let selection_target_of (snapshot : Editor_state.selection_snapshot) =
+  let repo = Runtime.repo () and route = Runtime.route () in
+  fun () ->
+    let superseded =
+      Editor_state.selection_active ()
+      && Editor_state.selection_scope () = snapshot.snapshot_scope in
+    if Runtime.repo () = repo && Runtime.route () = route && not superseded then
+      Editor_actions.restore_selection_snapshot snapshot
+
 let icon_choice = function
   | Icon_picker.Remove -> Svs.Icon_remove
   | Icon_picker.Emoji id -> Svs.Icon_emoji id
   | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
 
-let with_sidebar f =
-  match !Sidebar_state.st_ref with
-  | Some sst -> f sst
-  | None -> ()
-
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = env.publishing
+  ; breadcrumb_titles = Title_refs.breadcrumb_titles
   ; is_mac = env.is_mac
   ; matches_shortcut = (fun cid ev -> Keymap_data.matches_key cid
         ~key:ev.Svs.key ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt)
   ; dev_build = env.dev_build
-  ; random = env.random
   ; now_ms = Js.Date.now
   ; console_error = env.console_error
   ; i18n = I18n.t
@@ -110,7 +123,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; on_page_loaded = Runtime.on_page_loaded
   ; journals_target = (fun () -> env.task_of (Router.go_to_journals_target ()))
   ; resolve_route = Router.resolve
-  ; jump_to_anchor = Router.jump_to_anchor
   ; set_input_value =
       (fun v ->
         match Ui_services.dom_query (root ^ " .cp__cmdk-search-input") with
@@ -170,7 +182,8 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
             | Some el ->
                 h.click
                   { search_button =
-                      el.Ui_services.closest "#search-button" <> None
+                      el.Ui_services.closest "#search-button" <> None ||
+                      el.Ui_services.closest "#split-add" <> None
                   ; mod_key = (if env.is_mac () then ev.Ui_services.meta else ev.Ui_services.ctrl)
                   ; shift = ev.Ui_services.shift
                   ; inside_modal =
@@ -205,7 +218,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
-  ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:env.commands_desktop ()))
+  ; commands = (fun () ->
+      let model = Runtime.model () in
+      let hidden = Plugin_slots.navigation () |> List.filter_map (fun (item : Plugin_slots.navigation) ->
+        if item.enabled model then None else Some item.shortcut) in
+      Commands_data.current_table ~desktop:env.commands_desktop ()
+      |> List.filter_map (fun (c : Commands_data.cmd) ->
+           if List.mem c.id hidden then None else Some (cmd_of c)))
   ; plugin_commands =
       (fun () -> List.map cmd_of (Plugin_host.palette_commands ()))
   ; installed_themes = env.installed_themes
@@ -216,7 +235,21 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
       (fun name -> Plugin_host.hook_app name Js.Json.null Js.Json.null)
   ; editor_ready = Editor_state.ready
   ; editing_uuid = Editor_state.editing_uuid
+  ; editing_target =
+      (fun () -> Option.map editing_target_of (Editor_state.editing ()))
+  ; capture_focus_return = Dialogs_state.capture_focus_return
+  ; restore_editing =
+      (fun target ->
+        match target.Svs.target_reopen with
+        | Some reopen -> reopen target.Svs.target_caret
+        | None ->
+            Editor_actions.focus_or_enter_edit
+              ~submit_on_enter:target.Svs.target_submit_on_enter
+              ~scope:target.Svs.target_scope
+              target.Svs.target_uuid target.Svs.target_caret)
   ; editing = (fun () -> Editor_state.editing () <> None)
+  ; selection_target =
+      (fun () -> Option.map selection_target_of (Editor_state.selection_snapshot ()))
   ; selected_uuids = Editor_actions.selected_uuids
   ; selected_set =
       (fun () -> Editor_state.String_set.elements (Editor_state.selected ()))
@@ -232,15 +265,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; apply_ops =
       (fun ops -> env.task_of (Outliner_ops.apply_and_refresh ops))
   ; refresh_page = (fun () -> ignore (Outliner_ops.refresh_page ()))
-  ; entity_has_prop =
-      (fun ~uuid ~prop ->
+  ; blocks_have_icon =
+      (fun uuids ->
         env.task_of
           (Js.Promise.then_
-             (fun first ->
-               Js.Promise.resolve
-                 (Properties_data.getf (Properties_data.untag first) prop
-                  <> None))
-             (Properties_data.entity_by_uuid uuid)))
+             (fun blocks ->
+               Js.Promise.resolve (List.exists (fun block -> Node_icon.own block <> None) blocks))
+             (Editor_cmds.get_blocks (Runtime.repo ()) uuids)))
   ; open_tag_dialog = Dialogs_state.open_tag
   ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =
@@ -293,52 +324,17 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; settings_toggle_theme = (fun () -> Settings_view.toggle_theme ())
   ; config_bool = (fun name default -> Settings_state.config_bool name ~default)
   ; config_toggle = (fun name default -> Settings_state.config_toggle name ~default)
-  ; sidebar_add_search =
-      (fun q ->
-        with_sidebar (fun sst ->
-          Sidebar_state.add_search_item sst q;
-          Option.iter (fun scroller -> scroller.Ui_services.set_scroll_top 0.)
-            (Ui_services.dom_query env.sidebar_scroller_selector)))
-  ; sidebar_open_uuid =
-      (fun uuid -> with_sidebar (fun sst -> Sidebar_state.open_uuid sst uuid))
   ; layout_open_tab_uuid =
       (fun uuid ->
         match !Layout_state.st_ref with
         | Some lst ->
             Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
-  ; sidebar_open_today = (fun () -> with_sidebar Sidebar_state.open_today_journal)
-  ; sidebar_open_uuids =
-      (fun us ->
-        with_sidebar (fun sst ->
-          Sidebar_state.ensure_right_open ();
-            List.iter (fun u -> Sidebar_state.open_uuid sst u) us))
-  ; sidebar_clear =
-      (* cljs :sidebar/clear — clear-sidebar-blocks! then hide-right-sidebar! *)
-      (fun () -> with_sidebar Sidebar_state.clear_items)
-  ; sidebar_close_top =
-      (fun () ->
-        with_sidebar (fun sst ->
-            match Runtime.signal_get sst.Sidebar_state.items with
-            | top :: _ -> Sidebar_state.remove_item sst top.Sidebar_state.key
-            | [] -> ()))
-  ; sidebar_ensure_contents =
-      (* cljs toggle-contents!: remove when present, otherwise add *)
-      (fun () ->
-        with_sidebar (fun sst ->
-            match
-              List.find_opt
-                (fun (it : Sidebar_state.item) -> it.key = "contents")
-                (Runtime.signal_get sst.Sidebar_state.items)
-            with
-            | Some _ -> Sidebar_state.remove_item sst "contents"
-            | None ->
-                Sidebar_state.ensure_right_open ();
-                Sidebar_state.open_sticky_item sst "contents"))
-  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
+  ; layout_open_beside = (fun uuid -> Layout_state.open_beside uuid)
+  ; sidebar_toggle_cards = (fun () -> Ui_services.dom_dispatch "ls:toggle-cards")
   ; sidebar_toggle_favorite =
-      (fun () -> with_sidebar Sidebar_state.toggle_favorite)
-  ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage
+      Plugin_slots.toggle_favorite
+  ; sidebar_recent_ids = Page_navigation.recent_ids_of_storage
   ; exit_edit = (fun () -> Editor_actions.exit_edit ~select:false)
   ; append_block = Editor_actions.append_block
   ; clear_selection = Editor_actions.clear_selection
@@ -362,17 +358,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; undo = Editor_actions.undo
   ; redo = Editor_actions.redo
   ; quick_add = Editor_actions.quick_add
-  ; toggle_own_list =
-      (fun us -> List.iter (fun u -> Editor_commands.toggle_own_list u 0) us)
+  ; toggle_own_list = Editor_cmds.toggle_numbered_list
   ; ensure_comments =
       (fun ~repo ~uuids ->
         if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)
   ; add_comment = Comments.add_comment
   ; toggle_left_sidebar = (fun () -> Runtime.send Action.Toggle_left_sidebar)
-  ; toggle_right_sidebar = (fun () ->
-      Runtime.send Action.Toggle_right_sidebar;
-      Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref)
-  ; toggle_help = (fun () -> Runtime.send Action.Help_toggle)
+  ; toggle_help = Handbook.open_help
   ; rtc_start = Rtc_ops.start
   ; rtc_stop = Rtc_ops.stop
   ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))

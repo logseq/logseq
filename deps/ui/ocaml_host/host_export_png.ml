@@ -2,8 +2,8 @@
    target's live width with virtualization disabled (every virtual-list
    viewport covers the full content extent), paint the whole tree into a
    fresh scene, rasterize the CPU renderer and crop the target rect.
-   This mirrors the web html2canvas semantics — fresh layout at export
-   dimensions, zero scroll, full content height — instead of cropping
+   This uses fresh-layout export semantics — export dimensions, zero
+   scroll, full content height — instead of cropping
    the window, which would clip scrolled-off content. *)
 
 type env = {
@@ -49,7 +49,15 @@ let find_plugin_surface_canvas store plugin surface_key =
     let canvas = ref 0 in
     Lui_store.iter_preorder ~root:!surface store (fun id ->
         if !canvas = 0 && node_has_class store id "plugin-canvas" then canvas := id);
-    if !canvas = 0 then None else Some !canvas
+    if !canvas = 0 then None
+    else begin
+      (* Neither the independent PNG layout nor the SVG serializer has
+         the live placement of a measured column inside this canvas. *)
+      let measured = ref false in
+      Lui_store.iter_preorder ~root:!canvas store (fun id ->
+        if Option.is_some (Lui_query.data_attr store id "data-plugin-layout") then measured := true);
+      if !measured then None else Some !canvas
+    end
   end
 
 let data_attr store id name =
@@ -74,23 +82,23 @@ type target_scope = {
 
 (* Projected native rows are siblings rather than descendants of their
    parent row, but they remain a preorder forest: once the next row at the
-   root's depth or above appears, the root subtree has ended. Bound that
-   scan to the owning projection section so rows from another outliner can
-   never be mistaken for children. *)
-let projection_context store id =
+   root's depth or above appears, the root subtree has ended. Embeds use a
+   different projection owner while retaining the same projection section
+   and global visual depth, so the section is the boundary that keeps rows
+   from another outliner out without stopping at embedded rows. *)
+let projection_attr store id name =
   let rec climb current =
     match data_attr store current "data-projection-key" with
-    | Some _ -> (
-        match data_attr store current "data-projection-owner",
-              data_attr store current "data-projection-section" with
-        | Some owner, Some section -> Some (owner, section)
-        | _ -> None)
+    | Some _ -> data_attr store current name
     | None -> (
         match Lui_store.parent store current with
         | Some parent -> climb parent
         | None -> None)
   in
   climb id
+
+let projection_section store id = projection_attr store id "data-projection-section"
+let projection_owner store id = projection_attr store id "data-projection-owner"
 
 let scope_for_block_target store node_id : target_scope =
   let target_nodes = Hashtbl.create 128 in
@@ -101,8 +109,8 @@ let scope_for_block_target store node_id : target_scope =
         if is_block_row_node store id then Hashtbl.replace rows id ())
   in
   add_subtree node_id;
-  (match int_data_attr store node_id "data-level", projection_context store node_id with
-   | Some root_level, Some (root_owner, root_section) ->
+  (match int_data_attr store node_id "data-level", projection_section store node_id with
+   | Some root_level, Some root_section ->
        let after_target = ref false in
        let stopped = ref false in
        Lui_store.iter_preorder store (fun id ->
@@ -111,9 +119,8 @@ let scope_for_block_target store node_id : target_scope =
              (* Rows inside the target subtree (embeds, reference panels)
                 must not terminate the scan before projected sibling rows. *)
              if not (Hashtbl.mem target_nodes id) && is_block_row_node store id then
-               match projection_context store id with
-               | Some (owner, section)
-                 when owner = root_owner && section = root_section -> (
+               match projection_section store id with
+               | Some section when section = root_section -> (
                    match int_data_attr store id "data-level" with
                    | Some level when level > root_level -> add_subtree id
                    | Some _ -> stopped := true
@@ -152,10 +159,20 @@ let find_block_node store uuid =
      | Some v -> v = uuid
      | None -> false)
   in
-  let found = ref 0 in
+  let first = ref 0 in
+  let preferred = ref 0 in
   Lui_store.iter_preorder store (fun id ->
-      if !found = 0 && matches id then found := id);
-  if !found = 0 then None else Some !found
+      if !preferred = 0 && matches id then begin
+        if !first = 0 then first := id;
+        let embedded =
+          match projection_owner store id with
+          | Some owner -> String.starts_with ~prefix:"embed:" owner
+          | None -> false
+        in
+        if not embedded then preferred := id
+      end);
+  let found = if !preferred <> 0 then !preferred else !first in
+  if found = 0 then None else Some found
 
 let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent
     () : (string * int * int) option =
@@ -177,8 +194,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
       match env.live_rect node_id with
       | None -> None
       | Some live ->
-        (* web parity: html2canvas runs at scale 1, so the export
-           resolution is logical px regardless of the window scale *)
+        (* export resolution is logical px regardless of the window scale *)
         let scale = 1. in
         let logical_w = live.Lui_scene.w /. env.scale () in
         if logical_w < 1. then None
@@ -268,7 +284,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
             in
             (* the container stretches to the export canvas; the real
                content height is the bottom of its deepest descendant —
-               the html2canvas scrollHeight equivalent *)
+               the exported scrollHeight equivalent *)
             let content_bottom = ref (target_r.Lui_scene.y +. target_r.Lui_scene.h) in
             (match block_scope with
              | Some scope ->
@@ -351,6 +367,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
                       (not (Hashtbl.mem target_nodes id))
                       && not (Hashtbl.mem target_ancestors id))
                 ; scroll_of = (fun _ -> None)
+                ; scrollbar_width = default_hooks.scrollbar_width
                 ; mounted_children = (fun _ -> None)
                 ; text_ops =
                     (fun id r fg s ->
@@ -388,7 +405,7 @@ let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface o
               ~width:scene_w ~height:scene_h ~scale ~clear;
             (* ops are in forward paint order here; everything before
                the target subtree's entry is ancestor/sibling chrome
-               that html2canvas never includes in an element snapshot *)
+               that an element snapshot never includes *)
             if !target_entry_ops > 0 then begin
               let rec drop n xs =
                 if n <= 0 then xs

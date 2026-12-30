@@ -1,6 +1,7 @@
 (* Decode host images to owned premultiplied RGBA8 pixels. JPEGs use the
-   platform decoder, including their display orientation. macOS also uses
-   ImageIO for PNG and formats not recognized by the shared decoder. *)
+   platform decoder, including their display orientation. macOS uses ImageIO
+   for PNG and formats not recognized by the shared decoder; Linux uses
+   libpng for PNG. *)
 val decode : bytes -> (Lui_scene.image, string) result
 
 (* A positive limit requests an ImageIO thumbnail for PNG/JPEG. The

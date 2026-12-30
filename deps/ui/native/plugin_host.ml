@@ -389,9 +389,11 @@ let open_pdf_viewer (_ : Js.Json.t) (_ : Js.Json.t) (_ : Js.Json.t)
 
 type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
-let unload_read_plugin = Plugin_runner.close
+let unload_read_plugin = Plugin_runner.discard
 
-type command_plugin = { id : string; generation : int; runner : Plugin_runner.t }
+type command_plugin = { id : string; generation : int; runner : Plugin_runner.t;
+  failed_panes : (string, int) Hashtbl.t;
+  pending_reveals : (string, unit ref) Hashtbl.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
@@ -399,7 +401,11 @@ let command_generation = ref 0
    the legacy LSPluginCore package surface is unavailable. The toolbar uses
    this both to show the manager button and as the stable fallback anchor
    for plugin popups whose plugin contributes no toolbar button. *)
+(* A disabled package has no runner. Keep its manager reachable so that
+   unloading the last workspace provider can be undone. *)
+let has_packages = ref (fun () -> false)
 let has_installed_plugins () =
+  !has_packages () ||
   Hashtbl.fold (fun _ slot present ->
     present || Option.fold ~none:false
       ~some:(fun plugin -> Plugin_runner.current plugin.runner) !slot)
@@ -423,8 +429,9 @@ let load_command_plugin ~renderers ~id ~grants ~source =
       | Some _ | None -> () in
     let activation = Plugin_runner.start_commands ~renderers ~id ~grants ~source in
     Ui_task.create ~cancel:(fun () ->
-      Option.iter (fun plugin -> Plugin_runner.close plugin.runner) !slot;
-      Ui_task.cancel activation; remove (); bump ())
+      remove ();
+      Ui_task.cancel_or_dispose activation (Result.iter Plugin_runner.discard);
+      bump ())
       (fun ~resolve ~reject ->
         ignore (Ui_task.catch
           (Ui_task.bind activation (fun result ->
@@ -434,9 +441,9 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   let reserved = match Hashtbl.find_opt command_plugins key with
                     | Some live -> live == slot | None -> false in
                   if not reserved then begin
-                    Plugin_runner.close runner; Error Plugin_protocol.Cancelled
+                    Error Plugin_protocol.Cancelled
                   end else begin
-                    let plugin = { id=key; generation; runner } in
+                    let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4; pending_reveals=Hashtbl.create 4 } in
                     slot := Some plugin;
                     !Plugin_broker.macro_change_hook ();
                     Ok plugin
@@ -445,24 +452,21 @@ let load_command_plugin ~renderers ~id ~grants ~source =
           (fun error -> remove (); reject error; Ui_task.resolve ())))
   end
 
-let unload_command_plugin plugin =
-  Plugin_runner.close plugin.runner;
-  (* Surface ownership ends with the runtime. A crash/unload must not leave
-     a popup cell pointing at a dead plugin: the overlay would remain open
-     (or reappear anchored to nothing) with no live event or focus owner. *)
-  (match !(Popup_visible.st) with
-   | Some cell ->
-       (match Runtime.signal_get cell with
-        | Some (open_id, _, _) when open_id = plugin.id ->
-            Runtime.signal_set cell None
-        | _ -> ())
-   | None -> ());
+let retire_command_plugin shutdown plugin =
+  shutdown plugin.runner;
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
-      Hashtbl.remove command_plugins plugin.id
+      Hashtbl.remove command_plugins plugin.id;
+      Option.iter (fun cell ->
+        match Runtime.signal_get cell with
+        | Some (open_id, _, _) when open_id = plugin.id -> Runtime.signal_set cell None
+        | _ -> ()) !(Popup_visible.st)
   | Some _ | None -> ());
   bump ()
+
+let close_command_plugin = retire_command_plugin Plugin_runner.close
+let unload_command_plugin = retire_command_plugin Plugin_runner.discard
 
 (* global fan-out to every live plugin's subscriptions of the kind.
    Graph events are rate-limited: tx batches land many times per second
@@ -569,10 +573,44 @@ let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed
     (Json.Object ["mode", Json.String mode])
 
-(* Unlike the advisory graph event, each DB notification corresponds to a
-   transaction. Capture subscribers before deferring and keep the report on
-   its originating graph, even if a navigation happens before delivery. *)
+let subscribed kind =
+  let found = ref false in
+  Plugin_runner.iter_instances (fun _ runner ->
+    if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then found := true);
+  !found
+
+let query_edge = ref None
+let notify_queries repo reset =
+  if subscribed Plugin_protocol.Event_query_changed then match !query_edge with
+  | Some (pending_repo, previous) when pending_repo = repo ->
+      query_edge := Some (repo, previous || reset)
+  | _ ->
+      query_edge := Some (repo, reset);
+      ignore (Host.set_timeout (fun () ->
+        match !query_edge with
+        | Some (pending_repo, reset) when pending_repo = repo ->
+            query_edge := None;
+            if (Runtime.model ()).repo = Some repo then
+              Plugin_runner.iter_instances (fun id runner ->
+                let kind = Plugin_protocol.Event_query_changed in
+                if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then
+                  match Plugin_protocol.plugin_id id with
+                  | Error _ -> ()
+                  | Ok pid ->
+                      let services, reads = Plugin_read_services.capture ~id:pid in
+                      Plugin_runner.fire_event runner kind ~args:(Json.Object ["reset", Json.Bool reset]) services reads)
+        | _ -> ()) 0)
+
+(* DB subscribers receive each transaction on its originating graph. Query
+   observers only need a coalesced invalidation for their latest projection. *)
 let fire_db_hooks payload =
+  (match Wire.map_get_string payload "repo" with
+   | Some repo when (Runtime.model ()).repo = Some repo ->
+       let reset = match Wire.get payload "tx-data" with
+         | Some (Wire.Array datoms) -> List.length datoms > 512
+         | _ -> true in
+       notify_queries repo reset
+   | _ -> ());
   let kind = Plugin_protocol.Event_db_changed in
   let recipients = ref [] in
   Plugin_runner.iter_instances (fun id runner ->
@@ -586,20 +624,15 @@ let fire_db_hooks payload =
       let blocks = entries "blocks" and deleted = entries "deleted" in
       let report = match Wire.get payload "tx-data" with
         | Some (Wire.Array datoms) when List.length blocks + List.length deleted <= 512 ->
-            (* Preserve attribute namespaces in IDatom tuples. The entity
-               converter normally strips the block/ prefix from keywords. *)
-            let datom = function
-              | Wire.Array (eid :: Wire.Keyword attr :: rest) ->
-                  Wire.Array (eid :: Wire.String (":" ^ attr) :: rest)
-              | value -> value in
             let meta = Option.value (Wire.get payload "tx-meta") ~default:(Wire.Map []) in
             let value = Json.Object [
               "blocks", Sdk_convert.json_of_wire (Wire.Array (List.map snd blocks));
               "deletedBlockUuids", Sdk_convert.json_of_wire (Wire.Array (List.map fst deleted));
-              "txData", Sdk_convert.json_of_wire (Wire.Array (List.map datom datoms));
+              "txData", Sdk_convert.tx_data_json datoms;
               "txMeta", Sdk_convert.json_of_wire meta] in
             (match Plugin_protocol.validate_value value with Ok () -> Some value | Error _ -> None)
         | _ -> None in
+      if report = None then notify_queries repo true;
       let args = Option.value report ~default:(Json.Object [
         "blocks", Json.Array [||]; "deletedBlockUuids", Json.Array [||];
         "txData", Json.Array [||]; "truncated", Json.Bool true]) in
@@ -614,6 +647,15 @@ let fire_db_hooks payload =
                   Plugin_runner.fire_event ~writes runner kind ~args services reads)
             subscribers) 0)
   | _ -> ()
+
+let workspace_pending = ref false
+let workspace_changed () =
+  if not !workspace_pending && subscribed Plugin_protocol.Event_workspace_changed then begin
+    workspace_pending := true;
+    ignore (Host.set_timeout (fun () ->
+      workspace_pending := false;
+      fire_event Plugin_protocol.Event_workspace_changed (Json.Object [])) 16)
+  end
 
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
@@ -728,16 +770,28 @@ let () =
   Plugin_network.stream_cancelled_hook := (fun plugin_id stream_id ->
     Plugin_runner.iter_instances (fun id runner ->
       if id = plugin_id then Plugin_runner.drop_network_stream runner stream_id));
+  (* Channel events already run on the owner mailbox. Deliver directly to
+     the current runner so a scheduled broadcast cannot outlive its owner. *)
+  Plugin_local.install ~emit:(fun plugin_id args consumed ->
+    let found = ref false in
+    Plugin_runner.iter_instances (fun id runner ->
+      if id = plugin_id && Plugin_runner.current runner
+         && Plugin_runner.has_subscription runner Plugin_protocol.Event_channel then
+        let pid = Result.get_ok (Plugin_protocol.plugin_id id) in
+        let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+        found := true;
+        Plugin_runner.fire_event ~writes ~consumed runner Plugin_protocol.Event_channel ~args services reads);
+    if not !found then consumed ());
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
-let cancel_network_streams runner =
+let cancel_plugin_io runner =
   let owner = ref None in
   Plugin_runner.iter_instances (fun id candidate ->
     if candidate == runner then owner := Some id);
-  Option.iter Plugin_network.cancel_plugin !owner
+  Option.iter (fun id -> Plugin_network.cancel_plugin id; Plugin_local.cancel_plugin id) !owner
 let () =
   Plugin_runner.close_hook_ref := (fun runner ->
-    cancel_network_streams runner;
+    cancel_plugin_io runner;
     bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
@@ -748,13 +802,6 @@ let portable_commands () =
         let id = match Plugin_protocol.plugin_id id with Ok id -> id | Error _ -> assert false in
         List.map (Plugin_protocol.command_handle ~id ~generation:plugin.generation)
           (Plugin_runner.commands plugin.runner) @ result
-    | Some _ | None -> result) command_plugins []
-
-let portable_chrome () =
-  Hashtbl.fold (fun _id slot result ->
-    match !slot with
-    | Some plugin when Plugin_runner.current plugin.runner ->
-        Plugin_runner.chrome plugin.runner @ result
     | Some _ | None -> result) command_plugins []
 
 type portable_chrome_item = {
@@ -806,13 +853,13 @@ let invoke_chrome ?writes ?event_args ~id ~key services reads =
       let invocation = Plugin_runner.invoke_chrome ?writes ?event_args plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 let command_instance handle =
   let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in
@@ -840,13 +887,13 @@ let invoke_command ?writes handle services reads =
       let invocation = Plugin_runner.invoke ?writes plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 (* portable plugin management surface: every live instance with its
    settings schema and effective values, for the plugins view *)
@@ -889,8 +936,8 @@ let toggle_popup ?chrome_key id =
             match !slot with
             | Some plugin ->
                 List.filter_map (fun (descriptor, _) ->
-                  if Plugin_protocol.surface_kind_of descriptor = Plugin_protocol.Popup
-                  then Some (Plugin_protocol.surface_key descriptor) else None)
+                  if Plugin_protocol.surface_kind descriptor <> Plugin_protocol.Popup_surface then None
+                  else Some (Plugin_protocol.surface_key descriptor))
                   (Plugin_runner.surfaces plugin.runner)
             | None -> [])
         | None -> [] in
@@ -967,18 +1014,37 @@ let invoke_chrome_block_context ~id ~key ?(occurrence_id = None) ?(occurrence_ty
                  | None -> []))))
 
 
-let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
+let invoke_chrome_after_editor_drain ?event_args ~selected_override ~id ~key () =
   ignore
     (Editor_actions.after_pending_input (fun () ->
        (match Plugin_protocol.plugin_id id with
         | Error _ -> ()
         | Ok pid ->
             let services, reads, writes = Plugin_read_services.capture_editor_with_selection ~id:pid selected_override in
-            ignore (invoke_chrome ~writes ~id ~key services reads));
+            ignore (invoke_chrome ~writes ?event_args ~id ~key services reads));
        Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("plugin chrome editor drain failed", error);
           Js.Promise.resolve ()))
+
+let invoke_external ~id ~group ~key ~payload =
+  let arg = Option.fold ~none:Json.Null ~some:(fun s -> Json.String s) payload in
+  match group with
+  | "models" ->
+      fire_event ~only:id Plugin_protocol.Event_external_model
+        (Json.Object ["key", Json.String key; "payload", arg])
+  | "commands" ->
+      let matches item =
+        item.chrome_plugin_id = id && Plugin_protocol.chrome_key item.chrome_descriptor = key &&
+        match Plugin_protocol.chrome_kind_of item.chrome_descriptor with
+        | Chrome_command_palette | Chrome_shortcut -> true
+        | Chrome_toolbar | Chrome_block_context_menu -> false in
+      if List.exists matches (portable_chrome_items ()) then
+        let event_args = Json.Object ["pid", Json.String id; "key", Json.String key;
+                                      "args", Json.Array [|arg|]] in
+        invoke_chrome_after_editor_drain ~event_args ~id ~key
+          ~selected_override:(Editor_actions.selected_uuids ()) ()
+  | _ -> ()
 
 let invoke_chrome_toolbar_click ~id ~key =
   (* The selection is invocation context, just as in the original plugin
@@ -988,7 +1054,7 @@ let invoke_chrome_toolbar_click ~id ~key =
      coherence is measured against the post-drain live editor state. *)
   let selected_override = Editor_actions.selected_uuids () in
   toggle_popup ~chrome_key:key id;
-  invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
+  invoke_chrome_after_editor_drain ~selected_override ~id ~key ()
 
 (* Portable command-palette contributions reuse chrome callbacks. They
    reuse the legacy plugin command id shape so cmdk needs no special UI. *)
@@ -1016,7 +1082,7 @@ let exec_palette_command (cid : string) =
         let key = String.sub rest (i + 1) (String.length rest - i - 1) in
         let selected_override = Editor_actions.selected_uuids () in
         toggle_popup id;
-        invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
+        invoke_chrome_after_editor_drain ~selected_override ~id ~key ()
     | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,
@@ -1060,6 +1126,7 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
 
 let portable_surfaces () =
@@ -1067,7 +1134,8 @@ let portable_surfaces () =
     match !slot with
     | Some plugin when Plugin_runner.current plugin.runner ->
         List.map (fun (surface_descriptor, surface_tree) ->
-          { surface_id = id; surface_descriptor; surface_tree })
+          { surface_id = id; surface_descriptor; surface_tree;
+            surface_failed = Hashtbl.mem plugin.failed_panes (Plugin_protocol.surface_key surface_descriptor) })
           (Plugin_runner.surfaces plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
@@ -1086,13 +1154,73 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
       let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+let send_pane_event plugin (slot, key, event) =
+  (* Failed creations have no instance to suspend or resume. Only Retry
+     can open them again. *)
+  if (match event with `Visibility _ -> Hashtbl.mem plugin.failed_panes key | _ -> false)
+  then () else
+  let id = plugin.id in
+  let ticket = ref () in
+  (match event with
+   | `Open | `Visibility true -> Hashtbl.replace plugin.pending_reveals key ticket
+   | `Close | `Visibility false -> Hashtbl.remove plugin.pending_reveals key);
+  let fields = match event with
+    | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
+    | `Open | `Close ->
+        Hashtbl.remove plugin.failed_panes key;
+        let pane = if event = `Close then None else
+          List.find_map (fun (d, _) ->
+            if Plugin_protocol.surface_key d = key then Plugin_protocol.surface_opening d
+            else None) (Plugin_runner.surfaces plugin.runner) in
+        ("opened", Json.Bool (event = `Open)) ::
+          (match pane with
+           | Some (_, leaf) -> ["paneId", Json.String (Layout_state.workspace_key leaf)]
+           | None -> []) in
+  let args = Json.Object (("key", Json.String key) :: fields) in
+  let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
+  ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
+    (* Older callbacks can finish after the host has queued another hide or reveal. *)
+    if Plugin_runner.current plugin.runner &&
+       Option.fold ~none:false ~some:(fun current -> current == ticket)
+         (Hashtbl.find_opt plugin.pending_reveals key) then begin
+      Hashtbl.remove plugin.pending_reveals key;
+      (* A close or graph switch can retire the opening while creation is pending. *)
+      match List.find_opt (fun (d, _) -> Plugin_protocol.surface_key d = key)
+              (Plugin_runner.surfaces plugin.runner) with
+      | Some (_, None) ->
+          Hashtbl.replace plugin.failed_panes key slot;
+          bump ()
+      | _ -> ()
+    end;
+    Ui_task.resolve ()))
+
+let retry_pane ~id ~key =
+  Option.iter (fun plugin ->
+    Option.iter (fun slot -> send_pane_event plugin (slot, key, `Open); bump ())
+      (Hashtbl.find_opt plugin.failed_panes key)) (surface_instance id)
+
+let observed_repo = ref None
+let sync_panes ~repo openings =
+  if repo <> !observed_repo then begin
+    observed_repo := repo;
+    Option.iter (fun graph -> notify_queries graph true) repo
+  end;
+  let send (plugin, events) =
+    List.iter (fun event ->
+      if Plugin_runner.current plugin.runner then send_pane_event plugin event) events in
+  Hashtbl.fold (fun _ entry acc -> match !entry with
+    | Some p when Plugin_runner.current p.runner ->
+        let events = Plugin_runner.sync_panes p.runner ~repo openings in
+        if events = [] then acc else (p, events) :: acc
+    | _ -> acc) command_plugins [] |> List.iter send
 
 let () =
   Plugin_renderer_hooks.dispatch_macro_hook := (fun plugin ~slot ~args ->

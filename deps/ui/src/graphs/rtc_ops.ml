@@ -117,37 +117,63 @@ let list_remote_graphs () =
   Runtime.invoke "thread-api/db-sync-list-remote-graphs"
     [sync_app_state_payload (Runtime.model ()).Model.repo; db_sync_config ()]
 
-(* cljs <rtc-start! => :rtc/sync-auth-state + invoke :thread-api/db-sync-start *)
-let start repo =
+(* cljs <rtc-stop! => invoke :thread-api/db-sync-stop (no args) *)
+let stop_observed () = Runtime.invoke "thread-api/db-sync-stop" []
+
+let stop () =
+  ignore
+    (stop_observed ()
+     |> Js.Promise.catch (fun e ->
+            Ui_services.log_error ("db-sync-stop failed", e);
+            Js.Promise.resolve Wire.Nil))
+
+
+let should_start_hook = ref (fun _repo -> true)
+
+type start_result =
+  | Started of Wire.t
+  | Start_declined
+  | Start_unauthenticated
+
+let start_attempt repo =
   (* db-sync-start fails missing-field on list-remote-graphs without an
      auth token — emit! gates on login too, so do the same here for the
      direct callers that bypass it *)
-  if Ui_services.storage_get "id-token" <> None then
+  if Ui_services.storage_get "id-token" = None then
+    Js.Promise.resolve Start_unauthenticated
+  else if not (!should_start_hook repo) then begin
+    stop ();
+    Js.Promise.resolve Start_declined
+  end else
     (* cljs p/let awaits sync-auth-state + config before db-sync-start:
        on the daemon transport each invoke is its own POST, so an
        un-awaited pair can be dispatched to the worker out of order and
        db-sync-start runs list-remote-graphs before the auth merge *)
-    ignore
-      ((let* _ = sync_app_state (Some repo) in
-        let* _ = set_sync_config () in
-        let* w =
-          Runtime.invoke1 "thread-api/db-sync-start" (Wire.String repo)
-        in
-        (* worker failures resolve as error transits — toast the known
-           ones (wrong e2ee password, exceed limits) *)
-        Rtc_error.report_outcome "db-sync-start" w;
-        Js.Promise.resolve ())
-       |> Js.Promise.catch (fun e ->
-              Ui_services.log_error ("db-sync-start failed", e);
-              Js.Promise.resolve ()))
+    (let* _ = sync_app_state (Some repo) in
+     let* _ = set_sync_config () in
+     let* w =
+       Runtime.invoke1 "thread-api/db-sync-start" (Wire.String repo)
+     in
+     (* worker failures resolve as error transits — toast the known
+        ones (wrong e2ee password, exceed limits) *)
+     Rtc_error.report_outcome "db-sync-start" w;
+     Js.Promise.resolve (Started w))
 
-(* cljs <rtc-stop! => invoke :thread-api/db-sync-stop (no args) *)
-let stop () =
+(* cljs <rtc-start! => :rtc/sync-auth-state + invoke :thread-api/db-sync-start *)
+let start repo =
   ignore
-    (Runtime.invoke "thread-api/db-sync-stop" []
+    ((let* _ = start_attempt repo in
+      Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->
-            Ui_services.log_error ("db-sync-stop failed", e);
-            Js.Promise.resolve Wire.Nil))
+            Ui_services.log_error ("db-sync-start failed", e);
+            Js.Promise.resolve ()))
+
+let start_observed repo =
+  let* result = start_attempt repo in
+  match result with
+  | Started w -> Js.Promise.resolve w
+  | Start_declined -> Js.Promise.reject (Failure "RTC start is unavailable for the current graph state")
+  | Start_unauthenticated -> Js.Promise.reject (Failure "RTC start requires an authenticated session")
 
 (* cljs ensure-e2ee-rsa-key-for-cloud! *)
 let ensure_rsa_keys () =

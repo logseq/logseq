@@ -8,6 +8,7 @@ val virtual_anchor_for_id : string -> (float * float * float * float) option
 val open_at :
   ?role:Lui_elements.popover_role ->
   ?cls:string -> x:float -> y:float -> Lui_elements.t -> string
+val close_value : string -> unit
 val toggle_value : string -> (key:string -> generation:int -> unit) -> unit
 val open_anchored :
   ?key:string ->

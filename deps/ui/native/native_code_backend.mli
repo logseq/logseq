@@ -12,6 +12,8 @@ type mount = {
   mirror_source : string -> unit;
   notify_focus : bool -> unit;
   key_event : (key:string -> source:string -> unit) option;
+  (* Leaves the block; absent for editors without block navigation. *)
+  navigate : (up:bool -> line_prefix:string -> unit) option;
 }
 
 type highlight_span = { first : int; last : int; style : string }
@@ -24,6 +26,7 @@ type t = {
   folding : node:int -> string -> Native_code_folding.t option;
   highlighting : node:int -> string -> highlight_span array;
   has_focus : node:int -> bool;
+  navigates : node:int -> bool;
   bracket_marks : node:int -> string -> (int * int * bool) list;
   sync_window_focus : unit -> unit;
   dispose_mounted : unit -> unit;
@@ -33,6 +36,7 @@ type t = {
   line_count : int -> int option;
   wraps : int -> bool option;
   has_instance : string -> bool;
+  instance_source : string -> string option;
   accessibility_snapshot : Lui_store.t -> int -> (accessibility_snapshot * bool) option;
   accessibility_edit : Lui_window.Ui.t -> Lui_store.t -> int -> accessibility_snapshot ->
     ?edit:Lui_event_payloads.edit -> anchor:int -> head:int -> unit -> accessibility_snapshot option;

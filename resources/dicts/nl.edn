@@ -176,7 +176,6 @@
  :cmdk.action/create "Aanmaken"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Openen"
- :cmdk.action/open-in-sidebar "In zijbalk openen"
  :cmdk.action/search "Zoeken"
  :cmdk.action/trigger "Uitvoeren"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Druk op {1} om het zoekfilter te wissen"
  :cmdk.tip/filter-results "Druk op {1} om zoekresultaten te filteren"
  :cmdk.tip/label "Tip:"
- :cmdk.tip/open-sidebar "Druk op {1} om zoeken in de zijbalk te openen"
 
  :collaboration/email-address "E-mailadres"
  :collaboration/invite "Uitnodigen"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Link invoegen"
  :command.editor/insert-youtube-timestamp "Voeg youtube tijdstempel toe"
  :command.editor/italics "Cursief"
- :command.editor/jump "Springen"
  :command.editor/kill-line-after "Verwijder regel na cursorpositie"
  :command.editor/kill-line-before "Verwijder regel voor cursorpositie"
  :command.editor/left "Verplaats cursor naar links / Open geselecteerd blok bij het begin"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Maak nieuw blok"
  :command.editor/new-line "Nieuwe regel in huidig blok"
  :command.editor/open-edit "Bewerk geselecteerde blok"
- :command.editor/open-link-in-sidebar "Open link in zijbalk"
- :command.editor/open-selected-blocks-in-sidebar "Geselecteerde blokken in zijbalk openen"
  :command.editor/outdent "Verminder blok inspringing"
  :command.editor/paste-text-in-one-block-at-point "Plak tekst in een blok op punt"
  :command.editor/quick-add "Snel toevoegen"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Voer git commando uit"
 
- :command.sidebar/clear "Wis alles in de rechter zijbalk"
- :command.sidebar/close-top "Bovenste paneel sluiten"
- :command.sidebar/open-today-page "Open de pagina van vandaag in de rechter zijbalk"
 
  :command.ui/clear-all-notifications "Alle meldingen wissen"
  :command.ui/customize-appearance "Uiterlijk aanpassen"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Plug-ins vanuit bestand installeren"
  :command.ui/select-theme-color "Selecteer beschikbare themakleuren"
  :command.ui/toggle-brackets "Toggle tussen het weergeven van beugels"
- :command.ui/toggle-contents "Toggle inhoud in zijbalk"
  :command.ui/toggle-document-mode "Schakel tussen documentmodus"
  :command.ui/toggle-help "Help in-/uitschakelen"
  :command.ui/toggle-left-sidebar "Toggle linker zijbalk"
- :command.ui/toggle-right-sidebar "Toggle rechter zijbalk"
  :command.ui/toggle-settings "Instellingen in-/uitschakelen"
  :command.ui/toggle-theme "Toggle tussen donker/licht thema"
  :command.ui/toggle-wide-mode "Toggle brede modus"
@@ -728,8 +718,6 @@
  :help/handbook "Handboek"
  :help/learn-more "Meer informatie"
  :help/markdown-syntax "Markdown-syntaxis"
- :help/open-link-in-sidebar "Open link in zijbalk"
- :help/open-link-in-sidebar-action "Shift-klik op referentie"
  :help/privacy "Privacybeleid"
  :help/reference-autocomplete "Automatisch aanvullen van paginareferenties"
  :help/release-notes "Releaseopmerkingen"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} bestanden overgeslagen. Details in console."
  :import/cannot-import-block-into-non-block-entity "Kan blok niet importeren in niet-blokentiteit."
  :import/db-edn-desc "Importeer de EDN-export van een DB-grafiek in een nieuwe DB-grafiek"
- :import/db-edn-title "EDN naar DB-grafiek"
  :import/debug-transit-desc "Importeer debug-transitbestand in een nieuwe DB-grafiek"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Standaard DB-grafiekgedrag"
  :import/empty-graph-name "Grafieknaam mag niet leeg zijn."
  :import/extract-inline-code-snippets "Inline codefragmenten extraheren als subblokken"
@@ -935,7 +921,6 @@
  :nav/graph "Grafiek"
  :nav/help "Help"
  :nav/home "Start"
- :nav/invalid-jump-error "Ongeldige sprong"
  :nav/journals "Journalen"
  :nav/plugins "Plug-ins"
  :nav/search "Zoeken"
@@ -952,11 +937,6 @@
 
  :notification/copied "Gekopieerd"
 
- :onboarding.import/desc "Beschrijving van importeren"
- :onboarding.import/sqlite-desc "Importeer vanuit SQLite-database"
- :onboarding.import/title "Importeren"
-
- :onboarding.import-option/desc "Importeer gegevens uit andere applicaties"
  :onboarding.import-option/title "Gegevens importeren"
 
  :onboarding.setup/desc "Werkruimte voor uw kennis"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Automatische updates"
  :settings.advanced/developer-mode "Ontwikkelaar modus"
  :settings.advanced/developer-mode-desc "De ontwikkelaarsmodus helpt bijdragers en extensie-ontwikkelaars om hun integratie met Logseq efficiënter te testen."
- :settings.advanced/disable-sentry "Gebruiksgegevens en diagnostiek naar Logseq sturen"
- :settings.advanced/disable-sentry-desc "Crashrapportage uitschakelen"
  :settings.advanced/network-proxy "Netwerk proxy"
  :settings.advanced/server-url-warning "Je Logseq-authenticatietokens worden naar deze server gestuurd, dus gebruik alleen een vertrouwde URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigatie"
  :sidebar.left/recent-pages "Recente pagina's"
 
- :sidebar.right/close "Paneel sluiten"
- :sidebar.right/close-all "Alle panelen sluiten"
- :sidebar.right/close-others "Andere panelen sluiten"
- :sidebar.right/collapse "Paneel inklappen"
- :sidebar.right/collapse-all "Alle panelen inklappen"
- :sidebar.right/collapse-others "Andere panelen inklappen"
- :sidebar.right/expand "Paneel uitklappen"
- :sidebar.right/expand-all "Alle panelen uitklappen"
- :sidebar.right/more "Meer"
- :sidebar.right/open "Open in zijbalk"
- :sidebar.right/open-as-page "Als pagina openen"
- :sidebar.right/resize-handle "Scheidingslijn"
- :sidebar.right/toggle "Rechter zijbalk in-/uitschakelen"
 
  :storage/invalid-data-writing "Ongeldige gegevensschrijving."
  :storage/sqlitedb-error "SQLiteDB-fout: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Pagina verwijderd {1}"
  :storage.recycle/readonly "Prullenbak (alleen-lezen)"
  :storage.recycle/restore "Herstellen"
- :storage.recycle/retention-desc "Verwijderde pagina's en blokken blijven hier totdat ze worden hersteld of na 30 dagen automatisch worden opgeschoond."
+ :storage.recycle/retention-desc "Verwijderde pagina's blijven hier totdat ze worden hersteld of na 30 dagen automatisch worden opgeschoond. Gewone verwijdering van blokken is definitief."
  :storage.recycle/title "Prullenbak"
 
  :sync/assets-downloading-count "Elementen worden gedownload ({1})"

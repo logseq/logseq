@@ -50,6 +50,15 @@ let case ?(grants = capabilities) ?(change = None_pending) ?(repeat = false) nam
   { name; source; grants; change; repeat; expected }
 
 let cases = [
+  case ~grants:[Graph_read] "query projections require query authority"
+    {|export async function run(host) { await host.queryWindow([1,0,10,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Permission_denied);
+  case ~grants:[Graph_read;Db_query] "query windows are bounded"
+    {|export async function run(host) { await host.queryWindow([1,0,129,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Invalid_request);
+  case ~grants:[Graph_read] "workspace operations require the UI grant"
+    {|export async function run(host) { await host.workspace("snapshot","",""); return []; }|}
+    (Error Permission_denied);
   case ~grants:[Graph_read] "DB subscriptions require query authority"
     {|export async function run(host) { await host.subscribeEvent("db", () => []); return []; }|}
     (Error Permission_denied);
@@ -160,6 +169,34 @@ let cases = [
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},()=>[]); return [];
     }|} (Error Permission_denied);
+  case "a pane factory requires a live callback"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "versioned pane events require a factory"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceVersion:2}); return [];
+    }|} (Error Invalid_request);
+  case "shared surfaces require a live dispatcher"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",actionSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "factories cannot install a second dispatcher"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,actionSlot:slot});
+      return [];
+    }|} (Error Invalid_request);
+  case "unsupported pane event versions fail registration"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,instanceVersion:4});
+      return [];
+    }|} (Error Invalid_request);
+  case "only pane descriptors can opt into agent navigation"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",agentOpen:true}); return [];
+    }|} (Error Invalid_request);
   case "callback slots cannot be supplied by JavaScript"
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},1); return [];
@@ -249,6 +286,56 @@ let execute case =
           failwith "stale invocation blocked the next callback";
         result)
 
+let channel_probe () =
+  let socket = "ws://127.0.0.1:8799/chord" in
+  let field name = Json.Array [|Json.String name|] in
+  let manifest services =
+    Plugin_manifest.validate (Json.Object [
+      "id", Json.String "local-test"; "name", Json.String "Local"; "version", Json.String "1";
+      "capabilities", field "local-services"; "localServices", Json.Object services])
+  in
+  let grant = match manifest ["commands", field "client"; "sockets", field socket] with
+    | Ok { capabilities = [Local_services grant]; _ } -> grant
+    | _ -> failwith "Local services manifest rejected" in
+  List.iter (fun invalid ->
+    if Result.is_ok (manifest invalid) then failwith "Unsafe service accepted")
+    [[]; ["commands", field "/bin/sh"]; ["sockets", field "ws://127.0.0.1:80@elsewhere.io/"];
+     ["sockets", field "ws://127.0.0.1:99999/"]; ["sockets", field "ws://localhost:9000/"]];
+  let decode op args = decode_request ~operation:op (Json.Array args) in
+  if decode 68 [|Json.String "client"; field "x\000y"|] <> Error Invalid_request ||
+     decode 71 [|Json.Number 1.5|] <> Error Invalid_request then failwith "Bad channel arguments";
+  let previous = !Plugin_broker.channel_services_hook in
+  let called = ref false and started = ref false in
+  Plugin_broker.channel_services_hook := Some {
+    channel_open = (fun owner _ target ->
+      if owner <> "local-test" || target <> Socket socket then failwith "Wrong owner or destination";
+      called := true; Ok (11, fun () -> started := true));
+    channel_exec = (fun _ _ _ _ -> failwith "Unexpected execution");
+    channel_write = (fun _ _ ~binary:_ _ -> Error Invalid_request);
+    channel_close = (fun _ _ -> false)
+  };
+  let broker = Plugin_broker.create () in
+  let services : Plugin_broker.services = {
+    get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) } in
+  let run grants request =
+    let session = Plugin_broker.open_session broker (get (plugin_id "local-test")) grants in
+    let invocation = Plugin_broker.begin_invocation broker session services in
+    let result = observe (Plugin_broker.dispatch broker session invocation request) in
+    flush ();
+    if !started then failwith "Started while the initiating invocation was active";
+    Plugin_broker.cancel broker invocation;
+    Plugin_broker.close_session broker session;
+    Option.get !result in
+  let grants = [Local_services grant] in
+  if run [] (Channel_open (Socket socket)) <> Error Permission_denied ||
+     run grants (Channel_open (Socket (socket ^ "/other"))) <> Error Permission_denied ||
+     run grants (Channel_exec ("other", [])) <> Error Permission_denied || !called
+  then failwith "Manifest scope not enforced";
+  ignore (get (run grants (get (decode 69 [|Json.String socket|]))));
+  if not (!started && !called) then failwith "Missing socket callback";
+  Plugin_broker.channel_services_hook := previous;
+  print_endline "PASS local service grants and deferred start"
+
 let network_probe () =
   let request_value ?(url = "https://api.example.com/v1/chat") ?body () =
     Json.Object
@@ -297,6 +384,20 @@ let network_probe () =
            ; "capabilities", Json.Array (Array.of_list (List.map (fun name -> Json.String name) capabilities)) ]
          @ network ))
   in
+  let compatible version =
+    Result.bind (manifest_with [] ["minHostVersion", Json.String version])
+      (Plugin_manifest.check_host ~version:"2.10.3") in
+  List.iter (fun required ->
+    if Result.is_error (compatible required) then failwith ("compatible version rejected: " ^ required))
+    ["2.9.99"; "2.10"; "2.10.3"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Version_not_supported required) then
+      failwith ("future version accepted: " ^ required))
+    ["2.10.4"; "2.11"; "9999.0.0"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Invalid_field "minHostVersion") then
+      failwith ("invalid minimum accepted: " ^ required))
+    ["2..3"; "x.y"; "-1.0"; "2.0.3.4"];
   (match manifest_with [ "network" ]
      [ "network", Json.Object [ "domains", Json.Array [| Json.String "API.EXAMPLE.com" |] ] ] with
    | Ok manifest when manifest.Plugin_manifest.capabilities = [network_grant [ "api.example.com" ]] -> ()
@@ -619,7 +720,8 @@ let media_redirect_probe () =
         flush ();
         Option.get !observed
       in
-      let descriptor = get (surface_descriptor (Json.Object [ "key", Json.String "main"; "title", Json.String "Main" ])) in
+      let descriptor = get (surface_descriptor (Json.Object
+        [ "key", Json.String "main"; "title", Json.String "Main"; "kind", Json.String "popup" ])) in
       (match settle (Plugin_broker.dispatch broker session invocation (Register_surface descriptor)) with
        | Ok Surface_registered -> ()
        | Error error -> failwith ("surface registration failed: " ^ error_name error)
@@ -753,10 +855,42 @@ let macro_generation_lifecycle_probe () =
       Plugin_broker.release_macro_slot plugin key);
   Printf.printf "PASS macro generation lifecycle broker probe\n%!"
 
+let settings_upgrade_probe () =
+  let module B = Plugin_broker in
+  let broker = B.create () in
+  let plugin = get (plugin_id "upgrade") in
+  let session = B.open_session broker plugin [] in
+  let invocation = B.begin_invocation broker session
+    { current = (fun () -> true); get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported)) } in
+  let call request =
+    let result = observe (B.dispatch broker session invocation request) in
+    flush (); get (Option.get !result) in
+  let schema = Json.(Array [|Array [|
+    Object ["key", String "flag"; "type", String "boolean"; "default", Bool false];
+    Object ["key", String "color"; "type", String "enum"; "choices", Array [|String "red"|];
+            "default", String "red"];
+    Object ["key", String "count"; "type", String "number"; "default", Number 0.];
+    Object ["key", String "unset"; "type", String "string"]|]|]) in
+  let previous = !B.settings_load_hook in
+  Fun.protect ~finally:(fun () -> B.settings_load_hook := previous) (fun () ->
+    B.settings_load_hook := (fun _ ->
+      ["flag", Json.String "false"; "color", String "green"; "count", Number 7.;
+       "unset", Bool true; "removed", String "old"]);
+    ignore (call (get (decode_request ~operation:38 schema))));
+
+  let expected = ["flag", Json.Bool false; "color", Json.String "red"; "count", Json.Number 7.] in
+  if call Get_settings <> Settings (Json.Object expected) then failwith "incompatible stored settings";
+  let snapshot = B.settings_snapshot broker session |> List.map (fun (entry,v) -> settings_key entry, v) in
+  if snapshot <> expected @ ["unset", Json.Null] then failwith "manager disagrees with SDK";
+  B.close_session broker session;
+  print_endline "PASS settings upgrades retain compatible values and use declared defaults"
+
 let () =
+  settings_upgrade_probe ();
   invocation_survival_probe ();
   callback_slot_probe ();
   host_method_probe ();
+  channel_probe ();
   network_probe ();
   media_redirect_probe ();
   macro_generation_lifecycle_probe ();

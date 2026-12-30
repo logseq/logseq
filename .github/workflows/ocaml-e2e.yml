@@ -181,7 +181,7 @@ jobs:
           - shard: graph-properties
             filters: >-
               graph property tag reference cmdk
-              bidirectional left_sidebar right_sidebar
+              bidirectional left_sidebar split_panes
           - shard: remaining
             filters: >-
               view plugins export flashcards import library query

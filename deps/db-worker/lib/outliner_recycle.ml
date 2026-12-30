@@ -7,6 +7,8 @@ let gc_interval_ms = 24. *. 3600. *. 1000.
 let recycled (e : entity) : bool =
   Option.is_some (Ldb.value e "logseq.property/deleted-at")
 
+let can_restore_page page = recycled page && not (Ldb.expired_recycled_page page)
+
 let build_recycle_page_tx (db_id : string) : tx_entity =
   let now = Common_util.value_of_ms (Time.epoch_ms_to_int64 (Time.now ())) in
   { db_id = Some (Temp_id db_id)
@@ -419,6 +421,7 @@ let restore_tx_data db (root : entity) : tx_op list =
 let restore (conn : conn) (root_uuid : string) : bool =
   match entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid root_uuid)) with
   | None -> false
+  | Some root when Ldb.is_page root && not (can_restore_page root) -> false
   | Some root ->
     (match restore_tx_data (Conn.db conn) root with
      | [] -> false

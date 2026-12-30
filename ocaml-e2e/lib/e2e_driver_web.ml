@@ -163,13 +163,6 @@ let insert_block_reference env ~block_text =
   Pw.click_l (Playwright.locator_get_by_text ~exact:true
     (Pw.q env ".ui__popover-content a.menu-link") block_text)
 
-let search_open_in_right_sidebar env title =
-  let* () = Util.search env title in
-  let title = Js.Json.stringify (Js.Json.string title) in
-  let result = Pw.q env
-    (".cp__cmdk [data-cmdk-item][data-highlighted='true'] [data-testid=" ^ title ^ "]:visible") in
-  Pw.click_l ~modifiers:[| "Shift" |] result
-
 let set_text_property env ~name ~value =
   let* () = run_slash_command ~prefix:" " env "Add property" in
   let picker = Pw.q env ".ls-property-dialog" in
@@ -181,20 +174,20 @@ let set_text_property env ~name ~value =
   Playwright.locator_press editor "Enter"
 
 let add_query_text_filter env text =
-  let* () = Pw.click env ".cp__query-builder button[aria-label='Filter']" in
-  let* () = Pw.click_l (Playwright.get_by_text ~exact:true (Pw.page env) "Full text search") in
+  let* () = Pw.click env ".cp__query-builder button[aria-label='Full text search']" in
   let input = Pw.q env "#query-builder-search" in
   let* () = Pw.fill_l input text in
   Playwright.locator_press input "Enter"
 
 let set_query_view env view =
-  let* () = Pw.click_l (Playwright.get_by_role ~name:"View Type" (Pw.page env) "button") in
-  Pw.click_l (Playwright.get_by_text ~exact:true (Pw.page env) (E2e_driver.query_view_label view))
+  let* () = Pw.click env ".custom-query-results button[aria-label='View Type']" in
+  Pw.click_l (Pw.get_by_role env ~name:(E2e_driver.query_view_label view) "button")
 
 let wait_for_query_results env ~view block_texts =
   let rows = match view with
     | E2e_driver.Table -> ".custom-query-results #virtuoso-item-list"
     | E2e_driver.List -> ".custom-query-results .block-content"
+    | E2e_driver.Gallery -> ".custom-query-results .ls-card-item"
   in
   let count = E2e_driver.query_result_count_label (List.length block_texts) in
   let quote text = Js.Json.stringify (Js.Json.string text) in
@@ -336,7 +329,8 @@ let of_env env =
         ~has_text:block_text))
   ; set_text_property = set_text_property env
   ; wait_for_text_property = (fun ~value ->
-      Pw.wait_for_l (Playwright.get_by_role ~name:value (Pw.page env) "button"))
+      Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
+        (Pw.q env ".property-value-panel .block-content") value))
   ; wait_for_tagged_object = (fun ~block_text ->
       Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
         (Pw.q env ".page-tabs #virtuoso-item-list") block_text))
@@ -350,6 +344,8 @@ let of_env env =
   ; new_blocks = (fun texts -> type_blocks env texts)
   ; input_text = (fun text -> Keyboard.type_in_editor env text)
   ; press_key = (fun key -> press_shared_key env key)
+  ; indent = (fun () -> Block.indent env)
+  ; outdent = (fun () -> Block.outdent env)
   ; exit_edit = (fun () -> Util.exit_edit env)
   ; editing_text = (fun () -> editing_text env)
   ; blocks_tree = tree
@@ -359,15 +355,6 @@ let of_env env =
   ; undo = (fun () -> Block.undo env)
   ; redo = (fun () -> Block.redo env)
   ; search_open = (fun text -> Ls_page.goto_page env text)
-  ; search_open_in_right_sidebar = search_open_in_right_sidebar env
-  ; wait_for_right_sidebar_block = (fun ~block_text ->
-      Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
-        (Pw.q env ".cp__right-sidebar .sidebar-panel-content .block-content") block_text))
-  ; toggle_right_sidebar = (fun () -> Pw.click env ".toggle-right-sidebar")
-  ; right_sidebar_open =
-      (fun () ->
-        Pw.eval_js env
-          "(() => { const el = document.querySelector('.cp__right-sidebar'); return !!el && el.classList.contains('open'); })()")
   ; clipboard_write = (fun text -> Util.clipboard_write env text)
   ; clipboard_write_png = clipboard_write_png env
   ; wait_for_image_asset = (fun () -> wait_for_image_asset env)

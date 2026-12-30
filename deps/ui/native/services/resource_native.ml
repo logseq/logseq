@@ -37,4 +37,9 @@ let publish ~repo ~graph_dir ~asset_dir =
     current := Some next
   end
 
+let current_asset_dir () =
+  match !current with
+  | Some { asset_dir; _ } when asset_dir <> "" -> Some asset_dir
+  | _ -> None
+
 let reset () = current := None

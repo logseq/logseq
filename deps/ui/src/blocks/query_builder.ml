@@ -83,9 +83,9 @@ let block_el uuid (b : Model.block) : Lui_elements.t =
              let current = Signal.get source in
              not current.saving && current.tree == state.tree)
          ; ref_title = (fun uuid -> Hashtbl.find_opt state.refs uuid)
-         ; task_label = B.task_labels state.properties
+         ; choice = B.choice state.properties
          ; property_title = (fun ident ->
-             Option.bind (Hashtbl.find_opt state.properties ident) Views_wire.ref_title)
+             Option.map Properties_data.ref_title (Hashtbl.find_opt state.properties ident))
          ; remember_ref = (fun uuid title ->
              update (fun s ->
                  let refs = Hashtbl.copy s.refs in

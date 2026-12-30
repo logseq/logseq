@@ -49,7 +49,244 @@ let cleanup () =
     | _ -> ()
     with Unix.Unix_error (Unix.ECHILD, _, _) -> ()) (Daemon_client.read_server_list ())
 
-let run path =
+let check_shortcuts invoke =
+  check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
+  let write path text = Out_channel.with_open_bin path (fun out -> output_string out text) in
+  Runtime.app_send := (fun _ -> true);
+  model := { Model.initial with repo = Some repo };
+  Native_shortcuts.install ();
+  ignore (Global_files.config ());
+  let global = Global_files.path "config.edn" in
+  let graph_text () =
+    match invoke "thread-api/get-file-content" [Wire.String repo; Wire.String Sdk_config.config_path] with
+    | Wire.String text -> text
+    | _ -> failwith "missing graph config" in
+  let reload () =
+    ignore (promise (Sdk_config.read_config repo));
+    Keymap_data.reload_shortcuts () in
+  let left = "ui/toggle-left-sidebar" and right = "ui/toggle-wide-mode" in
+  let shortcut = "ctrl+shift+f10" and local = "ctrl+shift+f11" in
+  let global_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f10"}}|} in
+  let graph_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f11"}}|} in
+  write global global_before;
+  promise (Sdk_config.write_config repo (Edn.parse_exact graph_before));
+  reload ();
+  check "graph overrides the global shortcut" (Keymap_data.bindings left = [local]);
+  check "the recorder asks for confirmation before replacing a hidden global binding"
+    (List.exists (fun (row : Keymap_data.row) -> Keymap_data.command_id row.title = left)
+       (Keymap_data.binding_conflicts right shortcut).exact);
+  let save submit =
+    let saved = ref None in
+    submit (fun value -> saved := Some value);
+    spin (fun () -> Option.is_some !saved);
+    Option.get !saved in
+  let snapshot = save (fun on_saved -> Keymap_data.reassign_binding ~on_saved right shortcut) in
+  reload ();
+  check "graph keeps its own binding" (Keymap_data.bindings left = [local]);
+  check "graph saves the reassignment" (Keymap_data.already_bound right shortcut);
+  model := { Model.initial with repo = Some "logseq_db_Second" };
+  Keymap_data.reload_shortcuts ();
+  check "global reassignment clears a conflict hidden by the first graph"
+    (Keymap_data.already_bound right shortcut && not (Keymap_data.already_bound left shortcut));
+  model := { Model.initial with repo = Some repo };
+  reload ();
+  ignore (save (fun on_saved -> Keymap_data.undo_shortcuts ~on_saved snapshot));
+  check "undo restores both scopes"
+    (Edn.parse_exact (source global) = Edn.parse_exact global_before &&
+     Edn.parse_exact (graph_text ()) = Edn.parse_exact graph_before);
+  let with_default = {|{:shortcuts {:ui/toggle-left-sidebar ["t l" "ctrl+shift+f11"]}}|} in
+  promise (Sdk_config.write_config repo (Edn.parse_exact with_default));
+  reload ();
+  let removed = save (fun on_saved -> Keymap_data.remove_binding ~on_saved left local) in
+  reload ();
+  check "removing the extra graph shortcut keeps the default despite a custom global binding"
+    (Keymap_data.bindings left = ["t l"] && source global = global_before);
+  ignore (save (fun on_saved -> Keymap_data.undo_shortcuts ~on_saved removed));
+  check "undo restores the extra graph shortcut" (Keymap_data.bindings left = ["t l"; local]);
+  promise (Sdk_config.write_config repo (Edn.parse_exact graph_before));
+  reload ();
+  let completed = ref 0 in
+  let last = ref None in
+  let on_saved snapshot = last := Some snapshot; incr completed in
+  Keymap_data.reassign_binding ~on_saved left "ctrl+shift+f8";
+  Keymap_data.reassign_binding ~on_saved left "ctrl+shift+f9";
+  spin (fun () -> !completed = 2);
+  reload ();
+  check "successive graph edits retain the local binding"
+    (Keymap_data.bindings left = [local; "ctrl+shift+f8"; "ctrl+shift+f9"]);
+  model := Model.initial;
+  Keymap_data.reload_shortcuts ();
+  check "the graph-only binding stays out of global config"
+    (Keymap_data.bindings left = [shortcut; "ctrl+shift+f8"; "ctrl+shift+f9"]);
+  model := { Model.initial with repo = Some repo };
+  reload ();
+  let expected = Keymap_data.revision () in
+  let graph_saved = graph_text () in
+  write global global_before;
+  Keymap_data.reload_shortcuts ();
+  check "the graph masks a concurrent global change" (Keymap_data.revision () = expected);
+  Keymap_data.undo_shortcuts ~on_saved ~expected (Option.get !last);
+  check "stale undo preserves the other window's change and the current graph"
+    (graph_text () = graph_saved && !completed = 2 && source global = global_before);
+  let worker = Option.get !Runtime.worker in
+  let reject_write concurrent_edit =
+    let rejected = ref false in
+    let invoke_fn name args =
+      if name <> "thread-api/transact" then worker.invoke_fn name args
+      else begin
+        concurrent_edit ();
+        rejected := true;
+        Js.Promise.reject (Failure "rejected graph write")
+      end in
+    Fun.protect ~finally:(fun () -> Runtime.worker := Some worker) (fun () ->
+      Runtime.worker := Some {worker with invoke_fn};
+      Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
+      spin (fun () -> !rejected)) in
+  let empty = ";; retain layout\n{}\n" in
+  write global empty;
+  reject_write (fun () -> ());
+  check "a rejected graph transaction restores the original global file"
+    (source global = empty && !completed = 2 && graph_text () = graph_saved);
+  let concurrent = {|{:shortcuts {:ui/toggle-wide-mode "ctrl+shift+f5"}}|} in
+  reject_write (fun () -> write global concurrent);
+  check "rollback preserves a newer global shortcut from another window"
+    (source global = concurrent && !completed = 2 && graph_text () = graph_saved);
+  let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
+  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+    Wire.Map [Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ());
+              Wire.kw "file/path", Wire.String Sdk_config.config_path;
+              Wire.kw "file/content", Wire.String "{";
+              Wire.kw "file/created-at", now; Wire.kw "file/last-modified-at", now]];
+    Wire.Map []; Wire.Nil]);
+  reload ();
+  Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
+  spin (fun () -> !completed = 3);
+  reload ();
+  let parseable text = try ignore (Edn.parse_exact text); true with _ -> false in
+  let paths = invoke "thread-api/q" [Wire.String repo; Wire.Array [
+    Wire.String "[:find ?path :where [?file :file/path ?path]]"]] in
+  let backups = Wire.elems paths |> List.filter_map (fun row ->
+    match Wire.elems row with
+    | [Wire.String path] when String.starts_with ~prefix:"logseq/config.edn.bak-" path ->
+        Some (invoke "thread-api/get-file-content" [Wire.String repo; Wire.String path])
+    | _ -> None) in
+  check "config repair keeps the original source in a graph backup" (backups = [Wire.String "{"]);
+  let global_after = source global in
+  check "a malformed graph config is repaired before saving a later edit"
+    (parseable (graph_text ()) && Keymap_data.already_bound right "ctrl+shift+f12"
+     && parseable global_after
+     && Str_util.contains global_after "ctrl+shift+f5"
+     && Str_util.contains global_after "ctrl+shift+f12");
+  model := Model.initial;
+  write global empty;
+  Ui_services.storage_set "ls-shortcuts" {|{:ui/toggle-left-sidebar ["f9"]}|};
+  ignore (save (fun on_saved -> Keymap_data.reassign_binding ~on_saved right shortcut));
+  Keymap_data.reload_shortcuts ();
+  check "saving a global shortcut does not import legacy UI bindings"
+    (Keymap_data.already_bound right shortcut &&
+     not (Str_util.contains (source global) left))
+
+let check_registry () =
+  check "owned profile home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
+  Runtime.app_send := (fun _ -> true);
+  Graph_registry.install ();
+  ignore (Global_files.config ());
+  Out_channel.with_open_bin (Graph_registry.path ()) (fun _ -> ());
+  Graph_registry.remember repo uuid uuid;
+  check "register into empty Electron registry" (Graphs_meta.repo_of_uuid uuid = Some repo);
+  let other = "logseq_db_Other" in
+  Graph_registry.remember other first_uuid first_uuid;
+  Graph_registry.register ~uuid repo;
+  Graphs_meta.drop repo;
+  ignore (promise (Runtime.invoke1 "thread-api/get-graph-uuid" (Wire.String repo)));
+  check "a pending registration cannot undo a drop" (Graphs_meta.repo_of_uuid uuid = None);
+  Graph_registry.remember repo uuid uuid;
+  Graphs_meta.remember_uuid repo uuid;
+  promise (Graphs_ops.delete_graph repo);
+  check "deletion clears both lookup directions but preserves other graphs"
+    (Graphs_meta.uuid_of repo = None && Graphs_meta.repo_of_uuid uuid = None &&
+     Graphs_meta.repo_of_uuid first_uuid = Some other)
+
+let check_flashcards invoke =
+  model := { Model.initial with repo = Some repo };
+  let card = "00000000-0000-0000-0000-000000000500" in
+  let now = Int64.of_float (Ui_services.time_now ()) in
+  let ref_page = Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid] in
+  let block = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid card;
+    Wire.kw "block/title", Wire.String "Capital of {{cloze Japan}}";
+    Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Card"];
+    Wire.kw "block/created-at", Wire.Int64 now;
+    Wire.kw "block/updated-at", Wire.Int64 now;
+    Wire.kw "block/order", Wire.String "a5";
+    Wire.kw "block/page", ref_page; Wire.kw "block/parent", ref_page] in
+  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [block]; Wire.Nil; Wire.Nil]);
+  let due () = invoke "thread-api/get-fsrs-due-card-block-ids"
+    [Wire.String repo; Wire.String "global"; Wire.Keyword "count"] |> Wire.as_int in
+  check "one due card" (due () = Some 1);
+  let st = Cards_state.create (Signal.scheduler ()) in
+  Cards_state.start_all_cards st;
+  spin (fun () -> Runtime.signal_get st.status = Failed || Runtime.signal_get st.due_labels <> []);
+  check "card loaded" (Runtime.signal_get st.status = Ready);
+  Cards_state.advance_phase st;
+  check "reveal cloze" (Runtime.signal_get st.phase = "show-cloze");
+  Cards_state.advance_phase st;
+  check "reveal answer" (Runtime.signal_get st.phase = "show-answer");
+  Cards_state.rate st "good";
+  Cards_state.rate st "again";
+  spin (fun () -> not (Runtime.signal_get st.grading));
+  check "advance once" (Runtime.signal_get st.pos = 1);
+  check "no due cards" (due () = Some 0);
+  let props = invoke "thread-api/pull" [Wire.String repo;
+    Wire.String "[:logseq.property.fsrs/state :logseq.property.fsrs/due]";
+    Wire.Array [Wire.kw "block/uuid"; Wire.Uuid card]] in
+  let state = Option.get (Wire.get props "logseq.property.fsrs/state") in
+  check "last rating" (Wire.get state "logseq/last-rating" = Some (Wire.Keyword "good"));
+  check "grade persisted" (Wire.map_get_int state "reps" = Some 1);
+  check "due persisted" (Wire.get props "logseq.property.fsrs/due" = Wire.get state "due");
+  Cards_state.start_all_cards st;
+  spin (fun () -> Runtime.signal_get st.status = Ready);
+  check "reviewed deck is not empty"
+    (Runtime.signal_get st.has_cards && Runtime.signal_get st.cards = [||]);
+  Cards_state.practice_again st;
+  spin (fun () -> Runtime.signal_get st.status = Ready);
+  check "practice loads the entire deck on demand"
+    (Array.length (Runtime.signal_get st.cards) = 1 && Runtime.signal_get st.pos = 0);
+  Cards_state.close st;
+  model := Model.initial;
+  print_endline "PASS Melange Flashcards review and graph write"
+
+(* Used by the native workspace performance fixture inside a fresh profile. *)
+let seed_workspace invoke =
+  let repo = Wire.String "logseq_db_Demo" in
+  let transact rows = ignore (invoke "thread-api/transact"
+    [repo; Wire.Array rows; Wire.Nil; Wire.Nil]) in
+  ignore (invoke "thread-api/create-or-open-db" [repo; Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
+  let page = Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid] in
+  transact [Wire.Map [
+    Wire.kw "block/name", Wire.String "workspace fixture";
+    Wire.kw "block/title", Wire.String "Workspace Fixture";
+    Wire.kw "block/uuid", Wire.Uuid uuid;
+    Wire.kw "block/created-at", Wire.Int 1;
+    Wire.kw "block/updated-at", Wire.Int 1;
+    Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Page"]]];
+  for batch = 0 to 9 do
+    transact (List.init 200 (fun i ->
+      let n = 200 * batch + i in
+      Wire.Map [
+        Wire.kw "block/uuid", Wire.Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" n);
+        Wire.kw "block/title", Wire.String (Printf.sprintf "Long page row %04d {{cloze example}}" n);
+        Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1;
+        Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Card"];
+        Wire.kw "block/order", Wire.String (Printf.sprintf "a0%04d1" n);
+        Wire.kw "block/parent", page; Wire.kw "block/page", page]))
+  done;
+  let due opts =
+    invoke "thread-api/get-fsrs-due-card-block-ids" (repo :: Wire.String "global" :: opts) in
+  check "seeded 2000 cards" (List.length (Wire.elems (due [])) = 2000);
+  check "count the same cards" (Wire.as_int (due [Wire.kw "count"]) = Some 2000)
+
+let with_worker action =
   let root = Sys.getenv "LOGSEQ_ROOT_DIR" in
   check "probe requires an owned root"
     (Sys.file_exists (Filename.concat root ".quickjs-sdk-probe"));
@@ -61,6 +298,9 @@ let run path =
   let worker = Worker_client.create () in
   Runtime.worker := Some worker;
   let invoke name args = promise (Worker_client.invoke worker name args) in
+  action invoke
+
+let run path invoke =
   ignore (invoke "thread-api/create-or-open-db" [
     Wire.String repo;
     Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
@@ -302,8 +542,14 @@ let run path =
   check "initialization diagnostics survive failure"
     (failed = Error Runtime_failure
      && contains diagnostic "[plugin:sdk-probe-failure] initialization failed");
+  check_flashcards invoke;
+  check_shortcuts invoke;
+  check_registry ();
   print_endline "SDK/QuickJS/application/worker graph contract passed"
 
 let () =
   if Array.length Sys.argv <> 2 then invalid_arg "sdk_read_probe <bundle.mjs>";
-  Fun.protect ~finally:cleanup (fun () -> run Sys.argv.(1))
+  let action = match Sys.argv.(1) with
+    | "--seed-workspace" -> seed_workspace
+    | path -> run path in
+  Fun.protect ~finally:cleanup (fun () -> with_worker action)

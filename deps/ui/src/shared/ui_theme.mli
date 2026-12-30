@@ -200,6 +200,9 @@ val stylesheet_owned_var : string -> bool
 val semantic_color_var : string -> string option
 
 val application_foreground : string
+val application_background : string
+val gray_token : int -> string
+val terminal_palette : mode -> resolve:(string -> 'a) -> 'a array
 
 val faded_link_opacity : float
 
@@ -212,6 +215,90 @@ type css_palette = {
 }
 
 val css_palette : mode -> accent:string -> css_palette
+
+(** WCAG 2.1 contrast constants and calibration helpers.
+    All contrast targets live here as named constants so adjusting any
+    threshold automatically recalculates built-in theme snapshots at startup
+    and theme switch, with zero per-widget render-time computation. *)
+module Contrast : sig
+  (** WCAG 2.1 AA minimum contrast ratio for normal body text. *)
+  val wcag_aa_normal_text : float
+
+  (** WCAG 2.1 AA minimum contrast ratio for large text, muted UI labels,
+      section headings, and icon-scale labels. *)
+  val wcag_aa_large_text : float
+
+  (** WCAG 2.1 AA minimum non-text contrast ratio for borders and UI controls. *)
+  val wcag_ui_component : float
+
+  (** Minimum luminance separation between adjacent surface layers. *)
+  val wcag_surface_step : float
+
+  (** Minimum contrast ratio for active tab pill borders against adjacent surfaces. *)
+  val wcag_tab_border : float
+
+  (** Binary-search iterations when blending toward the higher-contrast pole. *)
+  val contrast_search_steps : int
+
+  (** Default light/dark poles for auto-selected text on filled surfaces. *)
+  val readable_light_pole : string
+  val readable_dark_pole : string
+
+  type rgb = { r : int; g : int; b : int }
+
+  val hsl_to_rgb : float -> float -> float -> int * int * int
+  val parse_rgb : string -> rgb option
+  val hex_of_rgb : rgb -> string
+  val mix_hex : string -> string -> float -> string
+  val relative_luminance : rgb -> float
+  val contrast_ratio : rgb -> rgb -> float
+  val contrast_ratio_css : string -> string -> float option
+
+  (** Ensure [color] achieves at least [~target] contrast against [~background].
+      Unparseable CSS [var(...)] chains and already-passing colors are returned
+      unchanged. *)
+  val ensure_contrast : target:float -> background:string -> string -> string
+
+  (** Ensure [color] achieves at least [~target] contrast against every
+      parseable background in [~backgrounds]. *)
+  val ensure_multi_background_contrast :
+    target:float -> backgrounds:string list -> string -> string
+
+  (** Pick the more readable of [~light] and [~dark] on [~background]. *)
+  val readable_text_for_background :
+    ?light:string -> ?dark:string -> background:string -> unit -> string
+end
+
+(** Semantic CSS variable expressions for UI components.
+    Components must reference these semantic tokens instead of raw gray
+    scale steps or ad-hoc alpha transparency on foreground colors. *)
+module Semantic : sig
+  val text_primary : string
+  val text_secondary : string
+  val text_muted : string
+  val text_strong : string
+  val surface_canvas : string
+  val surface_raised : string
+  val surface_elevated : string
+  val border_default : string
+  val accent : string
+  val danger : string
+  val danger_bg : string
+  val danger_bg_hover : string
+  val danger_text : string
+  val danger_foreground : string
+  val active_tab_bg : string
+  val active_tab_border : string
+  val tab_hover_bg : string
+  val success : string
+  val warning : string
+end
+
+(** Calibrate a theme's semantic colors against WCAG 2.1 contrast constants
+    in [Contrast]. Runs once per theme snapshot at startup or theme switch —
+    never during component render or paint. *)
+val calibrate_colors : colors -> colors
+val workspace_vars_for : mode -> colors -> (string * string) list
 
 val base_snapshot : mode -> snapshot
 val snapshot : mode -> snapshot
@@ -235,4 +322,7 @@ val to_service : snapshot -> Ui_services.theme_snapshot
 
 (** Deliver the snapshot for the effective mode string ("dark"/"light")
     through [Ui_services.theme_apply_snapshot]. Unknown modes raise. *)
+val on_apply : (string -> unit) -> unit
+val valid_accent : string -> bool
+val apply_accent : string -> unit
 val apply : string -> unit

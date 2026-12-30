@@ -39,7 +39,7 @@ type phase =
   | Node_tags of W.t (* property entity *)
   | Value_edit of W.t (* property entity *)
 
-type placement = Centered | Point of float * float
+type placement = Centered
   | Anchor_rect of (float * float * float * float) | Trigger of string | Dialog_trigger of string
 
 (* one open dialog at a time (cljs treats it as the single active
@@ -50,6 +50,7 @@ type dlg_state =
   ; d_placement : placement
   ; mutable d_phase : phase
   ; mutable d_phase_sig : phase Signal.state option
+  ; mutable d_flush_time : unit -> unit
   }
 
 let current : dlg_state option ref = ref None
@@ -88,6 +89,7 @@ let set_phase d p =
 let close () =
   retire_open ();
   let previous = !current in
+  Option.iter (fun d -> d.d_flush_time ()) previous;
   let on_close = !current_on_close in
   current_on_close := (fun () -> ());
   current := None;
@@ -200,17 +202,25 @@ let rec property_chosen d prop =
         ~default:(W.Bool false))))
   else if d.d_target.uuids = []
           && not (is_many prop)
-          && List.mem (type_of prop) ["default"; "url"]
-          && Option.fold ~none:true ~some:(fun values -> W.elems values = [])
-               (D.getf prop "property/closed-values") then (
-    ignore (let* block = D.entity_by_uuid d.d_target.uuid in
-      (match !current with
-      | Some active when active == d ->
-          if Option.is_none (D.getf (D.untag block) (ident_of prop)) then
-            add_empty_text_block d prop
-          else set_phase d (Value_edit prop)
-      | _ -> ());
-      Js.Promise.resolve ()))
+          && List.mem (type_of prop) ["default"; "url"] then (
+    let uuid = d.d_target.uuid in
+    let closed = Option.fold ~none:[] ~some:W.elems (D.getf prop "property/closed-values") in
+    let active () = Option.exists (fun dialog -> dialog == d) !current in
+    ignore (let* block = D.entity_by_uuid uuid in
+      if not (active ()) then Js.Promise.resolve ()
+      else if Option.is_some (D.getf (D.untag block) (ident_of prop)) then (
+        set_phase d (Value_edit prop);
+        Js.Promise.resolve ())
+      else match closed, D.getf prop "logseq.property/default-value" with
+      | [], _ -> add_empty_text_block d prop; Js.Promise.resolve ()
+      | _, None -> set_phase d (Value_edit prop); Js.Promise.resolve ()
+      | _, Some default ->
+          let* eligible = V.closed_values_for_owner ~block_uuid:uuid closed in
+          if active () then (
+            match List.find_opt (V.choice_selected default) eligible with
+            | Some choice -> write_prop_value d prop (Some (W.Int (Option.get (D.entity_id_of choice))))
+            | None -> set_phase d (Value_edit prop));
+          Js.Promise.resolve ()))
   else set_phase d (Value_edit prop)
 
 (* values may be bare eids, bare ident keywords or entity stubs whose
@@ -507,7 +517,7 @@ let type_select_view d name : t =
          [ Ui_components.with_props
              [Ui_components.Prop.font_size "14px";
               Ui_components.Prop.line_height "20px"]
-             (select ~key:"type-control"
+             (select ~key:"type-control" ~min_width:208
                 ~placeholder:(I18n.t "property/select-type-placeholder")
                 ~height:32 ~padding_horizontal:8 ~padding_vertical:0
                 ~gap:0 ~corner_radius:6 ~border_width:1
@@ -520,7 +530,14 @@ let type_select_view d name : t =
          ; reactive (fun open_ ->
              if not open_ then spacer []
              else
-               Ui_components.menu_card ~key:"type-options"
+               (* A vertical override suppresses native select-item centering.
+                  Without PopupX the menu still uses the trigger as its anchor. *)
+               (if Lui_ui.host context = Lui_protocol.WebHost then Fun.id
+                else fun menu -> Ui_parts.float_prop Lui_protocol.PopupY ~value:0. menu) @@
+               Ui_components.with_props [Ui_components.Prop.min_width 208;
+                 Ui_components.Prop.position `fixed] @@
+               Ui_components.menu_card ~key:"type-options" ~offset:6.
+                 ~data_attrs:["data-app-menu", "false"]
                  ~anchor:`below
                  ~anchor_alignment:`start ~on_dismiss:dismiss
                  (List.map (fun (ty,label) ->
@@ -630,11 +647,12 @@ let value_items ?closed_values ~on_pick prop wire_values =
   if closed <> [] then
     List.filter_map
       (fun c ->
+        let title = D.ref_title c in
         match D.entity_id_of c with
-        | Some id ->
-            Some
-              (Sel.item ~key:("entity-" ^ string_of_int id) (D.ref_title c) (fun () -> on_pick id))
-        | None -> None)
+        | Some id when String.trim title <> "" ->
+            Some (Sel.item ~key:("entity-" ^ string_of_int id)
+                    ?icon:(V.closed_value_icon_id c) title (fun () -> on_pick id))
+        | _ -> None)
       closed
   else
     match ty with
@@ -711,7 +729,7 @@ let date_value_view d prop : t =
     Js.Promise.resolve ());
   let ctx : V.ctx =
     {owner_key="property-dialog";block_uuid=d.d_target.uuid;block_id=d.d_target.db_id;
-     jump_owner=Jump_state.owner ~scope:"property-dialog" ~container:d.d_target.uuid;
+     navigation_owner=Property_navigation.owner ~scope:"property-dialog" ~container:d.d_target.uuid;
      refresh=(fun () -> ());is_page=false;class_schema=false} in
   let writes = ref 0 and dismiss_after_write = ref false in
   let dismiss () =
@@ -729,6 +747,7 @@ let date_value_view d prop : t =
     | None -> column ~width:556 []
     | Some value -> V.date_picker_content ctx ~ident ~is_datetime ~value
         ~on_value:write ~on_dismiss:dismiss
+        ~register_flush:(fun flush -> d.d_flush_time <- flush)
         ~on_clear:(fun () ->
           write (W.Keyword "logseq.property/empty-placeholder");
           dismiss ())) (Signal.value loaded)))
@@ -783,16 +802,24 @@ let value_edit_view d prop : t =
       Js.Promise.resolve ()
     end
   in
-  let on_pick id = ignore (let* () = pick_value d prop id in read_selected ()) in
+  let on_pick id =
+    ignore
+      (Worker_client.recover_notification_rejection
+         (let* () = pick_value d prop id in
+          read_selected ()))
+  in
   let after_write task =
-    ignore (let* _ = task in
-      if owned () then (
-        S.refresh_all ();
-        if not (is_many prop) then close_current d);
-      read_selected ()) in
+    ignore
+      (Worker_client.recover_notification_rejection
+         (let* _ = task in
+          if owned () then (
+            S.refresh_all ();
+            if not (is_many prop) then close_current d);
+          read_selected ()))
+  in
   let write_new value = if owned () then
     after_write (D.batch_set_property ~block_uuids:(owners d) ~ident:(ident_of prop) ~value) in
-  if not (List.mem ty ["checkbox"; "date"; "datetime"])
+  if not (List.mem ty ["checkbox"; "date"; "datetime"; "asset"])
      && ident_of prop <> "logseq.property/icon" then ignore (read_selected ());
   if ty = "date" || ty = "datetime" then Lui_elements.mount context ?parent (date_value_view d prop)
   else if ty = "checkbox" then
@@ -882,7 +909,12 @@ let value_edit_view d prop : t =
                eligible_for values rest in
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
-    else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
+    else if ty = "asset" then
+      Lui_elements.mount context ?parent
+        (V.asset_picker ~block_uuids:(owners d) ~ident:(ident_of prop)
+           ~many:(is_many prop)
+           ~close:(fun () -> close_current d) ~refresh:S.refresh_all)
+    else if List.mem ty [ "node"; "page"; "class"; "property" ] then
       let _, initial, on_search, on_load_more =
         V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
@@ -924,6 +956,10 @@ let date_phase = function
   | Value_edit prop -> List.mem (type_of prop) ["date";"datetime"]
   | Prop_select | Type_select _ | Node_tags _ -> false
 
+let asset_phase = function
+  | Value_edit prop -> type_of prop = "asset"
+  | Prop_select | Type_select _ | Node_tags _ -> false
+
 let icon_phase = function
   | Value_edit prop -> ident_of prop = "logseq.property/icon"
   | Prop_select | Type_select _ | Node_tags _ -> false
@@ -952,7 +988,7 @@ let dialog_content ?compact_width ~phase d : t =
     Ui_components.with_props
       (if content_sized then [Ui_components.Prop.width_auto;
         Ui_components.Prop.min_width 224; Ui_components.Prop.max_width 600] else [])
-    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || content_sized then None else match p with
+    (column ~gap:0 ?width:(if icon_phase p then Some 380 else if date_phase p || asset_phase p || content_sized then None else match p with
       | Prop_select -> Some 224 | Type_select _ -> None | _ -> compact_width)
       [match p with
        | Prop_select -> prop_select_view d
@@ -966,7 +1002,7 @@ let trigger_popover key d phase =
     [ Ui_components.Prop.overflow `auto; Ui_components.card_shadow ]
     (Ui_parts.int_prop Lui_protocol.MaxHeight
        ~value:(reactive (fun p ->
-         if date_phase p || icon_phase p then
+         if date_phase p || icon_phase p || asset_phase p then
            max 0 (int_of_float (Ui_services.dom_viewport_height ()) - 16)
          else 288) phase)
        (popover ~target:(Anchor { side = `below; source = Target key
@@ -997,7 +1033,7 @@ let host ~in_dialog : t =
   let s = state_signal context.Lui_ui.ui_scheduler in
   let owns = function
     | Dialog_trigger _ -> in_dialog
-    | Centered | Point _ | Anchor_rect _ | Trigger _ -> not in_dialog in
+    | Centered | Anchor_rect _ | Trigger _ -> not in_dialog in
   (reactive ~equal:(==)
      (fun dopt ->
         match dopt with
@@ -1006,14 +1042,12 @@ let host ~in_dialog : t =
         | Some d -> with_phase d (fun phase ->
             match d.d_placement with
             | Trigger key | Dialog_trigger key -> trigger_popover key d phase
-            | (Point _ | Anchor_rect _) as placement ->
-                let target = match placement with
-                  | Point (x, y) -> At (x, y)
-                  | Anchor_rect rect ->
-                      let x, y, width, height = Properties_popup.virtual_anchor_rect rect in
-                      Anchor {side = `below; source = Rect {x; y; width; height};
-                        align = `start; offset = 0.; align_offset = 0.}
-                  | Centered | Trigger _ | Dialog_trigger _ -> assert false in
+            | Anchor_rect rect ->
+                let x, y, width, height = Properties_popup.virtual_anchor_rect rect in
+                let target =
+                  Anchor {side = `below; source = Rect {x; y; width; height};
+                    align = `start; offset = 0.; align_offset = 0.}
+                in
                 Ui_components.with_props
                   [Ui_components.Prop.font_size "14px";
                    Ui_components.Prop.line_height "20px";
@@ -1041,7 +1075,7 @@ let host ~in_dialog : t =
                   ~style_class:"ls-property-dialog"
                   ~on_dismiss:(fun _ -> close ())
                   [ Ui_parts.int_prop Lui_protocol.MaxWidth
-                      ~value:(reactive (fun p -> if date_phase p then 564 else 520) phase)
+                      ~value:(reactive (fun p -> if asset_phase p then 656 else if date_phase p then 564 else 520) phase)
                       (Ui_parts.int_prop Lui_protocol.MinWidth
                          ~value:(reactive (fun p -> if date_phase p then 564 else 340) phase)
                          (Ui_parts.int_prop Lui_protocol.PaddingValue
@@ -1064,13 +1098,13 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
   S.close_all_view_overlays ();
   close ();
   let d = { d_target = target; d_remove = remove; d_placement = placement
-          ; d_phase = phase; d_phase_sig = None } in
+          ; d_phase = phase; d_phase_sig = None; d_flush_time = (fun () -> ()) } in
   current := Some d;
   current_on_close := on_close;
   publish (Some d)
 
-let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor target =
-  open_at ?on_close ~remove ~phase (match anchor with Some (x,y) -> Point (x,y) | None -> Centered) target
+let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) target =
+  open_at ?on_close ~remove ~phase Centered target
 
 (* Trigger-owned dialogs render outside their button row and anchor to
    this accessibility identifier, so panel reconciliation cannot unmount
@@ -1121,20 +1155,15 @@ let open_for_anchor_el ?on_close ?(remove = false) ?(phase = Prop_select)
     (anchor : Ui_services.el) target =
   retire_open ();
   let ticket = Ui_effect.issue open_requests in
-  let rec open_measured tries_left =
-    if not (Ui_effect.is_current open_requests ticket)
-       || not (anchor.Ui_services.connected ()) then ()
-    else if tries_left > 0 && anchor.Ui_services.rect_pending () then
-      ignore
-        (Ui_services.timers_timeout
-           (fun () -> open_measured (tries_left - 1)) 32)
-    else
+  Ui_services.with_measured_rects
+    ~is_current:(fun () ->
+      Ui_effect.is_current open_requests ticket && anchor.Ui_services.connected ())
+    ~pending:anchor.Ui_services.rect_pending
+    (fun () ->
       let x, y, w, h = anchor.Ui_services.rect () in
       if x <> 0. || y <> 0. || w <> 0. || h <> 0. then
         open_at ?on_close ~remove ~phase (Anchor_rect (x,y,w,h)) target
-      else open_dialog ?on_close ~remove ~phase target
-  in
-  open_measured 4
+      else open_dialog ?on_close ~remove ~phase target)
 
 (* ---------- triggers ---------- *)
 
@@ -1281,9 +1310,30 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
         | Some _ ->
-            measure_anchor ("ls-block-" ^ uuid)
-              ~ok:(fun (rx, ry, _rw, rh) ->
-                if valid () then open_now (Point (rx +. 24., ry +. rh +. 4.)))
+            let anchor_id =
+              match Editor_state.editing () with
+              | Some e when e.Editor_state.uuid = uuid -> "editor-edit-block-" ^ uuid
+              | _ -> Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid uuid) uuid
+            in
+            measure_anchor anchor_id
+              ~ok:(fun (rx, ry, rw, rh) ->
+                (* Prefer the whole invocation block while either side leaves
+                   usable collision-free space. Only when the block consumes the
+                   viewport does that anchor collapse the picker; then fall back
+                   to its final text line so the picker remains usable. *)
+                let collision_padding = 8. in
+                let collision_free_height =
+                  Float.max (ry -. collision_padding)
+                    (Ui_services.dom_viewport_height () -. (ry +. rh) -. collision_padding)
+                in
+                let edge_height = Float.min rh 24. in
+                let rect =
+                  if collision_free_height < 120. && rh > edge_height then
+                    (rx, ry +. rh -. edge_height, rw, edge_height)
+                  else
+                    (rx, ry, rw, rh)
+                in
+                if valid () then open_now (Anchor_rect rect))
               ~fallback:(fun () -> if valid () then open_now Centered)
         | None -> open_now Centered)
     | other -> open_now other
@@ -1317,7 +1367,8 @@ let open_picker (target : target) =
   let still_editing () = match session, Editor_state.editing () with
     | Some epoch, Some e -> e.epoch == epoch
     | _ -> false in
-  let id = (if Option.is_some session then "editor-edit-block-" else "ls-block-") ^ target.uuid in
+  let id = if Option.is_some session then "editor-edit-block-" ^ target.uuid
+    else Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid target.uuid) target.uuid in
   match Ui_services.dom_by_id id with
   | None -> open_dialog target
   | Some _ ->

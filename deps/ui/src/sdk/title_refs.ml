@@ -44,21 +44,14 @@ let source_ranges title =
   let fences = go 0 [] in
   (* A Markdown link owns its label and destination. In particular, issue
      numbers in link labels must survive both scanning and rewriting. *)
-  let rec destination_end i =
-    if i >= n then None
-    else match title.[i] with
-      | ')' -> Some i
-      | '\n' | '\r' -> None
-      | _ -> destination_end (i + 1)
-  in
   let rec links i opening ranges =
     if i >= n then ranges
     else match title.[i] with
       | '[' -> links (i + 1) (Some i) ranges
       | ']' when Str_util.starts_at title i "](https://"
                  || Str_util.starts_at title i "](http://" ->
-          (match opening, destination_end (i + 2) with
-           | Some start, Some stop -> links (stop + 1) None ((start, stop + 1) :: ranges)
+          (match opening, Str_util.markdown_destination title (i + 2) with
+           | Some start, Some (_, stop) -> links (stop + 1) None ((start, stop + 1) :: ranges)
            | _ -> links (i + 1) None ranges)
       | ']' | '\n' -> links (i + 1) None ranges
       | _ -> links (i + 1) opening ranges
@@ -93,10 +86,12 @@ let query_ranges title =
   in
   scan 0 []
 
-let source_end_containing ranges i =
-  match List.find_opt (fun (start, finish) -> i >= start && i < finish) ranges with
-  | Some (_, finish) -> Some finish
-  | None -> None
+let rec source_end_containing_scan i = function
+  | [] -> None
+  | (start, finish) :: _ when i >= start && i < finish -> Some finish
+  | _ :: rest -> source_end_containing_scan i rest
+
+let source_end_containing ranges i = source_end_containing_scan i ranges
 
 let in_source ranges i = source_end_containing ranges i <> None
 
@@ -279,7 +274,7 @@ let tag_class_by_name ~origin_repo name =
   | uuid :: _ -> Sdk_util.get_by_id_for_repo origin_repo (Wire.Uuid uuid)
   | [] -> Js.Promise.resolve Wire.Nil
 
-let resolve_names ?staged ~origin_repo names tags hash =
+let resolve_names ?staged ~origin_repo ~resolve_page names tags hash =
   let* a =
     names
     |> List.map (fun name ->
@@ -287,7 +282,8 @@ let resolve_names ?staged ~origin_repo names tags hash =
            let is_hash = is_tag || List.mem name hash in
            let* w =
              if List.mem name hash then tag_class_by_name ~origin_repo name
-             else Sdk_util.get_entity_for_repo origin_repo name
+             else if is_tag then Sdk_util.get_entity_for_repo origin_repo name
+             else resolve_page name
            in
            Js.Promise.resolve
              (match Wire.map_get_uuid w "block/uuid" with
@@ -335,6 +331,52 @@ let rewrite_page_refs ?(ranges = source_ranges) title refs =
         ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
     title refs
 
+let breadcrumb_display ?(ranges = source_ranges) ~refs =
+  let titles = match refs with
+    | Some (Wire.Map entries) ->
+        List.filter_map (function
+          | Wire.Uuid id, Wire.String name -> Some (id, name)
+          | _ -> None) entries
+    | _ -> [] in
+  (* The worker returns an unordered, transitive map. Expand at the point
+     of use so that siblings can share a target and cycles stay literal. *)
+  let display title =
+    if titles = [] || not (String.contains title '[') then title else
+    let out = Buffer.create (String.length title) in
+    let rec expand path text =
+      let ranges = ranges text in
+      let rec loop i =
+        if i < String.length text then
+          match source_end_containing ranges i with
+          | Some stop -> Buffer.add_substring out text i (stop - i); loop stop
+          | None ->
+              let next () = Buffer.add_char out text.[i]; loop (i + 1) in
+              (* Bound expansion of heavily shared reference trees. *)
+              if Buffer.length out < 4096 && i + 40 <= String.length text
+                 && Str_util.starts_at text i "[[" && Str_util.starts_at text (i + 38) "]]" then
+                let id = String.sub text (i + 2) 36 in
+                match List.assoc_opt id titles with
+                | Some name when not (List.mem id path) ->
+                    Buffer.add_string out "[[";
+                    expand (id :: path) name;
+                    Buffer.add_string out "]]";
+                    loop (i + 40)
+                | _ -> next ()
+              else next ()
+      in loop 0
+    in
+    expand [] title;
+    Buffer.contents out in
+  display
+
+let breadcrumb_titles ~refs ancestors =
+  let display = breadcrumb_display ~refs in
+  Wire.elems ancestors |> List.filter_map (fun ancestor ->
+    let title = match Wire.map_get_string ancestor "block/title" with
+      | Some _ as title -> title
+      | None -> Wire.map_get_string ancestor "block/name" in
+    Option.map display title)
+
 let rewrite_title ?(ranges = source_ranges) title resolved =
   (* [[name]] -> [[uuid]] first — also fixes #[[name]] -> #[[uuid]] *)
   let title = rewrite_page_refs ~ranges title (List.map (fun r -> r.name, r.uuid) resolved) in
@@ -368,7 +410,8 @@ let rewrite_title ?(ranges = source_ranges) title resolved =
 
 type parsed = { title : string; refs : Wire.t list; tags : Wire.t list }
 
-let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
+let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ())
+    ?(resolve_page = Sdk_util.get_entity_for_repo origin_repo) title =
   let ranges = if query then query_ranges else source_ranges in
   let cache_context_revision =
     let entry_model = Runtime.model () in
@@ -377,7 +420,7 @@ let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
     else None
   in
   let names, tags, hash = scan_title ~ranges title in
-  let* resolved = resolve_names ?staged ~origin_repo names tags hash in
+  let* resolved = resolve_names ?staged ~origin_repo ~resolve_page names tags hash in
   let fresh_model = Runtime.model () in
   (* seed the render pull caches with the resolved metas: a remounted
      [[uuid]] anchor then paints its title immediately instead of
@@ -410,7 +453,8 @@ let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
                resolved
     }
 
-let parser ~origin_repo () = parse ~origin_repo ~staged:(Hashtbl.create 32)
+let parser ~origin_repo () =
+  parse ~origin_repo ~staged:(Hashtbl.create 32) ?resolve_page:None
 
 (* block map kvs for block/refs + block/tags — omitted when empty so
    save-block merges do not clobber existing values *)

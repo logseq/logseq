@@ -4,12 +4,13 @@ let check message condition = if not condition then failwith message
 external blend_titlebar : unit -> unit = "logseq_native_titlebar_blend"
 external input_chain : int -> bool = "logseq_native_input_chain"
 external expose_unlocked : int -> unit = "logseq_native_test_expose_unlocked"
-external install_menus : unit -> unit = "logseq_native_install_menus"
+external install_menus : bool -> unit = "logseq_native_install_menus"
 external menu_action : int -> bool -> unit = "logseq_native_test_menu_action"
 external menu_key_action : int -> string -> int -> string -> int -> unit
   = "logseq_native_test_menu_key_action"
 external titlebar_press : int -> float -> float -> bool * bool
   = "logseq_native_test_titlebar_press"
+external client_hit : int -> int -> int -> bool = "logseq_native_test_client_hit"
 external control_gesture : int -> float -> float -> bool * bool
   = "logseq_native_test_control_gesture"
 external titlebar_click : int -> bool * bool * bool = "logseq_native_test_titlebar_click"
@@ -22,7 +23,7 @@ let menu_runtime_regression () =
       Gc.minor ();
       calls := tag :: !calls;
       if tag = 101 then menu_action 102 false);
-    install_menus ();
+    install_menus true;
     menu_action 101 false;
     check "Nested menu dispatch lost its runtime lock" (!calls = [102;101]);
     menu_action 103 true;
@@ -35,9 +36,9 @@ let menu_runtime_regression () =
       calls := [];
       menu_key_action tag key mods (String.uppercase_ascii key) (mods lor caps);
       menu_key_action tag key mods key mods;
-      check "Physical Edit shortcuts must not reinject keys, including rapid repeats" (!calls=[]);
+      check "Physical shortcuts handled by SDL must not dispatch menu commands twice" (!calls=[]);
       menu_action tag false;
-      check "Direct Edit menu actions must dispatch exactly once" (!calls=[tag]);
+      check "Direct menu actions must dispatch exactly once" (!calls=[tag]);
       calls := [];
       menu_key_action tag key mods "\r" 0;
       check "Keyboard menu navigation must still activate its action" (!calls=[tag]);
@@ -45,12 +46,13 @@ let menu_runtime_regression () =
       menu_key_action tag key mods key (mods lor alt);
       check "Unrelated modifier combinations must not suppress a menu action" (!calls=[tag]))
       [6,"z",command;7,"z",command lor shift;8,"x",command;
-       9,"c",command;10,"v",command;11,"a",command];
+       9,"c",command;10,"v",command;11,"a",command;
+       27,"w",command;28,"w",command lor shift];
     List.iter (fun (tag,key) ->
       calls := [];
       menu_key_action tag key command key command;
       check "OS and application menu shortcuts retain their dispatch" (!calls=[tag]))
-      [5,"q";12,"f";14,"r"];
+      [5,"q";12,"f";14,"r";17,"w"];
     print_endline "native menu runtime boundary: OK"
   end
 let physical_footprint () =
@@ -380,6 +382,106 @@ let software_span_reuse_regression id =
   check "Independent immutable image span reuse failed" (!errors=[]);
   print_endline "native independent immutable image spans: OK"
 
+let software_scroll_raster_regression id =
+  let open Lui_scene in
+  let module Tiles = Lui_raster.Tile_renderer in
+  let tiles = Tiles.create () and previous = Scroll_raster.create () in
+  let bands = Native_window.scroll_bands () in
+  let width = 128 and rows = Tiles.band_height in
+  let mask_atlas = Atlas.create ~bpp:1 ~w:16 ~h:16 in
+  let scene = create ~mask_atlas ~color_atlas:(Atlas.create ~bpp:4 ~w:8 ~h:8) in
+  let white = color 255 255 255 255 and ink = color 30 60 90 255 in
+  let zero = 0., 0., 0., 0. in
+  let fill frect fcolor =
+    Fill { frect; fcolor; fpaint=Solid; fradii=zero; fcontinuous=false; fgradient=zero;
+           fcolor2=fcolor; fborder=zero; fborder_color=fcolor; fdashed=false;
+           fwide=0; fopacity=1. } in
+  let glyph = { gid=new_glyph_id (); gbox={gx=9.; gy=246.; gw=8.; gh=8.};
+                gu=0; gv=0; guw=8; gvh=8; gcolor=ink; gwide=0;
+                gcolored=false; gsubpixel=false; gthin=false } in
+  let write_mask c =
+    Atlas.put mask_atlas ~x:0 ~y:0 ~w:8 ~h:8 ~src:(Bytes.make 64 c) ~stride:8 in
+  let offset = ref 0 in
+  let frame ?(height=517) ?(selection=false) ?(header=32) dy =
+    offset := !offset + dy;
+    reset scene ~width ~height ~scale:1. ~clear:white;
+    glyph.gbox.gy <- 246. -. float !offset;
+    scene.glyphs <- [glyph];
+    let items = List.init 40 (fun i ->
+      fill (rect 26. (float (i*25 - !offset)) 60. 16.) (color i (i*4) 120 255)) in
+    scene.ops <-
+      [fill (rect 0. 0. (float width) (float header)) ink;
+       Push_clip { crect=rect 0. (float header) (float width) (float (height-header));
+                   cradii=zero; ccontinuous=false }] @ items @
+      [Glyphs {gstart=0; gend=1; gpaint=Solid; gcolor=ink; gcolor2=ink;
+               ggradient=zero; gwide2=0; gopacity=1.}] @
+      (if selection then [fill (rect 6. 303. 90. 12.) (color 0 0 240 70)] else []) @
+      [Pop_clip];
+    Native_window.software_begin id (width, height, rows);
+    let upload = Native_window.scroll_tiles bands id ~width ~height ~rows ~dy in
+    let drawn = ref 0 in
+    Scroll_raster.render ~workers:4 tiles previous ~dy ~phase:(Native_window.scroll_phase bands)
+      scene ~emit:(fun y h image ->
+        drawn := !drawn + h;
+        upload (y,h,image.Lui_raster.Image.stride,image.pix));
+    Native_window.software_present id;
+    let expected = (Lui_raster.render ~workers:1 ~scene ()).pix in
+    check "Scroll damage must agree with an independent full redraw"
+      (Native_window.software_read id = expected && software_composite id = expected);
+    !drawn in
+  Fun.protect ~finally:(fun () -> Tiles.release tiles; Native_window.software_dispose id) (fun () ->
+    write_mask '\255';
+    ignore (frame 0);
+    let drawn = frame 44 in
+    check "A short scroll should leave the retained interior unrasterized"
+      (drawn >= 44 && drawn < 200);
+    ignore (frame ~selection:true 13);
+    check "Window maintenance must preserve document-aligned bands" (frame ~selection:true 0 = 0);
+    check "A second stationary paint must restore sparse damage" (frame ~selection:true 0 = 0);
+    write_mask '\065';
+    ignore (frame ~header:43 (-7));
+    ignore (frame (-50));
+    ignore (frame 264);
+    ignore (frame (-264));
+    ignore (frame ~height:364 11);
+    ignore (frame 530);
+    ignore (frame (-530)));
+  print_endline "native partial scroll rasterization: OK"
+
+let software_scroll_regression id =
+  let width = 256 and height = 517 and rows = 32 in
+  let stride = width * 4 and state = Native_window.scroll_bands () in
+  let offset = ref 0 and previous = ref None in
+  List.iter (fun dy ->
+    let before = if !previous = None then [||] else software_image_ids id in
+    Native_window.software_begin id (width, height, rows);
+    let upload = Native_window.scroll_tiles state id ~width ~height ~rows ~dy in
+    offset := !offset + dy;
+    let expected = Bytes.init (height * stride) (fun i ->
+      let x = i / 4 mod width and y = i / stride in
+      let document_y = if y < 36 || x < 10 then 0 else y + !offset in
+      Char.chr (if i mod 4 = 3 then 255 else (x + document_y) land 255)) in
+    (* Workers can finish tiles out of order. *)
+    for index = (height - 1) / rows downto 0 do
+      let y = index * rows in
+      let count = min rows (height - y) in
+      upload (y, count, stride, Bytes.sub expected (y * stride) (count * stride))
+    done;
+    Option.iter (fun pixels ->
+      check "A pending scroll changed the visible frame" (software_composite id = pixels))
+      !previous;
+    Native_window.software_present id;
+    check "Scrolled layers disagree with fresh pixels"
+      (Native_window.software_read id = expected && software_composite id = expected);
+    if dy = 44 then begin
+      let after = software_image_ids id in
+      let image = 5 * 5 + 3 in
+      check "A translated interior band should keep its IOSurface"
+        (before.(image) <> 0 && before.(image) = after.(image - 5))
+    end;
+    previous := Some expected)
+    [0; 44; -12; 1; -33; 264; -264; -17; 0; 768; -768]
+
 let software_band_reuse_regression id =
   let width=2048 and height=131 and rows=64 in
   let errors=ref [] in
@@ -641,6 +743,7 @@ let () =
      CreateNode (2, Button); InsertChild (1,2,0)];
   let rect_of = function
     | 1 -> Lui_scene.rect 0. 0. 800. 96.
+    | 7 -> Lui_scene.rect 100. 16. 200. 64.
     | 5 -> Lui_scene.rect 16. 160. 64. 64.
     | 6 -> Lui_scene.rect 350. 16. 100. 64.
     | _ -> Lui_scene.rect 16. 16. 64. 64. in
@@ -663,6 +766,9 @@ let () =
   apply [RemoveProp (6,PointerCapture)];
   check "Releasing the pointer region restores titlebar dragging"
     (draggable (drag_regions rect_of) 200. 20.);
+  apply [CreateNode (7,Slider); InsertChild (1,7,3)];
+  check "The recent days slider receives drags in the titlebar"
+    (not (draggable (drag_regions rect_of) 80. 20.));
   check "Document content became a window drag area" (not (draggable regions 200. 100.));
   apply
     [CreateNode (3,Box);InsertChild (1,3,1);CreateNode (4,Box);InsertChild (3,4,0);
@@ -676,8 +782,16 @@ let () =
   let sdl_ok = function Ok x -> x | Error (`Msg message) -> failwith message in
   sdl_ok (Lui_sdl3.init Lui_sdl3.Init.video);
   let window = sdl_ok (Lui_sdl3.create_window "Native window regression"
-      ~w:400 ~h:300 Lui_sdl3.Window.hidden) in
+      ~w:400 ~h:300 Lui_sdl3.Window.(hidden + resizable)) in
   Native_window.set_drag_regions (Lui_sdl3.get_window_id window) regions;
+  if Sys.win32 then begin
+    let id = Lui_sdl3.get_window_id window in
+    let width, height = Lui_sdl3.get_window_size window in
+    check "The Windows resize frame must not consume the scrollbar"
+      (client_hit id (width - 5) 100 && client_hit id (width - 1) 100
+       && client_hit id 100 (height - 1));
+    check "Titlebar space must still drag the window" (not (client_hit id 200 20))
+  end;
   if Host_platform.is_macos then begin
     List.iter (fun (x,y,expected) ->
       let draggable, background = titlebar_press (Lui_sdl3.get_window_id window) x y in
@@ -712,6 +826,8 @@ let () =
       (not (has_sidebar_material window_id));
     software_band_compression_regression window_id;
     software_band_reuse_regression window_id;
+    software_scroll_regression window_id;
+    software_scroll_raster_regression window_id;
     software_span_reuse_regression window_id;
     Native_window.software_begin window_id (17,131,64);
     let band = Bytes.make (17 * 64 * 4) '\255' in
@@ -880,7 +996,27 @@ let () =
       | Some (I.Button_down (_,_,_,_,m) | I.Button_up (_,_,_,m)
               | I.Wheel_mods (_,_,m)) -> m
       | _ -> failwith "Expected a pointer input" in
-    let state = Native_window.input_state ~keymod:0 in
+    let state = Native_window.input_state ~keymod:0 ~mac:Host_platform.is_macos in
+    let mac_state = Native_window.input_state ~keymod:0 ~mac:true in
+    let layout_key keymod scancode letter modified =
+      let payload = S.Event.{scancode; keycode=Char.code letter;
+                             modified_keycode=Char.code modified; keymod; repeat=false} in
+      match Native_window.input_of_event mac_state (event (S.Event.Key_down payload)) with
+      | Some (I.Key_down (I.Other sc,_,_)) -> sc
+      | _ -> failwith "Expected a letter"
+    in
+    let w = S.Scancode.a + 22 in
+    expect "AZERTY Command+W became Undo" (layout_key S.Kmod.gui S.Scancode.z 'w' 'w' = w);
+    expect "AZERTY Command+Shift+Z became Close Window"
+      (layout_key (S.Kmod.gui lor S.Kmod.shift) w 'z' 'Z' = S.Scancode.z);
+    expect "AZERTY Control+W became Undo"
+      (layout_key S.Kmod.ctrl S.Scancode.z 'w' 'w' = w);
+    expect "Dvorak-QWERTY Command+W uses the Command layout"
+      (layout_key S.Kmod.gui S.Scancode.z 'z' 'w' = w);
+    expect "Dvorak Control+Option+B keeps the Dvorak letter"
+      (layout_key (S.Kmod.ctrl lor S.Kmod.alt) (S.Scancode.a + 13) 'b' '#'
+       = S.Scancode.a + 1);
+    expect "Typing lost its physical key" (layout_key 0 w 'z' 'z' = w);
     expect "SDL3 pointer coordinates lost their fractional precision"
       (match mouse state ~down:true with
        | Some (I.Button_down (x,y,_,_,_)) -> x = 216.25 && y = 342.5
@@ -920,7 +1056,7 @@ let () =
     expect "AltGr text must remain admissible" (text state = Some (I.Text_input "x"));
     ignore (key state ~down:true S.Kmod.lgui);
     expect "A queued Meta shortcut also inserts its committed text" (text state = None);
-    let initial = Native_window.input_state ~keymod:S.Kmod.lshift in
+    let initial = Native_window.input_state ~keymod:S.Kmod.lshift ~mac:Host_platform.is_macos in
     expect "The initial held modifier is not preserved"
       (mods (mouse initial ~down:true)).I.shift;
     let loss = event (S.Event.Window (Focus_lost, 0, 0)) in
@@ -935,3 +1071,18 @@ let () =
     List.iter prerr_endline (List.rev !failures);
     check "Native queued input modifier semantics" (!failures = []));
   print_endline "native queued input modifiers: OK"
+
+let () =
+  let open Lui_sdl3.Scancode in
+  let actions editing = Native_window.selection_items ~editing ~label:Fun.id in
+  let copy = c, "ui/copy" and all = a, "editor/select-all" in
+  check "Reading selection cannot mutate text" (actions false = [copy; all]);
+  check "Editor selection routes native editing shortcuts"
+    (actions true = [x, "editor/cut"; copy; v, "editor/paste"; all]);
+  let events = ref [] in
+  let note action = events := action :: !events in
+  List.iter (Native_window.selection_action ~copy:(fun () -> note `Copy)
+    ~select_all:(fun () -> note `Select_text) ~clipboard:(fun action -> note (`Clipboard action)))
+    [x; v; c; a; a; 0];
+  check "Repeated Select All stays in the text selection and dismissal does nothing"
+    (List.rev !events = [`Clipboard `Cut; `Clipboard `Paste; `Copy; `Select_text; `Select_text])

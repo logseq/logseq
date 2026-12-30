@@ -18,7 +18,7 @@ let apply_storage_env () =
     | mode -> mode
   in
   Settings_view.apply_theme_dom theme;
-  Ui_services.doc_set_data "color" (Settings_state.current_accent ());
+  Ui_theme.apply_accent (Settings_state.current_accent ());
   if Option.is_some (Ui_services.storage_get "editor-font") then begin
     let font = Settings_state.current_editor_font () in
     Ui_services.doc_set_data "font" font.ftype;
@@ -29,6 +29,14 @@ let apply_storage_env () =
 (* Pick the graph requested by a new native window or a graph-id deep link.
    Then try the last graph in this tab, then the first existing graph. *)
 let pick_graph repos =
+  let tab_target =
+    match Ui_services.session_get "ls-tab-repo" with
+    | Some repo when repo <> "" && List.mem repo repos -> Some repo
+    | _ -> (
+        match Ui_services.session_get "ls-tab-graph-id" with
+        | Some gid when gid <> "" -> Graphs_meta.repo_of_uuid gid
+        | _ -> None)
+  in
   let url_target =
     let window_repo =
       if Ui_services.env_native_drag () then
@@ -37,15 +45,25 @@ let pick_graph repos =
     in
     match window_repo with
     | Some repo when List.mem repo repos -> Some repo
-    | _ -> Option.bind (Ui_services.nav_hash_query_param "graph-id") Graphs_meta.repo_of_uuid
-  in
-  let tab_target =
-    match Ui_services.session_get "ls-tab-repo" with
-    | Some repo when repo <> "" && List.mem repo repos -> Some repo
-    | _ -> (
-        match Ui_services.session_get "ls-tab-graph-id" with
-        | Some gid when gid <> "" -> Graphs_meta.repo_of_uuid gid
-        | _ -> None)
+    | _ ->
+        (* A restored SQLite snapshot and its source share a graph UUID.
+           Keep the tab's selected copy when it matches the deep link. *)
+        (match Ui_services.nav_hash_query_param "graph-id" with
+         | Some uuid -> (
+             match tab_target with
+             | Some repo when Graphs_meta.uuid_of repo = Some uuid -> Some repo
+             | _ -> Graphs_meta.repo_of_uuid uuid)
+         | None ->
+             Option.bind (Ui_services.nav_hash_query_param "graph") (fun identifier ->
+               let db_prefix = "logseq_db_" in
+               let trim_lower s = Js.String.toLowerCase (String.trim s) in
+               let rec strip_prefix s =
+                 if String.length s >= String.length db_prefix && String.sub s 0 (String.length db_prefix) = db_prefix then
+                   strip_prefix (String.trim (String.sub s (String.length db_prefix) (String.length s - String.length db_prefix)))
+                 else s
+               in
+               let canonical = trim_lower (db_prefix ^ strip_prefix (String.trim identifier)) in
+               List.find_opt (fun repo -> trim_lower repo = canonical) repos))
   in
   let persisted_target =
     match Ui_services.storage_get "ls-last-repo" with

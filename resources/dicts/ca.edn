@@ -176,7 +176,6 @@
  :cmdk.action/create "Crear"
  :cmdk.action/filter "Filtrar"
  :cmdk.action/open "Obrir"
- :cmdk.action/open-in-sidebar "Obrir a la barra lateral"
  :cmdk.action/search "Cercar"
  :cmdk.action/trigger "Executar"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Prem {1} per esborrar el filtre de cerca"
  :cmdk.tip/filter-results "Prem {1} per filtrar els resultats de cerca"
  :cmdk.tip/label "Consell:"
- :cmdk.tip/open-sidebar "Prem {1} per obrir la cerca a la barra lateral"
 
  :collaboration/email-address "Adreça electrònica"
  :collaboration/invite "Convidar"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Enllaç HTML"
  :command.editor/insert-youtube-timestamp "Inserir marca de temps de YouTube"
  :command.editor/italics "Cursiva"
- :command.editor/jump "Anar a"
  :command.editor/kill-line-after "Esborrar línia posterior al cursor"
  :command.editor/kill-line-before "Esborrar línia anterior al cursor"
  :command.editor/left "Moure cursor a l'esquerra / Obrir bloc seleccionat al inici"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Crear bloc nou"
  :command.editor/new-line "Nova línia al bloc"
  :command.editor/open-edit "Editar bloc seleccionat"
- :command.editor/open-link-in-sidebar "Obrir enllaç al panell lateral"
- :command.editor/open-selected-blocks-in-sidebar "Obrir blocs seleccionats a la barra lateral"
  :command.editor/outdent "Disminuir indentació"
  :command.editor/paste-text-in-one-block-at-point "Enganxar text en un bloc al punt"
  :command.editor/quick-add "Addició ràpida"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Executar ordre git"
 
- :command.sidebar/clear "Tancar tot al panell lateral dret"
- :command.sidebar/close-top "Tancar l'element superior del panell lateral dret"
- :command.sidebar/open-today-page "Obrir diari al panell lateral dret"
 
  :command.ui/clear-all-notifications "Esborrar totes les notificacions"
  :command.ui/customize-appearance "Personalitzar aparença"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Instal·lar extensions de plugins.edn"
  :command.ui/select-theme-color "Seleccionar temes de colors disponibles"
  :command.ui/toggle-brackets "Alternar claudàtors"
- :command.ui/toggle-contents "Alternar contingut al panell lateral"
  :command.ui/toggle-document-mode "Alternar mode document"
  :command.ui/toggle-help "Alternar ajuda"
  :command.ui/toggle-left-sidebar "Alternar panell lateral esquerra"
- :command.ui/toggle-right-sidebar "Alternar panell lateral dret"
  :command.ui/toggle-settings "Alternar Opcions"
  :command.ui/toggle-theme "Alternar entre tema clar/fosc"
  :command.ui/toggle-wide-mode "Alternar mode ample"
@@ -728,8 +718,6 @@
  :help/handbook "Manual"
  :help/learn-more "Més informació"
  :help/markdown-syntax "Sintaxi de Markdown"
- :help/open-link-in-sidebar "Obrir enllaç al panell lateral"
- :help/open-link-in-sidebar-action "Maj + clic a la referència"
  :help/privacy "Política de privacitat"
  :help/reference-autocomplete "Referència de pàgina"
  :help/release-notes "Notes de la versió"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} recursos omesos. Detalls a la consola."
  :import/cannot-import-block-into-non-block-entity "No es pot importar un bloc en una entitat que no és bloc."
  :import/db-edn-desc "Importar l'exportació EDN d'un graf DB a un graf DB nou"
- :import/db-edn-title "EDN a graf DB"
  :import/debug-transit-desc "Importar fitxer de depuració transit a un graf DB nou"
- :import/debug-transit-title "Depuració Transit"
  :import/default-db-graph-behavior "Comportament per defecte del graf de base de dades"
  :import/empty-graph-name "El nom del graf no pot estar buit."
  :import/extract-inline-code-snippets "Extreure fragments de codi inline com a sub-blocs"
@@ -935,7 +921,6 @@
  :nav/graph "Graf"
  :nav/help "Ajuda"
  :nav/home "Inici"
- :nav/invalid-jump-error "Salt no vàlid"
  :nav/journals "Diaris"
  :nav/plugins "Connectors"
  :nav/search "Cerca"
@@ -952,11 +937,6 @@
 
  :notification/copied "Copiat"
 
- :onboarding.import/desc "Descripció d'importació"
- :onboarding.import/sqlite-desc "Importar des de base de dades SQLite"
- :onboarding.import/title "Importar"
-
- :onboarding.import-option/desc "Podeu importar les vostres dades des d'altres aplicacions"
  :onboarding.import-option/title "Importar dades"
 
  :onboarding.setup/desc "L'espai de treball del vostre coneixement"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Auto actualitzador"
  :settings.advanced/developer-mode "Mode desenvolupador"
  :settings.advanced/developer-mode-desc "El mode desenvolupador permet als col·laboradors i desenvolupadors d'extensions provar les integracions amb Logseq de manera més eficient."
- :settings.advanced/disable-sentry "Enviar dades d'ús i diagnòstics a Logseq"
- :settings.advanced/disable-sentry-desc " Logseq mai recol·lectarà la seva base de dades de grafs local o vendrà les seves dades."
  :settings.advanced/network-proxy "Proxy de xarxa"
  :settings.advanced/server-url-warning "Els teus testimonis d'autenticació de Logseq s'enviaran a aquest servidor, així que fes servir només una URL de confiança."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navegació"
  :sidebar.left/recent-pages "Recents"
 
- :sidebar.right/close "Tancar panell"
- :sidebar.right/close-all "Tancar tots els panells"
- :sidebar.right/close-others "Tancar altres panells"
- :sidebar.right/collapse "Replegar panell"
- :sidebar.right/collapse-all "Replegar tots els panells"
- :sidebar.right/collapse-others "Replegar altres panells"
- :sidebar.right/expand "Expandir panell"
- :sidebar.right/expand-all "Expandir tots els panells"
- :sidebar.right/more "Més opcions del panell"
- :sidebar.right/open "Obrir a panell lateral"
- :sidebar.right/open-as-page "Obrir com a pàgina"
- :sidebar.right/resize-handle "Eina per redimensionar panell dret "
- :sidebar.right/toggle "Alternar barra lateral dreta"
 
  :storage/invalid-data-writing "Escriptura de dades no vàlida."
  :storage/sqlitedb-error "Error de SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Pàgina suprimida {1}"
  :storage.recycle/readonly "Paperera (només lectura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "Les pàgines i els blocs suprimits es queden aquí fins que es restauren o s'eliminen automàticament després de 30 dies."
+ :storage.recycle/retention-desc "Les pàgines suprimides es queden aquí fins que es restauren o s'eliminen automàticament després de 30 dies. La supressió ordinària de blocs és permanent."
  :storage.recycle/title "Paperera"
 
  :sync/assets-downloading-count "Descàrrega de fitxers ({1})"

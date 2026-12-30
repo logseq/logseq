@@ -375,6 +375,7 @@
       (throw (ex-info "Disallowed type change with existing data"
                       {:type :notification
                        :payload {:message "This property's type can't be changed because it has existing data."
+                                 :i18n-key :property.validation/type-change-with-data
                                  :type :error}})))
     (when (seq tx-data)
       (ldb/transact! conn tx-data {:outliner-op :update-property

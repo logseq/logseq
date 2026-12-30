@@ -83,7 +83,10 @@ let handle (w : Wire.t) =
                     reject id;
                     Js.Promise.resolve ())
                |> ignore)
-      | _ -> reject id)
+      | _ ->
+          reject
+            ~payload:(Wire.Map [ (Wire.kw "code", Wire.kw "unsupported-ui-action") ])
+            id)
   | _ -> ()
 
 (* -- e2ee password modal (components/e2ee.cljs) -- *)

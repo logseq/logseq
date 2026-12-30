@@ -32,6 +32,8 @@ let flat_children : (string, W.t list) Hashtbl.t = Hashtbl.create 8
 let block_requests : (string * bool * bool * bool) list ref = ref []
 let collapsed_flags : (string, bool) Hashtbl.t = Hashtbl.create 8
 let collapse_writes : (string * bool) list ref = ref []
+let move_writes : W.t list ref = ref []
+let fail_moves = ref false
 let mounted_static_rows = ref []
 let mounted_static_scopes = ref []
 
@@ -293,9 +295,13 @@ let invoke name args : W.t Js.Promise.t =
                    blocks
              | W.Array [ W.Keyword "collapse-expand-blocks"; _ ] ->
                  invalid_arg "Malformed collapse-expand-blocks operation"
+             | W.Array [ W.Keyword "move-blocks"; args ] ->
+                 move_writes := !move_writes @ [ args ]
              | _ -> ())
            ops
      | _ -> invalid_arg "Missing apply-outliner-ops payload");
+  if name = "thread-api/apply-outliner-ops" && !fail_moves then
+    Js.Promise.reject (Failure "scripted move failure") else
   let resp = scripted_response name args in
   if List.mem name !held then
     Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -757,9 +763,12 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
           let has_class name = List.exists (fun node -> Shared_scenarios_views.has_tok node name) nodes in
           check "Plain-text query builder keeps the Filter control"
             (List.exists (fun node -> node.M.kind="button"
-              && M.string_prop node "accessibility-label"=Some (I18n.t "view.filter/filter")) nodes);
-          check "Plain-text query builder displays the full search clause"
-            (source="" || has_text (I18n.builder_search source));
+              && M.string_prop node "accessibility-label"=Some (I18n.t "query.builder/filter")) nodes);
+          check "Plain-text filters show the complete value with a localized search label"
+            (source="" || List.exists (fun node ->
+              Shared_scenarios_views.has_tok node "query-clause"
+              && M.string_prop node "text"=Some source
+              && M.string_prop node "accessibility-label"=Some (I18n.builder_search source)) nodes);
           check "Query resource receives quoted full-text source, not a bare symbol"
             (if source="" then !specs=[] else List.exists (fun spec ->
               W.get spec "query"=Some (W.String (Edn.to_string (W.String source)))) !specs);
@@ -793,6 +802,46 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
   in run ["plain-query", "Search seed parity", None; "blank-query", "", None;
           "failed-plain-query", "Rejected search", Some "search unavailable";
           "plain-query", "Search seed parity", None]
+
+let query_filter_title_collapse () =
+  let module V = Views_state in
+  let filter_clause =
+    { V.c_prop = "block/title"; c_op = "is"; c_val = Some (W.String "x") }
+  in
+  let query_state source filters_open =
+    let inst =
+      V.make ~sched:(Signal.scheduler ())
+        ~kind:(V.KQuery { block_uuid = "titled-query-filters" })
+        ~feature:"query-result" ~owner:W.Nil
+    in
+    let ent =
+      Option.get
+        (Views_wire.decode_view_ent
+           (view_ent "titled-query-filters" "" "logseq.property.view/type.table"))
+    in
+    let state =
+      V.apply_view_entity
+        { (V.empty_vstate ()) with V.qsrc = source }
+        ent
+    in
+    inst, { state with V.filters = [ filter_clause ]; V.filters_open = filters_open }
+  in
+  let shown source filters_open =
+    let inst, state = query_state source filters_open in
+    V.filters_shown inst state
+  in
+  let untitled = {|{:query [:find ?b :where [?b :block/title "x"]]}|} in
+  let titled = {|{:title "Chosen query title" :query [:find ?b :where [?b :block/title "x"]]}|} in
+  check "Untitled advanced queries initially show their filter row"
+    (shown untitled None);
+  check "Advanced query titles in query source initially collapse the filter row"
+    (not (shown titled None));
+  check "A blank query source title does not count as a user title"
+    (shown {|{:title "  " :query []}|} None);
+  check "Manually opening filters overrides an initial query-title collapse"
+    (shown titled (Some true));
+  check "Manually closing filters overrides the untitled-query default"
+    (not (shown untitled (Some false)))
 
 let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
@@ -1259,10 +1308,14 @@ let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~
   Views_view.load_view_data ~fetch_limit:1000 inst;
   h.after 30 (fun () ->
     let prefix = loaded () in
+    let delayed = List.nth rows 500 in
+    Hashtbl.remove (Views_state.get inst).blocks delayed;
     Views_view.load_more_rows inst;
     let pending = loaded () in
     h.after 30 (fun () ->
       let paginated = loaded () in
+      check "Pagination includes rows still awaiting their first block fetch"
+        (Hashtbl.mem (Views_state.get inst).blocks delayed);
       Views_view.refresh inst;
       h.after 30 (fun () ->
         check "Class objects retain their rows while loading and refreshing past the worker window limit"
@@ -1274,12 +1327,144 @@ let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~
         Runtime.worker := previous_worker;
         finish ())))
 
+
+(* View tab order: a move shows at once in the strip, writes one
+   move-blocks op placed relative to the strip's own views, keeps the
+   current view selected, survives the catalog refresh that follows the
+   write, and a failed write restores the stored order. A rename
+   republishes the tab's accessible label. *)
+let view_tab_order (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let module V = Views_state in
+  let a = "a1000000-0000-4000-8000-000000000001"
+  and b = "a1000000-0000-4000-8000-000000000002"
+  and c = "a1000000-0000-4000-8000-000000000003" in
+  let table = "logseq.property.view/type.table" in
+  (* outliner writes need a graph *)
+  let previous_model = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { (previous_model ()) with Model.repo = Some "view-tab-order" });
+  let catalog order = List.map (fun (u, t) -> (u, t, table)) order in
+  h.set_views (catalog [ (a, "All"); (b, "B"); (c, "C") ]);
+  List.iter (fun v -> h.set_rows ~view:v [ (Shared_scenarios_views.ru 1, "Alpha") ]) [ a; b; c ];
+  let s = h.mount_table () in
+  let later ms f = ignore (Ui_services.timers_timeout (fun () -> S.flush s; f ()) ms) in
+  h.after 40 (fun () ->
+    let inst =
+      Hashtbl.fold (fun _ inst found ->
+        if List.exists (fun v -> v.Views_wire.vu = c) (V.get inst).V.views then Some inst
+        else found) Views_view.live None |> Option.get in
+    let state_order () = List.map (fun v -> v.Views_wire.vu) (V.get inst).V.views in
+    let strip_order () =
+      let strip = List.find (fun n -> Shared_scenarios_views.has_tok n "views")
+          (M.all_nodes s.S.tree) in
+      List.filter_map (fun n ->
+        match M.string_prop n "accessibility-identifier" with
+        | Some id when String.starts_with ~prefix:"view-tab-" id ->
+            Some (String.sub id (String.length id - 36) 36)
+        | _ -> None)
+        (M.children s.S.tree strip.M.id) in
+    let move uuid index = (V.ops ()).V.o_move_view inst uuid index in
+    let sibling args = match args with
+      | W.Array [ W.List [ W.Uuid moved ]; W.Uuid target; opts ] ->
+          Some (moved, target, W.get opts "sibling?", W.get opts "relative-position")
+      | _ -> None in
+    check "View tabs start in catalog order" (strip_order () = [ a; b; c ]);
+    move_writes := [];
+    move c 0;
+    S.flush s;
+    check "Moving a view first reorders the strip before the write lands"
+      (state_order () = [ c; a; b ] && strip_order () = [ c; a; b ]);
+    check "Moving another view keeps the current view selected"
+      ((V.get inst).V.view_uuid = a);
+    later 30 (fun () ->
+      check "A view moved first goes before the first view in its strip"
+        (List.map sibling !move_writes
+         = [ Some (c, a, None, Some (W.String "before")) ]);
+      move_writes := [];
+      move a 2;
+      later 30 (fun () ->
+        check "A view moved later goes right after its new left neighbour in the strip"
+          (state_order () = [ c; b; a ]
+           && List.map sibling !move_writes = [ Some (a, b, Some (W.Bool true), None) ]
+           && (V.get inst).V.view_uuid = a);
+        h.set_views (catalog [ (c, "C"); (b, "B"); (a, "All") ]);
+        let refresh = List.hd (List.rev !Subs_state.sync_subs) in
+        refresh.Subs_state.run [];
+        later 300 (fun () ->
+          check "The catalog refresh after the write keeps the order and the selection"
+            (strip_order () = [ c; b; a ] && (V.get inst).V.view_uuid = a);
+          fail_moves := true;
+          move b 0;
+          S.flush s;
+          let optimistic = strip_order () in
+          later 300 (fun () ->
+            fail_moves := false;
+            check "A failed move restores the stored order"
+              (optimistic = [ b; c; a ] && strip_order () = [ c; b; a ]);
+            let renamed =
+              List.map (fun v -> if v.Views_wire.vu = b then { v with Views_wire.vtitle = "Renamed" } else v)
+                (V.get inst).V.views in
+            V.update inst (fun st -> { st with V.views = renamed });
+            S.flush s;
+            check "Renaming a view updates its tab's accessible label"
+              (Option.bind (Shared_scenarios_views.find_tab s b)
+                 (fun n -> M.string_prop n "accessibility-label") = Some "Renamed");
+            Runtime.read_model := previous_model;
+            ignore (Lui_app.dispose s.S.app);
+            finish ())))))
+
+
+(* Regression: a mounted linked-references view whose first fetch is still
+   in flight when the main route's initial context commits (the reload
+   sidebar-restore ordering) must still materialize its rows. The instance
+   is owned by its sidebar pane, not by the route context — before the fix,
+   fetch_fresh dropped the load silently and the restored pane rendered an
+   empty references section until the next sync broadcast. *)
+let linked_refs_outlive_context_bump (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_flush = !Runtime.app_flush in
+  let uuid = "context-bump-view" in
+  let rows = ["context-ref-a","Context Ref A";"context-ref-b","Context Ref B"] in
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "context-bump"; context_revision=0});
+  Hashtbl.replace view_rows uuid rows;
+  List.iter (fun (u,title) -> Hashtbl.replace titles u title) rows;
+  install_worker ();
+  let instance = ref None in
+  let mounted = S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+    ~initial:Model.initial ~reducer:Update.update
+    ~view:(fun context _ _ ->
+      let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:(W.Uuid "context-bump-owner") in
+      Views_state.update inst (fun s -> {s with view_uuid=uuid;display_type="list"});
+      instance:=Some inst; Views_view.body_el inst) () in
+  Runtime.app_flush := (fun () -> S.flush mounted);
+  let inst = Option.get !instance in
+  Views_view.refresh inst;
+  (* The initial route commits while the first load is in flight — same
+     graph, same live pane, only the main view's context revision moves. *)
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "context-bump"; context_revision=1});
+  h.after 30 (fun () ->
+    S.flush mounted;
+    let state = Views_state.get inst in
+    check "In-flight linked references survive the initial route context commit"
+      (Views_wire.row_count state.data = List.length rows
+       && state.view_error = None
+       && List.for_all (fun (uuid,_) -> List.exists (fun node ->
+         M.string_prop node "accessibility-identifier" = Some ("ls-block-" ^ uuid))
+         (M.all_nodes mounted.S.tree)) rows);
+    ignore (Lui_app.dispose mounted.S.app);
+    Hashtbl.remove view_rows uuid;
+    List.iter (fun (uuid,_) -> Hashtbl.remove titles uuid) rows;
+    Runtime.worker := previous_worker; Runtime.read_model := previous_model;
+    Runtime.app_flush := previous_flush; finish ())
+
 let run ~session ~finish =
   query_result_replacement ();
+  query_filter_title_collapse ();
   let h = host () in
-  plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> configured_journal_queries h
+  plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
-        class_objects_beyond_worker_limit h ~finish)))))))
+        class_objects_beyond_worker_limit h ~finish:(fun () ->
+          view_tab_order h ~finish)))))))))

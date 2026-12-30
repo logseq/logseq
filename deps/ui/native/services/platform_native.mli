@@ -1,15 +1,19 @@
 val native_system : string
 val reduced_motion : (unit -> bool) ref
 val is_mac : unit -> bool
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
+external process_exited : int -> bool = "logseq_native_process_exited"
 val sample_online : unit -> bool option
 val online : unit -> bool
 val asset_path : string -> string
 val resource_url : string -> string
+val external_file_url : windows:bool -> string -> string
 val file_uri_path : Uri.t -> string
 val host_request : (string -> unit) ref
 val request_host : string -> string -> unit
 val update_native_performance : Ui_services.native_performance_sample -> unit
+val console_error : 'a -> unit
 val app_support_dir : unit -> string
 val state_file : unit -> string
 val deferred_preferences_file : unit -> string
@@ -40,9 +44,10 @@ val set_document_title : string -> unit
 val local_storage_get : string -> string option
 val unmigrated_legacy_tokens : unit -> bool
 val preferences_changed : (unit -> unit) ref
-val update_shortcuts : (unit -> string * 'a) -> 'a
 val local_storage_set : string -> string -> unit
 val local_storage_remove : string -> unit
+val content_zoom : unit -> float
+val save_content_zoom : float -> unit
 val session_storage_get : string -> string option
 val session_storage_set : string -> string -> unit
 val clipboard_write_id : int ref

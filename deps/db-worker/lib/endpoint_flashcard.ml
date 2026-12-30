@@ -26,7 +26,7 @@ let cards_entity db (w : Wire.t) : entity option =
 (* fsrs-card-block-ids — block uuids of cards in the scope of `cards-id`.
    When `due_only`, restricts to cards due now or without a scheduled due
    date. *)
-let fsrs_card_block_ids db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
+let fsrs_card_block_ids ~count_only db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
   let now_inst_ms = Common_util.value_of_ms (Date_time_util.time_ms ()) in
   let query_text =
     match cards_entity db cards_id with
@@ -84,6 +84,7 @@ let fsrs_card_block_ids db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
         ; Arg_scalar (Result_value now_inst_ms)
         ; rules ]
   in
+  if count_only then Wire.Int (List.length rows) else
   Wire.List
     (List.filter_map
        (function
@@ -95,7 +96,7 @@ let fsrs_card_block_ids db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
 let get_fsrs_card_block_ids ~due_only args =
   with_conn args (fun db ->
       Db_worker_effect.pure
-        (fsrs_card_block_ids db ~due_only
+        (fsrs_card_block_ids db ~due_only ~count_only:(arg args 2 = Some (Wire.Keyword "count"))
            (Option.value (arg args 1) ~default:Wire.Nil)))
 
 let register_flashcard_endpoints () =

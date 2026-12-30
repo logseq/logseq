@@ -249,3 +249,47 @@ let auth_headers () : (string * string) list =
 let with_auth_headers (headers : (string * string) list) (req : Http.request)
     : Http.request =
   { req with headers = headers @ req.headers }
+
+(* Snapshot, on-demand and journal transfers share graph permissions across
+   reconnects. Ignore late errors from a superseded credential. *)
+type asset_denial =
+  { credential : string option
+  ; started : Time.monotonic_ms
+  ; status : int }
+
+let asset_denials : (string, asset_denial) Hashtbl.t = Hashtbl.create 4
+
+let denial_active credential now denial =
+  denial.credential = credential && Time.diff_monotonic_ms denial.started now < 60_000.
+
+let active_asset_denial graph_id =
+  Sync_state.with_graph_access (fun () ->
+      let now = Time.monotonic_now () in
+      match Hashtbl.find_opt asset_denials graph_id with
+      | Some denial when denial_active (Sync_util.auth_token ()) now denial ->
+          Some (denial, now)
+      | Some _ -> Hashtbl.remove asset_denials graph_id; None
+      | None -> None)
+
+let asset_denial_status graph_id =
+  Option.map (fun (denial, _) -> denial.status) (active_asset_denial graph_id)
+
+let asset_denial_remaining_ms graph_id =
+  match active_asset_denial graph_id with
+  | Some (denial, now) ->
+      let remaining = 60_000. -. Time.diff_monotonic_ms denial.started now in
+      Some (max 1 (int_of_float (ceil remaining)))
+  | None -> None
+
+let note_asset_status graph_id credential status =
+  if status = 401 || status = 403 then
+    Sync_state.with_graph_access (fun () ->
+        if credential = Sync_util.auth_token () && Option.is_none (asset_denial_status graph_id) then begin
+          Worker_log.warn "db-sync/asset-access-denied"
+            [ "graph-id", graph_id; "status", string_of_int status ];
+          let started = Time.monotonic_now () in
+          Hashtbl.filter_map_inplace
+            (fun _ entry -> if denial_active credential started entry then Some entry else None)
+            asset_denials;
+          Hashtbl.replace asset_denials graph_id { credential; started; status }
+        end)

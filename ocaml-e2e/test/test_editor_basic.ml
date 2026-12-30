@@ -20,28 +20,28 @@ let env = Fixtures.shared_open_page ()
 external js_string_of : 'a -> string = "String" [@@mel.scope "globalThis"]
 
 let open_recycle env =
-  let item = "[role='menuitem'] div:text('Recycle')" in
+  let item = Playwright.get_by_role ~name:"Recycle" (Env.page env) "menuitem" in
   let rec attempt n =
     let* () = Pw.click env ".toolbar-dots-btn" in
     let* opened =
       Pw.catch_timeout
         (Js.Promise.then_
            (fun _ -> Js.Promise.resolve true)
-           (Pw.wait_for env ~timeout:8000 item))
+           (Pw.wait_for_l ~timeout:8000 item))
         (fun () -> Js.Promise.resolve false)
     in
-    if opened then Pw.click env item
+    if opened then Pw.click_l item
     else if n > 1 then begin
       (* close whatever state the swallowed click left, then retry *)
       let* () = K.esc env in
       attempt (n - 1)
     end
-    else Pw.click env item
+    else Pw.click_l item
   in
   attempt 3
 
 let recycle_root env page_name =
-  Loc.filter env ".ls-recycle-page-content section > div > div"
+  Loc.filter env ".ls-recycle-page-content div:has(> .ls-block)"
     ~has_text:page_name
 
 let open_left_sidebar env =
@@ -51,14 +51,65 @@ let open_left_sidebar env =
     let* () = Pw.click env "#left-menu" in
     Pw.wait_for env "#left-sidebar.is-open"
 
+let block_bullet = "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
+
 let open_block_context_menu env =
   let* () = B.new_blocks env [ "hover target" ] in
   let* () = Util.exit_edit env in
-  let* () =
-    Pw.click_right env
-      ".ls-page-blocks .ls-block:not(.block-add-button) .bullet-container"
-  in
+  let* () = Pw.click_right env block_bullet in
   Pw.wait_for env ".ls-context-menu-content"
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "block-context-menu-reaction-picker-fits-narrow-window" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 640; height = 620}] in
+      let* () = open_block_context_menu env in
+      let check_picker label =
+        let item = "[role='menuitem']:has-text('" ^ label ^ "')" in
+        let* () = Pw.click env item in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+        let* fits = Pw.eval_on_element env item {|
+          item => {
+            const trigger = item.getBoundingClientRect();
+            const picker = document.querySelector('.ls-icon-picker');
+            const panel = picker.getBoundingClientRect();
+            const cells = [...picker.querySelectorAll('.ls-emoji-preview')].slice(0, 9);
+            return (panel.bottom <= trigger.top || panel.top >= trigger.bottom) &&
+              panel.left >= 0 && panel.right <= innerWidth &&
+              panel.top >= 0 && panel.bottom <= innerHeight && cells.length === 9 &&
+              cells.every(cell => cell.getBoundingClientRect().top === cells[0].getBoundingClientRect().top) &&
+              [picker.querySelector('input'), ...cells].every(control => {
+                const rect = control.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                return rect.left >= panel.left && rect.right <= panel.right && control.contains(hit);
+              });
+          }|} in
+        Fest.deep_equal fits true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_picker "Add reaction" in
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = check_picker "Set icon" in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 900; height = 620}] in
+      let* () = Pw.wait_for env ".ls-icon-picker[data-side='right'] input:focus" in
+      let* beside = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          return panel.left >= menu.right || panel.right <= menu.left;
+        }|} in
+      Fest.deep_equal beside true Fest.expect;
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = K.esc env in
+      Pw.wait_for_hidden env ".ls-context-menu-content"))
 
 let open_page_context_menu env =
   let* () = Util.exit_edit env in
@@ -617,6 +668,15 @@ let t name body =
       Fixtures.validate_graph env)
 
 
+let open_quick_add env =
+  let* () = K.press env (if Util.is_mac () then "Meta+e" else "Control+Alt+e") in
+  Pw.wait_for env ".ls-dialog-quick-add textarea"
+
+let submit_quick_add env =
+  let* () = Pw.click_l
+    (Loc.filter env ".ls-dialog-quick-add button" ~has_text:"Add to today") in
+  Pw.wait_for_hidden env ".ls-dialog-quick-add"
+
 let new_editor_test_page env =
   let name = "editor-test-" ^ Util.random_uuid () in
   let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
@@ -1008,6 +1068,34 @@ let () =
 
 let () =
   if Util.is_main "test_editor_basic.js" then (
+    t "restore-page-from-recycled-route-test" (fun env ->
+        iter_seq (fun from_menu ->
+            let name = "trip-" ^ Util.random_uuid () in
+            let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
+            let uuid = Option.get (Api.get_uuid page ()) in
+            let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+                [| Api.str uuid; Api.str "Book the train" |] in
+            let* () = Page.delete_page env name in
+            let* () = Pw.wait_for_hidden env (Printf.sprintf "[data-testid='page title'][data-page-uuid='%s']" uuid) in
+            let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid }" uuid in
+            let* () = Pw.wait_for env "#recycled-open-recycle" in
+            let* () = Pw.click env "#recycled-open-recycle" in
+            let* _ = Assert.is_visible_l (recycle_root env name) in
+            let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid }" uuid in
+            let* () = Pw.wait_for env "#recycled-restore" in
+            let* () =
+              if from_menu then (
+                let* () = Pw.click env ".toolbar-dots-btn" in
+                Pw.click env "[role='menuitem']:has-text('Restore')")
+              else Pw.click env "#recycled-restore"
+            in
+            let* () = Pw.wait_for env ".ls-block .block-title-wrap:has-text('Book the train')" in
+            let* () = Pw.wait_for_hidden env ".breadcrumb__label:text-is('Recycle')" in
+            let* hash = Pw.eval_js env "window.location.hash" in
+            Fest.equal (Util.contains_sub hash uuid) true Fest.expect;
+            Pw.wait_for_hidden env "#recycled-restore")
+          [false; true]);
+
     t "recycle-restore-removes-row-immediately-test" (fun env ->
         let page_name = "recycle-restore-" ^ Util.random_uuid () in
         let* () = Page.new_page env page_name in
@@ -1016,7 +1104,7 @@ let () =
         let root = recycle_root env page_name in
         let* _ = Assert.is_visible_l root in
         let* () =
-          Pw.click_l (Playwright.locator_locator root "button:text('Restore')")
+          Pw.click_l (Playwright.locator_locator root "button:has-text('Restore')")
         in
         let* _ = Assert.have_count_l root 0 in
         Pw.wait_for_hidden_l
@@ -1036,11 +1124,11 @@ let () =
         let* _ = Assert.is_visible_l root in
         let* () =
           Pw.click_l
-            (Playwright.locator_locator root "button:text('Delete')")
+            (Playwright.locator_locator root "button:has-text('Delete')")
         in
         let dialog = Loc.filter env "div[role='alertdialog']" ~has_text:"cannot be undone" in
         let* _ = Assert.is_visible_l dialog in
-        let* () = Pw.click env "div[role='alertdialog'] button:text('Confirm')" in
+        let* () = Pw.click env "div[role='alertdialog'] button:has-text('Delete')" in
         let* _ = Assert.have_count_l root 0 in
         let* _ = Assert.have_count_l recent_item 0 in
         Pw.wait_for_hidden_l
@@ -1098,6 +1186,88 @@ let () =
         let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
         Assert.have_count env
           ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
+
+    t "block-context-menu-remove-icon" (fun env ->
+        let* () = open_block_context_menu env in
+        let set_icon = "[role='menuitem']:has-text('Set icon')" in
+        let remove = ".ls-icon-picker button[data-action='del']" in
+        let books = block_bullet ^ " em-emoji[id='books']" in
+        let* () = Pw.click env set_icon in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Assert.have_count env remove 0 in
+        let* () = Pw.fill env ".ls-icon-picker input" "books" in
+        let* () = Pw.click env ".ls-icon-picker button:has(em-emoji[id='books'])" in
+        let* () = Pw.wait_for env books in
+        let* () = Pw.wait_for_hidden env ".ls-context-menu-content" in
+        let* () = Pw.click_right env block_bullet in
+        let* () = Pw.click env "[role='menuitem']:has-text('Add reaction')" in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Assert.have_count env remove 0 in
+        let* () = K.esc env in
+        let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+        let* () = Pw.click env set_icon in
+        let* () = Assert.have_count env remove 1 in
+        let* () = Pw.click env remove in
+        let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+        let* () = Assert.have_count env books 0 in
+        Assert.have_count env block_bullet 1);
+
+    t "remove-icon-from-selected-page-title" (fun env ->
+        let* () = B.new_blocks env [ "plain block" ] in
+        let* () = Util.exit_edit env in
+        let* title = Pw.attr env ".ls-page-title .ls-block" "data-blockid" in
+        let* _ = Api.ls_api_call env "editor.setBlockIcon"
+          [| Api.str (Option.get title); Api.str "emoji"; Api.str "books" |] in
+        let icon = ".ls-page-icon em-emoji[id='books']" in
+        let* () = Pw.wait_for env icon in
+        let* () = Pw.click env ".block-title-wrap:text-is('plain block')" in
+        let* () = K.esc env in
+        let* () = K.shift_arrow_up env in
+        let* () = Assert.have_count env ".ls-page-title .ls-block.selected" 1 in
+        let* () = Assert.have_count env ".ls-block.selected" 2 in
+        let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+        let* () = Pw.click env "[role='menuitem']:has-text('Set icon')" in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let remove = ".ls-icon-picker button[data-action='del']" in
+        let* () = Assert.have_count env remove 1 in
+        let* () = Pw.click env remove in
+        let* () = Assert.have_count env icon 0 in
+        let* _ = Assert.is_visible env ".ls-page-title .ls-block" in
+        Assert.is_visible env ".block-title-wrap:text-is('plain block')");
+
+    let remove_from_mixed_selection via env =
+      let* () = B.new_blocks env [ "first"; "second" ] in
+      let* () = Util.exit_edit env in
+      let uuid title =
+        Pw.attr env (".ls-block[data-block-title='" ^ title ^ "']") "data-blockid"
+      in
+      let* first = uuid "first" in
+      let* second = uuid "second" in
+      let icon_owner =
+        match via with
+        | `Shortcut -> max (Option.get first) (Option.get second)
+        | `Menu -> Option.get second
+      in
+      let* _ = Api.ls_api_call env "editor.setBlockIcon"
+        [| Api.str icon_owner; Api.str "emoji"; Api.str "books" |] in
+      let books = block_bullet ^ " em-emoji[id='books']" in
+      let* () = Pw.wait_for env books in
+      let* () = Pw.click env ".block-title-wrap:text-is('second')" in
+      let* () = B.select_blocks env 2 in
+      let* () = Assert.have_count env ".ls-block.selected" 2 in
+      let* () =
+        match via with
+        | `Shortcut -> K.press_all env [ "p"; "i" ]
+        | `Menu ->
+            let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+            Pw.click env "[role='menuitem']:has-text('Set icon')"
+      in
+      let* () = Pw.click env ".ls-icon-picker button[data-action='del']" in
+      let* () = Assert.have_count env books 0 in
+      Assert.have_count env block_bullet 2
+    in
+    t "remove-icon-shortcut-in-mixed-selection" (remove_from_mixed_selection `Shortcut);
+    t "remove-icon-menu-in-mixed-selection" (remove_from_mixed_selection `Menu);
 
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in
@@ -1240,10 +1410,10 @@ let () =
         let target_page = "alias-target-" ^ Util.random_uuid () in
         let source_page = "alias-source-" ^ Util.random_uuid () in
         let target_result =
-          Printf.sprintf ".property-select :text-is('%s')" target_page
+          Printf.sprintf ".lui-list-item :text-is('%s')" target_page
         in
         let target_value =
-          Loc.filter env ".ls-page-properties .property-value"
+          Loc.filter env ".ls-page-properties .property-value-panel"
             ~has_text:target_page
         in
         let* () = Page.new_page env target_page in
@@ -1252,17 +1422,17 @@ let () =
         let* () = Page.new_page env source_page in
         let* () = B.save_block env "alias source content" in
         let* () = Util.exit_edit env in
-        let* () = Pw.click env "button:text('Set property')" in
+        let* _ = Page.wait_page_name env source_page in
         let* () =
-          Pw.click_l
-            (Loc.and_l (Pw.q env "strong")
-               (Util.get_by_text env "Alias" true))
+          Pw.click env ".ls-page-title-actions button[aria-label='Set property']"
         in
+        let* () = Pw.click env ".ls-property-dialog :text-is('Alias')" in
         let* () =
           Pw.fill env "input[placeholder='Set Alias']" target_page
         in
         let* () = Pw.click env target_result in
         let* () = K.esc env in
+        let* _ = Assert.have_count env ".ls-property-dialog" 0 in
         let* page = Api.ls_api_call env "editor.getPage" [| Api.str source_page |] in
         let alias_titles =
           match Api.get_list page "alias" with
@@ -1274,12 +1444,7 @@ let () =
         in
         Fest.deep_equal alias_titles [ target_page ] Fest.expect;
         let* _ = Assert.is_visible_l target_value in
-        let* () =
-          Playwright.locator_press
-            (Playwright.locator_locator target_value
-               ".multi-values.jtrigger")
-            "Enter"
-        in
+        let* () = Playwright.locator_press target_value "Enter" in
         let* () =
           Pw.fill env "input[placeholder='Set Alias']" target_page
         in
@@ -2040,23 +2205,24 @@ let () =
           true Fest.expect;
         Js.Promise.resolve ());
 
-    t "shift-open-page-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Ordinary sidebar page" in
-        let* () = B.new_blocks env [ "ordinary page block" ] in
-        let* () = Page.new_page env "Sidebar search source" in
-        let* () = E2e_driver_web.search_open_in_right_sidebar env "Ordinary sidebar page" in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Ordinary sidebar page')");
-
-    t "shift-click-page-title-opens-in-sidebar" (fun env ->
-        let* () = Page.new_page env "Shift click sidebar page" in
+    t "shift-click-page-reference-opens-beside" (fun env ->
+        let* page = Api.ls_api_call env "editor.createPage"
+          [| Api.str "Ordinary page"; Api.obj []; Api.obj [ "redirect", Api.bool false ] |] in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.get_raw page "uuid"; Api.str "ordinary page block" |] in
+        let* () = B.new_blocks env [ "[[Ordinary page]]" ] in
         let* () = Util.exit_edit env in
-        let* () =
-          Pw.click_l ~modifiers:[| "Shift" |]
-            (Pw.q env "div[data-testid='page title'] .block-title-wrap")
-        in
-        Assert.is_visible env
-          ".cp__right-sidebar .sidebar-item :text('Shift click sidebar page')");
+        let* () = Pw.click_l ~modifiers:[| "Shift" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* _ = Assert.is_visible env
+          (Panes.selected ^ " :text('ordinary page block')") in
+        let* () = Assert.have_count env ".ls-pane" 2 in
+        let* () = Panes.close_all env in
+        let* () = Pw.click_l ~modifiers:[| "Alt" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* () = Pw.wait_for env
+          "div[data-testid='page title'] .block-title-wrap:text-is('Ordinary page')" in
+        Assert.have_count env ".ls-pane" 0);
 
     t "cmdk-block-results-render-breadcrumbs-test" (fun env ->
         let* page_name = Page.get_page_name env in
@@ -2070,7 +2236,7 @@ let () =
         Util.repeat_until_visible env 5 breadcrumb (fun () ->
             Util.search env title));
 
-    t "comments-update-and-title-edit" (fun env ->
+    t "comments-update-and-static-title" (fun env ->
         let* () = Page.new_page env "Comments reactivity" in
         let* () = B.new_blocks env [ "comment target" ] in
         let* () = Util.search_and_click env "Add comment" in
@@ -2087,7 +2253,10 @@ let () =
         in
         let* () = Pw.click env ".ls-comments-label" in
         let* _ =
-          Assert.is_visible env ".ls-comments-title-editor textarea"
+          Assert.is_hidden env ".ls-comments-title-editor textarea"
+        in
+        let* _ =
+          Assert.is_visible env ".ls-comments-label:text('Comments')"
         in
         Assert.is_hidden env ":text('Something went wrong')");
 
@@ -2864,37 +3033,15 @@ let () =
             (Loc.filter env "#main-content-container .block-title-wrap"
                ~has_text:"collapse child")
         in
-        let* _ =
-          Api.ls_api_call env "editor.openInRightSidebar"
-            [| Api.str uuid |]
-        in
-        let* _ =
-          Assert.is_visible env
-            (Printf.sprintf ".cp__right-sidebar #ls-block-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_hidden_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
-        let* () =
-          Pw.click env
-            (Printf.sprintf ".cp__right-sidebar #control-%s" uuid)
-        in
-        let* _ =
-          Assert.is_visible_l
-            (Loc.filter env ".cp__right-sidebar"
-               ~has_text:"collapse child")
-        in
+        let* { Panes.side; main = _ } = Panes.open_beside env uuid in
+        let control = Printf.sprintf "%s#control-%s" side uuid in
+        let child = Loc.filter env (side ^ ".block-title-wrap") ~has_text:"collapse child" in
+        let* _ = Assert.is_visible_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_hidden_l child in
+        let* () = Pw.click env control in
+        let* _ = Assert.is_visible_l child in
+        let* () = Panes.close_all env in
         let* () = Pw.refresh env in
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
         Assert.is_visible env
@@ -2970,10 +3117,7 @@ let () =
           [ "select b"; "select c"; "select d" ]
           Fest.expect;
         let* () = K.press env "ControlOrMeta+a" in
-        let* _ =
-          Assert.have_count env ".page-blocks-inner .ls-block.selected" 4
-        in
-        Assert.have_count env ".cp__right-sidebar .ls-block.selected" 0);
+        Assert.have_count env ".page-blocks-inner .ls-block.selected" 4);
 
     t "structured-and-plain-text-copy-test" (fun env ->
         let target_page = "copy target" in
@@ -3062,7 +3206,7 @@ let () =
         let* () = Util.exit_edit env in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"child")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"child")
         in
         let* () = B.new_block env "" in
         let* _ =
@@ -3078,7 +3222,7 @@ let () =
         in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"Rich title")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"Rich title")
         in
         let* () = K.esc env in
         let* () = Util.exit_edit env in
@@ -3314,19 +3458,11 @@ let () =
              ~has_text:"reference autocomplete updated target"));
 
     t "quick-add-moves-all-blocks-to-today-test" (fun env ->
-        let key = if Util.is_mac () then "Meta+e" else "Control+Alt+e" in
-        let* () = K.press env key in
-        let* _ = Assert.is_visible env ".ls-dialog-quick-add" in
-        let* () = Pw.wait_for env Util.editor_q in
+        let* () = open_quick_add env in
         let* () =
           B.new_blocks env [ "quick add first"; "quick add second" ]
         in
-        let* () =
-          Pw.click_l
-            (Loc.filter env ".ls-dialog-quick-add button"
-               ~has_text:"Add to today")
-        in
-        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = submit_quick_add env in
         let* () = Util.goto_journals env in
         let* _ =
           Assert.have_count_l
@@ -3338,6 +3474,49 @@ let () =
           (Loc.filter env "#journals .block-title-wrap"
              ~has_text:"quick add second")
           1);
+
+    t "quick-add-submission-releases-moved-selection" (fun env ->
+        let title = "Review the sprint plan" in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.str "Quick add"; Api.str title |] in
+        let* _ = Api.ls_api_call env "app.pushState"
+          [| Api.str "page"; Api.obj ["name", Api.str "Quick add"] |] in
+        let* () = Pw.click_l (Loc.filter env ".block-title-wrap" ~has_text:title) in
+        let* () = K.esc env in
+        let* _ = Assert.selected_block_text env title in
+        let* () = open_quick_add env in
+        let* () = submit_quick_add env in
+        let* () = Assert.have_count_l (Loc.filter env ".block-title-wrap" ~has_text:title) 0 in
+        let* selected = Api.ls_api_call env "editor.getSelectedBlocks" [||] in
+        Fest.deep_equal (Array.length selected) 0 Fest.expect;
+        Js.Promise.resolve ());
+
+    Fest.Promise.test "quick-add-restores-only-an-empty-journal-footer" (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* (previous : string) = Pw.eval_js env {|
+          (async () => {
+            const day = new Date();
+            day.setDate(day.getDate() - 1);
+            const page = await logseq.api.create_journal_page(day.getTime());
+            return (await logseq.api.insert_block(page.uuid, "Previous day", {sibling: false})).uuid;
+          })()
+        |} in
+        let* _ = Pw.refresh env in
+        let* () = Pw.click env ("#block-content-" ^ previous) in
+        let* () = K.esc env in
+        let* () = K.arrow_up env in
+        let footer = "#journals .block-add-button.selected" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Pw.click env ".ls-dialog-quick-add button[aria-label='Close']" in
+        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Util.press_seq env "Make a plan" in
+        let* () = submit_quick_add env in
+        let* _ = Assert.is_visible env "#journals .block-title-wrap:text('Make a plan')" in
+        let* () = Assert.have_count env footer 0 in
+        Fixtures.validate_graph env));
 
     t "external-property-update-preserves-edit-buffer-test" (fun env ->
         let* () = B.new_block env "active editor text" in

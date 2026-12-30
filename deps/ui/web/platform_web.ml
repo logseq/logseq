@@ -33,10 +33,16 @@ let body_rm_data : string -> unit =
 let reduced_motion : unit -> bool =
   [%mel.raw "function () { return window.matchMedia('(prefers-reduced-motion: reduce)').matches }"]
 
-let prefers_dark : unit -> bool =
-  [%mel.raw
-    "function () { return window.matchMedia('(prefers-color-scheme: \
-     dark)').matches }"]
+type media_query
+external match_media : string -> media_query = "matchMedia" [@@mel.scope "window"]
+external matches : media_query -> bool = "matches" [@@mel.get]
+external listen_media : media_query -> string -> (Js.Json.t -> unit) -> unit =
+  "addEventListener" [@@mel.send]
+
+let dark_scheme = lazy (match_media "(prefers-color-scheme: dark)")
+let prefers_dark () = matches (Lazy.force dark_scheme)
+let on_appearance_change apply =
+  listen_media (Lazy.force dark_scheme) "change" (fun _ -> apply (prefers_dark ()))
 
 external add_document_listener : string -> (Js.Json.t -> unit) -> unit =
   "addEventListener" [@@mel.scope "document"]
@@ -103,6 +109,20 @@ let theme_apply_classes effective =
     body_add_class "white-theme";
     body_add_class "light-theme"
   end
+
+(* A hashchange can be a history traversal, not just a new link. Return
+   to the outgoing entry without replacing the Back destination. *)
+let entry_key : unit -> string =
+  [%mel.raw "function () { return window.navigation?.currentEntry?.key || '' }"]
+
+let restore_entry : string -> string -> unit =
+  [%mel.raw {|function (key, hash) {
+    if (key && navigation.entries().some(entry => entry.key === key && new URL(entry.url).hash === hash)) {
+      navigation.traverseTo(key);
+    } else {
+      location.hash = hash;
+    }
+  }|}]
 
 let on_navigate f =
   Platform.on_hash_change f;
@@ -181,8 +201,14 @@ let install ~request_flush ~dom ~timers ~files =
   (* Only return to a location observed within this app. Browser history
      can include another site when the graph opened on a deep link. *)
   let current = ref (Platform.location_hash ()) and previous = ref None in
+  let key = ref (entry_key ()) and outgoing = ref "" in
   let remember hash =
-    if hash <> !current then (previous := Some !current; current := hash) in
+    if hash <> !current then begin
+      outgoing := !key;
+      key := entry_key ();
+      previous := Some !current;
+      current := hash
+    end in
   Ui_services.install
     { storage =
         { get = Platform.local_storage_get
@@ -206,6 +232,7 @@ let install ~request_flush ~dom ~timers ~files =
         { hash = Platform.location_hash
         ; set_hash = (fun hash -> Platform.set_location_hash hash; remember (Platform.location_hash ()))
         ; replace_hash = (fun hash -> current := hash; Platform.replace_url_fragment hash)
+        ; cancel_navigation = (fun hash -> restore_entry !outgoing hash)
         ; pop_hash = (fun () -> let hash = !previous in previous := None; hash)
         ; back = Platform.history_back
         ; forward = Platform.history_forward
@@ -248,8 +275,8 @@ let install ~request_flush ~dom ~timers ~files =
         { supports_html = Platform.has_clipboard_item ()
         ; copy = Platform.copy_to_clipboard
         ; write_text = (fun s -> task_of (Platform.clipboard_write_text s))
-        ; write_blocks = (fun ~cut:_ data ->
-            task_of (Platform.clipboard_write_blocks (promise_of data)))
+        ; write_blocks = (fun ~cut data ->
+            task_of (Platform.clipboard_write_blocks ~cut (promise_of data)))
         ; read_blocks = (if Platform.supports_logseq_clipboard () then
             Some (fun () -> task_of (Platform.clipboard_read_blocks ()))
           else None)
@@ -283,10 +310,9 @@ let install ~request_flush ~dom ~timers ~files =
     ; timers
     ; files
     };
-  Version.set_revision
-    (match Js.Undefined.toOption global##logseq_revision with
-     | Some r -> r
-     | None -> "");
+  (match Js.Undefined.toOption global##logseq_revision with
+   | Some r when String.trim r <> "" -> Version.set_revision r
+   | _ -> ());
   Icon_tabler_data.install
     { get =
         (fun name ->

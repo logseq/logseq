@@ -667,10 +667,19 @@ let between_rewrite (s : string) : string =
   let b = Buffer.create (n + 16) in
   let rec loop i =
     if i < n then begin
-      if i + 8 <= n && String.sub s i 8 = "(between " then begin
+      if s.[i] = '"' then begin
+        let stop =
+          match closing_quote s (i + 1) with
+          | Some j -> j + 1
+          | None -> n
+        in
+        Buffer.add_substring b s i (stop - i);
+        loop stop
+      end
+      else if i + 9 <= n && String.sub s i 9 = "(between " then begin
         (* capture [^\)]+ *)
-        let j = try String.index_from s (i + 8) ')' with Not_found -> n - 1 in
-        let argstr = String.sub s (i + 8) (j - i - 8) in
+        let j = try String.index_from s (i + 9) ')' with Not_found -> n - 1 in
+        let argstr = String.sub s (i + 9) (j - i - 9) in
         let parts =
           String.split_on_char ' ' argstr
           |> List.filter (fun p -> Unicode.trim p <> "")
@@ -799,11 +808,6 @@ let valid_journal_title = Date_time_util.valid_journal_title
 let journal_title_to_int t = Date_time_util.journal_title_to_int ~formatters:journal_title_formatters t
 let journal_title_to_long t = Date_time_util.parse_journal_title ~formatters:journal_title_formatters t
 
-(* journal-name — default-journal-title-formatter "MMM do, yyyy" *)
-let journal_name (ms : int64) : string =
-  let day = Date_time_util.date_to_int ms in
-  Ldb.journal_title_of_day day "MMM do, yyyy"
-
 (* current-time — "h:mm a" *)
 let current_time () : string =
   let _, _, _, hour, minute, _, _ =
@@ -812,6 +816,23 @@ let current_time () : string =
   in
   let h12 = match hour mod 12 with 0 -> 12 | h -> h in
   Printf.sprintf "%d:%02d %s" h12 minute (if hour < 12 then "AM" else "PM")
+
+let query_day_offset today = function
+  | "last week" -> Some (-7)
+  | "next week" -> Some 7
+  | variable ->
+      match String.split_on_char ' ' variable with
+      | [ ("next" | "last" | "this" as direction); weekday ] ->
+          Option.map (fun index ->
+            (* Monday starts the week for "next"; "last" means strictly earlier. *)
+            let delta = index mod 7 - Date_time_util.weekday_index today in
+            let forward = (delta + 7) mod 7 in
+            match direction with
+            | "next" -> delta + 7
+            | "last" -> forward - 7
+            | _ -> forward)
+            (Array.find_index (String.equal weekday) Date_time_util.weekday_names)
+      | _ -> Date_time_util.journal_offset variable
 
 let variable_rules ~current_page_title ~today_day =
   (* An explicit today_day is a calendar day in its own tz; resolving the
@@ -840,20 +861,17 @@ let variable_rules ~current_page_title ~today_day =
     Ldb.journal_title_of_day ((year * 10000) + (month * 100) + day)
       "MMM do, yyyy"
   in
-  let today = journal_title year month day in
-  [ ("today", Page_ref.to_page_ref today);
-    ("yesterday",
-     Page_ref.to_page_ref (journal_title year month (day - 1)));
-    ("tomorrow",
-     Page_ref.to_page_ref (journal_title year month (day + 1)));
-    ("time", current_time ());
-    ( "current page",
-      Page_ref.to_page_ref
-        (match current_page_title with Some t -> t | None -> today) ) ]
-
-(* chrono-node is a JS-only npm dep — deferred: always None, so the cljs
-   `if-let` falls through to returning the raw match text. *)
-let nld_parse (_ : string) : int64 option = None
+  let journal_ref offset =
+    Page_ref.to_page_ref (journal_title year month (day + offset))
+  in
+  let time = lazy (current_time ()) in
+  function
+  | "time" -> Some (Lazy.force time)
+  | "current page" ->
+      Some (match current_page_title with
+            | Some title -> Page_ref.to_page_ref title
+            | None -> journal_ref 0)
+  | key -> Option.map journal_ref (query_day_offset day_fields key)
 
 (* resolve-dynamic-template — #<%([^%].*?)%> replace-all *)
 let resolve_dynamic_template (content : string) ~current_page_title ~today_day : string =
@@ -877,12 +895,7 @@ let resolve_dynamic_template (content : string) ~current_page_title ~today_day :
             let rep =
               if matched = "" then ""
               else
-                match List.assoc_opt key (Lazy.force rules) with
-                | Some r -> r
-                | None ->
-                    (match nld_parse matched with
-                     | Some d -> Page_ref.to_page_ref (journal_name d)
-                     | None -> matched)
+                Option.value ((Lazy.force rules) key) ~default:matched
             in
             Buffer.add_string b rep;
             loop (j + 2)
@@ -1749,8 +1762,22 @@ type exec_opts =
 
 let () = Random.self_init ()
 
-(* query-dsl/execute-query *)
-let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+(* Test instrumentation: cljs render-resource tests use with-redefs on
+   query-dsl/execute-query to control row order and capture the serialized
+   execution context. Production callers leave the override unset. *)
+let execute_query_override :
+    (db -> string -> exec_opts -> query_result list list option) option ref =
+  ref None
+
+type unsampled_execution =
+  { ue_rows : query_result list list
+  ; ue_sample : int option
+  }
+
+(* query-dsl/execute-query, before the sample post-processing step. The
+   renderer needs the sample size separately because displayability filters
+   run before user-visible sampling there. *)
+let execute_query_unsampled (db : db) (query_string : string) (opts : exec_opts) : unsampled_execution option =
   if String.length query_string > 0 && query_string <> "\"\"" then
     match
       parse_query db query_string
@@ -1781,10 +1808,27 @@ let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_r
           else query_star
         in
         let q' = query_wrapper query_star ~blocks:true ~block_attrs_edn:opts.opt_block_attrs in
-        let rows = Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ] in
-        Some (sample_results (query_result_tuples rows) psample)
+        let rows =
+          match !execute_query_override with
+          | Some f -> f db query_string opts
+          | None -> Some (Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ])
+        in
+        Option.map
+          (fun rows ->
+            { ue_rows = query_result_tuples rows; ue_sample = psample })
+          rows
     | _ -> None
   else None
+
+let execute_query_impl (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+  match execute_query_unsampled db query_string opts with
+  | Some { ue_rows; ue_sample } -> Some (sample_results ue_rows ue_sample)
+  | None -> None
+
+let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+  match !execute_query_override with
+  | Some f -> f db query_string opts
+  | None -> execute_query_impl db query_string opts
 
 (* query-dsl/execute-custom-query — :query is a DSL form (list), not a
    string. cljs does (resolve-dynamic-template (pr-str (:query m)) {}). *)

@@ -419,7 +419,7 @@ val page_heading :
   ?margin_bottom:int -> key:string -> value:string -> unit -> Lui_elements.t
 val faded_link :
   ?key:string -> url:string -> text:string -> unit -> Lui_elements.t
-val sidebar_panel_background : string
+val panel_background : string
 val control_foreground : string
 val control_secondary : string
 val row_hover : string
@@ -436,6 +436,7 @@ val button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   ?label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.button_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -495,11 +496,17 @@ val button :
   ?shortcut_hint:string ->
   ?shortcut_hint_signal:string Signal.signal ->
   ?transition:string -> Lui_elements.t list -> Lui_elements.t
+val toned_button :
+  tone:Plugin_ui.action_tone -> text:string -> label:string -> ?key:string ->
+  ?accessibility_identifier:string -> ?style_class:string -> ?icon:Lui_elements.icon ->
+  ?disabled_signal:bool Signal.signal -> ?tooltip:string -> on_press:(unit -> unit) ->
+  Lui_elements.t list -> Lui_elements.t
 val icon_button :
   icon:Lui_elements.icon ->
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.control_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -566,6 +573,7 @@ val toolbar_button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   ?label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.button_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -692,7 +700,6 @@ val toolbar_icon_button :
 val chrome_button : Lui_elements.t -> Lui_elements.t
 val tag_link_foreground : string
 val tag_link_appearance : ?in_block:bool -> Lui_elements.t -> Lui_elements.t
-val header_right_sidebar_toggle : Lui_elements.t -> Lui_elements.t
 val leading_toolbar :
   ?safe_area_signal:int Signal.signal ->
   ?padding_horizontal:int ->
@@ -728,7 +735,7 @@ val dialog :
 val cmdk_modal : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_palette :
   key:string ->
-  owner:string -> sidebar:bool -> Lui_elements.t list -> Lui_elements.t
+  owner:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_input_row : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_search_input :
   key:string ->
@@ -839,6 +846,8 @@ val form_label : key:string -> text:string -> unit -> Lui_elements.t
 val form_desc : key:string -> value:string -> Lui_elements.t
 val search_row :
   key:string ->
+  ?on_submit:(unit -> unit) ->
+  ?placeholder_signal:string Signal.signal ->
   ?radius:int ->
   ?height:int ->
   ?font_size:string ->
@@ -1092,6 +1101,7 @@ val dropdown_menu :
   Lui_elements.dropdown_menu_item_el list ->
   [< `dropdown_menu | `general ] Lui_elements.el
 val menu_surface : ?max_height:int -> Lui_elements.t -> Lui_elements.t
+val nested_menu_side_offset : parent_padding:int -> float
 val submenu :
   ?key:string ->
   ?text:string ->
@@ -1107,6 +1117,7 @@ val menu_card :
   ?cls:string ->
   anchor:Lui_elements.anchor ->
   anchor_alignment:Lui_elements.anchor_alignment ->
+  ?offset:float ->
   on_dismiss:(unit -> unit) ->
   ?max_height:int ->
   ?data_attrs:(string * string) list ->
@@ -1170,6 +1181,7 @@ val calendar :
   ?datetime:bool ->
   ?initial_focus_day:bool ->
   ?on_clear:(unit -> unit) ->
+  ?register_flush:((unit -> unit) -> unit) ->
   week_starts_on:int ->
   month_label:(year:int -> month:int -> string) ->
   day_label:(today:bool -> year:int -> month:int -> day:int -> string) ->

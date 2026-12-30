@@ -9,19 +9,28 @@ type network_trace = {
   mutable trace_error : bool;
 }
 
+type queued_event = {
+  slot : int;
+  args : Json.t;
+  writes : Plugin_broker.write_services option;
+  services : Plugin_broker.services;
+  reads : Plugin_broker.read_services;
+  resolve : (program, error) result -> unit;
+}
+
 type t = {
   id : string;
   mutable last_error : Plugin_protocol.error option;
   runtime : Quickjs_runtime.t;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
+  mutable remove_providers : (unit -> unit) list;
   mutable timer : int option;
   mutable busy : bool;
   mutable closed : bool;
   network_traces : (int, network_trace) Hashtbl.t;
-  mutable queued_events :
-    (int * Json.t * Plugin_broker.write_services option * Plugin_broker.services * Plugin_broker.read_services
-     * ((program, error) result -> unit)) list;
+  queued_events : queued_event ref Queue.t;
+  mutable tail : queued_event ref option;
 }
 
 (* every live runner, keyed by plugin id — read-only and command plugins
@@ -59,10 +68,28 @@ let crash runner error =
     Printf.eprintf "[plugin:%s] runtime closed: %s\n%!" runner.id (error_name error)
   end
 
+let enqueue runner entry =
+  Queue.add entry runner.queued_events;
+  runner.tail <- Some entry
+
+let dequeue runner =
+  let entry = Queue.take runner.queued_events in
+  if Queue.is_empty runner.queued_events then runner.tail <- None;
+  entry
+
+let cancel_queued runner =
+  while not (Queue.is_empty runner.queued_events) do
+    let event = !(dequeue runner) in
+    event.resolve (Error Cancelled)
+  done
+
 let close runner =
   (Ui_services.get ()).assert_owner ();
   if not runner.closed then begin
     runner.closed <- true;
+    cancel_queued runner;
+    List.iter (fun remove -> remove ()) runner.remove_providers;
+    runner.remove_providers <- [];
     !close_hook_ref runner;
     stop_timer runner;
     (* the instance stays in the registry after close: the manager shows
@@ -74,6 +101,7 @@ let close runner =
 let current runner = not runner.closed && Plugin_broker.session_current runner.broker runner.session
 let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
+let sync_panes runner = Plugin_broker.sync_panes runner.broker runner.session
 let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 let chrome runner = Plugin_broker.chrome runner.broker runner.session
 let settings_snapshot runner = Plugin_broker.settings_snapshot runner.broker runner.session
@@ -81,12 +109,18 @@ let write_setting runner key value = Plugin_broker.write_setting_host runner.bro
 let last_error runner = runner.last_error
 let callback_count runner = Quickjs_runtime.callback_count runner.runtime
 
+(* Failed activations are reported by the package. Only crashes after
+   successful activation need a stopped runner for manager diagnostics. *)
+let discard runner =
+  close runner;
+  forget_instance runner
+
 let owned runner task =
-  Ui_task.create ~cancel:(fun () -> close runner; Ui_task.cancel task)
+  Ui_task.create ~cancel:(fun () -> discard runner; Ui_task.cancel task)
     (fun ~resolve ~reject ->
       ignore (Ui_task.catch
         (Ui_task.bind task (fun result -> resolve result; Ui_task.resolve ()))
-        (fun error -> reject error; Ui_task.resolve ())))
+        (fun error -> discard runner; reject error; Ui_task.resolve ())))
 
 (* Plugin tracing runs on the UI thread and fires for every plugin event,
    including every network chunk, so it stays opt-in. *)
@@ -158,7 +192,7 @@ let perform ?event_args runner ~read_only invocation callback =
   Option.iter (trace_network_event runner) event_args;
   if debug_enabled () then
     Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
-      (List.length runner.queued_events);
+      (Queue.length runner.queued_events);
   let activation =
     if read_only then Ui_task.bind
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
@@ -225,15 +259,15 @@ let start ~commands ~renderers ~id ~grants ~source =
   | Ok runtime ->
       let id_string = Plugin_protocol.plugin_id_value id in
       let runner =
-        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false;
-          network_traces = Hashtbl.create 8; queued_events = [] }
+        { id = id_string; last_error = None; runtime; broker; session; remove_providers = []; timer = None; busy = false; closed = false;
+          network_traces = Hashtbl.create 8; queued_events = Queue.create (); tail = None }
       in
       (match Hashtbl.find_opt instances id_string with
        | Some stale when not (current stale) -> Hashtbl.remove instances id_string
        | _ -> ());
       Hashtbl.replace instances id_string runner;
       match Quickjs_runtime.load runtime ~source with
-      | Error error -> close runner; Ui_task.resolve (Error error)
+      | Error error -> discard runner; Ui_task.resolve (Error error)
       | Ok callback ->
           let services, reads, writes = Plugin_read_services.capture_editor ~id in
           let invocation = Plugin_broker.begin_invocation ~reads ~writes broker session services in
@@ -241,8 +275,22 @@ let start ~commands ~renderers ~id ~grants ~source =
             let result = Result.bind result (fun _ ->
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
             (match result with
-             | Error error -> crash runner error; close runner
-             | Ok () -> ());
+             | Error error -> crash runner error; discard runner
+             | Ok () ->
+                 let providers = Plugin_broker.providers broker session
+                   |> List.map (fun (kind, (key, callback)) ->
+                     match kind with
+                     | `Column_layout -> Plugin_layout.install callback
+                         ~project:(Quickjs_runtime.project_with_budget runtime callback)
+                     | (`Sidebar | `Layout | `Tab | `Answer_footer) as slot ->
+                         Workspace_providers.install slot (id_string ^ "/" ^ key)
+                           (Quickjs_runtime.project runtime callback)) in
+                 runner.remove_providers <- List.fold_left (fun removers (descriptor, _) ->
+                   if surface_kind descriptor <> Sidebar_surface then removers
+                   else
+                     let key = id_string ^ "/" ^ surface_key descriptor in
+                     Workspace_providers.Sidebar.install key `Surface :: removers)
+                   providers (surfaces runner));
             Ui_task.resolve (Result.map (fun () -> runner) result)))
 
 let start_read ~id ~grants ~source =
@@ -280,9 +328,14 @@ let invoke_event_now ?writes runner ~slot ~args services reads =
       let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
       perform ~event_args:args runner ~read_only:false invocation callback
 
-let text_state_event_args = function
-  | Json.Object [ "value", Json.String _ ] -> true
-  | _ -> false
+(* A V2 factory shares its callback slot across openings and fields.
+   Only consecutive edits to the very same field supersede each other. *)
+let text_state_target = function
+  | Json.Object [ "value", Json.String _ ] -> Some `Direct
+  | Json.Object [ "key", Json.String key; "action", Json.Number action;
+                  "args", Json.Object [ "value", Json.String _ ] ] ->
+      Some (`Pane (key, action))
+  | _ -> None
 
 (* Network chunks are a byte-stream segmentation, not discrete semantic
    events. When transport outruns the serialized runtime, adjacent queued
@@ -307,19 +360,16 @@ let network_stream_id args =
    dozens of empty invocations. Resolve their waiters as successful no-ops:
    the events themselves were never delivered. *)
 let drop_network_stream runner stream_id =
-  let kept, dropped =
-    List.partition
-      (fun (_slot, args, _writes, _services, _reads, _resolve) ->
-        network_stream_id args <> Some stream_id)
-      runner.queued_events
-  in
-  if dropped <> [] then begin
-    runner.queued_events <- kept;
-    List.iter (fun (_slot, _args, _writes, _services, _reads, resolve) -> resolve (program [])) dropped;
-    if debug_enabled () then
-      Printf.eprintf "[plugin:%s] network stream %d purged %d queued events\n%!"
-        runner.id stream_id (List.length dropped)
-  end
+  let depth = Queue.length runner.queued_events in
+  for _ = 1 to depth do
+    let entry = dequeue runner in
+    if network_stream_id !entry.args = Some stream_id then !entry.resolve (program [])
+    else enqueue runner entry
+  done;
+  let dropped = depth - Queue.length runner.queued_events in
+  if dropped > 0 && debug_enabled () then
+    Printf.eprintf "[plugin:%s] network stream %d purged %d queued events\n%!"
+      runner.id stream_id dropped
 
 let network_chunk_with args chunk =
   match args with
@@ -331,97 +381,70 @@ let network_chunk_with args chunk =
            fields)
   | _ -> args
 
+(* Only merge adjacent events. A submit between two edits must see the
+   first draft, and stream chunks must keep their transport order. *)
+let merge_tail prior event =
+  if prior.slot <> event.slot then None
+  else match text_state_target event.args with
+  | Some target when text_state_target prior.args = Some target -> Some event
+  | _ ->
+      match network_chunk_parts prior.args, network_chunk_parts event.args with
+      | Some (id, a), Some (next_id, b)
+        when id = next_id && String.length a + String.length b <= max_network_stream_chunk_bytes ->
+          Some { prior with args = network_chunk_with prior.args (a ^ b); resolve = event.resolve }
+      | _ -> None
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
-  else if runner.busy || runner.queued_events <> [] then
-    (* Event invocations never drop on contention: discrete events queue
-       FIFO. Continuous state/byte-stream events are different: text input
-       synchronizes the newest value rather than a keystroke count, and
-       adjacent network chunks concatenate without changing stream order.
-       A text value is superseded only inside the contiguous tail run of
-       text events: superseding across an intervening discrete event (a
-       submit, a click) would reorder the newer value ahead of it, and the
-       discrete handler would read a draft the user had not yet typed when
-       they acted. Values typed after Enter must land behind the submit,
-       not before it. Coalescing those undelivered events preserves their
-       semantics without letting fast producers build an unbounded
-       invocation backlog behind the serialized QuickJS runtime. *)
+  else if not runner.busy && Queue.is_empty runner.queued_events then
+    invoke_event_now ?writes runner ~slot ~args services reads
+  else
     Ui_task.create (fun ~resolve ~reject:_ ->
-      let superseded, queued =
-        if text_state_event_args args then
-          (* Supersede only when the queue's tail entry is itself a
-             same-slot text sync: replacing within the contiguous tail
-             run preserves ordering with any discrete events (submit,
-             click) queued before it. Replacing across a discrete event
-             would move post-Enter typing ahead of the submit, and the
-             submit handler would read a draft the user typed after
-             acting. *)
-          match List.rev runner.queued_events with
-          | (queued_slot, queued_args, _, _, _, queued_resolve) :: rev_rest
-            when queued_slot = slot && text_state_event_args queued_args ->
-              (Some queued_resolve,
-               List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
-          | _ -> None, runner.queued_events
-        else
-          match network_chunk_parts args, List.rev runner.queued_events with
-          | Some (stream_id, chunk),
-            (queued_slot, queued_args, queued_writes, queued_services, queued_reads, queued_resolve) :: rest_rev
-            when queued_slot = slot ->
-              (match network_chunk_parts queued_args with
-               | Some (queued_stream_id, queued_chunk)
-                 when queued_stream_id = stream_id
-                   && String.length queued_chunk + String.length chunk <= max_network_stream_chunk_bytes ->
-                   let merged_args =
-                     network_chunk_with queued_args (queued_chunk ^ chunk)
-                   in
-                   (Some queued_resolve,
-                    List.rev_append rest_rev
-                      [queued_slot, merged_args, queued_writes, queued_services, queued_reads, resolve])
-               | _ -> None, runner.queued_events)
-          | _ -> None, runner.queued_events
-      in
-      match superseded with
-      | Some queued_resolve ->
-          queued_resolve (program []);
-          if debug_enabled () then
-            Printf.eprintf "[plugin:%s] continuous event coalesced (slot=%d depth=%d)\n%!" runner.id slot
-              (List.length runner.queued_events);
-          runner.queued_events <- queued
-      | None ->
-          if debug_enabled () then
-            Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
-              (List.length runner.queued_events + 1);
-          runner.queued_events <-
-            runner.queued_events @ [slot, args, writes, services, reads, resolve])
-  else invoke_event_now ?writes runner ~slot ~args services reads
+      let event = { slot; args; writes; services; reads; resolve } in
+      match runner.tail with
+      | None -> enqueue runner (ref event)
+      | Some tail ->
+          let prior = !tail in
+          match merge_tail prior event with
+          | Some merged -> tail := merged; prior.resolve (program [])
+          | None -> enqueue runner (ref event))
 
 let has_subscription runner kind =
   List.exists (fun (subscribed, _) -> subscribed = kind)
     (Plugin_broker.events runner.broker runner.session)
 
-let fire_event ?writes runner kind ~args services reads =
-  (* fire-and-forget fan-out to the plugin's own subscriptions of this
-     kind. Graph edges are a continuous signal — one is always followed
-     by another data change — so they drop under contention instead of
-     queueing; settings/theme edges are rare state transitions and rely
-     on invoke_event's FIFO queue so they never drop *)
+let fire_event ?consumed ?writes runner kind ~args services reads =
+  (* Hold producer credit until all subscribed callbacks have completed,
+     including invocations waiting behind other host work. *)
+  let pending = ref [] in
+  (* Transaction and settings events preserve FIFO order. Advisory edges
+     use the newest read context and retain any pending projection reset. *)
   List.iter (fun (subscribed, callback) ->
     if subscribed = kind then begin
       let slot = Plugin_protocol.callback_slot callback in
-      let contended = runner.busy || runner.queued_events <> [] in
-      (* graph edges coalesce instead of dropping: at most one queued
-         entry per subscription — the signal is advisory and the latest
-         state matters, never the count. Dropping outright (the previous
-         behavior) could lose the FINAL edge of a burst, leaving the
-         panel stale until an unrelated later edit *)
-      let already_queued =
-        kind = Event_graph_changed
-        && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
-      if not (contended && kind = Event_graph_changed && already_queued) then
-        ignore (invoke_event ?writes runner ~slot ~args services reads)
+      let refresh = kind = Event_graph_changed || kind = Event_workspace_changed
+                    || kind = Event_query_changed in
+      let replaced = ref false in
+      if refresh then
+        Queue.iter (fun entry ->
+          let prior = !entry in
+          if prior.slot = slot then begin
+            replaced := true;
+            let args = if kind = Event_query_changed && Json.get "reset" prior.args = Some (Json.Bool true)
+              then prior.args else args in
+            entry := { prior with args; writes; services; reads }
+          end) runner.queued_events;
+      if not !replaced then begin
+        let task = invoke_event ?writes runner ~slot ~args services reads in
+        if Option.is_some consumed then pending := task :: !pending
+      end
     end)
-    (Plugin_broker.events runner.broker runner.session)
+    (Plugin_broker.events runner.broker runner.session);
+  Option.iter (fun ack ->
+    let finish _ = ack (); Ui_task.resolve () in
+    ignore (Ui_task.catch (Ui_task.bind (Ui_task.all (Array.of_list !pending)) finish) finish))
+    consumed
 
 (* one at a time: each invocation re-arms busy, and its completion
    flushes the next *)
@@ -433,23 +456,19 @@ let () =
        rejects the reentry, killing the plugin. A skipped flush is never
        stranded: the in-flight invocation's completion schedules the
        next one *)
-    if runner.busy then ()
-    else match runner.queued_events with
-    | [] -> ()
-    | (slot, args, writes, services, reads, resolve) :: rest ->
-        runner.queued_events <- rest;
-        if not (current runner) then resolve (Error Cancelled)
-        else
-          (* direct path: the queue check in invoke_event would append
-             the entry straight back whenever anything else is queued,
-             rotating the queue forever without executing anything *)
-          ignore (Ui_task.bind (invoke_event_now ?writes runner ~slot ~args services reads)
-            (fun result ->
-              resolve result;
-              (* an invocation rejected before performing (stale slot)
-                 never re-arms busy and never triggers the completion
-                 flush — keep the queue draining here *)
-              if not runner.busy then
-                ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
-              Ui_task.resolve ()))
+    if not (current runner) then cancel_queued runner
+    else if not runner.busy && not (Queue.is_empty runner.queued_events) then
+      let {slot; args; writes; services; reads; resolve} = !(dequeue runner) in
+      (* direct path: the queue check in invoke_event would append
+         the entry straight back whenever anything else is queued,
+         rotating the queue forever without executing anything *)
+      ignore (Ui_task.bind (invoke_event_now ?writes runner ~slot ~args services reads)
+        (fun result ->
+          resolve result;
+          (* an invocation rejected before performing (stale slot)
+             never re-arms busy and never triggers the completion
+             flush — keep the queue draining here *)
+          if not runner.busy then
+            ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
+          Ui_task.resolve ()))
 

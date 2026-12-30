@@ -105,7 +105,10 @@ type command_plugin = {
   id : string;
   generation : int;
   runner : Plugin_runner.t;
+  failed_panes : (string, int) Hashtbl.t;
+  pending_reveals : (string, unit ref) Hashtbl.t;
 }
+val has_packages : (unit -> bool) ref
 val has_installed_plugins : unit -> bool
 val load_command_plugin :
   renderers:string list ->
@@ -124,6 +127,7 @@ val set_toolbar_limit : int -> unit
 val toolbar_groups : unit -> portable_chrome_item list * portable_chrome_item list
 val portable_chrome_items : unit -> portable_chrome_item list
 val command_current : Plugin_protocol.command_handle -> bool
+val invoke_external : id:string -> group:string -> key:string -> payload:string option -> unit
 val command_pending : unit -> bool
 val invoke_command :
   ?writes:Plugin_broker.write_services ->
@@ -153,7 +157,11 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
+val retry_pane : id:string -> key:string -> unit
+val workspace_changed : unit -> unit
+val sync_panes : repo:string option -> (string * int * bool) list Lazy.t -> unit
 val portable_surfaces : unit -> portable_surface list
 val invoke_surface_event :
   ?writes:Plugin_broker.write_services ->
@@ -163,5 +171,4 @@ val invoke_surface_event :
   Plugin_broker.services ->
   Plugin_broker.read_services ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
-val portable_chrome : unit -> Plugin_protocol.chrome_descriptor list
 val invoke_chrome_toolbar : id:string -> key:string -> unit

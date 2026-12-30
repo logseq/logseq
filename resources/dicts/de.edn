@@ -176,7 +176,6 @@
  :cmdk.action/create "Erstellen"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Öffnen"
- :cmdk.action/open-in-sidebar "In Seitenleiste öffnen"
  :cmdk.action/search "Suchen"
  :cmdk.action/trigger "Ausführen"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Drücken Sie {1}, um den Suchfilter zu löschen"
  :cmdk.tip/filter-results "Drücken Sie {1}, um Suchergebnisse zu filtern"
  :cmdk.tip/label "Tipp:"
- :cmdk.tip/open-sidebar "Drücken Sie {1}, um die Suche in der Seitenleiste zu öffnen"
 
  :collaboration/email-address "E-Mail-Adresse"
  :collaboration/invite "Einladen"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "HTML-Link"
  :command.editor/insert-youtube-timestamp "YouTube-Zeitstempel einfügen"
  :command.editor/italics "Kursiv"
- :command.editor/jump "Zu Property-Schlüssel oder -Wert springen"
  :command.editor/kill-line-after "Zeile nach der Cursorposition löschen"
  :command.editor/kill-line-before "Zeile vor der Cursorposition löschen"
  :command.editor/left "Cursor nach links bewegen / Ausgewählten Block am Anfang öffnen"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Neuen Block erstellen"
  :command.editor/new-line "Neue Zeile innerhalb des Blocks erstellen"
  :command.editor/open-edit "Ausgewählten Block bearbeiten"
- :command.editor/open-link-in-sidebar "Link in Seitenleiste öffnen"
- :command.editor/open-selected-blocks-in-sidebar "Ausgewählte Blöcke in Seitenleiste öffnen"
  :command.editor/outdent "Block ausrücken"
  :command.editor/paste-text-in-one-block-at-point "Text in einen Block an Stelle einfügen"
  :command.editor/quick-add "Schnell hinzufügen"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Git-Befehl ausführen"
 
- :command.sidebar/clear "Alles in der rechten Seitenleiste entfernen"
- :command.sidebar/close-top "Schließt das oberste Element in der rechten Seitenleiste"
- :command.sidebar/open-today-page "Seite des heutigen Tages in der rechten Seitenleiste öffnen"
 
  :command.ui/clear-all-notifications "Alle Benachrichtigungen entfernen"
  :command.ui/customize-appearance "Erscheinungsbild anpassen"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Plugins aus plugins.edn installieren"
  :command.ui/select-theme-color "Verfügbare Themenfarben auswählen"
  :command.ui/toggle-brackets "Umschalten, ob Klammern angezeigt werden sollen"
- :command.ui/toggle-contents "Inhalt in Seitenleiste umschalten"
  :command.ui/toggle-document-mode "Dokumentenmodus umschalten"
  :command.ui/toggle-help "Hilfe aktivieren"
  :command.ui/toggle-left-sidebar "Linke Seitenleiste umschalten"
- :command.ui/toggle-right-sidebar "Rechte Seitenleiste umschalten"
  :command.ui/toggle-settings "Einstellungen umschalten"
  :command.ui/toggle-theme "Umschalten zwischen dunklem/hellem Theme"
  :command.ui/toggle-wide-mode "Breitbildmodus umschalten"
@@ -728,8 +718,6 @@
  :help/handbook "Handbuch"
  :help/learn-more "Mehr erfahren"
  :help/markdown-syntax "Syntax von Markdown"
- :help/open-link-in-sidebar "Link in Seitenleiste öffnen"
- :help/open-link-in-sidebar-action "Umschalt-Klick auf Referenz"
  :help/privacy "Datenschutzrichtlinie"
  :help/reference-autocomplete "Seitenverweis Autovervollständigung"
  :help/release-notes "Versionshinweise"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} Assets übersprungen. Details in der Konsole."
  :import/cannot-import-block-into-non-block-entity "Block kann nicht in eine Nicht-Block-Entität importiert werden. Bitte an anderer Stelle importieren."
  :import/db-edn-desc "EDN-Export eines DB-Graphen in einen neuen DB-Graphen importieren"
- :import/db-edn-title "EDN zu DB-Graph"
  :import/debug-transit-desc "Debug-Transit-Datei in einen neuen DB-Graphen importieren"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Standardverhalten für Datenbank-Graphen"
  :import/empty-graph-name "Graphname darf nicht leer sein."
  :import/extract-inline-code-snippets "Inline-Code-Snippets als Unterblöcke extrahieren"
@@ -935,7 +921,6 @@
  :nav/graph "Graph"
  :nav/help "Hilfe"
  :nav/home "Startseite"
- :nav/invalid-jump-error "Ungültiger Sprung"
  :nav/journals "Journale"
  :nav/plugins "Plugins"
  :nav/search "Suchen"
@@ -952,11 +937,6 @@
 
  :notification/copied "Kopiert"
 
- :onboarding.import/desc "Logseq importiert EDN und Markdown."
- :onboarding.import/sqlite-desc "Aus SQLite-Datenbank importieren"
- :onboarding.import/title "Möchten Sie bestehende Notizen importieren?"
-
- :onboarding.import-option/desc "Sie können dies auch später in der App tun."
  :onboarding.import-option/title "Vorhandene Notizen importieren"
 
  :onboarding.setup/desc "Wählen Sie ein Verzeichnis, wo Logseq Ihre Gedanken, Ideen und Notizen aufbewahren kann."
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Automatisches Update"
  :settings.advanced/developer-mode "Entwicklermodus"
  :settings.advanced/developer-mode-desc "Der Entwicklermodus hilft Mitwirkenden und Entwicklern von Erweiterungen, ihre Integration mit Logseq effizienter zu testen."
- :settings.advanced/disable-sentry "Nutzungs- und Diagnostik-Daten an Logseq senden"
- :settings.advanced/disable-sentry-desc "Logseq wird niemals Ihre lokale Graphdatenbank sammeln oder Ihre Daten verkaufen."
  :settings.advanced/network-proxy "Netzwerk-Proxy"
  :settings.advanced/server-url-warning "Ihre Logseq-Authentifizierungstokens werden an diesen Server gesendet, daher sollten Sie nur eine vertrauenswürdige URL verwenden."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigation"
  :sidebar.left/recent-pages "Neuste"
 
- :sidebar.right/close "Schließen"
- :sidebar.right/close-all "Alle schließen"
- :sidebar.right/close-others "Andere schließen"
- :sidebar.right/collapse "Ausklappen"
- :sidebar.right/collapse-all "Alle ausklappen"
- :sidebar.right/collapse-others "Andere ausklappen"
- :sidebar.right/expand "Einklappen"
- :sidebar.right/expand-all "Alle einklappen"
- :sidebar.right/more "Mehr"
- :sidebar.right/open "In Seitenleiste öffnen"
- :sidebar.right/open-as-page "Als Seite öffnen"
- :sidebar.right/resize-handle "Griff zur Größenänderung der rechten Seitenleiste"
- :sidebar.right/toggle "Rechte Seitenleiste umschalten"
 
  :storage/invalid-data-writing "Ungültiger Datenschreibvorgang."
  :storage/sqlitedb-error "SQLiteDB-Fehler: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Seite gelöscht {1}"
  :storage.recycle/readonly "Papierkorb (Nur Lesen)"
  :storage.recycle/restore "Wiederherstellen"
- :storage.recycle/retention-desc "Gelöschte Seiten und Blöcke bleiben hier, bis sie wiederhergestellt oder nach 30 Tagen automatisch bereinigt werden."
+ :storage.recycle/retention-desc "Gelöschte Seiten bleiben hier, bis sie wiederhergestellt oder nach 30 Tagen automatisch bereinigt werden. Das normale Löschen von Blöcken ist endgültig."
  :storage.recycle/title "Papierkorb"
 
  :sync/assets-downloading-count "Ressourcen werden heruntergeladen ({1})"

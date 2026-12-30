@@ -10,7 +10,13 @@ let capture_inset = 20
 
 let destination ctx ms graph ~set_busy =
   let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
-  let toggle active = Runtime.signal_set opened active in
+  let toggle active =
+    if not active then Runtime.signal_set opened false
+    else ignore (Graphs_ops.refresh ~notify:false ()
+      |> Js.Promise.then_ (fun _ ->
+        Runtime.signal_set opened true;
+        Js.Promise.resolve ()))
+  in
   let menu (model : Model.t) =
     Ui_components.menu_card ~key:"qa-graphs" ~anchor:`below ~anchor_alignment:`end_
       ~max_height:156 ~on_dismiss:(fun _ -> toggle false)
@@ -39,6 +45,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
   Editor_state.ensure ctx;
+  Editor_state.bind_edit_markup ctx.ui_scope (Quick_add_state.signal ());
   let focus_last_block () =
     match List.rev (Quick_add_state.value ()).Quick_add_state.blocks with
     | last :: _ ->

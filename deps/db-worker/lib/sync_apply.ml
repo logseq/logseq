@@ -52,6 +52,75 @@ let upload_response_timeout_ms = 120_000
    (with-redefs) the way the cljs suite does *)
 let max_upload_request_datoms = ref 5000
 
+exception Missing_pending_refs of string list * string
+
+let raise_missing_pending_refs ?(kind = "ref") refs =
+  raise
+    (Missing_pending_refs
+       ( refs
+       , Printf.sprintf "pending tx references missing %s %s" kind
+           (String.concat "," refs) ))
+
+(* Strict missing-ref failures usually mean that an earlier create must be
+   confirmed before this edit can be rebased. Repeating the whole sanitize /
+   rebase cycle on every flush only amplifies logs and worker CPU. Retry an
+   unchanged failure when its exact missing UUIDs become available, otherwise
+   with a bounded backoff. Successful or dropped rows clear this small
+   in-memory state below. *)
+type upload_prepare_failure =
+  { upf_input_hash : string
+  ; upf_missing_refs : string list
+  ; upf_failures : int
+  ; upf_last_failure : Time.monotonic_ms
+  }
+
+type upload_prepare_entry_result =
+  | Upload_entry_ready of Wire.t list
+  | Upload_entry_failed
+  | Upload_entry_backoff_deferred
+
+let upload_prepare_failures :
+    ((string option * string), upload_prepare_failure) Hashtbl.t =
+  Hashtbl.create 31
+
+let upload_prepare_input_hash ~created_delta items =
+  let input =
+    String.concat "\n" created_delta ^ "\n"
+    ^ String.concat "\n" (List.map Transit_codec.to_string items)
+  in
+  Digest.to_hex (Digest.string input)
+
+let upload_prepare_retry_delay_ms failures =
+  let shift = min 5 (failures - 1) in
+  min 30_000. (250. *. float_of_int (1 lsl shift))
+
+let upload_prepare_backoff_active key ~input_hash ~refs_available ~visible =
+  match Hashtbl.find_opt upload_prepare_failures key with
+  | Some state when state.upf_input_hash = input_hash ->
+      if state.upf_missing_refs <> []
+         && (List.for_all refs_available state.upf_missing_refs
+             || not (List.for_all visible state.upf_missing_refs))
+      then false
+      else
+        Time.diff_monotonic_ms state.upf_last_failure (Time.monotonic_now ())
+        < upload_prepare_retry_delay_ms state.upf_failures
+  | _ -> false
+
+let record_upload_prepare_failure key ~input_hash ~missing_refs =
+  let previous_failures =
+    match Hashtbl.find_opt upload_prepare_failures key with
+    | Some state when state.upf_input_hash = input_hash ->
+        state.upf_failures
+    | _ -> 0
+  in
+  let failures = previous_failures + 1 in
+  Hashtbl.replace upload_prepare_failures key
+    { upf_input_hash = input_hash
+    ; upf_missing_refs = missing_refs
+    ; upf_failures = failures
+    ; upf_last_failure = Time.monotonic_now ()
+    }
+
 let set_upload_stopped repo stopped =
   Hashtbl.replace repo_upload_stopped repo stopped;
   stopped
@@ -637,13 +706,13 @@ let tx_item_entity_block_uuid ?(temp_id_uuid = Hashtbl.create 0)
   match item with
   | Wire.Array _ | Wire.List _ -> (
       let e = item_nth item 1 in
-      match Hashtbl.find_opt temp_id_uuid (Transit_codec.to_string e) with
+      match Hashtbl.find_opt temp_id_uuid e with
       | Some u -> Some u
       | None -> tx_item_block_uuid db e)
   | _ -> None
 
 let tx_item_created_block_uuid_entry (item : Wire.t)
-    : (string * string) option =
+    : (Wire.t * string) option =
   match item with
   | Wire.Array l | Wire.List l when List.length l >= 4 -> (
       let e = List.nth l 1 and a = List.nth l 2 and v = List.nth l 3 in
@@ -652,12 +721,33 @@ let tx_item_created_block_uuid_entry (item : Wire.t)
       | true, Wire.Keyword "block/uuid", (Wire.Uuid u) -> (
           match e with
           | Wire.Int _ | Wire.String _ ->
-              Some (Transit_codec.to_string e, u)
+              Some (e, u)
           | _ -> None)
       | _ -> None)
   | _ -> None
 
-let tx_temp_id_uuid (tx_data : Wire.t list) : (string, string) Hashtbl.t =
+(* Concurrent journal creation seeds the same deterministic template UUIDs.
+   Only suppress defaults in the creating row, never subsequent edits. *)
+let skip_existing_journal_template_defaults db items =
+  let existing = Hashtbl.create 4 in
+  List.iter (fun item ->
+    match tx_items_of item with
+    | Wire.Keyword "db/add" :: ((Wire.String _ | Wire.Int _) as temp)
+      :: Wire.Keyword "block/uuid" :: Wire.Uuid uuid :: _
+      when String.starts_with ~prefix:"00000005-" uuid
+           && Option.is_some (Datascript.entid db "block/uuid" (Uuid uuid)) ->
+        Hashtbl.replace existing temp ()
+    | _ -> ()) items;
+  if Hashtbl.length existing = 0 then items
+  else
+    (* Other new blocks can still refer to the identity by tempid. *)
+    List.filter (fun item ->
+      match tx_items_of item with
+      | Wire.Keyword "db/add" :: e :: attr :: _ ->
+          attr = Wire.Keyword "block/uuid" || not (Hashtbl.mem existing e)
+      | _ -> true) items
+
+let tx_temp_id_uuid (tx_data : Wire.t list) : (Wire.t, string) Hashtbl.t =
   let tbl = Hashtbl.create 17 in
   List.iter
     (fun item ->
@@ -874,9 +964,426 @@ let next_large_upload_request_chunk (db : db) (tx_data : Wire.t list) : Wire.t l
   in
   loop 0 0 []
 
-(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-original-tx-id} *)
-let cap_upload_request_tx_entries repo (db : db)
+let upload_tx_groups (db : db) (tx_data : Wire.t list) : Wire.t list list =
+  let range_by_start = upload_group_range_by_start db tx_data in
+  let arr = Array.of_list tx_data in
+  let total = Array.length arr in
+  let rec loop idx groups_rev =
+    if idx >= total then List.rev groups_rev
+    else
+      let next_idx, group_len =
+        match Hashtbl.find_opt range_by_start idx with
+        | Some e -> (e + 1, e + 1 - idx)
+        | None -> (idx + 1, 1)
+      in
+      let group =
+        Array.to_list (Array.init group_len (fun i -> arr.(idx + i)))
+      in
+      loop next_idx (group :: groups_rev)
+  in
+  loop 0 []
+
+let upload_entry_with_tx_data (entry : Wire.t) (tx_data : Wire.t list) :
+    Wire.t =
+  Wire.Map
+    (List.map
+       (fun (k, v) ->
+          if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data)
+          else (k, v))
+       (Wire.as_map entry))
+
+let mark_large_upload_fragment (entry : Wire.t) : Wire.t =
+  Wire.Map
+    (List.concat_map
+       (fun (k, v) ->
+          if k = Wire.keyword "tx-id" then
+            [ Wire.keyword "large-upload-original-tx-id", v ]
+          else [ k, v ])
+       (Wire.as_map entry))
+
+
+(* Derived block/refs facts are uploaded with the facts they were computed
+   from. A peer write can make those facts stale before the upload reaches
+   the server, so append a corrected refs delta after replaying each entry
+   on the confirmed server state. Keeping the original facts in place is
+   deliberate: large-upload receipts acknowledge original items, while the
+   trailing delta fixes the final state atomically inside the same entry. *)
+let upload_refs_semantic_attr (a : attr) : bool =
+  a = "block/title" || a = "block/raw-title" || a = "block/link"
+  || a = "block/tags" || a = "block/alias"
+  || a = "logseq.property.node/display-type"
+  || (Outliner_pipeline.user_visible_property a
+      && not (Outliner_pipeline.is_non_ref_property a))
+
+let upload_refs_related_attr (a : attr) : bool =
+  a = "block/refs" || upload_refs_semantic_attr a
+
+let upload_refs_owner_uuids (db : db) (tx_data : Wire.t list) : string list =
+  let temp_id_uuid = tx_temp_id_uuid tx_data in
+  List.filter_map
+    (fun item ->
+       match tx_item_attr item with
+       | Wire.Keyword a | Wire.String a when upload_refs_related_attr a ->
+           tx_item_entity_block_uuid ~temp_id_uuid db item
+       | _ -> None)
+    tx_data
+  |> List.sort_uniq String.compare
+
+let upload_lookup_uuid_ref (uuid : string) : Wire.t =
+  Wire.Array
+    [ Wire.keyword "block/uuid"
+    ; Wire.Uuid (Datascript.Util.uuid_canonicalize uuid) ]
+
+let upload_owner_has_unresolved_large_title (db : db) (owner : entity) : bool =
+  match
+    Db_sync_checksum.first_datom_v db owner.id
+      Sync_large_title.large_title_object_attr
+  with
+  | Some obj when Sync_large_title.large_title_object_value obj ->
+      Sync_large_title.has_title_placeholder db owner.id
+  | _ -> false
+
+let upload_entity_ref_wire (db : db) (eid : int) : Wire.t option =
+  match entity_block_uuid db eid with
+  | Some uuid -> Some (upload_lookup_uuid_ref uuid)
+  | None -> (
+      match Datascript.entity db (Entity_id eid) with
+      | Some e -> (
+          match Ldb.ident_of e with
+          | Some ident -> Some (Wire.keyword ident)
+          | None -> None)
+      | None -> None)
+
+let upload_message_strip_refs_tx (item : Wire.t) : Wire.t =
+  match item with
+  | Wire.Array xs | Wire.List xs
+    when List.length xs = 5
+         && (match xs with
+             | op :: _ :: Wire.Keyword "block/refs" :: _ ->
+                 op = Wire.keyword "db/add" || op = Wire.keyword "db/retract"
+             | _ -> false) -> (
+      let stripped = List.filteri (fun i _ -> i < 4) xs in
+      match item with
+      | Wire.Array _ -> Wire.Array stripped
+      | _ -> Wire.List stripped)
+  | _ -> item
+
+let sanitize_upload_tx_for_simulation (db : db) (outliner_op : string)
+    (tx_data : Wire.t list) : Wire.t list =
+  let delete_op = outliner_op = "delete-blocks" || outliner_op = "delete-page" in
+  tx_data
+  |> List.map upload_message_strip_refs_tx
+  |> List.map Ds_wire.value_of_transit
+  |> Db_sync_tx_sanitize.sanitize_tx db
+       ~drop_missing_retract_ops:(delete_op || outliner_op = "fix")
+       ~drop_ops_targeting_retracted_entities:delete_op
+       ~retract_touched_descendants:delete_op
+  |> List.map Ds_wire.transit_of_value
+
+let apply_upload_tx_for_simulation (conn : conn) (outliner_op : string)
+    (tx_data : Wire.t list) : unit =
+  match sanitize_upload_tx_for_simulation (Conn.db conn) outliner_op tx_data with
+  | [] -> ()
+  | tx_data' ->
+      (* The sync server never registers the worker's transact pipeline. Run
+         with the same tx metadata but without that pipeline: delete expansion
+         and validation still see the original outliner op, while block/refs
+         remain the synced facts this reconciliation is responsible for. *)
+      let saved_pipeline = !(Db_tx.transact_pipeline_fn) in
+      let saved_invalid_callback = !(Db_tx.transact_invalid_callback) in
+      Db_tx.transact_pipeline_fn := None;
+      Db_tx.transact_invalid_callback := None;
+      Fun.protect
+        (fun () ->
+           let tx_meta =
+             if outliner_op = "" then [ "op", Keyword "apply-client-tx" ]
+             else
+               [ "op", Keyword "apply-client-tx"
+               ; "outliner-op", Keyword outliner_op ]
+           in
+           let tx_meta =
+             if outliner_op = "db-migrate" then
+               ("db-migrate?", Bool true)
+               :: ("skip-validate-db?", Bool true)
+               :: tx_meta
+             else tx_meta
+           in
+           ignore (Db_transact.transact conn tx_data' tx_meta))
+        ~finally:(fun () ->
+           Db_tx.transact_pipeline_fn := saved_pipeline;
+           Db_tx.transact_invalid_callback := saved_invalid_callback)
+
+let with_upload_scratch_conn (db : db) (f : conn -> 'a) : 'a =
+  let conn = conn_from_db { db with storage_ref = None } in
+  match f conn with
+  | result ->
+      Db_tx.release_flags conn;
+      result
+  | exception exn ->
+      Db_tx.release_flags conn;
+      raise exn
+
+let upload_refs_reconcile_failure : (string * string * string) option ref =
+  ref None
+
+let upload_refs_wait_large_title : (string * string) option ref = ref None
+
+let upload_entry_tx_id (entry : Wire.t) : string =
+  match Wire.get "tx-id" entry with
+  | Some (Wire.String s) -> s
+  | _ -> ""
+
+let reconcile_block_refs_error (entry : Wire.t) (stage : string) (exn : exn)
+    : unit =
+  let tx_id = upload_entry_tx_id entry in
+  let error = Printexc.to_string exn in
+  if Option.is_none !upload_refs_reconcile_failure then
+    upload_refs_reconcile_failure := Some (tx_id, stage, error);
+  Worker_log.error "db-sync/reconcile-block-refs-failed"
+    [ "tx-id", tx_id; "stage", stage; "error", error ]
+
+type upload_refs_reconcile_result =
+  | Upload_refs_reconciled of Wire.t * db
+  | Upload_refs_wait_large_title of string * string
+  | Upload_refs_reconcile_failed
+
+let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
+    : upload_refs_reconcile_result =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  if tx_data = [] then Upload_refs_reconciled (entry, pre_db)
+  else
+    let outliner_op =
+      match Wire.get "outliner-op" entry with
+      | Some (Wire.Keyword s | Wire.String s) -> s
+      | _ -> ""
+    in
+    let preview_post_db =
+      try
+        Some
+          (with_upload_scratch_conn pre_db (fun preview ->
+               apply_upload_tx_for_simulation preview outliner_op tx_data;
+               Conn.db preview))
+      with exn ->
+        reconcile_block_refs_error entry "preview" exn;
+        None
+    in
+    match preview_post_db with
+    | None -> Upload_refs_reconcile_failed
+    | Some post_db -> (
+        try
+          let owner_uuids = upload_refs_owner_uuids pre_db tx_data in
+          let owner_entity uuid =
+            Datascript.entity post_db
+              (Lookup_ref
+                 ("block/uuid", Uuid (Datascript.Util.uuid_canonicalize uuid)))
+          in
+          (* An offloaded title is not empty while its object is still
+             downloading. Refs cannot be rebuilt faithfully until the local
+             confirmed conn has been rehydrated, so keep this entry pending
+             rather than uploading either a fabricated correction or a stale
+             raw refs retraction. *)
+          let waiting_owner =
+            List.find_map
+              (fun uuid ->
+                 match owner_entity uuid with
+                 | Some owner when upload_owner_has_unresolved_large_title post_db owner ->
+                     Some uuid
+                 | _ -> None)
+              owner_uuids
+          in
+          match waiting_owner with
+          | Some owner_uuid ->
+              Upload_refs_wait_large_title (upload_entry_tx_id entry, owner_uuid)
+          | None ->
+            let corrections =
+              List.concat_map
+                (fun uuid ->
+                   match owner_entity uuid with
+                   | None -> []
+                   | Some owner ->
+                       let expected =
+                         Outliner_pipeline.db_rebuild_block_refs post_db owner ()
+                         |> List.sort_uniq compare
+                       in
+                       let actual =
+                         Ldb.ref_ents owner "block/refs"
+                         |> List.map (fun (r : entity) -> r.id)
+                         |> List.sort_uniq compare
+                       in
+                       (* Corrections are appended after the original entries,
+                          so lookup refs resolve even when their owner or target
+                          is created earlier in the same logical transaction.
+                          Unlike transaction-local tempids they also remain
+                          resolvable when the server applies that transaction
+                          as multiple chunks. *)
+                       let owner_ref = upload_lookup_uuid_ref uuid in
+                       let correction added eid =
+                         match upload_entity_ref_wire post_db eid with
+                         | None -> None
+                         | Some value ->
+                             Some
+                               (Wire.Array
+                                  [ Wire.keyword
+                                      (if added then "db/add" else "db/retract")
+                                  ; owner_ref
+                                  ; Wire.keyword "block/refs"
+                                  ; value ])
+                       in
+                       let expected_ids =
+                         List.fold_left
+                           (fun ids id -> Db_reference.IdSet.add id ids)
+                           Db_reference.IdSet.empty expected
+                       in
+                       let actual_ids =
+                         List.fold_left
+                           (fun ids id -> Db_reference.IdSet.add id ids)
+                           Db_reference.IdSet.empty actual
+                       in
+                       List.filter_map (correction false)
+                         (Db_reference.IdSet.elements
+                            (Db_reference.IdSet.diff actual_ids expected_ids))
+                       @ List.filter_map (correction true)
+                           (Db_reference.IdSet.elements
+                              (Db_reference.IdSet.diff expected_ids actual_ids)))
+                owner_uuids
+            in
+            if corrections = [] then Upload_refs_reconciled (entry, post_db)
+            else begin
+              let tx_data' = tx_data @ corrections in
+              let final_db =
+                with_upload_scratch_conn pre_db (fun final_conn ->
+                    apply_upload_tx_for_simulation final_conn outliner_op tx_data';
+                    Conn.db final_conn)
+              in
+              let entry' =
+                Wire.Map
+                  (List.map
+                     (fun (k, v) ->
+                        if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data')
+                        else (k, v))
+                     (Wire.as_map entry))
+              in
+              Upload_refs_reconciled (entry', final_db)
+            end
+        with exn ->
+          reconcile_block_refs_error entry "correction" exn;
+          Upload_refs_reconcile_failed)
+
+let upload_entry_needs_refs_reconcile (entry : Wire.t) : bool =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  List.exists
+    (fun item ->
+       match tx_item_attr item with
+       | Wire.Keyword a | Wire.String a -> upload_refs_related_attr a
+       | _ -> false)
+    tx_data
+
+type upload_entry_within_budget =
+  | Upload_entry_prepared of Wire.t * db * int * bool
+  | Upload_entry_wait_large_title of string * string
+  | Upload_entry_reconcile_failed
+
+(* A large logical transaction is committed by the server as independent
+   fragments. Reconcile the exact source prefix that this request can commit,
+   never the unsent remainder; corrections are derivable again on the next
+   fragment, but a committed prefix cannot be corrected retroactively. *)
+let prepare_upload_entry_within_budget ~(group_db : db) ~(server_db : db)
+    ~(budget : int) (entry : Wire.t) : upload_entry_within_budget =
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+  in
+  let groups = upload_tx_groups group_db tx_data in
+  let total_groups = List.length groups in
+  let initial_groups =
+    let rec loop used count = function
+      | [] -> count
+      | group :: rest ->
+          let next = used + List.length group in
+          if count > 0 && next > budget then count
+          else loop next (count + 1) rest
+    in
+    max 1 (loop 0 0 groups)
+  in
+  let source_prefix n =
+    groups
+    |> List.filteri (fun i _ -> i < n)
+    |> List.concat
+  in
+  let rec attempt allow_wait_fragment group_count =
+    let source = source_prefix group_count in
+    let source_entry = upload_entry_with_tx_data entry source in
+    match reconcile_upload_entry_block_refs server_db source_entry with
+    | Upload_refs_reconcile_failed -> Upload_entry_reconcile_failed
+    | Upload_refs_wait_large_title (tx_id, owner_uuid) ->
+        if group_count = 1 || not allow_wait_fragment then
+          Upload_entry_wait_large_title (tx_id, owner_uuid)
+        else attempt allow_wait_fragment (max 1 (group_count / 2))
+    | Upload_refs_reconciled (entry', post_db) ->
+      let final_tx_data =
+        Option.value (Wire.get "tx-data" entry') ~default:(Wire.Array [])
+        |> tx_items_of
+      in
+      let count = List.length final_tx_data in
+      let complete_source = group_count = total_groups in
+      if count <= budget || group_count = 1 then
+        let fragment = not complete_source in
+        let entry' =
+          if fragment then mark_large_upload_fragment entry' else entry'
+        in
+        Upload_entry_prepared (entry', post_db, count, fragment)
+      else attempt true (max 1 (group_count / 2))
+  in
+  attempt (initial_groups < total_groups) initial_groups
+
+let cap_reconciled_upload_entries ~(group_db : db) ~(server_db : db)
     (tx_entries : Wire.t list) : Wire.t list =
+  let rec loop remaining used db entries_rev =
+    match remaining with
+    | [] -> List.rev entries_rev
+    | entry :: rest ->
+        let budget = !max_upload_request_datoms - used in
+        if budget <= 0 then List.rev entries_rev
+        else
+          (match
+             prepare_upload_entry_within_budget ~group_db ~server_db:db
+               ~budget entry
+           with
+           | Upload_entry_reconcile_failed -> List.rev entries_rev
+           | Upload_entry_wait_large_title (tx_id, owner_uuid) ->
+               upload_refs_wait_large_title := Some (tx_id, owner_uuid);
+               List.rev entries_rev
+           | Upload_entry_prepared (entry', db', count, fragment) ->
+               if fragment && entries_rev <> [] then List.rev entries_rev
+               else if count <= budget then begin
+                 let entries_rev = entry' :: entries_rev in
+                 if fragment then List.rev entries_rev
+                 else loop rest (used + count) db' entries_rev
+               end
+               else if entries_rev = [] then [ entry' ]
+               else List.rev entries_rev)
+  in
+  loop tx_entries 0 server_db []
+
+(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-original-tx-id} *)
+let cap_upload_request_tx_entries repo ?server_db (db : db)
+    (tx_entries : Wire.t list) : Wire.t list =
+  let needs_refs_reconcile =
+    match server_db with
+    | Some _ ->
+        List.exists upload_entry_needs_refs_reconcile tx_entries
+    | None -> false
+  in
+  if needs_refs_reconcile then
+    cap_reconciled_upload_entries ~group_db:db
+      ~server_db:(Option.get server_db) tx_entries
+  else
   let rec loop remaining result datom_count =
     match remaining with
     | entry :: rest -> (
@@ -906,14 +1413,7 @@ let cap_upload_request_tx_entries repo (db : db)
       ; "remaining", string_of_int (List.length tx_data - count) ];
     if count = List.length tx_data then entry
     else
-      Wire.Map
-        (List.map
-           (fun (k, v) ->
-              if k = Wire.keyword "tx-id" then
-                (Wire.keyword "large-upload-original-tx-id", v)
-              else if k = Wire.keyword "tx-data" then (k, Wire.Array chunk)
-              else (k, v))
-           (Wire.as_map entry))
+      mark_large_upload_fragment (upload_entry_with_tx_data entry chunk)
   in
   loop tx_entries [] 0
 
@@ -964,6 +1464,9 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
      entity loses its pre-tx parent and validate-tx-report rejects the
      parentless block, failing the whole entry *)
   let parent_edge_dropped : (string, unit) Hashtbl.t = Hashtbl.create 4 in
+  (* block/page is required too: when a replacement page ref is dropped as
+     unresolvable, the paired old-page retraction must not survive either. *)
+  let page_edge_dropped : (string, unit) Hashtbl.t = Hashtbl.create 4 in
   (* the pass reruns to a fixpoint: created-uuids count only what the
      surviving items create, so a ref kept by a creator that a later
      filter drops turns missing on the next pass. Drops are monotonic
@@ -1157,7 +1660,7 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                else
                  match missing_uuid_of e with
                  | Some u ->
-                     failwith ("pending tx references missing block " ^ u)
+                     raise_missing_pending_refs ~kind:"block" [ u ]
                  | None ->
                      if List.length l < 4 then Some item
                      else
@@ -1207,27 +1710,26 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                      in
                      if extras_missing then
                        if strict_refs then
-                         failwith
-                           ("pending tx references missing ref "
-                           ^ String.concat ","
-                               (List.concat_map missing_lookup_refs
-                                  (List.filteri (fun i _ -> i >= 4) l)))
+                         let refs =
+                           List.concat_map missing_lookup_refs
+                             (List.filteri (fun i _ -> i >= 4) l)
+                         in
+                         raise_missing_pending_refs refs
                        else None
                      else if
                        strict_refs && value_ref_missing v
                      then
-                       failwith
-                         ("pending tx references missing ref "
-                         ^ String.concat ","
-                             (missing_lookup_refs v @ missing_refs_deep v))
+                       let refs =
+                         missing_lookup_refs v @ missing_refs_deep v
+                       in
+                       raise_missing_pending_refs refs
                      else (
                        match a with
                        | Wire.Keyword "block/parent"
                          when missing_refs_deep v <> [] ->
                            if strict_refs then
-                             failwith
-                               ("pending tx references missing ref "
-                               ^ String.concat "," (missing_refs_deep v))
+                             let refs = missing_refs_deep v in
+                             raise_missing_pending_refs refs
                            else (
                            match op with
                            | Wire.Keyword "db/retract" ->
@@ -1250,13 +1752,16 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                        | Wire.Keyword a' when ref_live a' -> (
                            if missing_refs_deep v = [] then Some item
                            else if strict_refs then
-                             failwith
-                               ("pending tx references missing ref "
-                               ^ String.concat "," (missing_refs_deep v))
+                             let refs = missing_refs_deep v in
+                             raise_missing_pending_refs refs
                            else
                              match filter_missing_deep v with
                              | Some v' -> rewrite_v_at3 item v'
-                             | None -> None)
+                             | None ->
+                                 if a' = "block/page" && op = Wire.keyword "db/add" then
+                                   Hashtbl.replace page_edge_dropped
+                                     (Transit_codec.to_string e) ();
+                                 None)
                        | _ ->
                            if drop_e_lookup && missing_lookup_refs v <> []
                            then None
@@ -1295,21 +1800,21 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                             | _ -> false)
                          kvs)
              then
-               failwith
-                 ("pending tx references missing ref "
-                 ^ String.concat ","
-                     (List.concat_map
-                        (fun (k, v) ->
-                           match k with
-                           | Wire.Keyword "db/id" | Wire.String "db/id" -> (
-                               match missing_uuid_of v with
-                               | Some u -> [ u ]
-                               | None -> [])
-                           | Wire.Keyword a' | Wire.String a'
-                             when ref_live a' ->
-                               missing_refs_deep v
-                           | _ -> [])
-                        kvs))
+               let refs =
+                 List.concat_map
+                   (fun (k, v) ->
+                      match k with
+                      | Wire.Keyword "db/id" | Wire.String "db/id" -> (
+                          match missing_uuid_of v with
+                          | Some u -> [ u ]
+                          | None -> [])
+                      | Wire.Keyword a' | Wire.String a'
+                        when ref_live a' ->
+                          missing_refs_deep v
+                      | _ -> [])
+                   kvs
+               in
+               raise_missing_pending_refs refs
              else if id_missing then None
              else if kept = kvs then Some item
              else if kept = [] then None
@@ -1326,15 +1831,19 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
       items
   in
   let rewritten =
-    if Hashtbl.length parent_edge_dropped = 0 then rewritten
+    if Hashtbl.length parent_edge_dropped = 0
+       && Hashtbl.length page_edge_dropped = 0
+    then rewritten
     else
       List.filter_map
         (fun item ->
            match item with
            | Wire.Array (op :: e :: a :: _) | Wire.List (op :: e :: a :: _)
              when op = Wire.keyword "db/retract"
-                  && a = Wire.keyword "block/parent"
-                  && Hashtbl.mem parent_edge_dropped (Transit_codec.to_string e) ->
+                  && ((a = Wire.keyword "block/parent"
+                       && Hashtbl.mem parent_edge_dropped (Transit_codec.to_string e))
+                      || (a = Wire.keyword "block/page"
+                          && Hashtbl.mem page_edge_dropped (Transit_codec.to_string e))) ->
                dropped := item :: !dropped;
                None
            | _ -> Some item)
@@ -1619,9 +2128,18 @@ let unacknowledged_items receipts tx_id =
                 Hashtbl.replace counts item (count - 1);
                 false)
 
-let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
+type deferred_uploads =
+  { mutable written : SSet.t
+  ; mutable batch_count : int }
+
+let deferred_uploads () = { written = SSet.empty; batch_count = 0 }
+
+let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
+    (conn : conn option)
     (pending : Sync_client_op.pending_tx_row list) :
     Wire.t list * string list * Wire.t list =
+  upload_refs_reconcile_failure := None;
+  upload_refs_wait_large_title := None;
   let missing_entity_tx_ids = ref [] in
   let srv_db =
     match server_db with
@@ -1676,9 +2194,50 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
       | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
   (* A rebase can rewrite the pending transactions. Each pass computes
      UUID additions and parent edges from the current payloads. *)
+  let previous_deferred = deferred.written in
+  let page_stamp db item =
+    if item_nth item 2 <> Wire.Keyword "block/updated-at" then None
+    else
+      Option.bind (tx_item_block_uuid db (item_nth item 1)) (fun uuid ->
+          match Outliner_op.entity_of_uuid db uuid with
+          | Some page when Ldb.is_page page -> Some (uuid, page)
+          | _ -> None)
+  in
+  let keep_newer_page_stamps db items =
+    let stale = List.fold_left (fun stale item ->
+        match page_stamp db item with
+        | Some (uuid, page) when item_nth item 0 = Wire.Keyword "db/add" ->
+            let current = Option.bind (Ldb.value page "block/updated-at") Common_util.timestamp_ms in
+            let proposed = Common_util.timestamp_ms (Ds_wire.value_of_transit (item_nth item 3)) in
+            (match current, proposed with
+             | Some current, Some proposed when proposed < current -> SSet.add uuid stale
+             | _ -> stale)
+        | _ -> stale) SSet.empty items
+    in
+    if SSet.is_empty stale then items
+    else List.filter (fun item ->
+        match page_stamp db item with
+        | Some (uuid, _) -> not (SSet.mem uuid stale)
+        | None -> true) items
+  in
+  let written_blocks (entry : Sync_client_op.pending_tx_row) =
+    match conn with
+    | None -> []
+    | Some c ->
+        let items = tx_items_of entry.tx in
+        let temp_id_uuid = tx_temp_id_uuid items in
+        let db = Conn.db c in
+        List.filter_map (fun item ->
+            if Option.is_some (page_stamp db item)
+            then None
+            else tx_item_entity_block_uuid ~temp_id_uuid db item) items
+  in
   let run_pass
       ~(strict : bool)
+      ~(deduplicate_failures : bool)
       (pending : Sync_client_op.pending_tx_row list) =
+    deferred.written <- previous_deferred;
+    deferred.batch_count <- 0;
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
@@ -1690,19 +2249,48 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
            (* Without a confirmed database, keep the full row for
               resolving dependencies before removing acknowledged items. *)
            match srv_db with
-           | Some _ -> unacknowledged ~required:[] original
+           | Some db ->
+               unacknowledged ~required:[] original
+               |> skip_existing_journal_template_defaults db
+               |> keep_newer_page_stamps db
            | None -> original
          in
-         let tx_data =
+         let input_hash =
+           let cached = ref None in
+           fun () ->
+             match !cached with
+             | Some hash -> hash
+             | None ->
+                 let hash =
+                   upload_prepare_input_hash
+                     ~created_delta:(SSet.elements !created_delta) original
+                 in
+                 cached := Some hash;
+                 hash
+         in
+         let uuid_exists =
            match conn with
            | Some c -> (
-               let uuid_exists =
-                 match srv_db with
-                 | Some _ -> uuid_available
-                 | None ->
-                     (fun u ->
-                        Outliner_op.entity_of_uuid (Conn.db c) u <> None)
-               in
+               match srv_db with
+               | Some _ -> uuid_available
+               | None ->
+                   (fun u ->
+                      Outliner_op.entity_of_uuid (Conn.db c) u <> None))
+           | None -> fun _ -> false
+         in
+         let visible uuid =
+           Option.exists (fun c -> Option.is_some (Outliner_op.entity_of_uuid (Conn.db c) uuid)) conn
+         in
+         let backoff_key = (repo, e.tx_id) in
+         let tx_data =
+           if deduplicate_failures
+              && Hashtbl.mem upload_prepare_failures backoff_key
+              && upload_prepare_backoff_active backoff_key
+                   ~input_hash:(input_hash ()) ~refs_available:uuid_exists ~visible
+           then `Backoff_deferred
+           else
+           match conn with
+           | Some c -> (
                try
                  let db = Conn.db c in
                  let generated = server_managed_entity_items db uuid_available original in
@@ -1724,22 +2312,35 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                             items
                     | None -> Fun.id
                  in
-                 Some (generated, items)
+                 `Ready (generated, items)
                with ex ->
+                 let missing_refs, error =
+                   match ex with
+                   | Missing_pending_refs (refs, message) -> refs, message
+                   | _ -> [], Printexc.to_string ex
+                 in
                  let items_str =
                    String.concat ","
                      (List.map Transit_codec.to_string original)
                  in
+                 if deduplicate_failures then
+                   record_upload_prepare_failure backoff_key
+                     ~input_hash:(input_hash ()) ~missing_refs;
                  Worker_log.warn "db-sync/upload-sanitize-failed"
                    [ ( "repo", Option.value repo ~default:"-" )
                    ; "tx-id", e.tx_id
-                   ; "error", Printexc.to_string ex
+                   ; "error", error
                    ; "tx-items", String.sub items_str 0 (min 4096 (String.length items_str)) ];
-                 None)
-           | None -> Some ([], original)
+                 (* An edit can be visible locally before its dependency is
+                    confirmed. Only defer while that dependency still exists. *)
+                 if strict && Option.is_some srv_db && missing_refs <> []
+                    && List.for_all visible missing_refs
+                 then `Backoff_deferred
+                 else `Failed)
+           | None -> `Ready ([], original)
          in
          match tx_data with
-         | Some (generated, items) ->
+         | `Ready (generated, items) ->
              (* per-item drops are intentional (missing refs, parent
                 cycles) but were invisible — surface them so a vanished
                 op is diagnosable against its tx-id *)
@@ -1784,14 +2385,22 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                         |> String.concat " | " ) ]);
              (* Prerequisites missing from the current server base are
                 required even if they were uploaded before. *)
-             Some (unacknowledged ~required:generated items)
-         | None -> None
+             Hashtbl.remove upload_prepare_failures backoff_key;
+             Upload_entry_ready (unacknowledged ~required:generated items)
+         | `Failed -> Upload_entry_failed
+         | `Backoff_deferred -> Upload_entry_backoff_deferred
     in
     let rec prepare_prefix prepared = function
       | [] -> List.rev prepared
       | entry :: rest -> (
-          match prepare_entry entry with
-          | None ->
+          let result =
+            if not (SSet.is_empty deferred.written)
+               && List.exists (fun uuid -> SSet.mem uuid deferred.written) (written_blocks entry)
+            then Upload_entry_backoff_deferred
+            else prepare_entry entry
+          in
+          match result with
+          | Upload_entry_failed ->
               (* A prepared create can give this edit a usable rebase
                  target once its journal receipt has been applied. *)
               if not (SSet.is_empty !created_delta)
@@ -1804,7 +2413,20 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                 missing_entity_tx_ids := entry.tx_id :: !missing_entity_tx_ids;
                 prepare_prefix prepared rest
               end
-          | Some items ->
+          | Upload_entry_backoff_deferred ->
+              if not (SSet.is_empty !created_delta)
+                 && List.exists
+                      (fun item -> List.exists (fun uuid -> SSet.mem uuid !created_delta)
+                          (tx_item_ref_block_uuids item))
+                      (tx_items_of entry.tx)
+              then List.rev prepared
+              else begin
+                deferred.batch_count <- deferred.batch_count + 1;
+                deferred.written <- List.fold_left (fun acc uuid -> SSet.add uuid acc)
+                    deferred.written (written_blocks entry);
+                prepare_prefix prepared rest
+              end
+          | Upload_entry_ready items ->
               let wire =
                 Wire.Map
                   [ Wire.keyword "tx-id", Wire.String entry.tx_id
@@ -1829,7 +2451,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
      item-dropped; entries whose rebase then fails fall back to the
      non-strict partial upload on pass 2 — the salvageable datoms are
      exactly what the local display still shows *)
-  let entries = run_pass ~strict:true pending in
+  let entries = run_pass ~strict:true ~deduplicate_failures:true pending in
   (* upload-time rebase: a dropped entry that still carries its
      outliner ops gets one semantic re-derive against the freshest
      base (the pre-rebind display db carries the ancestors a remotely
@@ -1858,7 +2480,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
       (* with a server-backed oracle a strict entry that failed rebase
          stays failed — its missing refs are genuinely gone on the
          server; only the local-only fallback degrades to item-drop *)
-      run_pass ~strict:(srv_db <> None)
+      run_pass ~strict:(srv_db <> None) ~deduplicate_failures:false
         (match repo with
          | Some r ->
              Sync_client_op.get_pending_tx_rows_in r
@@ -1910,7 +2532,9 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
   in
   let tx_entries =
     match (repo, conn) with
-    | Some r, Some c -> cap_upload_request_tx_entries r (Conn.db c) tx_entries
+    | Some r, Some c ->
+        cap_upload_request_tx_entries r ?server_db:srv_db (Conn.db c)
+          tx_entries
     | _ -> tx_entries
   in
   ( tx_entries
@@ -1942,6 +2566,10 @@ let mark_failed_txs ?(rebuild = true) repo (tx_ids : string list) : int =
   match tx_ids with
   | [] -> 0
   | _ ->
+      List.iter
+        (fun tx_id ->
+           Hashtbl.remove upload_prepare_failures (Some repo, tx_id))
+        tx_ids;
       let removed = Sync_client_op.mark_failed_txs repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);
@@ -1961,6 +2589,10 @@ let mark_pending_txs_false ?(rebuild = true) repo (tx_ids : string list)
   match tx_ids with
   | [] -> 0
   | _ ->
+      List.iter
+        (fun tx_id ->
+           Hashtbl.remove upload_prepare_failures (Some repo, tx_id))
+        tx_ids;
       let removed = Sync_client_op.mark_pending_txs_false repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);
@@ -2013,6 +2645,26 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
     Db_worker_effect.pure aes_key
   else Db_worker_effect.pure Wire.Nil
 
+(* A fresh ciphertext cannot match a stored value. Retract the attribute
+   only for a removal, never for the old half of a replacement. An offloaded
+   title is represented by both its placeholder and its object reference. *)
+let encrypted_text_retractions tx_data =
+  let adds = Hashtbl.create 17 in
+  List.iter (fun item ->
+      let attr = tx_item_attr item in
+      if tx_item_add item && Sync_crypt.in_encrypt_attr_set attr then
+        Hashtbl.replace adds (tx_item_entity item, attr) ()) tx_data;
+  let retract e a = Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] in
+  List.concat_map (fun item ->
+      match item with
+      | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+      | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+        when Sync_crypt.in_encrypt_attr_set a && not (Hashtbl.mem adds (e, a)) ->
+          if a = Wire.Keyword "block/title" || a = Wire.String "block/title" then
+            [ retract e a; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
+          else [ retract e a ]
+      | _ -> [ item ]) tx_data
+
 (* cljs <encrypt-tx-entry *)
 let encrypt_tx_entry repo graph_id aes_key
     (entry : Wire.t) : Wire.t Db_worker_effect.t =
@@ -2030,7 +2682,7 @@ let encrypt_tx_entry repo graph_id aes_key
           | Wire.Binary b -> b
           | Wire.String s -> s
           | _ -> invalid_arg "encrypt_tx_data: aes-key is not binary")
-         tx_data')
+         (encrypted_text_retractions tx_data'))
   >>= fun tx_data'' ->
   Db_worker_effect.pure
     (Wire.Map
@@ -2041,10 +2693,12 @@ let encrypt_tx_entry repo graph_id aes_key
 
 (* cljs tx-entry->upload-message *)
 let tx_entry_to_upload_message ~id (entry : Wire.t) : Wire.t =
-  let tx_str =
-    Transit_codec.to_string
-      (Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array []))
+  let tx_data =
+    Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
+    |> tx_items_of
+    |> List.map upload_message_strip_refs_tx
   in
+  let tx_str = Transit_codec.to_string (Wire.Array tx_data) in
   let fields = [ Wire.keyword "tx", Wire.String tx_str; Wire.keyword "tx-id", Wire.String id ] in
   Wire.Map
     (match Wire.get "outliner-op" entry with
@@ -2098,7 +2752,8 @@ let send_tx_batch (client : Sync_state.client)
 (* cljs <upload-pending-batch! *)
 let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
     ws (local_tx : int option) : unit Db_worker_effect.t =
-  match pending_tx_rows repo ~limit:50 () with
+  let limit = 50 in
+  match pending_tx_rows repo ~limit () with
   | [] -> Db_worker_effect.pure ()
   | _ when confirmed_base_mismatch repo -> repair repo client
   | batch ->
@@ -2109,11 +2764,43 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
       Worker_log.info "db-sync/upload-batch-prepare"
         [ "repo", repo
         ; "pending", string_of_int (List.length batch) ];
-      let tx_entries, drop_tx_ids, drop_txs =
-        !prepare_upload_tx_entries_fn ~repo
-          ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
-          (Some conn) batch
+      let deferred = deferred_uploads () in
+      let rec prepare offset batch =
+        let result = !prepare_upload_tx_entries_fn ~repo ~deferred
+            ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
+            (Some conn) batch in
+        match result with
+        | [], [], [] when List.length batch = limit
+                          && deferred.batch_count = limit ->
+            let offset = offset + limit in
+            (match Sync_client_op.get_pending_tx_rows repo ~limit ~offset () with
+             | [] -> result
+             | next -> prepare offset next)
+        | _ -> result
       in
+      let tx_entries, drop_tx_ids, drop_txs = prepare 0 batch in
+      (match !upload_refs_reconcile_failure with
+       | Some (tx_id, stage, error) ->
+           Sync_util.set_last_sync_error client
+             (Sync_util.ex_info "db-sync/upload-refs-reconcile-failed"
+                [ Wire.keyword "repo", Wire.String repo
+                ; Wire.keyword "tx-id", Wire.String tx_id
+                ; Wire.keyword "stage", Wire.String stage
+                ; Wire.keyword "error", Wire.String error ])
+       | None -> ());
+      (match !upload_refs_wait_large_title with
+       | Some (tx_id, owner_uuid) ->
+           Sync_util.set_last_sync_error client
+             (Sync_util.ex_info
+                (Printf.sprintf
+                   "Waiting for a large block title to download before uploading edit %s on block %s; reconnecting retries the download"
+                   tx_id owner_uuid)
+                [ Wire.keyword "code", Wire.Keyword "db-sync/upload-waits-large-title"
+                ; Wire.keyword "repo", Wire.String repo
+                ; Wire.keyword "tx-id", Wire.String tx_id
+                ; Wire.keyword "block-uuid", Wire.String owner_uuid ]);
+           broadcast_rtc_state (Some client)
+       | None -> ());
       Worker_log.info "db-sync/upload-batch-prepared"
         [ "repo", repo
         ; "ms", string_of_int
@@ -2305,7 +2992,7 @@ let normalized_local_tx_data (tx_report : tx_report) =
    can remove a subtree. Placement is one field across all three attributes. *)
 type history_scope = Watch | Incoming | Upload of string option
 
-let history_keys ?confirmed db scope items =
+let history_keys ?confirmed ?(for_overwrite = false) db scope items =
   let local = scope <> Incoming in
   let watch = scope = Watch in
   let relocatable = match scope with
@@ -2343,14 +3030,73 @@ let history_keys ?confirmed db scope items =
   let schema ident =
     let known = Hashtbl.mem keys ("schema:" ^ ident) in
     add "schema:" ident;
-    if local && not known then
+    (* Broad undo dependencies treat every use of a schema object as a
+       dependency on that object. Upload overwrite detection must not:
+       two independent blocks using the same property are compatible.
+       Overwrite keys add the schema's lifetime separately below. *)
+    if local && not known && not for_overwrite then
       Option.iter (fun (d : datom) ->
           Option.iter (add "object:") (Db_sync_order.block_uuid_of db d.e))
         (find_datom db Avet ~a:"db/ident" ~v:(Keyword ident) ())
   in
+  let schema_ident_of_item item =
+    match tx_item_entity item with
+    | Wire.Keyword ident -> Some ident
+    | _ -> (
+        match tx_item_entity_block_uuid ~temp_id_uuid db item with
+        | None -> None
+        | Some uuid ->
+            let in_db graph =
+              match Datascript.entid graph "block/uuid" (Uuid uuid) with
+              | Some eid -> Option.bind (Ldb.ent_of_id graph eid) Ldb.ident_of
+              | None -> None
+            in
+            (match in_db db with
+             | Some _ as ident -> ident
+             | None -> Option.bind confirmed in_db))
+  in
+  let schema_uuid_of_ident =
+    let cache = Hashtbl.create 16 in
+    fun ident ->
+      match Hashtbl.find_opt cache ident with
+      | Some uuid -> uuid
+      | None ->
+          let in_db graph =
+            match find_datom graph Avet ~a:"db/ident" ~v:(Keyword ident) () with
+            | Some d -> Db_sync_order.block_uuid_of graph d.e
+            | None -> None
+          in
+          let uuid =
+            match in_db db with
+            | Some _ as uuid -> uuid
+            | None -> Option.bind confirmed in_db
+          in
+          Hashtbl.add cache ident uuid;
+          uuid
+  in
   let visit item =
     let attr = tx_item_attr item in
     let subject = tx_item_entity item in
+    (match attr with
+     | Wire.Keyword a ->
+         let schema_write =
+           List.mem a
+             [ "db/ident"; "db/cardinality"; "db/valueType"
+             ; "logseq.property/type" ]
+         in
+         (* Schema writes and schema uses conflict in opposite directions:
+            a pending schema write conflicts with a peer use, while a pending
+            use conflicts with a peer schema write. `uses:` and `schema:`
+            preserve that direction without making two ordinary uses collide. *)
+         if schema_write then
+           Option.iter
+             (fun ident ->
+                schema ident;
+                if local then add "uses:" ident)
+             (schema_ident_of_item item);
+         if for_overwrite && local then
+           Option.iter (add "alive:") (schema_uuid_of_ident a)
+     | _ -> ());
     if watch || not local then begin
       List.iter reference (tx_item_ref_block_uuids item);
       List.iter reference (tx_item_ref_value_uuids db item)
@@ -2368,6 +3114,15 @@ let history_keys ?confirmed db scope items =
     match tx_item_entity_block_uuid ~temp_id_uuid db item with
     | None -> ()
     | Some id ->
+        (* A node property can store its target UUID as the value block's
+           title. Only the confirmed wrapper makes that text a reference. *)
+        (match scope, confirmed, attr, item_nth item 3 with
+         | Incoming, Some graph, Wire.Keyword "block/title", Wire.String target
+           when tx_item_add item && Sync_state.uuid_string target ->
+             (match Outliner_op.entity_of_uuid graph id with
+              | Some wrapper when Outliner_property.is_node_wrapper wrapper -> reference target
+              | _ -> ())
+         | _ -> ());
         if not relocatable && attr <> Wire.keyword "block/updated-at" then reference id;
         match attr with
         | Wire.Keyword ("block/uuid" | "logseq.property/deleted-at") | Wire.Nil ->
@@ -2379,7 +3134,26 @@ let history_keys ?confirmed db scope items =
             let field = match a with
               | "block/order" | "block/parent" | "block/page" -> "placement"
               | _ -> a in
-            add ("field:" ^ id ^ ":") field
+            (* block/refs is a derived index of semantic refs, not a user
+               field. Treating it as one makes every pair of property
+               writes on a block collide. Cardinality-many fields merge
+               by member. Adds and retracts of the same member conflict,
+               while repeating the same side is idempotent. *)
+            if not (for_overwrite && a = "block/refs") then
+              let field =
+                if for_overwrite && a <> "placement" && Ldb.many_attr db a then
+                  let polarity =
+                    if tx_item_add item then "add" else "retract" in
+                  let conflicting_polarity =
+                    if local then
+                      if polarity = "add" then "retract" else "add"
+                    else polarity
+                  in
+                  field ^ ":" ^ asserted_v_key_of_wire db a (item_nth item 3)
+                  ^ ":" ^ conflicting_polarity
+                else field
+              in
+              add ("field:" ^ id ^ ":") field
         | _ -> ()
   in
   List.iter visit items;
@@ -2496,6 +3270,17 @@ let persistable_local_tx_meta (tx_meta : tx_meta) : bool =
   && flag "persist-op?" true
   && tx_meta_get "outliner-op" tx_meta <> Some (Keyword "rebase")
 
+let graph_remote (db : db) : bool =
+  Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true)
+
+let file_graph_imported_data tx_meta =
+  Db_tx.tx_meta_flag tx_meta "logseq.graph-parser.exporter/imported-data?"
+
+let persistable_local_tx_report (tx_report : tx_report) : bool =
+  persistable_local_tx_meta tx_report.tx_meta
+  && (not (file_graph_imported_data tx_report.tx_meta)
+      || graph_remote tx_report.db_after)
+
 let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
@@ -2504,14 +3289,14 @@ let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       let batch_tx_report =
         tx_meta_get "batch-tx-report?" tx_meta = Some (Bool true)
       in
-      if persistable_local_tx_meta tx_meta
+      if persistable_local_tx_report tx_report
          && not batch_tx_report
          && tx_meta_get "reverse?" tx_meta <> Some (Bool true)
          && tx_report.tx_data <> [] then
         ignore (enqueue_local_tx_aux ~after_commit repo tx_report)
 
 let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
-  if tx_report.tx_data <> [] && persistable_local_tx_meta tx_report.tx_meta
+  if tx_report.tx_data <> [] && persistable_local_tx_report tx_report
      && not !Sync_state.pending_replay
   then begin
     enqueue_local_tx ~after_commit repo tx_report;

@@ -13,16 +13,19 @@ module Journal_refs = struct
   let current : (string * int * (string, entry) Hashtbl.t) option ref = ref None
   let () = ignore (Runtime.on_sync (fun _ -> current := None))
 
+  let entries repo =
+    let generation = !Runtime.load_gen in
+    match !current with
+    | Some (r, g, entries) when r = repo && g = generation -> entries
+    | _ ->
+        let entries = Hashtbl.create 128 in
+        current := Some (repo, generation, entries);
+        entries
+
   let table repo =
     match Runtime.route () with
-    | Model.Home | Model.Journals ->
-        let generation = !Runtime.load_gen in
-        (match !current with
-         | Some (r, g, entries) when r = repo && g = generation -> Some entries
-         | _ ->
-             let entries = Hashtbl.create 128 in
-             current := Some (repo, generation, entries);
-             Some entries)
+    | Model.Home | Model.Journals -> Some (entries repo)
+    | Model.Page _ when Ui_services.env_paints_caret () -> Some (entries repo)
     | _ -> None
 
   let find table uuid = Option.bind table (fun entries -> Hashtbl.find_opt entries uuid)
@@ -30,6 +33,21 @@ module Journal_refs = struct
     Option.iter (fun entries ->
       if Hashtbl.length entries >= 4096 then Hashtbl.clear entries;
       Hashtbl.replace entries uuid entry) table
+
+  (* The destination is not the current route yet. Resolve the visible
+     rows' badges before mount using the same table as the row renderer. *)
+  let prime_page repo rows =
+    let cache = entries repo in
+    let uuids = List.filter_map (fun (block : Model.block) ->
+      match block.block_db_id, block.block_uuid with
+      | Some _, Some uuid when block.block_ref_count = 0 ->
+          (match Hashtbl.find_opt cache uuid with
+           | Some (Block_count _) -> None
+           | _ -> Some uuid)
+      | _ -> None) rows in
+    let* values = Outliner_ops.block_ref_counts repo uuids in
+    Hashtbl.iter (fun uuid n -> remember (Some cache) uuid (Block_count n)) values;
+    Js.Promise.resolve ()
 end
 
 let catch_quiet ?(on_error = fun () -> ()) (p : unit Js.Promise.t) =
@@ -152,13 +170,17 @@ let get_all_classes f =
   |> ignore
 
 let get_all_properties ?(on_error = fun () -> ())
-    ?(remove_non_queryable = false) f =
+    ?(remove_non_queryable = false) ?idents f =
   (let* w =
     Runtime.invoke2 "thread-api/get-all-properties" (W.String (repo ()))
       (W.Map
-         [ (W.kw "remove-built-in-property?", W.Bool false)
-         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
-         ])
+         ([ (W.kw "remove-built-in-property?", W.Bool false)
+          ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
+          ]
+          @ match idents with
+            | Some idents ->
+                [ W.kw "idents", W.Array (List.map (fun ident -> W.Keyword ident) idents) ]
+            | None -> []))
   in
   Outliner_ops.check_loader_result w;
   f (W.args_list w); Js.Promise.resolve ())
@@ -221,9 +243,13 @@ let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
           children_options policy
         in
         Hashtbl.replace requested_children u children_requested;
+        let show_task_history =
+          W.get (Runtime.model ()).Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+        in
         let opts =
           [ (W.kw "block-metadata?", W.Bool metadata)
           ; (W.kw "children?", W.Bool children_requested)
+          ; (W.kw "include-task-spent-time?", W.Bool show_task_history)
           ]
           @ (if all then [ (W.kw "all?", W.Bool true) ] else [])
           @ (if include_collapsed_children then

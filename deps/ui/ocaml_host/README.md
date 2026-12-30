@@ -1,8 +1,7 @@
 # OCaml native host (experimental)
 
 The desktop release workflow packages this self-drawn host using the pinned LUI SDK
-and the current `logseq_ui_native` application library. Windows 11 on Arm has a
-separate LUI WebView2 package. Both use the native SQLite worker.
+and the current `logseq_ui_native` application library.
 
 The application name and bundle identifier explicitly identify this backend
 as experimental. Only the native SQLite database worker is shipped; SQLite WASM
@@ -92,9 +91,7 @@ Run **Build-Desktop-Release** on the desired branch. On `master` and
 signs and notarizes macOS apps and signs Windows executables. It uploads
 CI artifacts without publishing a release or signing a Sparkle feed.
 Other branches and forks can build unsigned test artifacts only.
-For a WebView2-only signed build, reuse desktop runs from the same branch
-with an already signed Windows worker. Choose `nightly`, `beta`, or
-`stable` on an official branch for a release.
+Choose `nightly`, `beta`, or `stable` on an official branch for a release.
 The workflow starts in draft mode. Each release uses its own
 `native-<channel>-<version>-<build>` tag and the selected commit.
 
@@ -104,11 +101,8 @@ The workflow starts in draft mode. Each release uses its own
   General and automatic checks under Advanced.
 - Linux ships x64 and arm64 tarballs. Windows ships an x64 ZIP.
   These packages require manual upgrades.
-- The Windows on Arm ZIP launches `LogseqWeb/app.exe` with Microsoft
-  Edge WebView2. Both the host and worker are x64 binaries and require
-  Windows 11 x64 emulation. Validate this build on Windows on Arm.
-  The WebView host supports Markdown Mirror. The scheduled native snapshot
-  service runs only in the self-drawn host.
+  On Windows 11 on Arm, try the Windows x64 ZIP under emulation. This
+  configuration has not been tested on Arm hardware.
 
 The release job reuses the Apple and Azure signing credentials and reads
 `LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY` only in the macOS signing step.
@@ -152,7 +146,10 @@ For an uninstalled local SDK, use
 It builds the SDK into its isolated Dune install tree without repinning the
 active opam switch. Build metadata records the application revision and whether its checkout is dirty,
 plus the SDK revision and checkout state when a local SDK is supplied. Generated packages live in `deps/ui/_build/native-experimental`.
-The macOS builder embeds SDL3 directly in `Contents/Frameworks`, checks that
+The macOS builder links the main and Quick Add launchers to a single
+`Contents/Frameworks/libLogseqNative.dylib`. Both load fonts from
+`Contents/Resources/fonts`. Only standalone builds embed the font payload.
+The builder embeds SDL3 directly in `Contents/Frameworks`, checks that
 no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain and the
 Windows Credential Manager. Linux loads libsecret at runtime and uses the Secret Service
@@ -168,10 +165,15 @@ from an ad hoc signature may require granting the signed app Keychain access.
 
 Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
-Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
-and WebP runtimes and uses `patchelf` to locate them relative to the executable.
-For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
-corresponding license notice.
+Little CMS, libwebp-dev, libffi, and GMP. The bundle includes libjpeg-turbo,
+Little CMS and WebP and uses `patchelf` to locate them relative to the executable.
+For Wayland window controls, install `libdecor-0-dev` before building SDL3
+and `libdecor-0-plugin-1-cairo` before packaging. Rebuild cached SDL3
+if it was compiled without libdecor support.
+Linux packaging also requires `libgtk-3-common` and `libglib2.0-bin` to
+compile the GTK 3 file chooser schema for systems that lack it.
+For a custom build, set `LIBJPEG_LICENSE_FILE`, `LCMS2_LICENSE_FILE` or
+`LIBWEBP_LICENSE_FILE` to the corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
@@ -279,6 +281,7 @@ Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
 Set `LOGSEQ_NATIVE_TEST_DIR` to enable the native host's test endpoint
 on Linux or macOS.
 Use a fresh, short absolute path owned by the running user with mode 0700.
+Set `HOME` to the test directory to isolate the native profile.
 The host requires `LOGSEQ_ROOT_DIR`, `LOGSEQ_GRAPHS_DIR` and
 `LOGSEQ_UI_STATE_DIR` to point to that directory's `root`, `graphs` and
 `state` children, respectively. Those directories must also be owned by
@@ -286,7 +289,10 @@ the running user with mode 0700. Use canonical paths and disposable data.
 The host binds a mode-0600 Unix socket named `control.sock` in the test
 directory. Startup fails if a socket already occupies that path.
 Child windows use the same isolated profile. The socket belongs to the
-host process started with the opt-in.
+host process started with the opt-in. The main host's `state` response
+reports the detached Settings child as `settingsWindow` with `open`,
+`presented`, `pid` and `repo` fields, because that window is a separate
+process and does not appear in the main window's semantic tree.
 
 After building the host and worker, run this from the repository root in
 an X11 session. For a private display, run the shell under
@@ -295,7 +301,7 @@ an X11 session. For a private display, run the shell under
 ```sh
 test_dir=$(mktemp -d /tmp/ls-e2e.XXXXXX)
 mkdir -m 700 "$test_dir"/root "$test_dir"/graphs "$test_dir"/state
-LOGSEQ_NATIVE_TEST_DIR="$test_dir" \
+HOME="$test_dir" LOGSEQ_NATIVE_TEST_DIR="$test_dir" \
   LOGSEQ_ROOT_DIR="$test_dir"/root \
   LOGSEQ_GRAPHS_DIR="$test_dir"/graphs \
   LOGSEQ_UI_STATE_DIR="$test_dir"/state \
@@ -344,8 +350,8 @@ carries `"v":1` and `"op"`. Replies are
 
 | Operation | Request fields | Result |
 | --- | --- | --- |
-| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
-| `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `transition`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
+| `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
 | `navigate` | `path` such as `#/graphs` | `frame` at enqueue. This test-only navigation shortcut updates the same in-memory hash route used by product navigation. |
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
 | `type` | `text` with committed UTF-8 text | `frame` at enqueue. |

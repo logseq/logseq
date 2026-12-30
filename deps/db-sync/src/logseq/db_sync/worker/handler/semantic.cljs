@@ -1,6 +1,7 @@
 (ns logseq.db-sync.worker.handler.semantic
   (:require [clojure.string :as string]
             [datascript.core :as d]
+            [datascript.impl.entity :as de]
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.page-ref :as page-ref]
@@ -12,6 +13,7 @@
             [logseq.db-sync.worker.handler.e2ee :as e2ee-handler]
             [logseq.db-sync.worker.http :as http]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db.common.entity-plus :as entity-plus]
             [logseq.db.frontend.asset :as db-asset]
             [logseq.db.frontend.content :as db-content]
             [logseq.db.frontend.db :as db-db]
@@ -61,10 +63,16 @@
     (page? entity) "page"
     :else "block"))
 
+(defn- response-title [block]
+  ;; Journal display titles are computed, but encrypted clients need the stored package.
+  (let [stored (when (and (:block/journal-day block) (de/entity? block))
+                 (entity-plus/lookup-entity block :block/title nil))]
+    (if (e2ee-handler/encrypted-package? stored) stored (:block/title block))))
+
 (defn- block-response [block]
   (cond-> {:uuid (uuid-string (:block/uuid block))
            :kind (block-kind block)
-           :title (:block/title block)
+           :title (response-title block)
            :order (:block/order block)}
     (:block/parent block) (assoc :parent-id (uuid-string (:block/uuid (:block/parent block))))
     (:block/page block) (assoc :page-id (uuid-string (:block/uuid (:block/page block))))

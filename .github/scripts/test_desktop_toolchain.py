@@ -1,6 +1,13 @@
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from desktop_toolchain import CI, select_toolchain
+from desktop_toolchain import CI, api, main, select_toolchain
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -24,7 +31,190 @@ def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
     return data
 
 
+@patch.dict(os.environ, GITHUB_REPOSITORY=REPO)
+@patch("sys.stderr", io.StringIO())
+@patch("time.sleep")
+@patch("subprocess.check_output")
+class ToolchainApiTest(unittest.TestCase):
+    def test_retry_unavailable_service(self, request, sleep):
+        unavailable = subprocess.CalledProcessError(1, "gh", stderr="gh: Service Unavailable (HTTP 503)")
+        request.side_effect = [unavailable, '{"workflow_runs": []}']
+        self.assertEqual(api("workflows/build-desktop-release.yml/runs", branch=BRANCH), {"workflow_runs": []})
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        sleep.assert_called_once()
+
+    def test_bound_retries_and_propagate_errors(self, request, sleep):
+        for status, attempts in [(503, 3), (403, 1), (404, 1)]:
+            with self.subTest(status=status):
+                request.reset_mock()
+                request.side_effect = subprocess.CalledProcessError(1, "gh", stderr=f"gh: Error (HTTP {status})")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api("artifacts")
+                self.assertEqual(request.call_count, attempts)
+
+
+class CompilerToolchainTest(unittest.TestCase):
+    def test_intel_libffi_change_invalidates_artifacts_and_cache_fallback(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("xcodebuild", "xcrun", "pkg-config"):
+                path = Path(tmp, tool)
+                path.write_text('#!/bin/sh\nfor arg do if [ "$arg" = libffi ]; then echo "$FFI"; fi; done\n')
+                path.chmod(0o755)
+
+            def keys(ffi):
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], FFI=ffi,
+                           RUNNER_OS="macOS", RUNNER_ARCH="X64", ImageOS="macos15",
+                           OCAML_VERSION="5.5.2", PIN_HASH="pins", RECIPES="recipes")
+                result = subprocess.check_output(["bash", ".github/scripts/desktop-cache-key.sh"],
+                                                 env=env, cwd=root, text=True)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            old, new = keys("3.8.3"), keys("3.4-rc1")
+            self.assertNotEqual(old["family"], new["family"])
+            self.assertFalse(old["key"].startswith(new["restore"]))
+
+    def test_project_recipe_does_not_invalidate_build_tools(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = Path(tmp, "deps/db-worker")
+            worker.mkdir(parents=True)
+            manifest = worker / "logseq-db-worker.opam"
+            shutil.copy(root / "deps/db-worker/logseq-db-worker.opam", manifest)
+            shutil.copytree(root / ".github/actions/setup-desktop-compiler",
+                            Path(tmp, ".github/actions/setup-desktop-compiler"))
+            Path(tmp, ".github/scripts").mkdir()
+            shutil.copy(root / ".github/scripts/desktop-opam.sh", Path(tmp, ".github/scripts"))
+            env = dict(os.environ, RUNNER_OS="Linux", RUNNER_ARCH="ARM64", ImageOS="ubuntu24-arm64",
+                       OCAML_VERSION="5.5.2", PIN_HASH="old", RECIPES="old")
+
+            def keys(script):
+                result = subprocess.check_output(["bash", root / ".github/scripts" / script],
+                                                 env=env, cwd=tmp, text=True)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            def compiler(**changes):
+                with patch.dict(env, changes):
+                    return keys("desktop-compiler-key.sh")["key"]
+
+            base = compiler()
+            old = keys("desktop-cache-key.sh")["key"]
+            manifest.write_text(manifest.read_text().replace("depends: [", 'depends: [\n  "new-package"'))
+            env.update(RECIPES="new")
+            self.assertNotEqual(old, keys("desktop-cache-key.sh")["key"])
+            self.assertEqual(base, compiler())
+            self.assertEqual(base, compiler(PIN_HASH="new"))
+            self.assertNotEqual(base, compiler(RUNNER_ARCH="X64"))
+            self.assertNotEqual(base, compiler(ImageOS="ubuntu26-arm64"))
+            self.assertNotEqual(base, compiler(OCAML_VERSION="5.6.0"))
+            version = keys("desktop-compiler-key.sh")["melange"]
+            manifest.write_text(manifest.read_text().replace(version, "8.0.0"))
+            self.assertNotEqual(base, compiler())
+
+    def test_only_exact_compiler_from_trusted_workflow(self):
+        key = "compiler-linux-a"
+        exact = make_artifact("toolchain-" + key)
+        for ci in (True, False):
+            run = make_run(path=CI[0], event=CI[1]) if ci else make_run()
+            argv = ["desktop_toolchain.py", "--compiler"] + (["--ci"] if ci else [])
+            for artifact in (exact, make_artifact(exact["name"] + "-other"), make_artifact(exact["name"], expired=True)):
+                with self.subTest(ci=ci, artifact=artifact), tempfile.TemporaryDirectory() as tmp:
+                    out = Path(tmp, "output")
+                    out.touch()
+                    with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_OUTPUT=str(out),
+                                    GITHUB_BASE_REF=BRANCH, GITHUB_REF_NAME="123/merge" if ci else BRANCH,
+                                    SWITCH_KEY=key), patch("sys.argv", argv), patch("desktop_toolchain.api") as api_mock:
+                        api_mock.side_effect = [{"workflow_runs": [run]}, {"artifacts": [artifact]}]
+                        main()
+                    self.assertEqual(api_mock.call_args_list[0].kwargs["branch"], BRANCH)
+                    api_mock.assert_called_with("artifacts", name=exact["name"], per_page=100)
+                    self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if artifact == exact else "")
+
+
+class ArchiveToolchainTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.files = [self.home / ".opam/compiler", self.home / "_opam/package"]
+        for path in self.files:
+            path.parent.mkdir()
+
+    def archive(self, operation, *, check=True):
+        script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
+                              check=check, capture_output=True)
+
+    def save_and_clear(self, version):
+        for path in self.files:
+            path.write_text(version)
+        self.archive("save")
+        for path in self.files:
+            shutil.rmtree(path.parent)
+
+    def test_save_updated_switch_after_restore(self):
+        for version in ("original", "updated"):
+            self.save_and_clear(version)
+            self.archive("restore")
+            for path in self.files:
+                self.assertEqual(path.read_text(), version)
+
+    def test_restore_preserves_an_existing_switch(self):
+        self.save_and_clear("original")
+        switch = self.files[1]
+        switch.parent.mkdir()
+        switch.write_text("local")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        self.assertEqual(switch.read_text(), "local")
+        self.assertFalse(self.files[0].parent.exists())
+
+    def test_corrupt_second_archive_leaves_no_partial_roots(self):
+        self.save_and_clear("original")
+        (self.home / "desktop-switch/switch.tar.zst").write_bytes(b"corrupt")
+        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+        for path in self.files:
+            self.assertFalse(path.parent.exists())
+
+
 class SelectToolchainTest(unittest.TestCase):
+    def lookup_release(self, key, prefix, artifacts):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "output")
+            output.touch()
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                            GITHUB_RUN_ID="2", GITHUB_OUTPUT=str(output), SWITCH_FAMILY="",
+                            SWITCH_PREFIX=prefix, SWITCH_KEY=key), patch("sys.argv", ["desktop_toolchain.py"]), \
+                    patch("desktop_toolchain.api") as request:
+                request.side_effect = [
+                    {"workflow_runs": [make_run()]},
+                    {"artifacts": [a for a in artifacts if a["name"] == "toolchain-" + key]},
+                    {"artifacts": artifacts},
+                ]
+                main()
+            return output.read_text()
+
+    def test_release_without_prefix_requires_exact_switch(self):
+        other = make_artifact("toolchain-desktop-opam-v1-ubuntu24-arm64-ARM64-5.5.2-old")
+        for key in ("Linux-opam-rlui-5.5.2-new", "macOS-ARM64-opam-rlui-v2-5.5.2-new"):
+            with self.subTest(key=key):
+                self.assertEqual(self.lookup_release(key, "", [other]), "")
+                exact = make_artifact("toolchain-" + key)
+                self.assertEqual(self.lookup_release(key, "", [exact]), f"run=1\nartifact=10\nkey={key}\n")
+
+    def test_linux_arm_release_can_reuse_a_compatible_switch(self):
+        root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ, RUNNER_OS="Linux", RUNNER_ARCH="ARM64", ImageOS="ubuntu24-arm64",
+                   OCAML_VERSION="5.5.2", PIN_HASH="pins", RECIPES="recipes")
+        result = subprocess.check_output(["bash", ".github/scripts/desktop-cache-key.sh"],
+                                         env=env, cwd=root, text=True)
+        keys = dict(line.split("=", 1) for line in result.splitlines())
+        old = "desktop-opam-v1-ubuntu24-arm64-ARM64-5.5.2-old"
+        artifacts = [make_artifact("toolchain-compiler-ubuntu24-arm64-ARM64-5.5.2-old", id=11),
+                     make_artifact("toolchain-" + old)]
+        self.assertEqual(self.lookup_release(keys["key"], keys.get("prefix", ""), artifacts),
+                         f"run=1\nartifact=10\nkey={old}\n")
+
     def select(self, artifacts, runs):
         return select_toolchain(artifacts, runs, repo=REPO, branch=BRANCH,
                                 prefix=PREFIX, key=KEY)
@@ -35,6 +225,11 @@ class SelectToolchainTest(unittest.TestCase):
         exact = make_artifact(KEY, 1, "exact-sha")
         newer = make_artifact(PREFIX + "other", 2, "newer-sha")
         self.assertEqual(self.select([newer, exact], [exact_run, newer_run]), exact)
+
+    def test_skip_artifact_without_a_workflow_run(self):
+        orphan = make_artifact(run_id=2, workflow_run=None)
+        trusted = make_artifact()
+        self.assertEqual(self.select([orphan, trusted], [make_run()]), trusted)
 
     def test_latest_prefix_match_when_key_is_absent(self):
         older_run = make_run(1, "older-sha")

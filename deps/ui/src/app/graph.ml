@@ -81,24 +81,36 @@ let build_search_index repo =
          Js.Promise.resolve ())
   |> ignore
 
-let create_graph ?(remote = false) ?(background = false) name =
+let create_graph ?(remote = false) ?(background = false) ?(create_only = false) ?import_type name =
   Editor_actions.after_pending_input (fun () ->
   let repo = full_graph_name name in
-  let* _ =
+  let* created =
     Runtime.invoke2 "thread-api/create-or-open-db" (Wire.String repo)
       (Wire.Map
          ([ (Wire.kw "config", Wire.String default_config)
-          ; (Wire.kw "graph-git-sha", Wire.Nil)
+          ; (Wire.kw "graph-git-sha", Wire.String (Version.revision ()))
           ]
+          @ (match import_type with
+             | Some import_type -> [ (Wire.kw "import-type", Wire.Keyword import_type) ]
+             | None -> [])
          (* cljs repo-handler/new-db! passes {:creating-remote-graph? true}
             when the graph will sync — the worker seeds client-ops local-tx
             on that flag, which db-sync-start requires *)
           @ (if background then [ (Wire.kw "background?", Wire.Bool true) ] else [])
+          @ (if create_only then [ (Wire.kw "create-only?", Wire.Bool true) ] else [])
           @ if remote then
              [ (Wire.kw "creating-remote-graph?", Wire.Bool true) ]
            else []))
   in
-  Js.Promise.resolve repo)
+  match created with
+  | Wire.Tagged (("error" | "js/Error"), payload) ->
+      let message =
+        match Wire.get payload "message" with
+        | Some (Wire.String message) -> message
+        | _ -> "Graph creation failed"
+      in
+      Js.Promise.reject (Failure message)
+  | _ -> Js.Promise.resolve repo)
 
 (* cljs <create! title {:today-journal? true} via outliner-op create-page *)
 let create_today_journal repo =

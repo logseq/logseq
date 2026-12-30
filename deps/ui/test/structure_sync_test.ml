@@ -170,7 +170,38 @@ let test_delete_mirrors_sources () =
     check "delete fanout coalesces publication into one flush" (!flushes = 1);
     unregister_focus ())
 
+let test_embed_splices () =
+  with_runtime (fun flushes ->
+    let root = block ~children:[block "leaf" "Leaf"] "root" "Root" in
+    let link id = {(block id "") with Model.block_link = Some 42;
+      block_embed_children = [root]} in
+    let unrelated = block "other" "Other" in
+    Runtime.current_page := Some (page [link "a"; unrelated; root; link "b"]);
+    let copies expected =
+      match (Option.get !Runtime.current_page).Model.page_blocks with
+      | [a; other; source; b] ->
+          other == unrelated && List.for_all (fun row ->
+            uuid_titles row.Model.block_children = expected)
+            [S.rendered_block ~scope:"main" a; source; S.rendered_block ~scope:"main" b]
+      | _ -> false in
+    A.optimistic_structure_edit (fun blocks -> Model.split_insert_blocks blocks
+      ~uuid:"leaf" ~before:"Le" ~new_block:(block "split" "af") ~sibling:true);
+    check "A split appears in both embeds and the source before worker refresh"
+      (!flushes = 1 && copies ["leaf","Le"; "split","af"]);
+    A.optimistic_structure_edit (fun blocks -> Model.delete_in_blocks blocks "split");
+    check "A deletion appears in both embeds and the source before worker refresh"
+      (!flushes = 2 && copies ["leaf","Le"]);
+    A.optimistic_structure_edit (fun blocks -> Model.split_insert_blocks blocks
+      ~uuid:"root" ~before:"Root" ~new_block:(block "outside" "") ~sibling:true);
+    check "A sibling of the source never becomes an extra embed root"
+      (match (Option.get !Runtime.current_page).Model.page_blocks with
+       | [a; _; _; sibling; b] ->
+           Model.block_has_uuid "outside" sibling &&
+           List.for_all (fun link -> List.length link.Model.block_embed_children = 1) [a;b]
+       | _ -> false))
+
 let run () =
+  test_embed_splices ();
   test_split_mirrors_sources_one_flush ();
   test_indent_mirrors_inside_focused_root ();
   test_delete_mirrors_sources ()

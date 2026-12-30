@@ -12,9 +12,6 @@
    block-below pills); [block_left_chips] mounts inside
    .block-main-content (.positioned-properties.block-left).
 
-   Sidebar: [sidebar_area] fills the emitted
-   .ls-sidebar-page-properties host.
-
    Every area reads a per-key S.area_data signal — S.refresh_all
    re-fetches on sync-db-changes and republishes, so rows re-render
    without DOM surgery. *)
@@ -70,6 +67,7 @@ let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_i
       else Js.Promise.resolve () in
     finalize ()) |> Js.Promise.catch (fun _ ->
       Ui_services.log_error_message "[properties] display order update failed";
+      Toast.error (I18n.t "ui/save-changes-error");
       finalize ()))
 
 (* cljs property-icon: a type/ident glyph beside .property-k; falls
@@ -87,7 +85,7 @@ let property_icon row =
       Lui_elements.row ~key:"pk-i" ~cross:`center ~opacity:0.5
         [ Icons.icon ~size:15. n ]
   | None, None ->
-      Lui_elements.row ~key:"pk-b" ~width:18 ~height:24 ~main:`center ~cross:`center
+      Lui_elements.row ~key:"pk-b" ~width:16 ~height:24 ~main:`center ~cross:`center
         ~style_class:"bullet-container"
         [ Ui_components.block_bullet ~font_size:14. () ]
 
@@ -175,7 +173,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
   Lui_elements.mount context ?parent (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
      ~style_class:"property-key-inner"
      [ (if icon then
-          Ui_components.button ~text:"" ~variant:`ghost ~width:18 ~min_width:18
+          Ui_components.button ~text:"" ~variant:`ghost ~width:16 ~min_width:16
             ~height:28 ~padding:0 ~main:`center ~cross:`center
             ~style_class:"property-icon property-m"
             ~accessibility_identifier:icon_anchor_id
@@ -188,15 +186,14 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
               | None -> ())
             [ property_icon row ]
         else Logseq_el.fragment [])
-     ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
-       (Ui_components.with_props
+     ; Ui_components.with_props
        [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
         Ui_components.Prop.line_height "20px"; Ui_components.Prop.overflow `hidden;
         Ui_components.Prop.text_overflow `ellipsis]
        (Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start ~grow:1.0
          ?height:(if icon then None else Some 20)
          ~min_width:0
-         ~style_class:"property-k jtrigger"
+         ~style_class:"property-k"
          ~foreground:"var(--ls-primary-text-color)"
          ~padding:0 ~min_height:0
          ~label:(D.row_title row)
@@ -205,7 +202,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~on_pointer_down:drag_down
          ~on_context_menu:(fun _ -> open_key ())
          ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
-         []))
+         [])
      ]))
 
 let show_panel_bullet row =
@@ -247,21 +244,14 @@ let navigate_value ?on_escape owner id activate (event : Lui_elements.navigation
             ~up:(key = "ArrowUp" || key = "ArrowLeft") ~caret:0 (`Control (owner, id)))
       | _ -> ()
 
-let value_cell ~shared_columns ctx row : t =
+let value_cell ~shared_columns ~panel_bullet ~align (ctx : V.ctx) row : t =
  Lui_elements.scoped (fun context ->
-  let ctx, row = value_binding ctx row in
   let hover = Signal.state context.ui_scheduler false in
   let focus = Signal.state context.ui_scheduler false in
   let active = Logseq_el.own context (Signal.map2 ( || ) (Signal.value hover) (Signal.value focus)) in
   let id = V.navigation_id ctx row in
-  let navigate = navigate_value ctx.jump_owner id (fun () -> ignore (Jump_state.activate_property id)) in
-  let centered =
-    D.value_empty_p (D.row_value row)
-    || (match D.row_type row with
-        | "node" | "checkbox" -> true
-        | _ -> false)
-  in
-  Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
+  let navigate = navigate_value ctx.navigation_owner id (fun () -> ignore (Property_navigation.activate_property id)) in
+  Lui_elements.row ~gap:4 ~cross:align
     ~grow:(if shared_columns then 55. else 1.)
     ?width:(if shared_columns then Some 0 else None)
     ~main:`start ~min_width:0 ~min_height:28
@@ -270,7 +260,7 @@ let value_cell ~shared_columns ctx row : t =
     ~accessibility_identifier:id ~data_attrs:["tabindex","-1"; "data-property-nav",id]
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
-    ((if show_panel_bullet row then
+    ((if panel_bullet then
         [ Lui_elements.row ~key:"vpb" ~cross:`center ~shrink:0.
             ~style_class:"property-panel-bullet"
             ~min_height:24 ~opacity:0.6
@@ -286,7 +276,7 @@ let value_cell ~shared_columns ctx row : t =
            custom CSS *)
         Properties_popup.with_value_hover ~property_type:(D.row_type row)
           (Lui_elements.row ~grow:1.0 ~min_width:0 ~min_height:20
-             ~cross:(if centered then `center else `start) ~corner_radius:4
+             ~cross:align ~corner_radius:4
              ~on_pointer_enter:(fun _ -> Runtime.signal_set hover true)
              ~on_pointer_leave:(fun _ -> Runtime.signal_set hover false)
              ~background:(reactive (fun focused ->
@@ -301,6 +291,11 @@ let value_cell ~shared_columns ctx row : t =
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows = []) ?drag_state
     ?(drag_list = "main") row : t =
   let shared_columns = Option.is_some key_width in
+  (* Editable text blocks provide a 28-point first line. Keep the key on
+     that line when wrapping or expanding children increases row height. *)
+  let value_ctx, value_row = value_binding ctx row in
+  let panel_bullet = show_panel_bullet value_row in
+  let align = if panel_bullet then `center else `start in
   let indicators =
     match drag_state, D.row_ident row with
     | Some state, Some ident ->
@@ -310,7 +305,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
     | _ -> [] in
   (Ui_components.with_props
     [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
-   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
+   (Lui_elements.row ~gap:V.panel_column_gap ~cross:align ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -331,13 +326,13 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
       column ~shrink:0. ~cross:`stretch ~gap:0 ~min_width:0
         ?grow:(if shared_columns then Some 45. else None)
         ?width:(if shared_columns then Some 0 else None)
-        ?max_width:(if shared_columns then None else Some 360)
+        ?max_width:(if shared_columns then None else Some 260)
         ?max_width_signal:key_width
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
         [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
-    ; value_cell ~shared_columns ctx row
+    ; value_cell ~shared_columns ~panel_bullet ~align value_ctx value_row
     ] @ indicators)))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
@@ -359,9 +354,9 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~d
         panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* Hidden-row disclosure belongs to one mounted panel occurrence: a page
-   in the main outliner and the same page in a sidebar toggle separately.
+   in the main outliner and the same page in a pane toggle separately.
    It is independent from the global `p a` worker visibility command. *)
-let toggle_row (ctx : V.ctx) : t =
+let toggle_row ~key_width (ctx : V.ctx) : t =
   let visible = S.hidden_row_visible ctx.owner_key in
   let label =
     I18n.t
@@ -369,9 +364,9 @@ let toggle_row (ctx : V.ctx) : t =
        else "property/show-hidden-properties")
   in
   Ui_components.with_props [Ui_components.Prop.padding_right 12]
-  (row ~gap:0 ~padding_horizontal:0 ~min_width:0
+  (row ~gap:V.panel_column_gap ~padding_horizontal:0 ~min_width:0
     ~style_class:"property-pair property-panel-row hidden-properties-toggle-row"
-    [ column ~min_width:80 ~max_width:200 ~style_class:"property-key-panel"
+    [ column ~min_width:0 ~width:0 ~grow:45. ~max_width_signal:key_width ~style_class:"property-key-panel"
         ~main:`center ~min_height:28
         [ Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start
             ~icon:(`app (if visible then "chevron-up"
@@ -383,7 +378,7 @@ let toggle_row (ctx : V.ctx) : t =
             ~on_press:(fun _ -> S.toggle_hidden_row ctx.owner_key)
             []
         ]
-    ])
+    ; spacer ~width:0 ~grow:55. [] ])
 
 (* split rows into block-left chips, block-below pills and panel rows *)
 
@@ -437,7 +432,7 @@ let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle ~key
   let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
-  (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
+  (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ~key_width ctx ] else [])
   @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~key_width ~drag_list:"hidden" revealed ]
 
 let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
@@ -472,7 +467,7 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
       (fun drag _ -> rows_for_drag drag)
       (Signal.value drag_state) (Signal.value foreign_version)
   in
-  Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.jump_owner Panel (fun () ->
+  Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.navigation_owner Panel (fun () ->
     let active = active_hidden_row ctx (Signal.get editing_sig) d in
     let _, revealed = visible_panel_rows
         ~show_hidden:(S.hidden_row_visible ctx.owner_key && not owner_is_tag) active d in
@@ -496,8 +491,8 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
   let key_width = Logseq_el.own context (Signal.map (fun labels ->
     let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
     let font_family = Settings_state.application_font_family ~apple () in
-    match Platform.text_width ~font_family ~font_size:"var(--ls-page-text-size)" labels with
-    | Some width -> int_of_float (min 360. (Float.ceil (width +. 22.)))
+    match Platform.text_width ~font_family ~font_size:(if ctx.is_page then "1rem" else "var(--ls-page-text-size)") labels with
+    | Some width -> int_of_float (min 360. (Float.ceil (width +. 20.)))
     | None -> 360) labels) in
   column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
     [ keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
@@ -523,7 +518,7 @@ let pill_view ?(expanded = false) (ctx : V.ctx)
  Lui_elements.custom (fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
   let id = V.navigation_id ctx prow in
-  let navigate = navigate_value ~on_escape:escape ctx.jump_owner id activate in
+  let navigate = navigate_value ~on_escape:escape ctx.navigation_owner id activate in
   (* The checkbox focus ring extends beyond the value row. The pill
      still clips its contents at the outer edge. *)
   let kind = D.row_type prow in
@@ -563,9 +558,6 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let expanded = Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
       bottom_pills_expanded false in
   let id = "bottom-nav-" ^ ctx.V.owner_key in
-  let focus_row () =
-    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id id)
-  in
   let variant_ctx variant =
     {ctx with V.owner_key = ctx.V.owner_key ^ ":bottom:" ^ variant}
   in
@@ -609,38 +601,44 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
        && List.mem (D.row_type prow) ["number"; "string"; "json"] then begin
       pending_activation := Some (V.navigation_id (variant_ctx "expanded") prow);
       Runtime.signal_set expanded true
-    end else ignore (Jump_state.activate_property target_id)
+    end else ignore (Property_navigation.activate_property target_id)
   in
   let activate_row () =
     match visible_pill_ids () with
     | target_id :: _ -> activate (List.hd below_rows) target_id
     | [] -> toggle_expanded (Runtime.signal_get expanded)
   in
-  let pill_stop target_id : Property_navigation.stop =
-    Property_navigation.Control {id = target_id; edit = false}
+  let targets () =
+    visible_pill_ids () @ Option.to_list (visible_control_id ())
   in
-  Property_navigation.register context.ui_scope ctx.jump_owner Pills
-    (fun () ->
-      let overflow =
-        match visible_control_id () with
-        | Some nav_id -> [pill_stop nav_id]
-        | None -> []
-      in
-      pill_stop id :: (List.map pill_stop (visible_pill_ids ()) @ overflow));
-  let focused = Signal.state context.ui_scheduler false in
-  let navigate = navigate_value ctx.jump_owner id activate_row in
+  let focus_row () =
+    match targets () with
+    | first :: _ -> Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id first)
+    | [] -> ()
+  in
+  Property_navigation.register context.ui_scope ctx.navigation_owner Pills
+    (fun () -> List.map (fun id -> Property_navigation.Control {id; edit = false}) (targets ()));
+  (* A click on the padding can focus the row itself. Horizontal keys
+     then enter its first control, vertical keys leave as from a pill. *)
+  let navigate (event : Lui_elements.navigation_key) =
+    match event.key, targets () with
+    | ("ArrowLeft" | "ArrowRight"), _ ->
+        if not (event.shift || S.overlay_open ()) then focus_row ()
+    | _, first :: _ -> navigate_value ctx.navigation_owner first activate_row event
+    | _, [] -> ()
+  in
   let control is_expanded =
     let button_id = control_button_id is_expanded in
     let nav_id = control_nav_id is_expanded in
     let press () = toggle_expanded is_expanded in
     Ui_components.with_props
       [ Ui_components.Prop.corner_radius 9999
-      ; Ui_components.Prop.focus_shadow "0 0 0 2px hsl(var(--ring))"
+      ; Ui_components.Prop.focus_shadow "inset 0 0 0 1px var(--ls-link-text-color)"
       ]
       (Lui_elements.row ~shrink:0. ~cross:`center
          ~accessibility_identifier:nav_id
-         ~data_attrs:["tabindex", "-1"; "data-property-nav", nav_id]
-         ~on_navigation_key:(navigate_value ~on_escape:focus_row ctx.jump_owner nav_id press)
+         ~data_attrs:["tabindex", "-1"; "data-bottom-row-nav", "true"; "data-property-nav", nav_id]
+         ~on_navigation_key:(navigate_value ~on_escape:focus_row ctx.navigation_owner nav_id press)
          [Ui_components.with_props
            [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px";
             Ui_components.Prop.font_weight 500;
@@ -674,7 +672,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       ~on_appear:(fun _ ->
         if expanded then Option.iter (fun target_id ->
           pending_activation := None;
-          ignore (Jump_state.activate_property target_id)) !pending_activation)
+          ignore (Property_navigation.activate_property target_id)) !pending_activation)
       (List.map (pill ~variant ~expanded) rows) in
   let collapsed () =
     let slot value = Ui_components.with_props [Ui_components.Prop.overflow `hidden]
@@ -715,9 +713,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
            "data-bottom-properties-row", ctx.V.block_uuid]) (Signal.value expanded))
       (row ~gap:6 ~cross:`center ~grow:1.0
         ~min_width:0 ~style_class:"bottom-properties-row" ~accessibility_identifier:id
-        ~on_navigation_key:navigate ~on_focus_within:(Runtime.signal_set focused)
-        ~corner_radius:4 ~background:(reactive (fun on ->
-          if on then "var(--lx-gray-03)" else "transparent") (Signal.value focused))
+        ~on_navigation_key:navigate
         ~padding_vertical:4
         [ column ~grow:1. ~min_width:0
             [reactive (fun expanded ->
@@ -751,7 +747,7 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
             ; is_tag = for_class
             ; title = owner_title })
           (fun open_ -> Ui_components.button ~variant:`secondary ~size:`sm
-              ~icon:(`app "plus") ~style_class:"jtrigger"
+              ~icon:(`app "plus")
               ~label:(I18n.t "property/add-new")
               ~text:(I18n.t "property/add-new")
               ~on_press:(fun _ -> open_ ()) []))))
@@ -759,24 +755,14 @@ let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner
 
 (* ---------- block area ---------- *)
 
-let block_key uuid = "block:" ^ uuid
-
-(* The property area supplies positioned values and display rows.
-   Drop icon/query/class-properties from the panel — master shows the
-   icon as the block bullet only, never as an Icon property row. *)
-let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data ~show_hidden:(S.show_empty_enabled uuid) uuid in
-  publish (S.area_data_of_block_wire block_w);
-  Js.Promise.resolve ()
-
-let block_data context uuid =
-  S.area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+let block_key = S.block_key
+let block_data = S.block_data
 
 let block_state context uuid = (block_data context uuid).a_state
 
 let block_ctx ~scope ~owner_key uuid key : V.ctx =
   { owner_key
-  ; jump_owner = Jump_state.owner ~scope ~container:uuid
+  ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = None
   ; refresh = (fun () -> S.refresh_key key)
@@ -791,13 +777,13 @@ let empty_block_properties = Logseq_el.fragment []
    empty when there is nothing to show. The block-below pills mount
    separately inside .block-content ([block_below_pills]), matching cljs
    where they sit between the editor row and the reactions *)
-let block_area ~scope ~uuid : t =
+let block_area ~scope ~uuid ~guide : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
   let indent children =
-    Ui_components.with_props [Ui_components.Prop.padding_left 45]
-      (column ~gap:2 ~style_class:"ls-block-content-indent" children)
+    Ui_components.with_props [Ui_components.Prop.position `relative; Ui_components.Prop.padding_left 45]
+      (column ~gap:2 ~style_class:"ls-block-content-indent" (guide :: children))
   in
     (reactive
        (fun (d : S.area_data) ->
@@ -805,18 +791,24 @@ let block_area ~scope ~uuid : t =
             empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
-            indent
+            let can_toggle = can_toggle_hidden ctx ~below_rows:d.below in
+            let panel = indent
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
                   ~margin_top:S.block_panel_margin ~margin_left:7
                   [ panel_view ctx ~owner_is_tag:false
                       ~owner_title:""
-                      ~can_toggle:
-                        (can_toggle_hidden ctx ~below_rows:d.below)
-                      d
+                      ~can_toggle d
                   ]
-              ])
+              ] in
+            if d.rows <> [] || can_toggle then panel
+            else
+              if_ ~test:(reactive (fun _version editing ->
+                S.hidden_row_visible ctx.owner_key
+                || Option.is_some (active_hidden_row ctx editing d))
+                (S.hidden_rows_signal context) (Editor_state.editing_target_sig ()))
+                panel)
        (Signal.value st)))
 
 (* below pills: .positioned-properties.block-below mounts inside the
@@ -834,6 +826,41 @@ let block_below_pills ~scope ~uuid : t =
             pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below)))
+
+let positioned_chip ?positioned_icon_size (ctx : V.ctx) r =
+  let data_attrs =
+    [ "data-positioned-property", Option.get (D.row_ident r)
+    ; "data-property-owner", ctx.block_uuid
+    ; "data-tooltip", D.row_title r ]
+  in
+  row ~gap:2 ~cross:`center ~style_class:"property-value-inner" ~data_attrs
+    [ (* Panel values grow to fill their column. A chip must hug its content. *)
+      Ui_components.with_props [ Ui_components.Prop.grow 0. ]
+        (V.view ~positioned:true ?positioned_icon_size ~hover:None ctx r) ]
+
+let positioned_reference_options = function
+  | None -> []
+  | Some (uuid, title) ->
+      [ Menu.menuitem ~icon:"share-3" (I18n.t1 "ui/open-named" title) (fun () ->
+          S.close_overlays ();
+          Runtime.mark_nav ();
+          Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid)))
+      ; Menu.menuitem ~icon:"external-link" (I18n.t "context-menu/open-link-in-new-window")
+          (fun () ->
+            S.close_overlays ();
+            Page_ops.open_ref_in_new_window uuid) ]
+
+let open_positioned_menu ~reference (anchor : Ui_services.el) =
+  let owner_uuid = Option.get (anchor.attr "data-property-owner") in
+  let ident = anchor.attr "data-positioned-property" in
+  let key = block_key owner_uuid in
+  Option.iter (fun (area : S.area) ->
+    let data = Runtime.signal_get area.a_state in
+    List.find_opt (fun r -> D.row_ident r = ident) (data.left @ data.right)
+    |> Option.iter (Menu.open_menu ~anchor ~owner_uuid ~owner_id:None
+         ~more_options:(positioned_reference_options reference)
+         ~owner_is_tag:false ~owner_title:"" ~refresh:(fun () -> S.refresh_key key)))
+    (Hashtbl.find_opt S.areas key)
 
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
@@ -854,22 +881,66 @@ let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
               | None -> None, 15 in
             row ~gap:4 ~cross:`center ~margin_top ?min_height ~shrink:0.
               ~style_class:"positioned-properties block-left"
-              (List.map
-                 (fun r ->
-                   row ~gap:2 ~cross:`center
-                     ~style_class:"property-value-inner"
-                     [ (* value views carry ~grow:1.0 to fill their
-                          panel column — a positioned chip must hug its
-                          content instead, else the chip eats the whole
-                          block-row and crushes the title *)
-                       Ui_components.with_props
-                         [ Ui_components.Prop.grow 0. ]
-                         (V.view ~positioned:true
-                            ~positioned_icon_size:(if page_title then 24. else 18.)
-                            ~hover:None ctx r) ])
-                 d.left))
+              (List.map (positioned_chip
+                 ~positioned_icon_size:(if page_title then 24. else 18.) ctx) d.left))
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left)))
+
+let elapsed_label seconds =
+  let part n suffix = if n = 0 then "" else string_of_int n ^ suffix in
+  let hours = seconds / 3600 in
+  if hours >= 24 then part (hours / 24) "d" ^ part (hours mod 24) "h"
+  else if seconds >= 60 then part hours "h" ^ part (seconds / 60 mod 60) "m"
+  else part seconds "s"
+
+let history_row (change : S.status_change) =
+  let f = Dates.fields change.created_at in
+  let stamp = Printf.sprintf "%04d-%02d-%02d %02d:%02d" f.year f.month f.day f.hours f.minutes in
+  let icon = Option.bind change.choice V.closed_value_icon_id in
+  row ~cross:`center ~gap:4
+    (Option.to_list (Option.map (Icons.icon ~size:14.) icon)
+     @ [text ~value:change.title []; spacer []; text ~value:stamp []])
+
+let history_content ~label history =
+  scoped (fun ctx ->
+    let desc = Signal.state ctx.ui_scheduler true in
+    let rows = Logseq_el.own ctx (Signal.map (fun newest ->
+      if newest then List.rev history else history) (Signal.value desc)) in
+    column ~padding:4 ~gap:8 ~min_width:240
+         [row ~cross:`center ~gap:8
+            [text ~value:label ~font_weight:500 [];
+             Ui_components.icon_button ~variant:`ghost ~size:`sm
+               ~label:(I18n.t "block/sort-order")
+               ~icon:(reactive (fun d -> `app (if d then "arrow-down" else "arrow-up")) (Signal.value desc))
+               ~on_press:(fun _ -> Signal.update desc not) []];
+          scroll ~orientation:`vertical ~max_height:340
+            [column ~gap:4
+               [keyed ~source:rows ~key:(fun (item : S.status_change) -> item.id) ~cmp:Int.compare
+                  ~mount:(fun item -> history_row (Signal.get item))]]])
+
+let task_time_button (data : S.area_data) =
+  match data.task_time with
+  | None -> []
+  | Some (seconds, history) ->
+      let label = I18n.t "block/status-history" in
+      let visible model =
+        W.get model.Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+      in
+      [if_ ~test:(reactive visible (Runtime.model_signal ())) (scoped (fun ctx ->
+         let anchor_id = "task-history-" ^ Properties_popup.next_key () in
+         Signal.on_dispose ctx.ui_scope (fun () -> Properties_popup.close_value anchor_id);
+         let toggle () =
+           Option.iter (fun anchor ->
+             let cls = if Option.is_some (anchor.Ui_services.closest ".ls-preview-popup")
+               then "preview-task-history" else "" in
+             Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+               ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true ~cls
+                 ~anchor_alignment:`end_ ~padding:4 anchor (history_content ~label history))))
+             (Ui_services.dom_by_id anchor_id) in
+         Ui_components.button ~variant:`ghost ~size:`sm ~height:24
+           ~accessibility_identifier:anchor_id
+           ~padding_horizontal:4 ~padding_vertical:0 ~foreground:"hsl(var(--muted-foreground))"
+           ~label ~text:(elapsed_label seconds) ~on_press:(fun _ -> toggle ()) []))]
 
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
@@ -889,14 +960,7 @@ let block_right_chips ~scope ~uuid : t =
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":right:" ^ key) uuid key in
             row ~gap:2 ~cross:`center
               ~style_class:"positioned-properties block-right"
-              (List.map
-                 (fun r ->
-                   row ~gap:2 ~cross:`center
-                     ~style_class:"property-value-inner"
-                     [ Ui_components.with_props
-                         [ Ui_components.Prop.grow 0. ]
-                         (V.view ~positioned:true ~hover:None ctx r) ])
-                 d.right))
+              (List.map (positioned_chip ctx) d.right))
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right)))
 
@@ -915,11 +979,11 @@ let page_key = S.page_area_key
    native backends, where no stylesheet can fade the row in. The row
    listens for its own pointer events too: rendered absolutely above
    the wrapper, hovering it can leave the wrapper's bounds. *)
-let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
+let title_actions ?pane_scope ~(hover : bool Signal.state) ?(slots : t list = [])
     (p : Model.page) : t =
  Lui_elements.scoped (fun _ ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let anchor_id = "pta-" ^ uuid in
+  let anchor_id = "pta-" ^ Option.fold ~none:"" ~some:(fun scope -> scope ^ "-") pane_scope ^ uuid in
   (* cljs shui/button sm + "px-2 py-0 h-6 text-xs text-muted-foreground":
      a 24px ghost text button, 12px text, 8px horizontal padding *)
   let add_btn ?a11y text on_press =
@@ -1048,31 +1112,27 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 (* ---------- class schema section (tag pages) ---------- *)
 
 let class_section (ctx : V.ctx) ?(hosted_in_dialog = false) ~owner_title (class_rows : W.t list) : t =
-  column ~gap:4 ~margin_top:8
+  let label_inset = 16 + 4 in
+  column ~gap:4 ~margin_top:8 ~cross:`stretch
     [ Ui_components.with_props
-        [ Ui_components.Prop.font_size "0.875rem" ]
-        (column ~gap:2 ~style_class:"property-key"
-        ~min_width:160 ~min_height:28 ~main:`center
-        ~data_attrs:[ ("style", "font-size:15px") ]
-        [ row ~gap:4 ~cross:`center
-            ~style_class:"property-key-inner"
-            [ icon ~name:(`app "letter-p") ~point_size:14 []
-            ; text
-                ~value:(I18n.t "property.built-in/class-properties")
-                ~style_class:"property-k"
-                ~data_attrs:
-                  [ ("style", "display:flex;user-select:none;width:100%")
-                  ]
-                []
-            ]
-        ; text ~value:(I18n.t "class/tag-properties-desc")
-            ~foreground:
-              "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
-            ~data_attrs:[ ("style", "margin-left:20px") ] []
-        ])
+        [ Ui_components.Prop.font_size "15px"
+        ; Ui_components.Prop.line_height "1.5"
+        ; Ui_components.Prop.font_weight 400 ]
+        (column ~gap:0 ~cross:`stretch ~min_width:0
+          [ row ~gap:4 ~cross:`center ~min_height:28 ~style_class:"property-key-inner"
+              [ row ~width:16 ~min_width:16 ~main:`center ~cross:`center
+                  ~foreground:"hsl(var(--muted-foreground))"
+                  [ icon ~name:(`app "letter-p") ~point_size:15 [] ]
+              ; text ~value:(I18n.t "property.built-in/class-properties")
+                  ~style_class:"property-k" ~foreground:"var(--ls-primary-text-color)" ~min_width:0 []
+              ]
+          ; text ~value:(I18n.t "class/tag-properties-desc")
+              ~foreground:"hsl(var(--muted-foreground))"
+              ~margin_left:label_inset []
+          ])
     ; column ~gap:4
         [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title ~drag_list:"class" class_rows
-        ; column ~margin_left:20
+        ; column ~margin_left:label_inset
             [ new_property_btn ctx ~for_class:true ~hosted_in_dialog ~owner_title ]
         ]
     ]
@@ -1094,8 +1154,9 @@ let page_state context (page : Model.page) =
     ~fetch:(page_fetch ~uuid ~is_tag:page.page_is_tag ~db_id:page.page_db_id)
 
 let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
-  { owner_key = key
-  ; jump_owner = Jump_state.owner ~scope ~container:uuid
+  (* Share the page data, but not picker anchors or editor identities. *)
+  { owner_key = (if scope = "main" then key else scope ^ ":" ^ key)
+  ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = p.Model.page_db_id
   ; refresh = (fun () -> S.refresh_key key)
@@ -1121,7 +1182,9 @@ let page_area ~scope (p : Model.page) : t =
          (fun (collapse : Editor_state.collapse_view) ->
           reactive (fun (d : S.area_data) ->
             let title_collapsed =
-              not (Editor_state.String_set.mem uuid collapse.cv_expanded)
+              (* Preview titles have no disclosure control. *)
+              scope <> "preview"
+              && not (Editor_state.String_set.mem uuid collapse.cv_expanded)
               && (Editor_state.String_set.mem uuid collapse.cv_collapsed
                   || p.Model.page_is_tag || p.Model.page_is_property)
             in
@@ -1134,7 +1197,10 @@ let page_area ~scope (p : Model.page) : t =
             then column ~gap:0 []
             else
               let ctx = page_ctx ~scope p key uuid in
-              column ~key:("parea-" ^ uuid)
+              Ui_components.with_props
+                [ Ui_components.Prop.font_size "1rem"
+                ; Ui_components.Prop.font_weight 400 ]
+              (column ~key:("parea-" ^ uuid)
                 ~accessibility_identifier:uuid
                 ~style_class:"ls-properties-area ls-page-properties"
                 ~margin_top:S.page_panel_margin
@@ -1152,135 +1218,113 @@ let page_area ~scope (p : Model.page) : t =
                    else
                      new_property_btn ctx ~for_class:false
                        ~owner_title:p.Model.page_title)
-                ])
+                ]))
             (Signal.value st))
          (Editor_state.collapse_sig ())))
 
 (* bidirectional groups — sibling of the blocks list in .page-inner *)
-let bidi_area (p : Model.page) : t =
- Lui_elements.scoped (fun context ->
-  let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let key = page_key uuid in
-  let st =
-    S.area_state context ~key
-      ~fetch:(page_fetch ~uuid ~is_tag:p.Model.page_is_tag
-                ~db_id:p.Model.page_db_id)
+let bidi_source entity =
+  let uuid = Option.get (D.ref_uuid entity) in
+  let title = D.ref_title entity in
+  let modifiers = ref 0 in
+  let navigate () =
+    let m = !modifiers in
+    modifiers := 0;
+    !Render_inline.page_ref_gesture_press ~ctrl:(m land 1 <> 0)
+      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) uuid
   in
-    (reactive
-       (fun (d : S.area_data) ->
-          (* cljs bidirectional-properties-section renders only
-             (when (seq groups)) — an empty .mt-8 column otherwise eats
-             the page-inner gap *)
-          if d.bidi = [] then Logseq_el.nothing
-          else
-            column ~gap:8 ~grow:1.0
-              ~style_class:"ls-bidirectional-properties" ~margin_top:32
-              ~data_attrs:[ ("style", "width:100%") ]
-              (List.map
-                 (fun group ->
-                   let title =
-                     D.gets group "title" |> Option.value ~default:""
-                   in
-                   let ents =
-                     match D.getf group "entities" with
-                     | Some w -> W.elems w
-                     | None -> []
-                   in
-                   column ~gap:2
-                     [ row ~gap:0 ~style_class:"property-key-panel"
-                         [ text ~value:title
-                             ~style_class:"property-k"
-                             ~data_attrs:
-                               [ ( "style"
-                                 , "display:flex;user-select:none;width:100%" )
-                               ] []
-                         ]
-                     ; row ~gap:4 ~cross:`center
-                         ~style_class:"ls-block property-value-container"
-                         ~transition:Ui_components.block_transition
-                         [ row ~gap:4 ~style_class:"property-value"
-                             (List.map
-                                (fun e ->
-                                  text ~value:(D.ref_title e)
-                                    ~style_class:"block-title-wrap" [])
-                                ents)
-                         ]
-                     ])
-                 d.bidi))
-       (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.bidi = b.bidi)))
+  Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
+    (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title
+       ~data_attrs:["data-tooltip", ""]
+       ~main:`start ~gap:6 ~min_height:24 ~padding:0 ~text_alignment:`start
+       ~on_press_detail:(fun d -> modifiers := d.modifiers) ~on_press:navigate
+       [ Ui_components.block_bullet ()
+       ; Render_inline.title_span ~style_class:"block-title-wrap"
+           (Render_inline.parse ~self:uuid ~hard_breaks:true title) ])
 
-(* ---------- right-sidebar page properties ---------- *)
+let bidi_groups context st =
+  let selected = Signal.state context.Lui_ui.ui_scheduler None in
+  let groups = Signal.map (fun (d : S.area_data) -> d.bidi) (Signal.value st) in
+  reactive (fun groups selection ->
+    let decode group =
+      let cls = Option.get (D.getf group "class") in
+      let uuid = Option.get (D.ref_uuid cls) in
+      let title = Option.get (D.gets group "title") in
+      let sources = W.elems (Option.get (D.getf group "entities")) in
+      uuid, (cls, title, sources)
+    in
+    match List.map decode groups with
+    | [] -> Logseq_el.nothing
+    | first :: _ as tabs ->
+        let active, (_, _, sources) =
+          List.find_opt (fun (uuid, _) -> Some uuid = selection) tabs
+          |> Option.value ~default:first in
+        let tab (uuid, (cls, title, entities)) =
+          let icon = match Node_icon.own cls with
+            | Some icon when icon.icon_id <> "hash" -> [Icon_picker.icon_el ~size:16. icon]
+            | _ -> [] in
+          column ~key:uuid
+            [ Ui_components.button ~variant:`ghost ~label:title ~text:"" ~height:30
+                ~padding:0 ~gap:6 ~on_press:(fun () -> Signal.set selected (Some uuid))
+                ~data_attrs:["aria-pressed", string_of_bool (uuid = active);
+                             "data-entity-count", string_of_int (List.length entities)]
+                (icon @ [text ~value:title ~font_size:"1rem" []])
+            ; box ~height:2 ~background:(if uuid = active then "var(--ls-link-text-color)" else "transparent") [] ]
+        in
+        column ~gap:8 ~margin_top:32 ~style_class:"ls-bidirectional-properties"
+          [ row ~gap:12 ~flex_wrap:`wrap (List.map tab tabs)
+          ; column ~gap:2 ~style_class:"ls-bidirectional-block-container"
+              (List.map bidi_source sources) ]) groups (Signal.value selected)
 
-(* cljs page.cljs sidebar-page-properties: tag/class pages DO mount the
-   area here; a non-class page with no rows renders only the "Add
-   property" button (no .ls-properties-area) *)
-let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
+let bidi_area (p : Model.page) : t =
+  match p.page_uuid with
+  | None -> Logseq_el.nothing
+  | Some _ -> Lui_elements.scoped (fun context -> bidi_groups context (page_state context p))
+
+(* ---------- tag dialog properties ---------- *)
+
+let tag_dialog_area ~scope ~uuid ~db_id ~title : t =
  Lui_elements.scoped (fun context ->
-  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ scope ^ ":" ^ uuid in
+  let key = "tag-dialog:" ^ scope ^ ":" ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
-          D.display_props ~tag_dialog ~sidebar:(not tag_dialog)
+          D.display_props ~tag_dialog:true
             ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
         let panel_rows = List.filter S.is_panel_row rows in
-        let* class_rows =
-          if is_tag then
-            let* w = D.class_properties (D.uuid_ref uuid) in
-            Js.Promise.resolve
-              (List.filter_map S.class_schema_row (W.elems w))
-          else Js.Promise.resolve []
-        in
-        let* bidi =
-          match db_id with
-          | Some id ->
-              let* w = D.bidirectional id in
-              Js.Promise.resolve (W.elems w)
-          | None -> Js.Promise.resolve []
-        in
+        let* classes = D.class_properties (D.uuid_ref uuid) in
+        let* bidi = D.bidirectional db_id in
         publish
-          { S.empty_area_data with rows = panel_rows; hidden
-                                 ; class_rows; bidi };
+          { S.empty_area_data with
+            rows = panel_rows; hidden; bidi = W.elems bidi
+          ; class_rows = List.filter_map S.class_schema_row (W.elems classes) };
         Js.Promise.resolve ())
   in
   let ctx =
     { V.owner_key = key
-    ; jump_owner = Jump_state.owner ~scope ~container:uuid
+    ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
     ; block_uuid = uuid
-    ; block_id = db_id
+    ; block_id = Some db_id
     ; refresh = (fun () -> S.refresh_key key)
     ; is_page = true
     ; class_schema = false
     }
   in
-    (reactive
+  let panel =
+    reactive
        (fun (d : S.area_data) ->
-          if (not is_tag) && d.rows = [] && d.hidden = [] then
-            (* cljs: (and empty-full empty-hidden (not class?)) →
-               just [new-property], no .ls-properties-area *)
-            new_property_btn ctx ~for_class:false ~owner_title:title
-          else
             column ~key:("parea-" ^ uuid)
               ~accessibility_identifier:("sbprops-" ^ uuid)
               ~style_class:"ls-page-properties ls-properties-area"
-              (panel_view ctx ~owner_is_tag:is_tag ~owner_title:title
+              (panel_view ctx ~owner_is_tag:true ~owner_title:title
                  ~can_toggle:true
                  d
-               ::
-               (if is_tag then
-                  [ class_section ctx ~hosted_in_dialog:tag_dialog ~owner_title:title d.class_rows ]
-                else
-                  [ new_property_btn ctx ~for_class:false
-                      ~owner_title:title ]))
-       )
-       (Signal.value st)))
-
-let sidebar_area = compact_page_area ~tag_dialog:false
-
-let tag_dialog_area ~scope ~uuid ~db_id ~title =
-  compact_page_area ~tag_dialog:true ~scope ~uuid ~db_id:(Some db_id) ~title ~is_tag:true
+               :: [ class_section ctx ~hosted_in_dialog:true ~owner_title:title d.class_rows ]))
+       (Signal.value st)
+  in
+  column [panel; bidi_groups context st])
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller

@@ -21,6 +21,29 @@ let db_dir repo =
 
 let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
 
+let graph_dir_too_long repo =
+  match Graph_dir.repo_to_encoded_graph_dir_name repo with
+  | Some encoded -> not (Common_sqlite.fits_storage_component encoded)
+  | None -> false
+
+(* Browser OPFS prefixes pool directories with one dot. *)
+let pool_dir_too_long repo =
+  not (Common_sqlite.fits_storage_component ("." ^ Graph_dir.pool_name repo))
+
+(* Validate only the storage representation this runtime will create.
+   Browser pool names and native graph-directory names have different
+   prefixes/escaping, so either one can be a few bytes longer than the
+   other for the same graph name. *)
+let storage_name_too_long repo =
+  if Sqlite.pooled_runtime () then pool_dir_too_long repo
+  else graph_dir_too_long repo
+
+let storage_name_error = "Graph name is too long for graph storage"
+
+let validate_graph_storage_name repo =
+  if storage_name_too_long repo then Db_worker_effect.error (Failure storage_name_error)
+  else Db_worker_effect.pure ()
+
 (* :thread-api/list-db -> [{:name repo} ...]
    cljs <list-all-dbs: platform :list-graphs returns decoded graph
    names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
@@ -340,11 +363,79 @@ let seed_remote_graph repo db ops conn ~tx_meta tx =
           ignore (Db_tx.commit_tx_report conn report)));
   finish_bootstrap_outbox repo db ops intent
 
-let initialize_db ~ensure_open ~before_restore args =
+let remove_path_if_present path =
+  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
+      if not exists then Db_worker_effect.pure () else File_sys.remove path)
+
+let remove_file_if_present path =
+  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
+      if not exists then Db_worker_effect.pure ()
+      else
+        Db_worker_effect.bind (File_sys.is_directory path) (fun is_dir ->
+            (* Search database names can collide with the encoded directory
+               name of an unrelated graph. Never recursively remove a directory
+               through this sidecar cleanup path. *)
+            if is_dir then Db_worker_effect.pure () else File_sys.remove path))
+
+let check_storage ~create repo =
+  if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
+  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo ~create
+
+(* A new target may already have an admission log and a verified key. *)
+let graph_storage_occupied repo =
+  if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
+  else
+    let dir = db_dir repo in
+    Db_worker_effect.bind (File_sys.exists dir) (function
+      | false -> Db_worker_effect.pure false
+      | true ->
+          Db_worker_effect.map
+            (fun entries -> List.exists (fun entry ->
+                 entry <> "log" && entry <> Graph_storage_key.marker) entries)
+            (File_sys.readdir dir))
+
+let search_db_files repo =
+  let path = Endpoint_search.search_db_path repo in
+  [path; path ^ "-wal"; path ^ "-shm"; path ^ "-journal"]
+
+let prepare_fresh_storage repo =
+  let open Db_worker_effect.Infix in
+  check_storage ~create:false repo >>= fun () ->
+  graph_storage_occupied repo >>= fun occupied ->
+  if occupied then Db_worker_effect.error (Failure "Import target is already in use")
+  else if Sqlite.pooled_runtime () then Db_worker_effect.pure []
+  else
+    (* The graph directory can be empty while sibling search files predate creation. *)
+    search_db_files repo
+    |> List.map (fun path ->
+        File_sys.exists path >>= fun exists ->
+        Db_worker_effect.pure (if exists then Some path else None))
+    |> Db_worker_effect.all
+    |> Db_worker_effect.map (List.filter_map Fun.id)
+
+(* Remove only storage created after an empty creation-owned target was
+   admitted. The worker log directory predates creation and stays behind;
+   explicit graph deletion remains responsible for removing it. *)
+let remove_created_graph_storage ~preserve repo =
+  if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
+  else
+    let dir = db_dir repo in
+    let graph_db = db_path repo in
+    Db_worker_effect.map (fun _ -> ())
+      (Db_worker_effect.all
+         (List.map remove_file_if_present
+            (List.filter (fun path -> not (List.mem path preserve)) (search_db_files repo))
+          @ List.map remove_path_if_present
+              [ graph_db; graph_db ^ "-shm"; graph_db ^ "-wal"; graph_db ^ "-journal"
+              ; Filename.concat dir "client-ops-"; Filename.concat dir "search" ]))
+
+let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
+      let create_only = opt_bool "create-only?" false opts in
+      let start preserve =
            if opt_bool "close-other-db?" true opts then
              Worker_state.close_other_sqlite_conns repo;
            Db_worker_effect.bind
@@ -353,7 +444,10 @@ let initialize_db ~ensure_open ~before_restore args =
            ensure_open ();
            let ensure_dir =
              if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
-             else File_sys.mkdir_p (db_dir repo)
+             else
+               let open Db_worker_effect.Infix in
+               File_sys.mkdir_p (db_dir repo) >>= fun () ->
+               check_storage ~create:true repo
            in
            Db_worker_effect.bind ensure_dir (fun () ->
            ensure_open ();
@@ -369,6 +463,7 @@ let initialize_db ~ensure_open ~before_restore args =
                  in
                  Worker_state.set_sqlite_conn repo db;
                  Common_sqlite.enable_wal ~manual_checkpoint:true db;
+                 Wal_checkpoint.enable db ~with_graph_access:Sync_state.with_graph_access;
                  (db, true)
            in
            (* cljs get-dbs opens the client-ops sqlite beside the graph
@@ -379,7 +474,7 @@ let initialize_db ~ensure_open ~before_restore args =
               open so tx-listener upserts hit it immediately; the
               enable-sqlite-wal-mode! pragmas run inside open_search_db
               before its tables are created. *)
-           ignore (Endpoint_search.get_search_db repo);
+           if preserve = [] then ignore (Endpoint_search.get_search_db repo);
            let finish () : Wire.t Db_worker_effect.t =
              Graph_store.create_kvs_table db;
              let verified_checksum = Option.bind before_restore (fun install -> install db) in
@@ -411,10 +506,43 @@ let initialize_db ~ensure_open ~before_restore args =
                     | None -> failwith "SQLite import is missing its DataScript root")
                | _ -> Common_sqlite.get_storage_conn storage (Db_schema.schema ())
              in
+             (match Wire.get "import-type" opts with
+              | Some (Wire.Keyword "sqlite-db") ->
+                  let preserved_uuid =
+                    match Wire.get "import-preserved-local-uuid" opts with
+                    | Some (Wire.String uuid) -> Some uuid
+                    | None -> None
+                    | _ -> invalid_arg "import-preserved-local-uuid must be a string"
+                  in
+                  Graph_import_identity.normalize conn ~preserved_uuid
+              | _ -> ());
              (* cljs <create-or-open-db!: the datascript conn is registered
                 before the initial transact so sync bookkeeping (local-tx
                 seed, handle-local-tx!) can see it. *)
              Worker_state.set_datascript_conn repo conn;
+             (* A foreign graph can appear after the asynchronous preflight
+                occupancy check. Detect it before schema repair or seeding
+                writes anything, and explicitly withdraw this open's creation
+                claim so initialization cleanup cannot delete it. *)
+             let stored_initial_data_exists =
+               let stored = Datascript.db conn in
+               (match Ldb.ent_of_ref stored (Datascript.Ident "logseq.class/Root") with
+                | Some _ -> true
+                | None -> false)
+               && (match Ldb.ent_of_ref stored (Datascript.Ident "logseq.kv/db-type") with
+                   | Some e -> Ldb.value e "kv/value" = Some (Datascript.String "db")
+                   | None -> false)
+             in
+             if create_only then begin
+               if stored_initial_data_exists then begin
+                 fresh_creation := None;
+                 failwith "Import target is already in use"
+               end;
+               (* Only a successfully opened empty database is creation-owned.
+                  Earlier failures may be caused by another creator's lock and
+                  must never remove that creator's storage. *)
+               fresh_creation := Some preserve
+             end;
              let sync_download = opt_bool "sync-download-graph?" false opts in
              (* cljs db-fix/check-and-fix-schema! right after
                 get-storage-conn, before datoms/initial-data. Skipped on
@@ -424,8 +552,8 @@ let initialize_db ~ensure_open ~before_restore args =
                 the verbatim server eids the snapshot import writes — its
                 datoms assert a new :db/ident on the colliding entity while
                 leaving the marker's :kv/value residue behind.
-                heal_instant_values runs again post-import in
-                sync_download. *)
+                heal_instant_values and canonical schema repair run again
+                post-import in sync_download. *)
              (if not sync_download then begin
                 Worker_db_fix.check_and_fix_schema conn;
                 Worker_db_fix.heal_instant_values conn
@@ -440,6 +568,9 @@ let initialize_db ~ensure_open ~before_restore args =
                     | Some t -> Some (debug_transit_raw_to_datoms t)
                     | None -> None)
              in
+             (* An existing sibling can acquire WAL files and search tables on
+                open. Validate the incoming data before touching it. *)
+             if preserve <> [] then ignore (Endpoint_search.get_search_db repo);
              (match datoms with
               | Some ds -> bootstrap_datoms conn ds
               | None -> ());
@@ -573,24 +704,17 @@ let initialize_db ~ensure_open ~before_restore args =
                                  finish ())
                           end)
                  | None -> finish ()))))
+      in
+      if create_only then
+        Db_worker_effect.bind (prepare_fresh_storage repo) start
+      else start []
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import
    state, clear the client-ops cleanup timer, drop all per-repo state.
    cljs db-core/close-db-aux! — each step is attempted independently
    and collected errors are thrown together at the end (AggregateError).
-   On browser the cljs wal-checkpoint timer has no counterpart here;
-   the OPFS pool pause/drop applies only on the pooled runtime. *)
-let remove_file_if_present path =
-  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
-      if not exists then Db_worker_effect.pure ()
-      else
-        Db_worker_effect.bind (File_sys.is_directory path) (fun is_dir ->
-            (* Search database names can collide with the encoded directory
-               name of an unrelated graph. Never recursively remove a directory
-               through this sidecar cleanup path. *)
-            if is_dir then Db_worker_effect.pure () else File_sys.remove path))
-
+   The OPFS pool pause/drop applies only on the pooled runtime. *)
 let close_db_aux repo =
   Outliner_tree.clear_page_tree_cache ();
   let opening_resolver =
@@ -683,7 +807,7 @@ let graph_ready repo =
   | Some Ready -> Option.is_some (Worker_state.datascript_conn repo)
   | _ -> false
 
-let create_or_open_db ?before_restore args =
+let open_admitted_db ?before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -701,6 +825,10 @@ let create_or_open_db ?before_restore args =
       (if creating_remote_graph && Sync_state.has_client_ops_conn repo
          && Sync_client_op.get_local_tx repo = None
        then Sync_client_op.update_local_tx repo 0);
+      let create_only = opt_bool "create-only?" false opts in
+      if create_only && Hashtbl.mem open_states repo then
+        Db_worker_effect.error (Failure "Import target is already in use")
+      else
       (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
        | Some (Opening _), _ when Option.is_some before_restore ->
            Db_worker_effect.error (Failure "Graph is already opening")
@@ -710,6 +838,7 @@ let create_or_open_db ?before_restore args =
            Db_worker_effect.error (Failure "Graph resources are closing")
        | (Some Ready | None), _ ->
            let task, resolver = Db_worker_effect.wait () in
+           let fresh_creation = ref None in
            Hashtbl.replace open_states repo (Opening (task, resolver));
            let owns_open () =
              match Hashtbl.find_opt open_states repo with
@@ -729,7 +858,7 @@ let create_or_open_db ?before_restore args =
                    |> List.iter close_db_aux;
                  Sync_assets.after_asset_writes repo (fun () ->
                      ensure_open ();
-                     initialize_db ~ensure_open ~before_restore args))
+                     initialize_db ~ensure_open ~before_restore ~fresh_creation args))
            in
            Db_worker_effect.on_any initialization
              (fun value ->
@@ -747,10 +876,53 @@ let create_or_open_db ?before_restore args =
                         (Printf.sprintf "Graph initialization failed: %s; cleanup failed: %s"
                            (Printexc.to_string exn) (Printexc.to_string cleanup_exn))
                   in
-                  Db_worker_effect.reject resolver error
+                  match !fresh_creation with
+                  | None -> Db_worker_effect.reject resolver error
+                  | Some preserve ->
+                    Db_worker_effect.on_any
+                      (remove_created_graph_storage ~preserve repo)
+                      (fun () -> Db_worker_effect.reject resolver error)
+                      (fun storage_cleanup_exn ->
+                         Db_worker_effect.reject resolver
+                           (Failure
+                              (Printf.sprintf
+                                 "Graph initialization failed: %s; created storage cleanup failed: %s"
+                                 (Printexc.to_string error)
+                                 (Printexc.to_string storage_cleanup_exn))))
                 end);
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
+
+(* A newly created graph must never reuse an asset path while its previous
+   owner is still being deleted, even from another browser worker. *)
+let with_graph_lifetime args run =
+  match args with
+  | Wire.String repo :: _ when Runtime_env.kind () = Runtime_env.Browser_worker ->
+      (* The JS lock bridge turns rejected promises into strings. Preserve
+         typed failures such as Install_failed for the open recovery path. *)
+      let open Db_worker_effect in
+      bind (Navigator_locks.request ~name:("logseq-graph-lifetime:" ^ Graph_dir.pool_name repo)
+              (fun _ ->
+                 try catch (map (fun value -> Ok value) (run ())) (fun exn -> pure (Error exn))
+                 with exn -> pure (Error exn)))
+        (function Ok value -> pure value | Error exn -> error exn)
+  | _ -> run ()
+
+let create_or_open_db ?before_restore args =
+  with_graph_lifetime args (fun () ->
+  match args with
+  | Wire.String repo :: _ when storage_name_too_long repo ->
+      (* OPFS can already contain longer names. Check without creating a pool
+         so existing graphs remain accessible after the limit is introduced. *)
+      if Sqlite.pooled_runtime () then
+        Db_worker_effect.bind (Sqlite.db_exists ~repo) (fun exists ->
+          if exists then open_admitted_db ?before_restore args
+          else Db_worker_effect.error (Failure storage_name_error))
+      else Db_worker_effect.error (Failure storage_name_error)
+  | Wire.String repo :: _ ->
+      Db_worker_effect.bind (check_storage ~create:false repo)
+        (fun () -> open_admitted_db ?before_restore args)
+  | _ -> open_admitted_db ?before_restore args)
 
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
@@ -788,19 +960,32 @@ let wire_open_snapshot () =
       (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
          Other opens share this initialization, including recovery. *)
       Sync_state.with_graph_access (fun () ->
+          let was_ready = graph_ready repo in
           cancel_ui_requests "db-sync-close-db" repo;
           close_db_aux repo;
-          create_or_open_db ~before_restore:install
+          let args =
             [ Wire.String repo
             ; Wire.Map
                 [ Wire.Keyword "close-other-db?", Wire.Bool true
-                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]))
+                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]
+          in
+          (* Only recover a live graph when replacement itself failed. A later
+             checkpoint failure must keep the new graph fenced from old edits. *)
+          let exception Install_failed of exn in
+          let before_restore db =
+            try install db with exn when was_ready -> raise (Install_failed exn)
+          in
+          Db_worker_effect.catch (create_or_open_db ~before_restore args) (function
+            | Install_failed exn ->
+                Db_worker_effect.bind (create_or_open_db args) (fun _ ->
+                    Db_worker_effect.error exn)
+            | exn -> Db_worker_effect.error exn)))
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal
    replacement/import callers omit options; only an explicit user graph
    deletion asks for the local-graph-gone broadcast. *)
-let unsafe_unlink_db args =
+let unlink_graph_storage args =
   let args =
     match args with
     | Wire.Nil :: rest -> Wire.String "" :: rest
@@ -828,7 +1013,7 @@ let unsafe_unlink_db args =
       let prepared =
         if Sqlite.pooled_runtime () then
           Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
-        else Db_worker_effect.pure ()
+        else check_storage ~create:false repo
       in
       Db_worker_effect.bind prepared (fun () ->
       cancel_ui_requests "unsafe-unlink-db" repo;
@@ -838,10 +1023,9 @@ let unsafe_unlink_db args =
           (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
            else
              let dir = db_dir repo in
-             let search_db = Endpoint_search.search_db_path repo in
              let open Db_worker_effect in
              bind (all (List.map remove_file_if_present
-                          [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))
+                          (search_db_files repo)))
                (fun _ ->
                  (* Replacement imports reopen the admitted directory. Only
                     explicit native deletion also retires its worker. *)
@@ -850,6 +1034,14 @@ let unsafe_unlink_db args =
                    bind (File_sys.readdir dir) (fun entries ->
                        map (fun _ -> ())
                          (all (List.map (fun name -> File_sys.remove (Filename.concat dir name)) entries)))))
+          |> fun removed ->
+          Db_worker_effect.bind removed (fun () ->
+             if broadcast_deletion && Runtime_env.kind () = Runtime_env.Browser_worker then
+               Db_worker_effect.catch (Asset_store.remove_graph_files ~repo) (fun error ->
+                   (* The database is already gone. Still notify attached windows. *)
+                   prerr_endline ("Graph asset cleanup failed: " ^ Printexc.to_string error);
+                   Db_worker_effect.pure ())
+             else Db_worker_effect.pure ())
           |> Db_worker_effect.map (fun () ->
              if broadcast_deletion then
                Broadcast.to_clients ~kind:"local-graph-gone"
@@ -863,6 +1055,9 @@ let unsafe_unlink_db args =
                Lifecycle_hooks.local_graph_deleted repo;
              Wire.nil)))
   | _ -> invalid_arg "unsafe-unlink-db expects repo"
+
+let unsafe_unlink_db args =
+  with_graph_lifetime args (fun () -> unlink_graph_storage args)
 
 let register_unsafe_unlink_db () =
   Dispatcher.register "thread-api/unsafe-unlink-db" unsafe_unlink_db
@@ -990,8 +1185,23 @@ let register_backup_db_sqlite () =
                 (* cljs checks [:sqlite :backup-db] is a platform fn —
                    every runtime here implements Sqlite.backup. *)
                 Sqlite.backup db ~dst_path:dst;
-                Db_worker_effect.pure
-                  (Wire.Map [ Wire.Keyword "path", Wire.String dst ])
+                (* Display projections can still reference lazy index pages
+                   that are obsolete in the live graph. Compact only the
+                   disconnected snapshot so backup retention does not multiply
+                   storage garbage or mutate pages that readers still use. *)
+                let snapshot_db = Sqlite.open_db ~path:dst in
+                Fun.protect
+                  ~finally:(fun () -> Sqlite.close snapshot_db)
+                  (fun () ->
+                     Graph_gc.gc_kvs_table ~full_gc:true snapshot_db;
+                     Sqlite.exec snapshot_db ~sql:"VACUUM" ~bind:[||]);
+                let fields = [ Wire.Keyword "path", Wire.String dst ] in
+                let fields =
+                  if Asset_backup.requested (List.nth_opt args 2) then
+                    Asset_backup.exclusions repo (Asset_backup.current repo) :: fields
+                  else fields
+                in
+                Db_worker_effect.pure (Wire.Map fields)
             | None -> Db_worker_effect.pure Wire.nil)))
 
 let init () =

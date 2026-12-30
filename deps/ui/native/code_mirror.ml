@@ -24,6 +24,12 @@ let on_native_event uuid ~name ~value ~key =
                     || !(Editor_state.pending_raw_reenter) = Some uuid) ->
             Editor_actions.blur_commit ()
         | _ -> ())
+    | ("navigate-up" | "navigate-down"), _ ->
+        (* The column in the destination follows the code editor's line. *)
+        Option.iter (fun prefix ->
+          let model = { (Edit_model.create prefix) with caret = String.length prefix } in
+          ignore (Editor_actions.arrow_nav ~model uuid (name = "navigate-up")))
+          key
     | "key", Some source ->
         (match key with
          | Some "Escape" ->
@@ -45,10 +51,15 @@ let calc_results_in_tree () = true
 let update_calc (_ : 'a) = ()
 
 let focus_block ~caret uuid =
-  match Ui_services.dom_query ("#edit-block-" ^ uuid) with
+  let id = "edit-block-" ^ uuid in
+  match Ui_services.dom_query ("#" ^ id) with
   | Some el when Option.is_some (el.Ui_services.attr "data-lang") ->
-      el.Ui_services.focus ();
-      el.Ui_services.set_selection_range caret caret;
+      (* A pointer focus already placed the caret before enter_edit ran. *)
+      if not (Option.exists (fun active -> active.Ui_services.id () = id)
+                (Ui_services.dom_active_element ())) then begin
+        el.Ui_services.focus ();
+        el.Ui_services.set_selection_range caret caret
+      end;
       true
   | _ -> false
 
@@ -60,13 +71,11 @@ let install () =
       | Some backend -> backend.has_instance uuid
       | None -> false)
 
-(* -- copy button — block source is the stored block_title, no editor
-   instance needed -- *)
-
-let copy_button uuid =
-  match Editor_state.find uuid with
-  | Some b ->
-      Platform.copy_to_clipboard b.Model.block_title;
+let copy_button ~instance_key =
+  match Option.bind (Native_code_backend.current ())
+          (fun backend -> backend.instance_source instance_key) with
+  | Some source ->
+      Platform.copy_to_clipboard source;
       let d = Js.Dict.empty () in
       Js.Dict.set d "msg"
         (Js.Json.string (I18n.t "notification/copied"));
@@ -82,18 +91,27 @@ let pick_lang uuid lang =
        [ Outliner_ops.set_block_property uuid
            "logseq.property.code/lang" (W.String lang) ])
 
+(* Use the same mode names as the web picker, retaining the extra native
+   grammars and the special lowercase calculator mode. *)
+let language_catalog = lazy (
+  let names = Native_code_backend.languages () @ ["Plain Text"; "calc"; "CSV"; "GraphQL"] in
+  let by_name = Hashtbl.create (List.length names) in
+  List.iter (fun name ->
+    let key = String.lowercase_ascii name in
+    if not (Hashtbl.mem by_name key) then Hashtbl.add by_name key name) names;
+  by_name)
+
+let language_label lang =
+  Option.value (Hashtbl.find_opt (Lazy.force language_catalog) (String.lowercase_ascii lang))
+    ~default:lang
+
 let languages () =
-  [ "calc"; "clojure"; "csv"; "diff"; "graphql"; "haskell"
-  ; "html"; "java"; "javascript"; "json"; "julia"; "kotlin"; "latex"
-  ; "lua"; "markdown"; "ocaml"; "perl"; "php"; "python"; "r"; "ruby"
-  ; "rust"; "scala"; "shell"; "sql"; "swift"; "typescript"; "xml"
-  ; "yaml" ]
-  @ List.map String.lowercase_ascii (Native_code_backend.languages ())
-  |> List.sort_uniq String.compare
+  Hashtbl.to_seq (Lazy.force language_catalog) |> List.of_seq |> List.sort compare |> List.map snd
 
 let open_lang_picker uuid =
   match
-    Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
+    Ui_services.dom_query ("#" ^ Editor_state.row_id
+          ~scope:(Option.value (!Editor_state.focused_pane_scope ()) ~default:"main") uuid ^ " .select-language")
   with
   | Some anchor ->
       Views_popup.show_native_code_language_picker ~anchor

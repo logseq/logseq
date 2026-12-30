@@ -18,6 +18,78 @@ let test_native_zip_entry_limit () =
       check "Oversized ZIP entry is rejected before decoding"
         (reason = "Compressed ZIP entry exceeds the 200 MiB limit")
 
+let test_native_graph_downloads () =
+  Native_embed.with_entry_lock (fun () ->
+    let root = Sys.getenv "LOGSEQ_UI_STATE_DIR" in
+    Unix.putenv "LOGSEQ_GRAPHS_DIR" (Filename.concat root "graphs");
+    let graph = "logseq_db_Demo" and data = "SQLite fixture\000\255" in
+    let asset = "nested/中😀.bin" and payload = String.make 300_000 '\255' ^ "\000" in
+    Daemon_client.mkdir_p (Asset_store.graph_dir graph);
+    let source = Filename.concat (Asset_store.graph_dir graph) "db.sqlite" in
+    Out_channel.with_open_bin source
+      (fun out -> output_string out "live database");
+    Graph_assets.restore (Asset_store.asset_dir graph) asset payload;
+    let retained = "deleted.png" in
+    Graph_assets.restore (Asset_store.asset_dir graph) retained "undo-only";
+    let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
+    Fun.protect ~finally:(fun () ->
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model) (fun () ->
+      Runtime.read_model := (fun () -> { Model.initial with repo = Some graph });
+      let snapshots = ref [] and fail = ref false in
+      let invoke_fn name args =
+        match name, args with
+        | "thread-api/backup-db-sqlite", Wire.String repo :: Wire.String path :: options when repo = graph ->
+            let fields = match options with
+              | [] -> []
+              | [opts] when Wire.get opts "asset-exclusions?" = Some (Wire.Bool true) ->
+                  [Wire.kw "excluded-assets", Wire.Array [Wire.String retained]]
+              | _ -> failwith "Invalid backup options"
+            in
+            snapshots := path :: !snapshots;
+            Out_channel.with_open_bin path (fun out -> output_string out data);
+            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map ((Wire.kw "path", Wire.String path) :: fields))
+        | _ -> failwith ("Unexpected export request: " ^ name) in
+      Runtime.worker := Some { Worker_client.invoke_fn; on_message = (fun _ _ -> ());
+        dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let download run destination =
+        let promise = run () in
+        Graph_download.drain ~choose:(fun _ -> destination);
+        await promise in
+      check "Cancelling the dialog skips the snapshot"
+        (download Exporter.export_zip None = Ok () && !snapshots = []);
+      let db = Filename.concat root "export.sqlite" and zip = Filename.concat root "export.zip" in
+      let read path = In_channel.with_open_bin path In_channel.input_all in
+      check "SQLite replaces the destination with the worker snapshot"
+        (download Exporter.export_binary (Some db) = Ok () && read db = data);
+      check "Streamed ZIP skips undo-only files and preserves chunked nested UTF-8 files"
+        (download Exporter.export_zip (Some zip) = Ok ()
+         && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]);
+      let sqlite () = Graph_download.save ~graph ~filename:"test.sqlite" `Sqlite in
+      check "Export cannot overwrite the open database"
+        (Result.is_error (download sqlite (Some source)) && read source = "live database");
+      let export_zip () = Graph_download.save ~graph ~filename:"test.zip" `Zip in
+      check "A failed ZIP rename cleans staging files"
+        (Result.is_error (download export_zip (Some (Asset_store.graph_dir graph)))
+         && not (Array.exists (String.starts_with ~prefix:".logseq-download-")
+                   (Sys.readdir (Filename.dirname (Asset_store.graph_dir graph)))));
+      fail := true;
+      check "Failed snapshot preserves existing output and removes temporary files"
+        (Result.is_error (download sqlite (Some zip))
+         && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]
+         && List.length !snapshots = 4 && not (List.exists Sys.file_exists !snapshots))))
+
+let test_zip_unsigned_fields () =
+  let high = 1 lsl 31 in
+  let file = Zip.entry ~name:"large.bin" ~size:high ~offset:(high + 1) ~crc:0l in
+  let directory = Zip.directory ~cd_offset:0 [file] in
+  let entry = List.hd (Zip.checked_entries directory) in
+  check "ZIP sizes and offsets retain the high bit"
+    (entry.e_size = high && entry.e_csize = high && entry.e_offset = high + 1);
+  check "ZIP reads reject offsets outside the archive"
+    (Zip.raw_data directory entry = None
+     && Zip.entries (Zip.directory ~cd_offset:high [file]) = [])
+
 let test_graph_zip_entry_checksum () =
   Native_embed.with_entry_lock (fun () ->
     let path = "assets/note.txt" in
@@ -825,6 +897,8 @@ let test_all_graphs_follows_auth_session () =
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
             match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String "logseq_db_Local"]])
             | "thread-api/db-sync-list-remote-graphs" ->
                 Js.Promise.resolve (Wire.Array
                   [Wire.Map [Wire.kw "graph-name", Wire.String !name;
@@ -911,11 +985,8 @@ let test_all_graphs_refresh_button () =
             let sidebar : Sidebar_state.t =
               { favorites = state []; home_page = state None; favorite_drop = state None;
                 recents = state []; nav_checked = state []; nav_tag_uuids = state [];
-                items = state []; block_sources = Hashtbl.create 8;
                 open_menu = state "repos"; groups_collapsed = state [];
-                left_width = state 246.; right_fraction = state 0.3; viewport_w = state 1440.;
-                restored_repo = ref None; restoring = ref true; history_repo = ref None;
-                history_state = ref None } in
+                left_width = state 246.; viewport_w = state 1440.} in
             Lui_elements.column
               [ Graphs_view.view models
               ; Lui_elements.if_ ~test:switcher_open
@@ -994,9 +1065,11 @@ let test_all_graphs_upload_availability () =
       Runtime.read_model := (fun () -> model);
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
-            if endpoint = "thread-api/db-sync-list-remote-graphs" then
-              Js.Promise.resolve (Wire.Array [])
-            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+            match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String repo]])
+            | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve (Wire.Array [])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
         ; on_message = (fun _ _ -> ())
         ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
       let store = Lui_store.create () in
@@ -1041,12 +1114,13 @@ let test_all_graphs_upload_availability () =
         Rtc_flows.bump_auth ();
         check "Signing out removes upload from the mounted graph row" (not (upload_visible ())))))
 
-let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
+let test_toolbar_graph_actions ~signed_in_at_mount =
   Native_embed.with_entry_lock (fun () ->
     let local_repo = "logseq_db_Local"
     and synced = "logseq_db_Synced"
     and slow = "logseq_db_Slow"
     and remote = "logseq_db_Preparing" in
+    let block = "10000000-0000-4000-8000-000000000002" in
     let model = { Model.initial with phase = Model.Ready; repo = Some local_repo;
       repos = [local_repo; synced; slow; remote] } in
     let previous_tokens = !Platform.auth_tokens
@@ -1058,8 +1132,10 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
     and previous_transfer_state = !Graphs_ops.transfer_state
     and previous_sidebar = !Sidebar_state.st_ref
     and previous_dialogs = !Dialogs_state.st
-    and previous_focus = !Dialogs_state.focus_returns in
+    and previous_focus = !Dialogs_state.focus_returns
+    and previous_settings = !Settings_state.st in
     Fun.protect ~finally:(fun () ->
+      Settings_state.st := previous_settings;
       Platform.auth_tokens := previous_tokens;
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
@@ -1070,9 +1146,11 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Sidebar_state.st_ref := previous_sidebar;
       Dialogs_state.st := previous_dialogs;
       Dialogs_state.focus_returns := previous_focus) (fun () ->
+      Settings_state.st := None;
       let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
       let cloud_list, finish_cloud_list, reject_cloud_list = Js.Promise.pending () in
       let cloud_reply = ref cloud_list in
+      let visible = ref None in
       let tokens =
         ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"] in
       Platform.auth_tokens := if signed_in_at_mount then tokens else [];
@@ -1085,6 +1163,13 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         { Worker_client.invoke_fn = (fun endpoint args ->
             match endpoint, args with
             | "thread-api/db-sync-list-remote-graphs", _ -> !cloud_reply
+            | "thread-api/get-blocks", [Wire.String repo; Wire.Array []] when repo = synced ->
+                Js.Promise.resolve (Wire.Array [])
+            | "thread-api/get-blocks", [Wire.String repo; Wire.Array [request]]
+                when repo = synced && Wire.get request "id" = Some (Wire.Uuid block) ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "block", Wire.Map
+                  [Wire.kw "block/uuid", Wire.Uuid block;
+                   Wire.kw "block/updated-at", Wire.Float (Ui_services.time_now () -. 86400000.)]]])
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = slow ->
                 slow_lookup
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = synced ->
@@ -1104,7 +1189,14 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Logseq_codemirror.register registry;
       Logseq_editor.register registry;
       let app = Lui_app.create_with_extensions backend registry model (fun _ next -> next)
-        (fun _ models _ -> Lui_elements.column [Chrome.topbar models; Dialogs_view.render models])
+        (fun context models _ ->
+          let inset = Signal.constant context.Lui_ui.ui_scheduler 0 in
+          Settings_state.ensure context;
+          let mounted = Signal.state context.ui_scheduler true in
+          visible := Some mounted;
+          Lui_elements.column [Chrome.topbar ~inset models; Dialogs_view.render models;
+            Lui_elements.if_ ~test:(Signal.value mounted)
+              (Lazy_children.track_mounted ~scope:"main" ~uuid:block (Lui_elements.row []))])
       in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         Runtime.read_model := (fun () -> Lui_app.model app);
@@ -1184,9 +1276,118 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         Graphs_ops.set_remote_graphs [];
         settle ();
         check "Removing the cloud collision restores the toolbar upload button"
-          (upload_button () <> None))))
+          (upload_button () <> None);
+        let slider () = List.find_opt (fun id -> Lui_store.kind store id = "slider")
+          (Lui_store.preorder store) in
+        Settings_state.toggle_recent ();
+        settle ();
+        check "Local graphs have no recent slider" (slider () = None);
+        select synced;
+        Graphs_ops.set_remote_graphs
+          [{name = "Synced"; uuid = "10000000-0000-4000-8000-000000000001"; role = "manager";
+            ready = true; e2ee = false; schema_version = None; created_at = None}];
+        settle ();
+        check "A synced graph shows the recent slider when its cloud entry arrives"
+          (slider () <> None);
+        let highlighted () = Settings_state.Recent_blocks.mem block (Settings_state.value ()).recent_blocks in
+        check "The default window includes yesterday's mounted block without moving the slider"
+          (highlighted ());
+        Signal.set (Option.get !visible) false;
+        settle ();
+        check "Unmounted rows leave the recent set" (not (highlighted ()));
+        Signal.set (Option.get !visible) true;
+        settle ();
+        check "Remounted recent rows are highlighted without moving the slider" (highlighted ());
+        let days = Option.get (slider ()) in
+        let layout = Lui_layout.create () in
+        Lui_layout.sync ~width:900. ~height:600. layout store;
+        check "Recent days slider has a visible track and pointer target"
+          (match Lui_layout.rect layout days with
+           | Some rect -> rect.Lui_scene.w >= 100. && rect.h >= 16.
+           | None -> false);
+        ignore (Lui_app.dispatch_event app (ValueChanged (days, 0.)));
+        settle ();
+        check "Zero days excludes yesterday's block" (not (highlighted ()));
+        ignore (Lui_app.dispatch_event app (ValueChanged (days, 0.03)));
+        settle ();
+        check "Widening the window restores the highlight" (highlighted ());
+        let quit = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"
+          = Some (I18n.t "header/quit-highlight-recent-blocks")) (Lui_store.preorder store) in
+        ignore (Lui_app.dispatch_event app (Press quit));
+        settle ();
+        check "Quit removes the native slider and highlights"
+          (slider () = None && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks))))
 
-let test_collaborator_avatar_email_privacy () =
+let test_invitation_dialog ~manager ~count =
+  let role = if manager then "manager" else "member" in
+  let token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciJ9.fixture" in
+  let manager_index = if manager then 0 else 1 in
+  let members = List.init count (fun i ->
+    let id = if i = 0 then "fixture-member" else "person-" ^ string_of_int i in
+    let member_role = if i = manager_index then "manager" else "member" in
+    Printf.sprintf {|{"user-id":"%s","username":"%s","role":"%s","email":"%s@example.org"}|} id id member_role id) in
+  let respond _ _ _ =
+    200, "Content-Type: application/json\r\n", {|{"members":[|} ^ String.concat "," members ^ "]}" in
+  ignore (with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let tokens = !Platform.auth_tokens and worker = !Runtime.worker
+      and read_model = !Runtime.read_model and app_flush = !Runtime.app_flush
+      and session = !Rtc_flows.graph_session_state
+      and server = Ui_services.storage_get "sync-server-url" in
+      let model = {Model.initial with repo = Some "logseq_db_Shared"; phase = Model.Ready} in
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := tokens;
+        Runtime.worker := worker;
+        Runtime.read_model := read_model;
+        Runtime.app_flush := app_flush;
+        Rtc_flows.graph_session_state := session;
+        match server with
+        | None -> Ui_services.storage_remove "sync-server-url"
+        | Some url -> Ui_services.storage_set "sync-server-url" url) (fun () ->
+        Platform.auth_tokens := ["id-token", token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> model);
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve (Wire.Map [Wire.kw "id-token", Wire.String token])
+              | "thread-api/get-rtc-graph-uuid" ->
+                  Js.Promise.resolve (Wire.Uuid "10000000-0000-4000-8000-000000000001")
+              | _ -> failwith ("Unexpected worker endpoint: " ^ name))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        let app = Lui_app.create backend model (fun old () -> old)
+            (fun _ models _ -> Dialogs_view.dialog_view "rtc-collaborators" models) in
+        Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+          let flush () = ignore (Lui_app.flush app) in
+          Runtime.app_flush := flush;
+          ignore (Lui_app.start app);
+          let find prop value = List.find_opt (fun id ->
+            Lui_store.string_prop store id prop = Some value) (Lui_store.preorder store) in
+          let deadline = Unix.gettimeofday () +. 2. in
+          while find "text" "fixture-member" = None && Unix.gettimeofday () < deadline do
+            Host.drain (); flush (); Thread.delay 0.001
+          done;
+          check "Dialog loads the current member" (find "text" "fixture-member" <> None);
+          let layout = Lui_layout.create () in
+          Lui_layout.sync ~width:900. ~height:460. layout store;
+          let visible id =
+            match Lui_layout.rect layout id with
+            | Some rect ->
+                rect.h >= 30. && rect.y >= 0. && rect.y +. rect.h <= 460.
+            | None -> false in
+          List.iter (fun (prop, key) ->
+            let node = find prop (I18n.t key) in
+            check (role ^ " visibility of " ^ key)
+              (if manager then Option.fold ~none:false ~some:visible node else node = None))
+            ["placeholder", "collaboration/email-address"; "text", "collaboration/invite"])))))
+
+let test_collaborator_toolbar () =
   Native_embed.with_entry_lock (fun () ->
     let tokens = !Platform.auth_tokens
     and rtc_repo = !Rtc_flows.db_rtc_repo
@@ -1204,39 +1405,64 @@ let test_collaborator_avatar_email_privacy () =
       let email = "alice@example.org" in
       let user : Model.rtc_user =
         {ru_uuid = "alice"; ru_name = "Alice"; ru_email = Some email; ru_editing_block = None} in
+      let self = {user with ru_uuid = "fixture-member"; ru_name = "Ti"; ru_email = None} in
       let rtc : Model.rtc =
         {rtc_lock = true; rtc_graph_uuid = graph_uuid; rtc_ws_state = "open";
          rtc_local_tx = None; rtc_remote_tx = None; rtc_pending_local = 0;
          rtc_failed_local = 0; rtc_pending_asset = 0; rtc_pending_server = 0;
-         rtc_online_users = [user]; rtc_missing_files = []} in
+         rtc_online_users = [self; user]; rtc_missing_files = []} in
       let model = {Model.initial with repo; rtc = Some rtc} in
       let store = Lui_store.create () in
       let backend =
         {Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost;
          apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)} in
       let app = Lui_app.create backend model (fun _ next -> next)
-          (fun _ models _ -> Lui_elements.column [Collaborators.widget models]) in
+          (fun ctx models _ ->
+            let status = Lui_ui.map ctx (fun m -> m.Model.rtc) models in
+            Lui_elements.row [Collaborators.widget models; Rtc_indicator.button (Option.get repo) status]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
-        let avatar_has_label label =
+        let avatar_shows_email label =
           List.exists (fun id ->
-            Lui_store.string_prop store id "text" = Some "AL"
-            && Lui_store.string_prop store id "accessibility-label" = Some label)
+            Lui_store.string_prop store id "accessibility-label" = Some label
+            && Dom_ext.get_attribute (Native_embed.ext_shallow_snapshot (Lui_app.runtime app) id)
+                 "data-tooltip" = Some label)
             (Lui_store.preorder store) in
         ignore (Lui_app.start app);
         ignore (Lui_app.flush app);
+        let icons = List.filter (fun id -> Lui_store.kind store id = "icon") (Lui_store.preorder store) in
+        check "Invite and sync both use 20px icons"
+          (List.length icons = 2 && List.for_all (fun id ->
+             Lui_store.int_prop store id "width" = Some 20
+             && Lui_store.int_prop store id "height" = Some 20) icons);
+        check "The sync dot sits on the lower right edge of the cloud"
+          (List.exists (fun id ->
+             Lui_store.int_prop store id "width" = Some 7
+             && Lui_store.int_prop store id "height" = Some 7
+             && Lui_store.float_prop store id "inset-right" = Some 7.
+             && Lui_store.float_prop store id "inset-bottom" = Some 10.)
+             (Lui_store.preorder store));
+        let avatars () = List.filter_map (fun id ->
+          match Lui_store.string_prop store id "text" with
+          | Some ("TI" | "AL" as initials) ->
+              Some (initials, Lui_store.string_prop store (Lui_store.parent_id store id) "background")
+          | _ -> None) (Lui_store.preorder store) in
+        check "Online avatars include the current user in presence order with UUID colors"
+          (avatars () = ["TI", Some "#7ee7e350"; "AL", Some "#dd888850"]);
         check "The collaborator avatar masks email by default"
-          (avatar_has_label "a****@*******.**g");
+          (avatar_shows_email "a****@*******.**g");
         ignore (Lui_app.send app {model with
           graph_config = Wire.Map [Wire.kw "ui/mask-email?", Wire.Bool false]});
         ignore (Lui_app.flush app);
         check "The collaborator avatar follows the graph's email preference"
-          (avatar_has_label email);
-        ignore (Lui_app.send app model);
+          (avatar_shows_email email);
+        ignore (Lui_app.send app {model with rtc = Some {rtc with rtc_online_users = [user]}});
         ignore (Lui_app.flush app);
+        check "The toolbar removes users who leave" (avatars () = ["AL", Some "#dd888850"]);
         check "The mounted avatar masks the email again"
-          (avatar_has_label "a****@*******.**g"))))
+          (avatar_shows_email "a****@*******.**g"))))
 
 let () =
+  Installed_plugins.install ();
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
   let released=Atomic.make false and responded_early=Atomic.make false in
@@ -1300,13 +1526,13 @@ let () =
   check "Connection failures reject instead of resolving status zero"
     (Result.is_error (await (Fetch.fetch ("http://127.0.0.1:" ^ string_of_int port ^ "/"))));
   if Array.mem "--handbook" Sys.argv then begin
-    match await ~timeout:35. (Fetch.fetch "https://handbooks.pages.dev/handbooks.edn") with
+    match await ~timeout:35. (Fetch.fetch (Handbook_data.asset_url "handbooks.edn")) with
     | Ok response ->
         check "Public Handbook HTTPS returns actual content"
           (response.Fetch.Response.status=200 && String.length response.body>10_000);
         check "Public Handbook content contains the real EDN catalog"
           (match Edn.parse response.body with
-           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "Logseq Handbook")
+           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "logseq Handbook")
            | _ -> false);
         Printf.printf "native Handbook HTTPS status=%d bytes=%d\n%!"
           response.status (String.length response.body)
@@ -1316,6 +1542,14 @@ let () =
     Platform.install_ui_services ~paints_caret:false
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
+  let reload_zoom () =
+    Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+    Platform_native.content_zoom () in
+  check "Fresh desktop preferences use actual size" (reload_zoom () = 1.);
+  List.iter (fun zoom ->
+    Platform_native.save_content_zoom zoom;
+    check "Desktop zoom survives reloading preferences" (reload_zoom () = zoom))
+    [1.1 *. 1.1; 0.5; 3.; 1.];
   test_graph_delete_requests_use_worker_token_without_local_graph ();
   test_graph_access_token_management_with_expired_login ();
   test_encrypted_cloud_creation_waits_for_keys ();
@@ -1323,16 +1557,21 @@ let () =
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
   test_native_zip_entry_limit ();
+  test_zip_unsigned_fields ();
   test_graph_zip_entry_checksum ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();
   test_all_graphs_upload_availability ();
-  test_collaborator_avatar_email_privacy ();
+  test_collaborator_toolbar ();
+  test_invitation_dialog ~manager:true ~count:5;
+  test_invitation_dialog ~manager:true ~count:24;
+  test_invitation_dialog ~manager:false ~count:5;
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();
   List.iter (fun signed_in_at_mount ->
-    test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount) [false; true];
+    test_toolbar_graph_actions ~signed_in_at_mount) [false; true];
+  test_native_graph_downloads ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

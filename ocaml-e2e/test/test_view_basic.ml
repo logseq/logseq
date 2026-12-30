@@ -88,6 +88,62 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "table-resize-keeps-the-left-edge-of-a-flexible-property" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-resize-property" in
+    let header = has_text env "Status" ".ls-table-header-cell" in
+    let bounds loc =
+      let* rect = Playwright.bounding_box loc in
+      let box = Option.get (Js.Nullable.toOption rect) in
+      Js.Promise.resolve (Playwright.box_x box, Playwright.box_width box) in
+    let* left, width = bounds header in
+    let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 14.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 41.) (y +. 14.) in
+    let* current, preview = bounds header in
+    Fest.equal preview (Float.round width +. 40.) Fest.expect;
+    Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+    let* () = Playwright.mouse_up mouse in
+    let* _, saved = bounds header in
+    Fest.equal saved preview Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-header-drag-reaches-clipped-pinned-columns" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-pin-drag" in
+    let pin name =
+      let* () = Pw.click_l (has_text env name ".ls-table-header-cell") in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Pin" "menuitem") in
+      E2e_assert.is_visible_l (has_text env name ".sticky-columns .ls-table-header-cell") in
+    let* _ = pin "Status" in
+    let* _ = pin "Priority" in
+    let* _ = Pw.eval_js env
+      {|(() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        table.style.maxWidth = '170px';
+        table.scrollLeft = table.scrollWidth - table.clientWidth - 100;
+      })()|} in
+    let* x, y = Pw.bounding_xy_l (Pw.q env ".ls-view-body .ls-table-rows") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Playwright.mouse_move mouse (x +. 56.) (y +. 16.) in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse (x +. 165.) (y +. 16.) in
+    let* _ = Playwright.wait_for_function (Pw.page env)
+      {|(() => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        const pinned = table.querySelector('.sticky-columns:has(.ls-table-resize-handle)');
+        return table.scrollLeft > 0 && pinned.getBoundingClientRect().right <= table.getBoundingClientRect().right + 1;
+      })()|} in
+    let* () = Keyboard.esc env in
+    let* () = Playwright.mouse_up mouse in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "table-footer-saves-only-confirmed-nonempty-titles" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -110,7 +166,7 @@ let () =
     let* () = Keyboard.enter env in
     let* _ = E2e_assert.is_visible_l
       (has_text env "First inline object" ".ls-view-body .ls-table-row") in
-    let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 0 in
     let* () = Pw.refresh env in
     let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 3 in
     let* () = E2e_assert.have_count_l
@@ -153,11 +209,11 @@ let () =
     let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
       ".ls-table-cell:focus:has(.table-block-title)") in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "table-multi-value-edit-and-sidebar-scrolling" (fun () ->
+  Fest.Promise.test "table-multi-value-edit-and-pane-scrolling" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* container = Ls_page.get_page_name env in
@@ -184,23 +240,24 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-block textarea:focus" in
     let* () = Keyboard.esc env in
     let* page = Api.ls_api_call env "editor.getPage" [| Api.str tag |] in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
-    let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-table-row" in
-    let* (aligned : bool) = Pw.eval_js env
-      {|(async () => {
-        const sidebar = document.querySelector('.sidebar-item-list');
-        const main = document.getElementById('main-content-container');
+    let* { Panes.side; main } =
+      Panes.open_beside env (Option.get (Api.get_uuid page ())) in
+    let* _ = E2e_assert.is_visible env (side ^ ".ls-table-row") in
+    let* (aligned : bool) = Pw.eval_js_arg env
+      {|(async ([side, other]) => {
+        const pane = document.querySelector(side + '.ls-pane-scroll');
+        const main = document.querySelector(other + '.ls-pane-scroll');
         const previous = main.scrollTop;
-        const top = sidebar.getBoundingClientRect().top;
-        const table = sidebar.querySelector('.ls-table-rows');
+        const top = pane.getBoundingClientRect().top;
+        const table = pane.querySelector('.ls-table-rows');
         const header = table.querySelector('.ls-table-header');
-        sidebar.scrollTop += table.getBoundingClientRect().top - top + 150;
+        pane.scrollTop += table.getBoundingClientRect().top - top + 150;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return table.getBoundingClientRect().top < top && main.scrollTop === previous &&
           Math.abs(header.getBoundingClientRect().top - top) <= 1;
-      })()|} in
+      })|} [| side; main |] in
     Fest.equal aligned true Fest.expect;
-    let* () = Pw.click env ".toggle-right-sidebar" in
+    let* () = Panes.close_all env in
     let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
     (* Wait for the debounced filter to take effect before adding an excluded row. *)
     let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note 1" in
@@ -210,7 +267,7 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
     let* () = Util.press_seq env "Outside results" in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" ".cp__right-sidebar.open") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" Panes.selected) in
     Fixtures.validate_graph env)
 
 let regex_quote s =
@@ -407,7 +464,7 @@ let () =
       let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
       let* () = Keyboard.enter env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
-      let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+      let* () = E2e_assert.have_count env ".ls-pane" 0 in
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
       Fixtures.validate_graph env))
@@ -516,6 +573,66 @@ let () =
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = loaded () in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "gallery-display-properties-persist-after-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = seed_table_view env "gallery-display-properties" in
+      let* () = select_view_type env "Gallery View" in
+      let* () = E2e_assert.have_count env ".ls-card-item" 2 in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
+      let* () =
+        Pw.click_l
+          (has_text env "Status" "[role='menuitemcheckbox']")
+      in
+      let* () = Util.double_esc env in
+      let assert_status_values () =
+        let* _ =
+          E2e_assert.is_visible_l
+            (has_text env "Open" ".ls-card-item .ls-gallery-card-property")
+        in
+        E2e_assert.is_visible_l
+          (has_text env "Closed" ".ls-card-item .ls-gallery-card-property")
+      in
+      let* _ = assert_status_values () in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click_l (has_text env "New view" ".views > button") in
+      let* _ = assert_status_values () in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "gallery-short-cards-keep-the-title-and-fields-accessible" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = seed_table_view env "gallery-short-cards" in
+      let* () = select_view_type env "Gallery View" in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
+      let show name = Pw.click_l (has_text env name "[role='menuitemcheckbox']") in
+      let* () = show "Status" in
+      let* () = show "Priority" in
+      let* () = show "Created At" in
+      let* () = Util.double_esc env in
+      let* () = E2e_assert.have_count_l (Util.get_by_text env "Card size" true) 0 in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Card size" true) in
+      let* () = Pw.fill_l (Pw.get_by_role env ~name:"Height" "slider") "100" in
+      let* _ = Playwright.wait_for_function_value (Env.page env)
+        {|(() => {
+          const card = document.querySelector('.ls-card-item');
+          if (card?.offsetHeight !== 100) return false;
+          const title = card.querySelector('.ls-gallery-card-title');
+          const open = title?.closest('button');
+          if (!open || open.offsetHeight < 36) return false;
+          const fields = card.querySelectorAll('.ls-gallery-card-property');
+          return fields.length === 3 && fields[0].getBoundingClientRect().top >=
+            title.getBoundingClientRect().bottom;
+        })()|} in
+      let* () = Util.double_esc env in
+      let* () = Pw.click_l (Playwright.locator_first (Pw.q env ".ls-card-item button[aria-label^='Open ']")) in
+      E2e_assert.have_count env ".ls-card-item" 0))
 
 let () =
   Fest.Promise.test "table-row-selection-shows-action-bar-test" (fun () ->
@@ -628,7 +745,7 @@ let () =
       let choose ?modifiers row =
         let* () = Pw.hover_l row in
         Pw.click_l ?modifiers (Pw.sub row "[aria-label='Select row']") in
-      let title row = Pw.text_of_l (Pw.sub row "a.page-ref") in
+      let title row = Pw.text_of_l (Pw.sub row "a.page-ref[data-uuid]") in
       let* start = title first in
       let* () = choose first in
       let* () = scroll `Bottom in
@@ -705,7 +822,11 @@ let () =
         {|(() => {
           const tabs = document.querySelector('.ls-view-head-left');
           const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
-          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
+          const selected = tabs.querySelector('.ls-view-tab[aria-pressed=true]');
+          const other = tabs.querySelector('.ls-view-tab[aria-pressed=false]');
+          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth
+            && getComputedStyle(selected).touchAction === 'pan-y pinch-zoom'
+            && getComputedStyle(other).touchAction === 'auto';
         })()|} in
       Fixtures.validate_graph env))
 
@@ -727,6 +848,223 @@ let () =
       check_width ()))
 
 let () =
+  Fest.Promise.test "table-header-drag-previews-cancels-and-persists" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj { width = 1320; height = 680 }] in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header name = has_text env name ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l (header "Backlinks") in
+      let* bounds = Playwright.bounding_box (header "Backlinks") in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let x, y = Playwright.box_x box, Playwright.box_y box in
+      let* left, _ = Pw.bounding_xy_l (header "Updated At") in
+      let shifted = left +. Playwright.box_width box in
+      let mouse = Playwright.page_mouse page in
+      let move pos = Playwright.mouse_move mouse (pos +. 30.) (y +. 16.) in
+      let grab () =
+        let* () = move x in
+        Playwright.mouse_down mouse in
+      let expect_positions backlinks updated =
+        Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = name => headers.find(h => h.innerText === name)?.getBoundingClientRect();
+            const a = rect('Backlinks'), b = rect('Updated At');
+            return a && b && Math.abs(a.left - %f) < 1 && Math.abs(b.left - %f) < 1;
+          })()|} backlinks updated) in
+      let* () = grab () in
+      let* () = move (x -. 24.) in
+      let* _ = expect_positions (x -. 24.) left in
+      let* () = move left in
+      let* _ = expect_positions left shifted in
+      let* () = Keyboard.esc env in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = expect_positions x left in
+      let* () = grab () in
+      let* () = move left in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = expect_positions left shifted in
+      (* The press that belongs to the completed drag is queued behind the
+         window pointerup. Give that queued activation a chance to arrive,
+         then verify it neither opens the header menu nor poisons the next
+         intentional click. *)
+      let* () = Pw.wait_timeout env 100. in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
+      let* () = Pw.click_l (header "Backlinks") in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      let* () = Keyboard.esc env in
+      let* () = Pw.wait_for_hidden env "[role='menu']" in
+      let* () = Pw.refresh env in
+      let* _ = expect_positions left shifted in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-header-drag-without-release-click-allows-later-click" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj { width = 1320; height = 680 }] in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header name = has_text env name ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l (header "Backlinks") in
+      let* bounds = Playwright.bounding_box (header "Backlinks") in
+      let box = Option.get (Js.Nullable.toOption bounds) in
+      let* left, _ = Pw.bounding_xy_l (header "Updated At") in
+      let shifted = left +. Playwright.box_width box in
+      let expect_positions backlinks updated =
+        Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = name => headers.find(h => h.innerText === name)?.getBoundingClientRect();
+            const a = rect('Backlinks'), b = rect('Updated At');
+            return a && b && Math.abs(a.left - %f) < 1 && Math.abs(b.left - %f) < 1;
+          })()|} backlinks updated) in
+      (* Synthetic pointer events exercise the native-style path where the
+         release itself produces no click. They are asynchronous so the drag
+         measurement can complete and the drop can commit the reorder. *)
+      let* (release : float array) = Pw.eval_js env
+        {|(async () => {
+          const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+          const source = headers.find(h => h.innerText === 'Backlinks');
+          const target = headers.find(h => h.innerText === 'Updated At');
+          const sourceRect = source.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const sx = sourceRect.left + 30, y = sourceRect.top + 16, rx = targetRect.left + 30;
+          const common = {bubbles: true, cancelable: true, pointerId: 77, pointerType: 'mouse', isPrimary: true};
+          const at = document.elementFromPoint(sx, y) || source;
+          const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          at.dispatchEvent(new PointerEvent('pointerdown', {...common, clientX: sx, clientY: y, button: 0, buttons: 1}));
+          for (const x of [sx + 12, (sx + rx) / 2, rx]) {
+            window.dispatchEvent(new PointerEvent('pointermove', {...common, clientX: x, clientY: y, button: 0, buttons: 1}));
+            await frame();
+          }
+          window.dispatchEvent(new PointerEvent('pointerup', {...common, clientX: rx, clientY: y, button: 0, buttons: 0}));
+          return [rx, y];
+        })()|} in
+      let* _ = expect_positions left shifted in
+      (* Once the release-click dispatch window has passed, a fresh click at
+         the same coordinates belongs to the remounted header and must not be
+         intercepted by the completed drag's one-shot release suppression. *)
+      let* () = Pw.wait_timeout env 50. in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse release.(0) release.(1) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_up mouse in
+      let* _ = E2e_assert.is_visible env "[role='menu']" in
+      Fixtures.validate_graph env))
+
+let start_header_drag env =
+  let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+  let header = ".ls-all-pages button[aria-label='Backlinks']" in
+  let* _ = Pw.wait_for env header in
+  (* Synthetic pointer events let us omit the release click. *)
+  let* _ = Pw.eval_js_arg env
+    {|async selector => {
+      const button = document.querySelector(selector);
+      const {left, top} = button.getBoundingClientRect();
+      const down = {bubbles: true, button: 0, buttons: 1, clientX: left + 30, clientY: top + 16};
+      button.dispatchEvent(new PointerEvent('pointerdown', down));
+      await new Promise(requestAnimationFrame);
+      window.dispatchEvent(new PointerEvent('pointermove', {...down, clientX: left + 44}));
+    }|} header in
+  Js.Promise.resolve (Pw.q env header)
+
+let () =
+  List.iter (fun event ->
+    Fest.Promise.test ("table-header-drag-enter-after-" ^ event) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* header = start_header_drag env in
+        let* x, y = Pw.bounding_xy_l header in
+        let* _ = Pw.eval_js_arg env
+          {|({event, x, y}) => window.dispatchEvent(event === 'blur' ? new Event(event) :
+              new PointerEvent(event, {button: 0, clientX: x + 30, clientY: y + 16}))|}
+          [%mel.obj {event; x; y}] in
+        let* () = Playwright.focus header in
+        let* () = Keyboard.enter env in
+        E2e_assert.is_visible_l (Pw.q env "[role='menu']"))))
+    ["pointercancel"; "blur"; "pointerup"]
+
+let () =
+  List.iter (fun (name, interrupt) ->
+    Fest.Promise.test ("table-header-drag-click-after-" ^ name) (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* _ = start_header_drag env in
+        let* () = interrupt env in
+        let* () = Pw.click env "#search-button" in
+        E2e_assert.is_visible_l (Pw.q env ".cp__cmdk input"))))
+    [ "escape", Keyboard.esc
+    ; "escape-cancel", (fun env ->
+        let* () = Keyboard.esc env in
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointercancel'))|})
+    ; "lost-release", (fun env ->
+        Pw.eval_js env {|window.dispatchEvent(new PointerEvent('pointermove', {buttons: 0}))|}) ]
+
+let () =
+  Fest.Promise.test "table-header-drag-scrolls-only-after-horizontal-motion" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* scroll = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '360px';
+          table.scrollLeft = 335;
+          return table.scrollLeft;
+        })()|} in
+      let* x, y = Pw.bounding_xy_l header in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 20.) (y +. 48.) in
+      let* held = Pw.eval_js env
+        {|new Promise(resolve => setTimeout(() =>
+          resolve(document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft), 200))|} in
+      Fest.equal (held : int) scroll Fest.expect;
+      let* () = Playwright.mouse_move mouse (x +. 8.) (y +. 48.) in
+      let* _ = Playwright.wait_for_function page (Printf.sprintf
+        {|(() => document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft < %d)()|} scroll) in
+      let* () = Keyboard.esc env in
+      let* () = Playwright.mouse_up mouse in
+      Fixtures.validate_graph env))
+
+let cancel_resize env =
+  Pw.eval_js env
+    {|(() => {
+      const grip = document.querySelector('.ls-all-pages .ls-table-resize-handle:active');
+      grip.dispatchEvent(new PointerEvent('pointercancel', {bubbles:true, pointerId:1}));
+    })()|}
+
+let () =
+  Fest.Promise.test "all-pages-resize-preserves-the-scroll-position-on-cancel" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let header = has_text env "Tags" ".ls-all-pages .ls-table-header-cell" in
+      let* _ = E2e_assert.is_visible_l header in
+      let* (right : int) = Pw.eval_js env
+        {|(() => {
+          const table = document.querySelector('.ls-all-pages .ls-table-rows');
+          table.style.maxWidth = '480px';
+          table.scrollLeft = table.scrollWidth;
+          return table.scrollLeft;
+        })()|} in
+      Fest.equal (right > 60) true Fest.expect;
+      let offset () = Pw.eval_js env {|document.querySelector('.ls-all-pages .ls-table-rows').scrollLeft|} in
+      let* x, y = Pw.bounding_xy_l (Pw.sub header ".ls-table-resize-handle") in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_move mouse (x +. 1.) (y +. 16.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x -. 59.) (y +. 16.) in
+      let* during = offset () in
+      let* () = cancel_resize env in
+      let* () = Playwright.mouse_up mouse in
+      let* after = offset () in
+      Fest.equal after right Fest.expect;
+      Fest.equal during right Fest.expect;
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
     let check_width width =
       Fixtures.with_page_open (fun env ->
@@ -739,22 +1077,51 @@ let () =
           let* _ = E2e_assert.is_visible_l column in
           let* rect = Playwright.bounding_box column in
           Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
-        let drag delta =
+        let drag ?(cancel = false) delta =
           let* before = measure () in
+          let* left, _ = Pw.bounding_xy_l column in
           let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
           let mouse = Playwright.page_mouse page in
           let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
           let* () = Playwright.mouse_down mouse in
           let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
             [%mel.obj { steps = 6 }] in
+          let* preview = measure () in
+          Fest.equal preview (Float.round before +. delta) Fest.expect;
+          let* current, _ = Pw.bounding_xy_l column in
+          Fest.equal (abs_float (current -. left) <= 1.) true Fest.expect;
+          let* (aligned : bool) = Pw.eval_js env
+            {|(() => {
+              const table = document.querySelector('.ls-all-pages .ls-table-rows');
+              const headers = [...table.querySelectorAll('.ls-table-header-cell')];
+              const i = headers.findIndex(h => h.innerText === 'Backlinks');
+              const header = headers[i].getBoundingClientRect();
+              const body = table.querySelector('.ls-table-row').querySelectorAll('.ls-table-cell')[i].getBoundingClientRect();
+              return body.left === header.left && body.width === header.width;
+            })()|} in
+          Fest.equal aligned true Fest.expect;
+          let* () = if cancel then cancel_resize env else Js.Promise.resolve () in
           let* () = Playwright.mouse_up mouse in
           let* after = measure () in
-          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Fest.equal after (if cancel then before else preview) Fest.expect;
           Js.Promise.resolve after in
+        let* _ = drag ~cancel:true 70. in
         let* saved = drag 10. in
+        let* x, _ = Pw.bounding_xy_l column in
+        let next_width = if width = 960 then 1440 else 960 in
+        let* () = set_viewport_size page [%mel.obj { width = next_width; height = 680 }] in
+        let* _ = Playwright.wait_for_function page (Printf.sprintf
+          {|(() => {
+            const headers = [...document.querySelectorAll('.ls-all-pages .ls-table-header-cell')];
+            const rect = headers.find(h => h.innerText === 'Backlinks').getBoundingClientRect();
+            return Math.abs(rect.left - %f) > 10 && rect.width === %f;
+          })()|} x saved) in
+        let* adapted, _ = Pw.bounding_xy_l column in
         let* () = Pw.refresh env in
         let* restored = measure () in
         Fest.equal restored saved Fest.expect;
+        let* reopened, _ = Pw.bounding_xy_l column in
+        Fest.equal reopened adapted Fest.expect;
         let* _ = drag (-7.) in
         Fixtures.validate_graph env) in
     let* () = check_width 960 in
@@ -787,6 +1154,35 @@ let () =
       Fixtures.validate_graph env))
 
 let () =
+  Fest.Promise.test "view-tab-drag-previews-and-persists" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* _ = Api.ls_api_call env "app.pushState" [|Api.str "all-pages"; Api.obj []|] in
+      let* () = Pw.click env ".views .ls-add-view" in
+      let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+      let* () = Util.press_seq env "Projects" in
+      let* () = Keyboard.enter env in
+      let tab = Pw.q env ".views > button[aria-label='Projects']" in
+      let* _ = E2e_assert.is_visible_l tab in
+      let* _ = Playwright.wait_for_function_value page
+        {|!document.querySelector('.views').getAnimations({subtree:true}).length|} in
+      let* x, y = Pw.bounding_xy_l tab in
+      let* left, _ = Pw.bounding_xy_l (Pw.q env ".views > button:first-child") in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 30.) (y +. 12.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 15.) (y +. 12.) in
+      let* _ = Playwright.wait_for_function_value page
+        {|Math.abs(parseFloat(getComputedStyle(document.querySelector('.views [aria-label="Projects"]')).left) + 15) < 1|} in
+      let* () = Playwright.mouse_move mouse left (y +. 12.) in
+      let* () = Playwright.mouse_up mouse in
+      let first = ".views > button:first-child[aria-label='Projects'][aria-pressed=true]" in
+      let* _ = E2e_assert.is_visible env first in
+      let* () = Pw.refresh env in
+      let* _ = E2e_assert.is_visible env first in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "view-lifecycle-and-display-type-persistence-test"
     (fun () ->
     let* env = env in
@@ -808,14 +1204,30 @@ let () =
         (has_text env object_title ".ls-view-body")
     in
     let* () = Pw.click env ".views button.ls-add-view" in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
+    let* () = Keyboard.esc env in
     let* () =
       Pw.click_l (has_text env "New view" ".views > button")
     in
     let* () =
       Pw.click_l (has_text env "Rename" "[role='menuitem']")
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* original = Pw.input_value env ".block-title-wrap input" in
+    let* () = Pw.fill env ".block-title-wrap input" "Discard this draft" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* restored = Pw.input_value env ".block-title-wrap input" in
+    Fest.deep_equal restored original Fest.expect;
     let* () = Pw.click env "[role='menu'] .block-title-wrap" in
     let* () = Util.press_seq env view_title in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
     let* () = Keyboard.enter env in
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
@@ -879,6 +1291,38 @@ let goto_asset_tag_page env =
   let uuid = Option.value ~default:"" (Api.get_uuid asset_tag ()) in
   Api.ls_api_call env "app.pushState"
     [| Api.str "page"; Api.obj [ "name", Api.str uuid ]; Api.null |]
+
+let check_gallery_fields env table_only =
+  let* _ = E2e_assert.is_visible_l (has_text env table_only ".ls-table-header-cell") in
+  let* () = Pw.click env ".views button.ls-add-view" in
+  let* () = E2e_assert.is_visible_l (has_text env "New view" ".views > button") in
+  let* () = select_view_type env "Gallery View" in
+  let* _ = E2e_assert.is_visible env ".ls-card-item" in
+  let* () = open_view_more_actions env in
+  let* () = Pw.hover_l (Util.get_by_text env "Display properties" true) in
+  let created = Pw.get_by_role env ~name:"Created At" "menuitemcheckbox" in
+  let* () = E2e_assert.is_visible_l created in
+  let* () = E2e_assert.have_count_l (Util.get_by_text env table_only true) 0 in
+  let* () = Pw.click_l created in
+  let* () = Util.double_esc env in
+  E2e_assert.is_visible_l (has_text env "Created At" ".ls-gallery-card-property")
+
+let () =
+  Fest.Promise.test "gallery-all-pages-omits-backlinks-from-display-properties" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      check_gallery_fields env "Backlinks"))
+
+let () =
+  Fest.Promise.test "gallery-assets-omits-file-from-display-properties" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "Assets" in
+      let* _ = upload_asset_file env "Gallery document" "txt" "text/plain" "hello" in
+      let* () = Util.double_esc env in
+      let* _ = goto_asset_tag_page env in
+      check_gallery_fields env "File"))
 
 let () =
   Fest.Promise.test "table-search-keeps-focus-through-debounced-refresh-test" (fun () ->
@@ -1013,7 +1457,7 @@ let () =
         (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
     in
     let* () = Pw.click_l (view_action_button env "plus") in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     let* () = Util.wait_editor_visible env in
     let* () = Util.press_seq env "New table object" in
     let* () = Util.exit_edit env in
@@ -1021,6 +1465,38 @@ let () =
       E2e_assert.is_visible_l
         (has_text env "New table object" ".ls-view-body .ls-table-row")
     in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-property-picker-anchors-and-submenus-dismiss-on-leave" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* _ = seed_table_view env "table-picker-controls" in
+    let trigger = "button[id^='view-add-property-']" in
+    let input = ".ls-property-select-input" in
+    let* () = Pw.click env trigger in
+    let* _ = E2e_assert.is_visible env input in
+    let* (anchored : bool) = Pw.eval_js env
+      {|(() => {
+        const button = document.querySelector("button[id^='view-add-property-']").getBoundingClientRect();
+        const picker = document.querySelector('.ls-property-select-input').getBoundingClientRect();
+        return picker.left < button.right && picker.right >= button.left - 32
+          && Math.abs(picker.top - button.bottom) < 40;
+      })()|} in
+    Fest.deep_equal anchored true Fest.expect;
+    let* () = Pw.fill env input "Table test field" in
+    let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
+    let* () = Pw.click_l (Util.get_by_text env "Text" true) in
+    let* _ = E2e_assert.is_visible_l (has_text env "Table test field" ".ls-table-header-cell") in
+    let* () = open_view_more_actions env in
+    let* () = open_view_submenu env "Columns visibility" in
+    let* () = Pw.hover_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ~timeout:3000. "[role='menuitemcheckbox']" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* () = Keyboard.esc env in
     Fixtures.validate_graph env)
 
 let () =
@@ -1039,12 +1515,17 @@ let () =
         (has_text env "Status" ".ls-table-header-cell")
         0
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env "[role='menuitemcheckbox']" in
+    let* () = Pw.hover_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']") in
     let* () = Util.double_esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Columns visibility" in
     let* () =
       Pw.click_l
-        (has_text env "Status" "[role='menuitemcheckbox']")
+        (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']")
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -1080,6 +1561,17 @@ let () =
         (has_text env "Closed" ".ls-view-body")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (Playwright.locator_nth (Pw.q env "button[id^='view-add-property-']") 1) in
+    let* _ = E2e_assert.is_visible env ".ls-property-select-input" in
+    let* (second_header : bool) = Pw.eval_js env
+      {|(() => {
+        const buttons = document.querySelectorAll("button[id^='view-add-property-']");
+        const picker = document.querySelector('.ls-property-select-input').closest('.ls-property-dialog').getBoundingClientRect();
+        const button = buttons[1].getBoundingClientRect();
+        return Math.min(Math.abs(picker.top - button.bottom), Math.abs(picker.bottom - button.top)) < 24;
+      })()|} in
+    Fest.deep_equal second_header true Fest.expect;
+    let* () = Keyboard.esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Sort groups by" in
     let* () =
@@ -1137,6 +1629,10 @@ let () =
     let* () =
       assert_body_text_order env "Alpha table object" "Beta table object"
     in
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Reverse sort for Name" "button") in
+    let* () = assert_body_text_order env "Beta table object" "Alpha table object" in
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Reverse sort for Name" "button") in
+    let* () = assert_body_text_order env "Alpha table object" "Beta table object" in
     let* _v = sort_table_column env "Priority" "Sort ascending" in
     let* () =
       assert_body_text_order env "Beta table object" "Alpha table object"
@@ -1184,6 +1680,13 @@ let () =
     in
     let* packed = packing 60 in
     Fest.equal packed true Fest.expect;
+    let* aligned = Pw.eval_js env
+      {|(() => {
+        const cards = [...document.querySelectorAll('.ls-card-item')].map(el => el.getBoundingClientRect());
+        return cards[0].height < 140 && cards.slice(3).every((card, i) =>
+          Math.abs(card.left - cards[i % 3].left) < 1 && card.width === cards[i % 3].width);
+      })()|} in
+    Fest.equal aligned true Fest.expect;
     let first = Playwright.locator_first cards in
     let* () = Playwright.hover first in
     let* _ = Pw.click_l (Playwright.locator_locator first "[aria-label='Select row']") in
@@ -1272,3 +1775,27 @@ let () =
         })()|} in
       Fest.deep_equal copies [| true; true; true |] Fest.expect;
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "view-type-picker-stays-compact-across-widths" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* _ = seed_table_view env "narrow-switch" in
+      let page = Pw.page env in
+      let assert_picker icon =
+        let* _ = E2e_assert.is_visible env
+          (Printf.sprintf ".view-actions button[aria-label='View Type'] [data-name='app:%s']" icon) in
+        E2e_assert.have_count env
+          ".view-actions button:is([aria-label='Table View'], [aria-label='List View'], \
+           [aria-label='Gallery View'], [aria-label='Columns visibility'], [aria-label='Display properties'])" 0
+      in
+      let* () = assert_picker "table" in
+      let* () = set_viewport_size page [%mel.obj {width = 420; height = 740}] in
+      let* () = select_view_type env "Gallery View" in
+      let* _ = E2e_assert.have_count env ".ls-card-item" 2 in
+      let* () = assert_picker "layout-grid" in
+      let* () = set_viewport_size page [%mel.obj {width = 1080; height = 740}] in
+      let* () = assert_picker "layout-grid" in
+      let* () = select_view_type env "Table View" in
+      let* () = assert_picker "table" in
+      E2e_assert.is_visible_l (has_text env "Beta table object" ".ls-view-body .ls-table-row")))

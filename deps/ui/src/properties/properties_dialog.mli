@@ -17,7 +17,6 @@ type phase =
   | Value_edit of W.t
 type placement =
     Centered
-  | Point of float * float
   | Anchor_rect of (float * float * float * float)
   | Trigger of string
   | Dialog_trigger of string
@@ -27,6 +26,7 @@ type dlg_state = {
   d_placement : placement;
   mutable d_phase : phase;
   mutable d_phase_sig : phase Signal.state option;
+  mutable d_flush_time : unit -> unit;
 }
 val current : dlg_state option ref
 val current_on_close : (unit -> unit) ref
@@ -47,7 +47,7 @@ val open_at :
   remove:bool -> phase:phase -> placement -> target -> unit
 val open_dialog :
   ?on_close:(unit -> unit) ->
-  ?remove:bool -> ?phase:phase -> ?anchor:float * float -> target -> unit
+  ?remove:bool -> ?phase:phase -> target -> unit
 val trigger :
   key:string ->
   ?margin_left:int ->

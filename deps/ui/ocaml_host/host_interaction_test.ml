@@ -3,6 +3,33 @@ open Lui_protocol
 let check message condition = if not condition then failwith message
 
 let () =
+  let shortcut = Host_interaction.windows_window_shortcut in
+  let ctrl = { Lui_window.Input.mods_none with ctrl = true } in
+  let both = { ctrl with shift = true } in
+  check "Ctrl+R restarts the renderer" (shortcut ctrl ~repeat:false "r" = Some `Restart);
+  check "Ctrl+Shift+N opens a window" (shortcut both ~repeat:false "n" = Some `New_window);
+  List.iter (fun (mods, key) ->
+    check "Window shortcuts require exact modifiers and a fresh press"
+      (shortcut mods ~repeat:true key = None
+       && shortcut { mods with ctrl = false } ~repeat:false key = None
+       && shortcut { mods with shift = not mods.shift } ~repeat:false key = None
+       && shortcut { mods with alt = true } ~repeat:false key = None
+       && shortcut { mods with meta = true } ~repeat:false key = None))
+    [ctrl, "r"; both, "n"]
+
+let () =
+  let leaves = Host_interaction.code_block_leave_chord in
+  let chord = { Lui_window.Input.mods_none with alt = true; shift = true } in
+  check "Alt+Shift+K and Alt+Shift+J are the code block chords"
+    (leaves (Lui_window.Input.Other 14) chord && leaves (Lui_window.Input.Other 13) chord);
+  check "Other modifiers and keys keep their text input"
+    (not (leaves (Lui_window.Input.Other 15) chord)
+     && not (leaves (Lui_window.Input.Other 14) { chord with shift = false })
+     && not (leaves (Lui_window.Input.Other 14) { chord with alt = false })
+     && not (leaves (Lui_window.Input.Other 14) { chord with meta = true })
+     && not (leaves (Lui_window.Input.Other 14) { chord with ctrl = true }))
+
+let () =
   let allowed = Host_interaction.read_copy_allowed in
   check "A rendered block can supply Copy on the document" (allowed ~target:"text" ~focused:"");
   List.iter (fun kind ->
@@ -930,6 +957,23 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (1,Popover); CreateNode (2,DropdownMenu); CreateNode (3,MenuItem);
+     CreateNode (4,Text); InsertChild (1,2,0); InsertChild (2,3,0);
+     InsertChild (1,4,1)];
+  let parent = Lui_scene.rect 0. 0. 100. 40.
+  and menu = Lui_scene.rect 0. 40. 100. 80. in
+  let rect_of = function 1 -> parent | 2 -> menu | _ -> Lui_scene.rect 0. 0. 0. 0. in
+  let clip = Host_interaction.clip_to_scroll_ancestors ~store ~rect_of in
+  check "In-flow content remains clipped by its popover"
+    (Lui_scene.rect_empty (clip 4 menu));
+  check "A promoted menu escapes its ancestor popover's clip" (clip 2 menu = menu);
+  check "A promoted menu's own clip still applies to its items"
+    (clip 3 (Lui_scene.rect 0. 0. 100. 120.) = menu);
+  print_endline "native promoted popup clipping: OK"
+
+let () =
+  let store = Lui_store.create () in
   List.iter (Lui_store.apply_op store) [CreateNode (1,Column);
     CreateNode (2,Text); CreateNode (3,Column); CreateNode (4,Text);
     CreateNode (5,Text); CreateNode (6,Column);
@@ -1049,9 +1093,9 @@ let () =
   Host_interaction.advance_frame ui host ~now:601. ~reduced_motion:false;
   apply [SetProp (1,ProgressValue,FloatValue 1.)];
   step 601.15;
-  expect "The right sidebar does not animate toward its collapsed endpoint" (value ()>0.75 && value ()<1.);
+  expect "A trailing pane does not animate toward its collapsed endpoint" (value ()>0.75 && value ()<1.);
   step 601.31;
-  expect "The right sidebar does not reach its collapsed endpoint" (value ()=1.);
+  expect "A trailing pane does not reach its collapsed endpoint" (value ()=1.);
   (* Pointer resize mirrors the direct value before the application echoes it. *)
   Lui_store.apply_op store (SetProp (1,ProgressValue,FloatValue 0.6));
   apply [SetProp (1,ProgressValue,FloatValue 0.6)];
@@ -1146,7 +1190,7 @@ let () =
   input (Lui_window.Input.Move (201.,50.));
   expect "Popup content inherits a divider cursor from a background split" (cursor 7="default");
   Lui_store.apply_op store (SetProp (5,Cursor,StringValue "pointer"));
-  expect "An explicit pointer should use the native arrow" (cursor 5="default");
+  expect "An explicit pointer should use the native hand" (cursor 5="pointer");
   List.iter prerr_endline (List.rev !failures);
   check "Native split cursor regression" (!failures=[]);
   print_endline "native split resize cursor: OK"
@@ -1156,9 +1200,11 @@ let () =
   let store=Lui_store.create () and rects=Lui_window.Rects.create () in
   List.iter (Lui_store.apply_op store)
     [ CreateNode (1,Column); CreateNode (2,Link); CreateNode (3,Text);
-      CreateNode (4,Box); CreateNode (5,Box); CreateNode (6,Box);
+      CreateNode (4,Row); CreateNode (5,Box); CreateNode (6,Box);
       CreateNode (7,Link); CreateNode (8,Box); CreateNode (9,Box);
       CreateNode (10,Link); CreateNode (11,Box);
+      CreateNode (12,Link); CreateNode (13,Text);
+      SetProp (12,StyleClass,StringValue "external-link");
       SetProp (2,StyleClass,StringValue "page-ref");
       SetProp (4,StyleClass,StringValue "bullet-container cursor");
       SetProp (5,StyleClass,StringValue "bullet-container");
@@ -1170,7 +1216,7 @@ let () =
       InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (1,4,1);
       InsertChild (1,5,2); InsertChild (1,6,3); InsertChild (1,7,4);
       InsertChild (1,8,5); InsertChild (1,9,6); InsertChild (1,10,7);
-      InsertChild (1,11,8) ];
+      InsertChild (1,11,8); InsertChild (1,12,9); InsertChild (12,13,0) ];
   let ui=Lui_window.Ui.create () in
   let cursor ?(shift=false) id=Host_interaction.pointer_cursor ~shift ui store rects id in
   let failures=ref [] in
@@ -1179,7 +1225,10 @@ let () =
     expect (name ^ " lost its Shift sidebar cursor") (cursor ~shift:true id="e-resize");
     expect (name ^ " keeps its Shift cursor after release") (cursor id<>"e-resize"))
     [2,"page-ref";4,"bullet";6,"main page title";7,"tag";8,"page title";
-     9,"journal title";10,"block ref"];
+     9,"journal title";10,"block ref";12,"external link";13,"external link label"];
+  expect "Clickable bullets should show the hand cursor" (cursor 4="pointer");
+  expect "Link labels should inherit the hand cursor" (cursor 3="pointer");
+  expect "Block refs should show the hand cursor" (cursor 10="pointer");
   expect "A link child does not inherit the Shift cursor target" (cursor ~shift:true 3="e-resize");
   expect "A bullet without its interactive cursor class became a Shift target" (cursor ~shift:true 5<>"e-resize");
   expect "An unrelated node became a Shift cursor target" (cursor ~shift:true 11<>"e-resize");
@@ -1231,6 +1280,29 @@ let () =
   print_endline "native keyboard navigation: OK"
 
 let () =
+  let first ?(menu_open=false) ?(overlay_open=false) ?(selection_bar_chrome=false)
+      ?(selection_active=false) ?(initial_selection_available=false) ?(focused_in_main=false) () =
+    Host_interaction.outliner_vertical_key_first ~menu_open ~overlay_open
+      ~selection_bar_chrome ~selection_active ~initial_selection_available ~focused_in_main in
+  check "An active outliner selection keeps vertical arrows before native navigation"
+    (first ~selection_active:true ());
+  check "An initial outliner selection in the main surface owns vertical arrows"
+    (first ~initial_selection_available:true ~focused_in_main:true ());
+  check "A focused outside pane keeps its scrolling when no selection is active"
+    (not (first ~initial_selection_available:true ~focused_in_main:false ()));
+  check "The document keeps scrolling when no outliner target exists"
+    (not (first ~focused_in_main:true ()));
+  check "Open menus keep vertical arrow navigation"
+    (not (first ~menu_open:true ~selection_active:true ~initial_selection_available:true
+       ~focused_in_main:true ()));
+  check "Ordinary overlays keep vertical arrow navigation"
+    (not (first ~overlay_open:true ~selection_active:true ~initial_selection_available:true
+       ~focused_in_main:true ()));
+  check "Selection chrome keeps outliner arrows over its overlay"
+    (first ~overlay_open:true ~selection_bar_chrome:true ~selection_active:true ());
+  print_endline "native outliner vertical key ownership: OK"
+
+let () =
   let store = Lui_store.create () in
   Lui_store.apply_batch store {generation=1;ops=[
     CreateNode (1,Scroll); CreateNode (2,Column); CreateNode (3,Scroll);
@@ -1268,3 +1340,103 @@ let () =
     (measure 900. = [FrameChanged (2,4.,20.,450.,500.)]);
   apply [DetachSubtree 1];
   check "Detached views release frame observers" (measure 400. = [])
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, MenuItem);
+      SetProp (1, AccessibilityIdentifier, StringValue "property-submenu-trigger-7");
+      CreateNode (2, MenuItem); CreateNode (3, Text); InsertChild (1,3,0) ];
+  let paint ?(hovered=0) ~keyboard id = Host_interaction.property_menu_paint_state store ~keyboard ~hovered id in
+  let focused = {Lui_paint.state_neutral with focused=true; focus_within=true} in
+  let keyboard = {focused with focus_visible=true} in
+  check "Pointer dismissal leaves no highlight on the property submenu trigger"
+    (paint ~keyboard:false 1 {focused with hovered=true} = Lui_paint.state_neutral);
+  check "Returning the pointer still highlights the trigger"
+    (paint ~keyboard:false ~hovered:1 1 focused).hovered;
+  check "The trigger label is inside the hover area"
+    (paint ~keyboard:false ~hovered:3 1 focused).hovered;
+  check "Moving over another row clears the restored keyboard highlight"
+    (paint ~keyboard:false ~hovered:2 1 keyboard = Lui_paint.state_neutral);
+  check "Keyboard navigation retains the trigger highlight"
+    (paint ~keyboard:true 1 keyboard = keyboard);
+  check "Other menu items keep their normal focus treatment"
+    (paint ~keyboard:false 2 focused = focused)
+
+let () =
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, MenuTrigger); CreateNode (2, DropdownMenu);
+      CreateNode (3, MenuTrigger); SetProp (3, TextValue, StringValue "Align");
+      CreateNode (4, DropdownMenu); CreateNode (5, MenuItem);
+      CreateNode (6, MenuItem); SetProp (6, TextValue, StringValue "Copy");
+      SetProp (6, PressEnabled, BoolValue true);
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
+      InsertChild (4,5,0); InsertChild (2,6,1) ];
+  let hover = Host_interaction.hover_submenu ui store in
+  let menu () = Lui_window.Ui.open_menu ui in
+  hover [1];
+  check "Hover cannot open the root menu" (menu () = 0);
+  ignore (Lui_window.Ui.open_accessible_menu ui store 1);
+  hover [3;2;1];
+  check "Hover opens Align without a click" (menu () = 4);
+  hover [5;4;3;2;1];
+  check "Moving into Align keeps the child open" (menu () = 4);
+  hover [6;2;1];
+  check "The sibling row restores the parent" (menu () = 2);
+  Lui_store.apply_op store (SetProp (3, Enabled, BoolValue false));
+  hover [3;2;1];
+  check "Disabled triggers stay closed" (menu () = 2);
+  Lui_store.apply_op store (SetProp (3, Enabled, BoolValue true));
+  let rects = Lui_window.Rects.create () in
+  List.iter (fun (id, r) -> Hashtbl.add rects id r)
+    [ 1, Lui_scene.rect 0. 0. 160. 24.; 2, Lui_scene.rect 0. 24. 160. 48.;
+      3, Lui_scene.rect 0. 24. 160. 24.; 4, Lui_scene.rect 160. 24. 120. 24.;
+      5, Lui_scene.rect 160. 24. 120. 24.; 6, Lui_scene.rect 0. 48. 160. 24. ];
+  let open Lui_window in
+  Ui.set_content_rect ui (Rects.get rects);
+  let pointer x y input =
+    let path = hit_path store rects ~x ~y in
+    ignore (Host_interaction.handle_menu_pointer ui store path input (fun () ->
+        Ui.handle ui store rects input));
+    ignore (Ui.store_changed ui store) in
+  pointer 60. 36. (Move (60., 36.));
+  check "Move onto Align reveals the submenu" (menu () = 4);
+  pointer 60. 36. (Button_down (60., 36., Left, 1, Input.mods_none));
+  pointer 60. 36. (Button_up (60., 36., Left, Input.mods_none));
+  check "Clicking the hovered trigger keeps Align open" (menu () = 4);
+  pointer 60. 60. (Move (60., 60.));
+  let actions = Ui.handle ui store rects (Input.Key_down (Return, Input.mods_none, false)) in
+  check "Enter after moving directly to Copy activates Copy"
+    (List.exists (function Dispatch (Press 6) -> true | _ -> false) actions)
+
+let () =
+  (* A promoted popup escapes the scroll clip of every ancestor outside
+     itself, while ordinary content inside the popup stays clipped by the
+     popup surface when that surface scrolls. *)
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Scroll); CreateNode (2, Popover); CreateNode (3, Column);
+      CreateNode (4, DropdownMenu); CreateNode (5, MenuItem); CreateNode (6, MenuItem);
+      CreateNode (7, Column);
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
+      InsertChild (4,5,0); InsertChild (2,6,1); InsertChild (1,7,1) ];
+  let rect_of = function
+    | 1 -> Lui_scene.rect 0. 0. 800. 600.
+    | 2 -> Lui_scene.rect 10. 10. 100. 34.
+    | 4 -> Lui_scene.rect 120. 100. 80. 15.
+    | _ -> Lui_scene.rect 0. 0. 0. 0. in
+  let clip id frame = Host_interaction.clip_to_scroll_ancestors ~store ~rect_of id frame in
+  let item_frame = Lui_scene.rect 120. 100. 80. 20. in
+  check "A nested promoted popup escapes the collapsed parent popover clip"
+    (clip 4 item_frame = item_frame);
+  check "Menu items inside the nested popup escape the parent popover clip"
+    ((clip 5 item_frame).h > 0.);
+  check "Ordinary rows inside the popover stay clipped by its scroll frame"
+    ((clip 6 item_frame).h = 0.);
+  check "Ordinary content outside any popup keeps its ancestor scroll clip"
+    ((clip 7 (Lui_scene.rect 0. 590. 40. 40.)).h = 10.);
+  Lui_store.apply_op store (SetProp (4, Overflow, StringValue "scroll"));
+  let clipped_by_own_popup = clip 5 item_frame in
+  check "Items inside a scrollable popup are still clipped by the popup surface"
+    (clipped_by_own_popup.h = 15. && clipped_by_own_popup.x = 120.)

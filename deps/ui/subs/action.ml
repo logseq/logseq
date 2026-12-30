@@ -19,7 +19,6 @@ type t =
   | Worker_event of string * Wire.t
   | Refresh_page
   | Toggle_left_sidebar
-  | Toggle_right_sidebar
   | Toggle_search
   | Block_content_changed of string * string
   | Title_edit_start
@@ -32,7 +31,7 @@ type t =
          target element; the toolbar-dots path passes its right-edge
          anchor as cx and the trigger rect as top/bottom *)
     (* coords, with_app_items, menu page uuid; uuid None = resolve
-       from the current route like cljs right-sidebar/get-current-page *)
+       from the current route *)
   | Appearance_set of bool
   | Dismiss_all (* Escape / outside click *)
   | Toast_push of Model.toast
@@ -40,7 +39,6 @@ type t =
   | Toast_dismiss_key of string
   | Toasts_clear
   | Unlinked_toggle_open
-  | Help_toggle
   | Rtc_state of Model.rtc (* rtc-sync-state broadcast *)
   | Rtc_state_clear (* a graph's sync is (re)starting — hide stale state *)
   | Search_index_notice of string
@@ -75,7 +73,6 @@ let tag (a : t) : string =
   | Worker_event (n, _) -> "worker-event:" ^ n
   | Refresh_page -> "refresh-page"
   | Toggle_left_sidebar -> "toggle-left-sidebar"
-  | Toggle_right_sidebar -> "toggle-right-sidebar"
   | Toggle_search -> "toggle-search"
   | Block_content_changed _ -> "block-content-changed"
   | Title_edit_start -> "title-edit-start"
@@ -89,7 +86,6 @@ let tag (a : t) : string =
   | Toast_dismiss_key _ -> "toast-dismiss-key"
   | Toasts_clear -> "toasts-clear"
   | Unlinked_toggle_open -> "unlinked-toggle-open"
-  | Help_toggle -> "help-toggle"
   | Rtc_state _ -> "rtc-state"
   | Rtc_state_clear -> "rtc-state-clear"
   | Search_index_notice _ -> "search-index-notice"

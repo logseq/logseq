@@ -38,11 +38,26 @@ include State_cell.Make (struct
   let name = "settings"
 end)
 
+let invalid_preference_warnings = Hashtbl.create 4
+
+let report_invalid_preference key =
+  if not (Hashtbl.mem invalid_preference_warnings key) then begin
+    Hashtbl.add invalid_preference_warnings key ();
+    Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ])
+  end
+
 let ensure ctx =
   if not (ready ()) then begin
-    let recent_days = match Ui_services.storage_get "highlight-recent-days" with
-      | Some value -> int_of_string (Ui_services.storage_unquote value)
-      | None -> 3 in
+    let recent_days =
+      match Ui_services.storage_get "highlight-recent-days" with
+      | Some value -> (
+          match int_of_string_opt (Ui_services.storage_unquote value) with
+          | Some days -> days
+          | None ->
+              report_invalid_preference "highlight-recent-days";
+              3)
+      | None -> 3
+    in
     mount ctx {initial with recent_days}
   end
 
@@ -163,31 +178,57 @@ let pull_journal repo =
          | None -> None)
      | _ -> None)
 
-let load () =
-  incr lifecycle_revision;
-  let r = repo () in
-  let current = capture_context () in
+(* The journal format belongs to the open graph, including when settings
+   are closed or edited from a separate window. *)
+let journal_request = ref 0
+
+let journal_context r =
+  incr journal_request;
+  let request = !journal_request in
   let cell = state () in
-  Signal.set cell { (value ()) with journal_uuid = None; date_format_saving = false };
-  let jour_p = pull_journal r in
+  fun () -> ready () && state () == cell && request = !journal_request && r = repo ()
+
+let load_journal_format r =
+  let current = journal_context r in
   ignore
-    (let* journal = jour_p in
+    ((let* journal = pull_journal r in
     let uuid, fmt =
       match journal with
       | Some (u, f) ->
-          (Some u, Option.value f ~default:"MMM do, yyyy")
-      | None -> (None, "MMM do, yyyy")
+          (Some u, Option.value f ~default:initial.date_format)
+      | None -> (None, initial.date_format)
     in
-    if current () then Runtime.signal_set cell
-      { (value ()) with
-        journal_uuid = uuid
-      ; date_format = fmt
-      };
+    if current () then begin
+      let s = value () in
+      if s.journal_uuid <> uuid || s.date_format <> fmt then
+        set (fun s -> {s with journal_uuid = uuid; date_format = fmt})
+    end;
     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+      if current () then Ui_services.log_error ("Journal format load failed", error);
+      Js.Promise.resolve ()))
 
-(* cljs settings-effect: body[data-settings-tab] + journal format refresh.
-   Uses Signal.set (no flush) — called during mount, the pending render
-   picks up the fresh value. *)
+let bind_journal_format ctx model =
+  let scope = ctx.Lui_ui.ui_scope in
+  let cell = state () in
+  (* A model publication on the same graph must preserve the settings
+     pane's controls and any save already in flight. *)
+  let repo_signal = Signal.own_signal scope (Signal.map (fun m -> m.Model.repo) model) in
+  let graph = Signal.own_signal scope (Signal.cutoff ( = ) repo_signal) in
+  let refresh () =
+    if not (Ui_services.env_publishing ()) then
+      Option.iter load_journal_format (Signal.get graph)
+  in
+  ignore (Signal.own scope (Signal.subscribe ~emit_initial:true graph (fun _ ->
+    Signal.update cell (fun s -> {s with journal_uuid = None;
+      date_format = initial.date_format; date_format_saving = false });
+    refresh ())));
+  let watch = { Subs_state.w_all = false; w_tags = [];
+    w_keys = [Subs_state.watch_key "attr" (Wire.Keyword "logseq.property.journal/title-format")] } in
+  let sub = Runtime.on_sync ~watch (fun _ ->
+    if ready () && state () == cell && not (value ()).date_format_saving then refresh ()) in
+  Signal.on_dispose scope (fun () -> Runtime.off_sync sub)
+
 let activate () =
   let tab =
     match !pending_tab with
@@ -195,7 +236,11 @@ let activate () =
     | None -> "general"
   in
   (Ui_services.dom_body ()).Ui_services.set_attr "data-settings-tab" tab;
-  if ready () then (Signal.set (state ()) { (value ()) with tab; query = ""; past = []; future = [] }; load ())
+  if ready () then begin
+    Signal.set (state ()) { (value ()) with tab; query = ""; past = []; future = [] };
+    if (value ()).journal_uuid = None then
+      Option.iter load_journal_format (Runtime.model ()).Model.repo
+  end
 
 let deactivate () =
   incr lifecycle_revision;
@@ -303,6 +348,14 @@ let storage_bool key ~default =
 let storage_set_bool key b =
   Ui_services.storage_set key (if b then "\"true\"" else "\"false\"")
 
+let supports_automatic_backups () =
+  String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ())
+
+let automatic_backups () = storage_bool "automatic-backups" ~default:true
+let set_automatic_backups on =
+  storage_set_bool "automatic-backups" on;
+  poke ()
+
 let document_mode () = storage_bool "mode?" ~default:false
 
 let toggle_document_mode () =
@@ -323,7 +376,7 @@ let set_recent_days days =
 let clear_recent () =
   if ready () then set (fun state -> {state with recent_blocks = Recent_blocks.empty})
 
-let refresh_recent uuids =
+let refresh_recent ~current:is_latest uuids =
   let state = value () in
   let current = capture_context () in
   let route = (Runtime.model ()).Model.route in
@@ -333,7 +386,7 @@ let refresh_recent uuids =
       Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]) uuids in
   ignore (let* result = Runtime.invoke2 "thread-api/get-blocks"
       (Wire.String (Runtime.repo ())) (Wire.Array items) in
-    if current () && (Runtime.model ()).Model.route = route
+    if is_latest () && current () && (Runtime.model ()).Model.route = route
        && (value ()).highlight_recent && (value ()).recent_days = state.recent_days then begin
       let rows = match result with Wire.Array rows | Wire.List rows -> rows
         | _ -> invalid_arg "recent blocks: invalid get-blocks response" in
@@ -372,15 +425,6 @@ let toggle_wide_mode () =
 
 let set_shortcut_tooltip on =
   storage_set_bool "shortcut-tooltip?" on;
-  poke ()
-
-
-(* developer-mode storage read is inverted: stored flag disables instrumentation *)
-let instrument_disabled () =
-  storage_bool "instrument-disabled" ~default:false
-
-let set_usage_diagnostics on =
-  storage_set_bool "instrument-disabled" (not on);
   poke ()
 
 
@@ -437,14 +481,18 @@ let current_accent () =
   match Ui_services.storage_get "radix-color" with
   | Some v -> (
       let v = Ui_services.storage_unquote v in
-      if String.length v > 0 && v.[0] = ':' then
-        String.sub v 1 (String.length v - 1)
-      else v)
+      let name = if String.starts_with ~prefix:":" v then
+        String.sub v 1 (String.length v - 1) else v in
+      if Ui_theme.valid_accent name then name else begin
+        Ui_services.log_error_message ("Unknown stored theme accent: " ^ name);
+        Ui_services.storage_remove "radix-color";
+        "logseq"
+      end)
   | None -> "logseq"
 
 let set_accent name =
-  Ui_services.storage_set "radix-color" (Ui_services.storage_quote (":" ^ name));
-  Ui_services.doc_set_data "color" name
+  Ui_theme.apply_accent name;
+  Ui_services.storage_set "radix-color" (Ui_services.storage_quote (":" ^ name))
 
 (* ---- editor font (state/set-editor-font! + theme.cljs effect) ---- *)
 
@@ -455,27 +503,95 @@ type font_cfg =
 
 let default_font_cfg = { ftype = "default"; fglobal = false }
 
-let editor_font_family ?(apple = false) = function
-  | "serif" -> if apple then "Georgia" else "Lyon-Text, Georgia, ui-serif, serif"
-  | "mono" -> if apple then "Menlo" else "iawriter-mono, Nitti, Menlo, Courier, monospace"
-  | _ -> if apple then "Inter" else "var(--lx-font-stack)"
+(* Native text backends build their cascade after the first installed
+   named face. Keep generic families last, including on minimal Linux
+   installs where only the distribution's fonts may be present. *)
+let cjk_font_family ~lang kind =
+  let platform windows apple linux =
+    if Sys.win32 then windows else if Ui_services.env_is_mac () then apple else linux
+  in
+  let serif = kind = "serif" in
+  let companion region sans roman =
+    let windows, apple, linux = if serif then roman else sans in
+    let style = if serif then "Serif" else "Sans" in
+    let noto = "Noto " ^ style in
+    let fallback =
+      [noto ^ " CJK " ^ region; noto ^ " " ^ region; "Source Han " ^ style ^ " " ^ region; linux] in
+    let fallback =
+      if kind = "mono" then ("Noto Sans Mono CJK " ^ region) :: fallback else fallback in
+    let western, generic =
+      match kind with
+      | "serif" -> "Lyon-Text, Georgia, Times New Roman, Noto Serif, Liberation Serif, DejaVu Serif", "serif"
+      | "mono" ->
+          platform "Consolas, Courier New" "Menlo" "Noto Sans Mono, DejaVu Sans Mono, Liberation Mono",
+          "monospace"
+      | "system" -> platform "Segoe UI" "Helvetica Neue" "Noto Sans, DejaVu Sans", "system-ui, sans-serif"
+      | _ -> "var(--ls-font-family, var(--lx-font-family)), Inter", "sans-serif"
+    in
+    Some (String.concat ", " (western :: platform [windows] [apple] [] @ fallback @ [generic]))
+  in
+  if not (Ui_services.env_native_block_controls ()) then None else
+  match String.split_on_char '-' (String.lowercase_ascii lang) with
+  | "zh" :: tags when List.exists (fun tag -> List.mem tag ["hant"; "tw"; "hk"; "mo"]) tags ->
+      companion "TC"
+        ("Microsoft JhengHei UI, Microsoft JhengHei", "PingFang TC", "WenQuanYi Zen Hei")
+        ("PMingLiU, MingLiU", "Songti TC", "AR PL UMing TW")
+  | "zh" :: _ ->
+      companion "SC"
+        ("Microsoft YaHei UI, Microsoft YaHei", "PingFang SC", "WenQuanYi Zen Hei")
+        ("SimSun", "Songti SC", "AR PL UMing CN")
+  | "ja" :: _ ->
+      companion "JP"
+        ("Yu Gothic UI, Meiryo UI", "Hiragino Sans", "IPAGothic")
+        ("Yu Mincho, MS Mincho", "Hiragino Mincho ProN", "IPAMincho")
+  | "ko" :: _ ->
+      companion "KR"
+        ("Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic")
+        ("Batang", "AppleMyungjo", "NanumMyeongjo")
+  | _ -> None
+
+let editor_font_family ?(apple = false) kind =
+  match cjk_font_family ~lang:(Ui_services.doc_preferred_lang ()) kind with
+  | Some family -> family
+  | None ->
+      match kind with
+      | "serif" -> if apple then "Georgia" else "Lyon-Text, Georgia, ui-serif, serif"
+      | "mono" -> if apple then "Menlo" else "iawriter-mono, Nitti, Menlo, Courier, monospace"
+      | "system" -> "system-ui, sans-serif"
+      | _ -> if apple then "Inter" else "var(--lx-font-stack)"
 
 let current_editor_font () =
   match Ui_services.storage_get "editor-font" with
   | Some v -> (
-      match Edn.parse (Ui_services.storage_unquote v) with
-      | Wire.Map kvs ->
+      let parsed =
+        try Some (Edn.parse (Ui_services.storage_unquote v))
+        with Edn.Parse_error _ -> None
+      in
+      match parsed with
+      | Some (Wire.Map kvs) ->
           let m = Wire.Map kvs in
-          { ftype =
-              (match Wire.get m "type" with
-              | Some (Wire.String s) -> s
-              | _ -> "default")
-          ; fglobal =
-              (match Wire.get m "global" with
-              | Some (Wire.Bool b) -> b
-              | _ -> false)
-          }
-      | _ -> default_font_cfg)
+          let invalid = ref false in
+          let ftype =
+            match Wire.get m "type" with
+            | Some (Wire.String s) -> s
+            | None -> "default"
+            | Some _ ->
+                invalid := true;
+                "default"
+          in
+          let fglobal =
+            match Wire.get m "global" with
+            | Some (Wire.Bool b) -> b
+            | None -> false
+            | Some _ ->
+                invalid := true;
+                false
+          in
+          if !invalid then report_invalid_preference "editor-font";
+          { ftype; fglobal }
+      | _ ->
+          report_invalid_preference "editor-font";
+          default_font_cfg)
   | None -> default_font_cfg
 
 let application_font_family ~apple () =
@@ -484,7 +600,7 @@ let application_font_family ~apple () =
 
 let interface_font_family ~apple () =
   let font = current_editor_font () in
-  if font.fglobal then editor_font_family ~apple font.ftype else "system-ui, sans-serif"
+  editor_font_family ~apple (if font.fglobal then font.ftype else "system")
 
 let write_editor_font cfg =
   Ui_services.storage_set "editor-font"
@@ -513,17 +629,19 @@ let set_date_format fmt =
   let current = capture_context () in
   match (value ()).journal_uuid with
   | Some uuid ->
+      let same_graph = journal_context (repo ()) in
+      let owns_save () = same_graph () && (current () || (value ()).journal_uuid = Some uuid) in
       set (fun s -> { s with date_format_saving = true });
       (let* _ = Sdk_util.apply_op_for_repo ~origin:User_edit (repo ()) "set-block-property"
            [ Wire.Uuid uuid
            ; Wire.Keyword "logseq.property.journal/title-format"
            ; Wire.String fmt
            ] in
-       let saved = current () in
-       if saved then set (fun s -> { s with date_format = fmt; date_format_saving = false });
+       let saved = current () && owns_save () in
+       if owns_save () then set (fun s -> { s with date_format = fmt; date_format_saving = false });
        Js.Promise.resolve saved)
       |> Js.Promise.catch (fun error ->
-          if current () then set (fun s -> { s with date_format_saving = false });
+          if owns_save () then set (fun s -> { s with date_format_saving = false });
           Ui_services.log_error ("Journal format save failed", error);
           Js.Promise.reject (Failure "Journal format save failed"))
   | None -> Js.Promise.reject (Failure "Journal settings have not loaded")

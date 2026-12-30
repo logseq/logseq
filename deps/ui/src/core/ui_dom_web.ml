@@ -143,8 +143,13 @@ let title_selection : Js.Json.t -> string array = [%mel.raw {|
   selection => {
     const range = selection.getRangeAt(0);
     const start = range.startContainer;
-    const title = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap');
-    if (!title?.contains(range.endContainer)) return [];
+    const section = (start.nodeType === 1 ? start : start.parentElement)?.closest('.block-title-wrap, .block-body');
+    const heading = section?.matches('.block-body') ? section.previousElementSibling : section;
+    if (!heading?.matches('.block-title-wrap')) return [];
+    const body = heading.matches('.as-heading') && heading.nextElementSibling?.matches('.block-body')
+      ? heading.nextElementSibling : null;
+    const title = body ? heading.parentElement : heading;
+    if (!title.contains(range.endContainer)) return [];
     const source = title.closest('.ls-block[data-block-title]')?.dataset.blockTitle;
     if (!source) return [];
     const part = document.createRange();
@@ -153,7 +158,14 @@ let title_selection : Js.Json.t -> string array = [%mel.raw {|
     const before = part.toString();
     part.selectNodeContents(title);
     part.setStart(range.endContainer, range.endOffset);
-    return [source, before, range.toString(), part.toString()];
+    const parts = [before, range.toString(), part.toString()];
+    if (body) {
+      // Range omits the line break between the heading and its body.
+      const i = body.contains(start) ? 0 : body.contains(range.endContainer) ? 1 : 2;
+      const offset = heading.textContent.length - parts.slice(0, i).join('').length;
+      parts[i] = parts[i].slice(0, offset) + '\n' + parts[i].slice(offset);
+    }
+    return [source, ...parts];
   }
 |}]
 
@@ -237,9 +249,6 @@ let truncate_old_versions_js : Js.Json.t -> unit Js.Promise.t =
 let decode_u8_js : Js.Typed_array.Uint8Array.t -> string Js.Promise.t =
   [%mel.raw
     "async function (u8) { return new TextDecoder().decode(u8) }"]
-
-let inflate_raw_js (data : string) : string Js.Promise.t =
-  Web_dom.inflate_raw data
 
 let picker_create_opts = Js.Json.object_ (Js.Dict.fromList [ ("create", Js.Json.boolean true) ])
 
@@ -355,6 +364,9 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
       (fun () ->
         let r = bounding_rect e in
         (num r "x", num r "y", num r "width", num r "height"))
+  ; has_layout_box = (fun () ->
+      let r = bounding_rect e in
+      num r "width" > 0.5 && num r "height" > 0.5)
   ; rect_pending = (fun () -> false)
       (* getBoundingClientRect is synchronous — a zero rect is a real
          zero, never a pending measurement *)
@@ -391,7 +403,8 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
         Web_dom.el_scroll_into_view_opts e (Js.Json.object_ o))
   ; scroll_by = (fun dx dy -> scroll_by_js e dx dy)
   ; scroll_top = (fun () -> scroll_top_js e)
-  ; set_scroll_top = (fun v -> set_scroll_top_js e v)
+  ; set_scroll_top = (fun ?(clamp = true) v ->
+      if clamp || v <= scroll_height_js e -. client_height_js e then set_scroll_top_js e v)
   ; scroll_height = (fun () -> scroll_height_js e)
   ; client_height = (fun () -> client_height_js e)
   ; scroll_width = (fun () -> scroll_width_js e)
@@ -663,7 +676,9 @@ let ops : Ui_services.dom =
   }
 
 let timers : Ui_services.timers =
-  { Ui_services.timeout = (fun f ms -> set_timeout_js f ms)
+  { Ui_services.after_paint = (fun f ->
+      Web_dom.request_animation_frame (fun () -> ignore (set_timeout_js f 0)))
+  ; timeout = (fun f ms -> set_timeout_js f ms)
   ; clear_timeout = (fun id -> clear_timeout_js id)
   ; interval = (fun f ms -> set_interval_js f ms)
   ; clear_interval = (fun id -> clear_interval_js id)
@@ -727,13 +742,7 @@ let files : Ui_services.files =
   ; download_binary =
       (fun ~filename ~mime data ->
         Web_dom.download_binary ~filename ~mime data)
-  ; inflate_raw = (fun ~expected_size data ->
-      task_of
-        (Js.Promise.then_ (fun inflated ->
-           if String.length inflated <> expected_size then
-             Js.Promise.reject (Failure "Unexpected inflated ZIP entry size")
-           else Js.Promise.resolve inflated)
-          (inflate_raw_js data)))
+  ; inflate_raw = (fun ~expected_size data -> task_of (Web_dom.inflate_raw ~expected_size data))
   ; dir_picker_supported
   ; show_dir_picker =
       (fun () ->

@@ -1,6 +1,11 @@
 # `dom()` deletion plan
 
-Inventory of everything that must go once the last `dom ~` call sites are
+> Historical migration inventory. The `Logseq_dom` modules and the native
+> DOM-simulation cluster described below have been removed; do not use the
+> file paths or counts here as a description of the current tree. See
+> `architecture.md` for the current Web/native boundary.
+
+Inventory of everything that had to go once the last `dom ~` call sites were
 drained, verified by grep at `devin/component-migration` @ `4d492c4622`.
 Read-only: this document changes nothing.
 

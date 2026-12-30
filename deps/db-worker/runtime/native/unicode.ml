@@ -1,67 +1,17 @@
-let nfc s = Uunf_string.normalize_utf_8 `NFC s
-let nfkc s = Uunf_string.normalize_utf_8 `NFKC s
-let nfd s = Uunf_string.normalize_utf_8 `NFD s
+open Moji
 
-let decode_utf8 s =
-  let rec loop i acc =
-    if i = String.length s then List.rev acc
-    else
-      let decoded = String.get_utf_8_uchar s i in
-      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-      loop (i + Uchar.utf_decode_length decoded) (cp :: acc)
-  in
-  loop 0 []
+let transform f s = Utf8.of_string_lossy s |> f |> Utf8.to_string
+let nfc = transform (Normalize.apply NFC)
+let nfkc = transform (Normalize.apply NFKC)
+let nfd = transform (Normalize.apply NFD)
+let lowercase = transform Case.lowercase
+let uppercase = transform Case.uppercase
 
-let encode_utf8 cps =
-  let buf = Buffer.create 64 in
-  List.iter (fun cp -> Buffer.add_utf_8_uchar buf (Uchar.of_int cp)) cps;
-  Buffer.contents buf
-
-(* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
-let lowercase s =
-  let rec followed_by_cased = function
-    | [] -> false
-    | cp :: rest ->
-        let u = Uchar.of_int cp in
-        if Uucp.Case.is_case_ignorable u then followed_by_cased rest
-        else Uucp.Case.is_cased u
-  in
-  let buf = Buffer.create (String.length s) in
-  let add = Buffer.add_utf_8_uchar buf in
-  let rec loop preceding = function
-    | [] -> Buffer.contents buf
-    | cp :: rest ->
-        let u = Uchar.of_int cp in
-        if cp = 0x03A3 && preceding && not (followed_by_cased rest) then
-          add (Uchar.of_int 0x03C2)
-        else (match Uucp.Case.Map.to_lower u with
-          | `Self -> add u
-          | `Uchars mapped -> List.iter add mapped);
-        loop (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u) rest
-  in
-  loop false (decode_utf8 s)
-
-(* String.prototype.toUpperCase — per-codepoint full simple case mapping. *)
-let uppercase (s : string) : string =
-  decode_utf8 s
-  |> List.concat_map (fun cp ->
-         match Uucp.Case.Map.to_upper (Uchar.unsafe_of_int cp) with
-         | `Self -> [ cp ]
-         | `Uchars us -> List.map Uchar.to_int us)
-  |> encode_utf8
-
-(* ECMAScript WhiteSpace + LineTerminator code points. *)
-let is_js_whitespace cp =
-  match cp with
-  | 0x0009 | 0x000A | 0x000B | 0x000C | 0x000D | 0x0020 | 0x00A0
-  | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
-  | _ -> cp >= 0x2000 && cp <= 0x200A
-
-(* Walk only the ends of the UTF-8 string. A title can contain thousands
-   of lines and passes through several trim calls during a single save. *)
+(* Keep Moji's lossy decoding and whitespace rules, but avoid materializing
+   the entire title again when only its edges need trimming. *)
 let whitespace_at s i =
   let decoded = String.get_utf_8_uchar s i in
-  if is_js_whitespace (Uchar.to_int (Uchar.utf_decode_uchar decoded))
+  if Space.is_space Ecmascript (Uchar.utf_decode_uchar decoded)
   then Uchar.utf_decode_length decoded else 0
 
 let rec skip_left s i =
@@ -83,12 +33,22 @@ let slice s start stop =
   if start = 0 && stop = String.length s then s
   else String.sub s start (stop - start)
 
-let trim s =
-  let start = skip_left s 0 in
-  slice s start (skip_right s start (String.length s))
+let trim_side side source =
+  let s = Utf8.to_string (Utf8.of_string_lossy source) in
+  let start = if side = `Right then 0 else skip_left s 0 in
+  let stop = if side = `Left then String.length s else skip_right s start (String.length s) in
+  slice s start stop
 
-let triml s = slice s (skip_left s 0) (String.length s)
-let trimr s = slice s 0 (skip_right s 0 (String.length s))
+let trim = trim_side `Both
+let triml = trim_side `Left
+let trimr = trim_side `Right
+
+let search_mapped ~remove_accents s =
+  let key, project = Unicode_common.search_mapped ~remove_accents (Utf8.of_string_lossy s) in
+  Utf8.to_string key, project
+
+let lowercase_source_range s =
+  Unicode_common.lowercase_source_range (Utf8.of_string_lossy s)
 
 let capitalize s =
   if s = "" then s
@@ -97,53 +57,53 @@ let capitalize s =
     uppercase (String.sub s 0 width)
     ^ lowercase (String.sub s width (String.length s - width))
 
-(* String.length — UTF-16 code units: BMP 1, astral 2. *)
-let js_length (s : string) : int =
-  List.fold_left
-    (fun acc cp -> acc + (if cp > 0xFFFF then 2 else 1))
-    0 (decode_utf8 s)
+let js_length s = Utf8.of_string_lossy s |> measure Units |> length_to_int
 
-let utf16_units s =
-  decode_utf8 s
-  |> List.concat_map (fun cp ->
-         if cp <= 0xFFFF then [ cp ]
-         else
-           let cp = cp - 0x10000 in
-           [ 0xD800 lor (cp lsr 10); 0xDC00 lor (cp land 0x3FF) ])
-  |> Array.of_list
+(* Valid native text already uses byte indices. Check a boundary in constant
+   time without constructing a second index for every imported file. *)
+let utf8_byte_to_string_index s =
+  let n = String.length s in
+  fun pos ->
+    if pos >= n then n
+    else if pos < 0 || Char.code s.[pos] land 0xc0 = 0x80 then
+      invalid_arg "Expected a UTF-8 scalar boundary"
+    else pos
 
-let of_utf16_units units =
-  let n = Array.length units in
-  let rec decode i acc =
-    if i >= n then encode_utf8 (List.rev acc)
-    else
-      let u = units.(i) in
-      if u >= 0xD800 && u <= 0xDBFF && i + 1 < n
-         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then
-        let cp = 0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00) in
-        decode (i + 2) (cp :: acc)
-      else
-        decode (i + 1) ((if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u) :: acc)
-  in
-  decode 0 []
+let utf16_units s = Utf8.of_string_lossy s |> Utf16.to_units
+let of_utf16_units units = Utf16.of_units_lossy units |> Utf8.to_string
 
-(* subs on UTF-16 units — a boundary inside an astral char keeps/drops
-   the whole char (a lone surrogate is not encodable). *)
-let js_sub (s : string) (start : int) (end_ : int) : string =
-  let rec skip cps pos units =
-    match cps with
-    | [] -> cps, units
-    | c :: rest ->
-        let w = if c > 0xFFFF then 2 else 1 in
-        if units + w > pos then cps, units else skip rest pos (units + w)
+(* Round each UTF-16 endpoint down when it splits a surrogate pair. *)
+let js_sub s start stop =
+  let text = Utf8.of_string_lossy s in
+  let prefix n =
+    let max_units = length_of_int Units (max 0 n) |> Result.get_ok in
+    truncate ~max_units text |> Utf8.to_string
   in
-  let cps = decode_utf8 s in
-  let cps, u0 = skip cps start 0 in
-  let rec take cps rem acc =
-    match cps with
-    | [] -> List.rev acc
-    | c :: rest ->
-        let w = if c > 0xFFFF then 2 else 1 in
-        if w > rem then List.rev acc else take rest (rem - w) (c :: acc)
-  in
-  encode_utf8 (take cps (end_ - u0) [])
+  let before = String.length (prefix start) in
+  let through = prefix stop in
+  if before >= String.length through then ""
+  else String.sub through before (String.length through - before)
+
+let encode_utf8 s =
+  if String.is_valid_utf_8 s then s else invalid_arg "invalid UTF-8 text"
+
+let decode_utf8_strict s =
+  match Utf8.of_string s with
+  | Ok text -> Some (Utf8.to_string text)
+  | Error _ -> None
+
+let decode_utf8 s =
+  match decode_utf8_strict s with
+  | Some text -> text
+  | None -> invalid_arg "invalid UTF-8 payload"
+
+let utf8_length = String.length
+
+let truncate_utf8 ?max_units ~max_bytes s =
+  (* Bound validation and allocation even for a malformed log payload.
+     Include the whole scalar straddling the byte limit. *)
+  let n = String.length s in
+  let prefix = if max_bytes >= n - 3 then s else String.sub s 0 (max 0 max_bytes + 3) in
+  let text = Utf8.of_string_lossy prefix in
+  let clipped = Unicode_common.truncate_utf8 ?max_units ~max_bytes text in
+  if prefix == s && clipped == text then s else Utf8.to_string clipped

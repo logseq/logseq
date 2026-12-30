@@ -55,33 +55,36 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#082d0020e8a31cb9c03859586f41c7c6bed11f3d
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#d793e797e972400a3ff3ac0f0102ef0e917a8dbe
 fi
-codemirror_source=git+https://github.com/logseq/codemirror-ml.git#181d18aff8a761926e67b13aa6d1dcac0a478b32
+moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
+pin_git moji "$moji_source"
+pin_git moji-melange "$moji_source"
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
-pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
+pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
+pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
+pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
+pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
+pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
+pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
   : "${OPAM_PIN_LOCK:?OPAM_INSTALL_LOCKED_PINS requires OPAM_PIN_LOCK}"
 else
   opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
   opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 fi
-opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
+opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
-  yojson ptime uri digestif mtime markup
+  yojson ptime uri digestif spawn eqaf mtime markup base64 bigstringaf httpun httpun-ws ca-certs-nss domain-name tls mirage-crypto-pk
 # Path and git pins keep the same package version, so a switch restored
 # through the cache fallback keys would otherwise keep the previously
 # compiled artifacts even after the pin target changed (`opam install` is a
 # no-op for already-installed packages, and locked-pin mode deliberately
 # skips update/upgrade). Reinstall them after the dependency solve so
 # dependents always compile against this checkout.
-opam reinstall -y logseq-native-http lui
+opam reinstall -y logseq-native-http lui moji moji-melange codemirror-ml logseq-native-modes

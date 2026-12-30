@@ -1,4 +1,7 @@
 val config_path : string
+val on_graph_shortcuts : (string -> Wire.t option -> unit) ref
+val set_global_config : Wire.t -> unit
+val edit_config : string -> (Wire.t -> Wire.t) -> Wire.t * string
 val published_config : Wire.t option ref
 exception Config_duplicate_key of string
 exception Config_schema_error of string list

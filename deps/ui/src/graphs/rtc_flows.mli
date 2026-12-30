@@ -3,7 +3,6 @@ val username : unit -> string option
 val email : unit -> string option
 val user_uuid : unit -> string option
 val graph_session : unit -> unit ref option
-val online_collaborators : Model.rtc_user list -> Model.rtc_user list
 module Block_editors :
   sig
     type key = String.t

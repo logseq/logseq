@@ -1,5 +1,50 @@
 # Plugin API Migrations
 
+## Right sidebar removal
+
+The right sidebar no longer exists. Pages and blocks open beside each other
+in split panes instead. These APIs are removed without a replacement layer:
+
+- `logseq.App.setRightSidebarVisible`, `logseq.App.clearRightSidebarBlocks` and
+  `logseq.Editor.openInRightSidebar`.
+- `logseq.Experiments.registerSidebarRenderer`.
+- `logseq.App.openInSidebar`, `logseq.UI.panel` and `logseq.UI.registerPanel` in
+  QuickJS plugins. Host operation 42 is retired. Surface descriptors must have
+  `kind: "popup"`.
+- The external commands `logseq.sidebar/clear`, `logseq.sidebar/open-today-page`,
+  `logseq.ui/toggle-contents` and `logseq.ui/toggle-right-sidebar`.
+- The `:sidebar` field of `:default-home` in `config.edn`.
+
+`logseq.App.onSidebarVisibleChanged` now reports only the left sidebar. A plugin
+that rendered a panel can register a popup:
+
+```js
+await logseq.UI.popup({ key: 'main', title: 'Outline' }, view)
+```
+
+## Selection placement identity in editor history cursors
+
+Selection-only entries in `editor-cursors` can now include an optional
+`selected-hosts` list. Each entry contains `block/uuid`, `host/uuid`, and
+`scope`, preserving whether a displayed UUID denoted the ordinary block or a
+particular embedded occurrence. The field is additive: older producers may
+omit it, and consumers that do not implement editor selection history can
+ignore it. Host integrations that snapshot and replay editor cursors must
+preserve the field so undo/redo does not retarget structural operations from
+an embed host to the displayed source block.
+
+## Grouped route navigation in undo results
+
+Worker undo/redo results for user data transactions can now include the
+existing `ui-state-str` field when pure route navigation followed that
+transaction. The route snapshot is applied together with the data inverse in
+one undo/redo step instead of consuming a separate keypress. `ui-state-str`
+payload encoding is unchanged, and standalone UI-state history entries still
+use the same result shape. Downstream host integrations that implement their
+own history UI must treat `editor-cursors` as the marker for a data-history
+result; a result containing both `editor-cursors` and `ui-state-str` requires
+both data restoration and route restoration.
+
 ## Portable surface layout and pen cursor primitives
 
 Declarative plugin `row` and `column` nodes accept optional directional
@@ -89,6 +134,54 @@ removing the last other local graph disables it, even while the menu is open.
 Graph Markdown export honors the effective `:export/bullet-indentation`
 setting. Nested bullets use tabs by default. For example, set
 `:export/bullet-indentation :four-spaces` to use four spaces per level.
+
+## Graph Markdown export archive layout
+
+Whole-graph Markdown exports write journal files using the file-graph journal
+convention `journals/yyyy_MM_dd.md` instead of naming them after the visible
+journal title. Ordinary pages are written below `pages/` (for example,
+`pages/foo.md` instead of the former archive-root `foo.md`). This keeps an
+ordinary date-named page distinct from a same-titled journal in the archive,
+and the Notes-folder importer treats the explicit non-journal file as the
+owner of that file's blocks.
+
+Ordinary-page filename stems percent-encode only the structural characters
+`.`, `/`, `\`, and `%` as uppercase `%2E`, `%2F`, `%5C`, and `%25`; all other
+bytes, including UTF-8 bytes and spaces, remain literal. For example, a page
+titled `contents.planning` is exported as `pages/contents%2Eplanning.md`, and
+`100% sure` is exported as `pages/100%25 sure.md`. The encoding is injective
+because literal percent signs are themselves escaped. The Notes-folder
+importer percent-decodes these stems after applying its legacy extension and
+dot handling, so encoded dots remain title text rather than namespace syntax.
+Encoded slashes keep the entry in one archive path component; because `/` is
+Logseq namespace syntax, the decoded title still imports as that namespace.
+Downstream consumers that enumerate Markdown export entries must not treat an
+ordinary-page filename stem as the literal page title without reversing this
+encoding.
+
+The canonical journal stem does not encode the graph's journal title format.
+When that format differs from the default `MMM do, yyyy`, the export also
+contains `logseq/config.edn` with `:journal/page-title-format` so the
+Notes-folder importer canonicalizes journal files and journal links with the
+same visible title. Downstream consumers that enumerate Markdown export
+entries must not assume that every entry is a flat title-based Markdown file.
+
+Ordinary-page filenames are bounded in UTF-8 bytes so extraction never
+exceeds the 255-byte filesystem component limit: if the complete encoded
+filename including `.md` would be longer than 255 bytes, the stem instead
+becomes the longest raw-title prefix (truncated at a UTF-8 character
+boundary) whose escaped form fits the budget, followed by `%2D` and a
+16-digit hexadecimal FNV+DJB digest of the full original title. Ordinary
+stems leave hyphens intact and escape literal percent signs, so they cannot
+produce the reserved `%2D` separator. Distinct titles share a
+truncated stem only through this digest, so two long titles with the same
+visible prefix still export as distinct files. Such files carry the full
+original title in a file-head `title::` Markdown property, which the
+Notes-folder importer already prefers over the filename and absorbs as page
+metadata without creating a visible property or block. Titles within the
+byte budget keep the plain reversible encoding and gain no `title::` line.
+Downstream consumers must read the `title::` property as the page title when
+present and must not treat the bounded digest stem as a reversible encoding.
 
 ## Graph name conflicts
 
@@ -1129,16 +1222,6 @@ controls. For example:
 `logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
 Older hosts reject descriptors containing `chrome` as unknown fields.
 
-## Unified QuickJS panel registration
-
-`logseq.UI.panel`, `logseq.UI.popup` and `logseq.UI.registerPanel` share one
-descriptor vocabulary (`key`, `title`, and optional `width`, `height`,
-`chrome`) and the same registration lifecycle. `registerPanel` accepts an
-optional view function: when present it joins the reactive panel bindings
-exactly like `panel`, and when omitted it keeps the explicit `UI.setTree`
-flow. Hosts still require an activation-time registering session for any
-surface registration.
-
 ## Plugin surface SVG export and asynchronous raster export
 
 QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`
@@ -1276,12 +1359,6 @@ inputs continue to receive ordinary focused input without that subscription.
 Plugins that only render inputs need no migration. Plugins that implement
 global popup shortcuts must subscribe to the portable key event.
 
-Persisted right-sidebar snapshots restore only core document chrome kinds
-(`page`, `block`, `block-ref`, `contents`, and `search`). Plugin-owned or
-otherwise non-core overlay entries are runtime surfaces and are not restored
-or re-persisted; a crashed session therefore cannot resurrect an orphaned
-plugin surface before plugin activation. Core sidebar entries are unchanged.
-
 ## Coalesced plugin stream chunks
 
 Progressive `logseq.Network.fetchStream` chunk events remain limited to
@@ -1406,3 +1483,27 @@ color validation as container backgrounds. It represents host-rendered inline
 highlighting (for example a matched search term) rather than a general HTML
 style channel. Older hosts reject runs containing `background`; omit the field
 when targeting them.
+
+## Native test RTC control reports asynchronous completion
+
+The Linux/macOS native test-control `rtc` operation now waits for the underlying
+`db-sync-start` or `db-sync-stop` invocation instead of returning after only
+queueing it. A successful start still resolves with the normal empty control
+result once the worker accepts the request. Missing authentication, a closed
+graph, an unavailable graph state, worker error transits, and asynchronous
+exceptions are reported as control errors rather than indistinguishable success.
+The operation is still test-only and does not change end-user RTC behavior;
+automation that relied on fire-and-forget `rtc` replies should expect the call
+to remain pending briefly while sync starts, and should treat `rtc_failed` or
+`rtc_unavailable` as actionable synchronization setup failures.
+
+## Linux native selection menus no longer block the host event loop
+
+The Linux native text-selection menu now runs as host-polled GTK state instead
+of a synchronous nested GTK event loop. Menu appearance and actions are
+unchanged, but the SDL host continues to paint, process sync callbacks, and
+serve native test-control clients while the menu is open. Input delivered to the SDL scene dismisses the menu before it
+mutates the underlying selection or editor. Automation must no longer assume
+that opening a selection menu suspends the host; it should either activate a
+menu item through real desktop input or send the next SDL-scene action and
+treat that action as the dismissal path.

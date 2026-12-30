@@ -1,7 +1,6 @@
 """Exercise macOS Launch Services with an isolated copy of the release bundle."""
 
 import hashlib
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -21,6 +20,12 @@ def wait_for(condition, description):
     raise TimeoutError(description)
 
 
+def configure_listener(root, binding):
+    config = root / ".logseq/config/config.edn"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("{:shortcuts {:window/quick-capture " + binding + "}}")
+
+
 def check_relaunch(source, root, managed=False):
     app = root / "Applications/LogseqNative.app" if managed else root / "Reopen.app"
     app.parent.mkdir(exist_ok=True)
@@ -32,7 +37,7 @@ def check_relaunch(source, root, managed=False):
     state.mkdir(mode=0o700, parents=True)
     for folder in ("graphs", "root"):
         (root / folder).mkdir(mode=0o700)
-    env = dict(LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
+    env = dict(HOME=str(root), LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
                LOGSEQ_ROOT_DIR=str(root / "root"), LOGSEQ_NO_LOGIN_DAEMON="1")
     if managed:
         env = dict(HOME=str(root), LOGSEQ_NO_LOGIN_DAEMON="1")
@@ -41,8 +46,6 @@ def check_relaunch(source, root, managed=False):
     metadata["LSEnvironment"] = dict(env, LOGSEQ_NATIVE_INPUT_FIFO=str(fifo))
     info.write_bytes(plistlib.dumps(metadata))
     subprocess.run(["codesign", "-fs", "-", app], check=True)
-    (state / "ui-preferences.json").write_text(json.dumps({
-        "ls-shortcuts": '{:window/quick-capture ["ctrl+alt+shift+9"]}'}))
 
     def processes(name):
         lines = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True).splitlines()
@@ -55,15 +58,45 @@ def check_relaunch(source, root, managed=False):
         wait_for(lambda: len(processes("LogseqNative")) == 1, "No main window process")
         wait_for(lambda: len(processes("LogseqCapture")) == 1, "No unique listener")
 
+    def wait_for_window(pid, visible):
+        subprocess.run(["swift", "-", str(pid), str(int(visible))], input="""
+import CoreGraphics
+import Foundation
+let pid = Int(CommandLine.arguments[1])!
+let visible = CommandLine.arguments[2] == "1"
+let deadline = Date().addingTimeInterval(10)
+repeat {
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as! [[String:Any]]
+    let found = windows.contains {
+        $0[kCGWindowOwnerPID as String] as? Int == pid && $0[kCGWindowLayer as String] as? Int == 0
+    }
+    if found == visible { exit(0) }
+    Thread.sleep(forTimeInterval: 0.1)
+} while Date() < deadline
+exit(1)
+""", text=True, check=True)
+        if processes("LogseqNative") != [pid]:
+            raise RuntimeError("Closing or reopening replaced the application process")
+        assertions = subprocess.check_output(["pmset", "-g", "assertions"], text=True)
+        for line in assertions.splitlines():
+            if line.lstrip().startswith(f"pid {pid}(") and "PreventUserIdleDisplaySleep" in line:
+                raise RuntimeError(f"Logseq prevented idle display sleep: {line.strip()}")
+
     def quit_main():
-        os.write(control, b"key 26 1024\n")
-        wait_for(lambda: not processes("LogseqNative"), "Main window did not close")
+        pid, = processes("LogseqNative")
+        subprocess.run(["swift", "-", str(pid)], input="""
+import AppKit
+let app = NSRunningApplication(processIdentifier: Int32(CommandLine.arguments[1])!)!
+if !app.terminate() { exit(1) }
+""", text=True, check=True)
+        wait_for(lambda: not processes("LogseqNative"), "Main application did not quit")
         if not processes("LogseqCapture"):
             raise RuntimeError("Listener exited with the main window")
 
     control = os.open(fifo, os.O_RDWR)
     try:
         if managed:
+            configure_listener(root, '["ctrl+alt+shift+9"]')
             check_recovery(app, state, env, fifo, processes)
             return
         with subprocess.Popen([app / "Contents/MacOS/LogseqNative", "--capture-parent-pipe",
@@ -76,7 +109,14 @@ def check_relaunch(source, root, managed=False):
                 panel.stdin.close()
                 if panel.wait(timeout=5) != 0:
                     raise RuntimeError("First capture exited abnormally")
+        configure_listener(root, '["ctrl+alt+shift+9"]')
         reopen()
+        pid, = processes("LogseqNative")
+        wait_for_window(pid, True)
+        os.write(control, b"key 26 1024\n")  # Cmd-W on the last tab
+        wait_for_window(pid, False)
+        subprocess.run(["open", app], check=True)
+        wait_for_window(pid, True)
         quit_main()
         reopen()
         quit_main()
@@ -159,8 +199,7 @@ for down in [true, false] {
             finally:
                 if host.poll() is None:
                     host.terminate()
-        (state / "ui-preferences.json").write_text(json.dumps({
-            "ls-shortcuts": "{:window/quick-capture false}"}))
+        configure_listener(Path(env["HOME"]), "false")
         with subprocess.Popen([main], env=profile) as host:
             try:
                 wait_for(lambda: not plist.exists() and not processes("LogseqCapture"),

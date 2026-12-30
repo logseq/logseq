@@ -85,7 +85,7 @@ val attach :
   (unit -> Block_selection.S.String_set.elt option) ->
   (unit -> 'b Signal.signal option) ->
   'a array Signal.signal option ->
-  ?previews:bool ->
+  ?can_preview:('a -> bool) ->
   ?on_projection_measure:(string -> string -> string -> float -> unit) ->
   ?on_projection_width:(float -> unit) ->
   ('a -> 'a -> bool) -> (unit -> unit) -> unit

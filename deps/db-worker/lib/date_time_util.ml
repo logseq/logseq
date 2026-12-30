@@ -145,6 +145,17 @@ let journal_day_local_range_ms (day : int) (future_days : int)
         , journal_day_to_local_ms end_day )
   | None -> None
 
+(* Bound the offset before calendar arithmetic so oversized input stays text. *)
+let relative_day_re = Regexp.compile {|^in\s+([0-9]{1,6})\s+days?$|}
+
+let journal_offset = function
+  | "today" -> Some 0
+  | "yesterday" -> Some (-1)
+  | "tomorrow" -> Some 1
+  | variable ->
+      Option.bind (Regexp.exec relative_day_re variable) (fun m ->
+        Option.bind m.Regexp.groups.(1) int_of_string_opt)
+
 (* ---------- journal title parsing ----------
 
    common-util/capitalize-all *)
@@ -153,17 +164,7 @@ let capitalize_all (s : string) : string =
   |> List.map Unicode.capitalize
   |> String.concat " "
 
-let month_short =
-  [| "Jan"; "Feb"; "Mar"; "Apr"; "May"; "Jun"; "Jul"; "Aug"; "Sep"; "Oct";
-     "Nov"; "Dec" |]
-
-let month_long =
-  [| "January"; "February"; "March"; "April"; "May"; "June"; "July";
-     "August"; "September"; "October"; "November"; "December" |]
-
-let weekday_names =
-  [| "mon"; "tue"; "wed"; "thu"; "fri"; "sat"; "sun"; "monday"; "tuesday";
-     "wednesday"; "thursday"; "friday"; "saturday"; "sunday" |]
+include Journal_format
 
 (* common-date/built-in-journal-title-formatters *)
 let built_in_journal_title_formatters =
@@ -183,41 +184,6 @@ let journal_title_formatters (date_formatter : string option) : string list =
   match date_formatter with
   | None -> built_in_journal_title_formatters
   | Some f -> f :: List.filter (fun x -> x <> f) built_in_journal_title_formatters
-
-(* ---- formatter lexer ---- *)
-
-(* Token widths recorded for the inverse (format) direction:
-   yy vs yyyy, MMM vs MMMM, E/EEE vs EEEE. *)
-type tok =
-  | TokYear of int
-  | TokMonthNum
-  | TokMonthName of int
-  | TokDay
-  | TokDayOrd
-  | TokWeekday of int
-  | TokLit of char
-
-let tokens_of_formatter (fmt : string) : tok list =
-  let n = String.length fmt in
-  let try_at i t tok =
-    let l = String.length t in
-    if i + l <= n && String.sub fmt i l = t then Some (tok, i + l) else None
-  in
-  let rec lex i acc =
-    if i >= n then List.rev acc
-    else
-      match
-        List.find_map Fun.id
-          [ try_at i "yyyy" (TokYear 4); try_at i "yy" (TokYear 2);
-            try_at i "MMMM" (TokMonthName 4); try_at i "MMM" (TokMonthName 3);
-            try_at i "MM" TokMonthNum; try_at i "dd" TokDay;
-            try_at i "do" TokDayOrd; try_at i "EEEE" (TokWeekday 4);
-            try_at i "EEE" (TokWeekday 3); try_at i "E" (TokWeekday 3) ]
-      with
-      | Some (t, i') -> lex i' (t :: acc)
-      | None -> lex (i + 1) (TokLit fmt.[i] :: acc)
-  in
-  lex 0 []
 
 let is_digit c = c >= '0' && c <= '9'
 
@@ -698,59 +664,6 @@ let utc_ms_to_journal_day (ms : int64) : int =
     Time.civil_fields (Time.civil_of_epoch_ms Time.utc (Time.epoch_ms ms))
   in
   (year * 10000) + (month * 100) + day
-
-(* ---------- journal title formatting ---------- *)
-
-let ordinal_suffix d =
-  if d >= 11 && d <= 13 then "th"
-  else match d mod 10 with
-       | 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th"
-
-(* Zeller-congruence weekday index aligned with weekday_names:
-   0 = Mon .. 6 = Sun. *)
-let weekday_index (y, m, d) =
-  let y', m' = if m < 3 then (y - 1, m + 12) else (y, m) in
-  let k = y' mod 100 and j = y' / 100 in
-  (* h: 0 = Saturday *)
-  let h =
-    (d + ((13 * (m' + 1)) / 5) + k + (k / 4) + (j / 4) + (5 * j)) mod 7
-  in
-  let h = ((h mod 7) + 7) mod 7 in
-  (h + 5) mod 7
-
-(* tf/format inverse of date_of_formatter for the tokenized
-   journal-title formatters. *)
-let formatter_of_date (fmt : string) (year, month, day : int * int * int)
-    : string =
-  let pad2 n = Printf.sprintf "%02d" n in
-  let b = Buffer.create 32 in
-  List.iter
-    (fun tok ->
-      match tok with
-      | TokLit c -> Buffer.add_char b c
-      | TokYear w ->
-          if w = 2 then Buffer.add_string b (pad2 (year mod 100))
-          else Buffer.add_string b (Printf.sprintf "%04d" year)
-      | TokMonthNum -> Buffer.add_string b (pad2 month)
-      | TokMonthName w ->
-          Buffer.add_string
-            b
-            (if w = 4 then month_long.(month - 1)
-             else month_short.(month - 1))
-      | TokDay -> Buffer.add_string b (pad2 day)
-      | TokDayOrd ->
-          Buffer.add_string
-            b
-            (string_of_int day ^ ordinal_suffix day)
-      | TokWeekday w ->
-          let i = weekday_index (year, month, day) in
-          let name =
-            if w = 4 then weekday_names.(i + 7) else weekday_names.(i)
-          in
-          (* tf/format emits capitalized English weekday names *)
-          Buffer.add_string b (String.capitalize_ascii name))
-    (tokens_of_formatter fmt);
-  Buffer.contents b
 
 (* common-date/int->journal-title *)
 let int_to_journal_title (day : int) (date_formatter : string) : string =

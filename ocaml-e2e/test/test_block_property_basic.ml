@@ -109,19 +109,15 @@ let () =
            ~has_text:target_page)
     in
     let* () = K.enter env in
-    let embed = "#main-content-container .ls-block[data-cid^='embed:']" in
+    let embed = ".ls-block[data-cid^='embed:']" in
     let* () =
       Assert.is_visible_l
         (Loc.filter env embed
            ~has_text:"target child")
     in
-    let* _ =
-      Api.ls_api_call env "editor.openInRightSidebar"
-        [| Json.string target_uuid |]
-    in
+    let* { Panes.main; side } = Panes.open_beside env target_uuid in
     let* () =
-      Pw.click env
-        (Printf.sprintf ".cp__right-sidebar #block-content-%s" target_uuid)
+      Pw.click env (Printf.sprintf "%s#block-content-%s" side target_uuid)
     in
     let* () = replace_editor_text env "target parent updated" in
     let* () = Util.exit_edit env in
@@ -131,8 +127,9 @@ let () =
           Assert.is_visible_l
             (Loc.filter env container
                ~has_text:"target parent updated"))
-        [ embed; ".cp__right-sidebar" ]
+        [ main ^ ".embed-block"; side ^ ".ls-page-blocks" ]
     in
+    let* () = Panes.close_all env in
     let* () = Page.goto_page env target_page in
     let* () =
       Assert.is_visible_l
@@ -395,14 +392,11 @@ let () =
     let* page_obj =
       Api.ls_api_call env "editor.getPage" [| Json.string page_name |]
     in
-    let* _ =
-      Api.ls_api_call env "editor.openInRightSidebar"
-        [| Json.string (Option.get (Api.get_string page_obj "uuid")) |]
+    let* { Panes.side; main } =
+      Panes.open_beside env (Option.get (Api.get_string page_obj "uuid"))
     in
-    let* _ =
-      Assert.is_visible env
-        ".cp__right-sidebar .page-title em-emoji[id='books']" in
-    let* () = Pw.click env ".ls-page-icon button" in
+    let* _ = Assert.is_visible env (side ^ "em-emoji[id='books']") in
+    let* () = Pw.click env (main ^ ".ls-page-icon button") in
     let* () =
       Pw.click env ".cp__emoji-icon-picker button[data-action='del']"
     in
@@ -1019,20 +1013,32 @@ let () =
     let first_value = Pw.q env ".block-right :text-is('First maintainer')" in
     let second_value = Pw.q env ".block-right :text-is('Second maintainer')" in
     let picker = "input[placeholder='Set Maintainer']" in
+    let* () = Pw.click_l ~button:"right" second_value in
+    let item name = Pw.get_by_role env ~name "menuitem" in
+    let* () = Assert.is_visible_l (item "UI position") in
+    let* () = Assert.is_visible_l (item "Open Second maintainer") in
+    let popup = Playwright.wait_for_event (Env.page env) "popup" in
+    let* () = Pw.click_l (item "Open link in new window") in
+    let* page = popup in
+    let* () = Playwright.page_wait_for_url page
+      ("**" ^ Option.get (Api.get_string second "uuid") ^ "**") [%mel.obj { timeout = 5000 }] in
+    let* () = Playwright.page_close page in
+    let* _ = Assert.is_hidden env ".ls-property-dropdown" in
     let* () = Pw.click_l second_value in
     let* _ = Assert.is_visible env (picker ^ ":focus") in
     let* () = Pw.click env ".lui-list-item:has-text('Second maintainer')" in
     let* _ = Assert.is_hidden_l second_value in
     let* _ = Assert.is_visible env picker in
     let* () = K.esc env in
-    let* () = Pw.click_l ~modifiers:[| "Shift" |] first_value in
-    let* _ = Assert.is_visible env ".cp__right-sidebar :text-is('First maintainer')" in
+    let* tabs = Pw.count env "[data-workspace-id]" in
+    let* () = Pw.click_l ~modifiers:[| "ControlOrMeta" |] first_value in
+    let* () = Assert.have_count env "[data-workspace-id]" (tabs + 1) in
+    let* () = Pw.wait_for env "div[data-testid='page title'] .block-title-wrap:text-is('First maintainer')" in
     let* _ = Assert.is_hidden env picker in
-    let* () = Assert.is_visible_l first_value in
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "positioned-node-shift-click-opens-only-the-reference" (fun () ->
+  Fest.Promise.test "positioned-node-mod-click-opens-only-the-reference" (fun () ->
     Fixtures.with_page_open (fun env ->
       let create name = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
       let* owner = create "Ship plugin" in
@@ -1049,8 +1055,14 @@ let () =
       let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
       let* () = Pw.click_l (Util.get_by_text env "Beginning of the block" true) in
       let* () = Util.double_esc env in
-      let* () = Pw.click_l ~modifiers:[| "Shift" |]
-        (Pw.q env ".ls-page-title .block-left :text-is('Release team')") in
-      let* _ = Assert.is_visible env ".cp__right-sidebar .sidebar-item-header:has-text('Release team')" in
-      let* () = Assert.have_count env ".cp__right-sidebar .sidebar-item" 1 in
+      let chip = Pw.q env ".ls-page-title .block-left :text-is('Release team')" in
+      let* () = Pw.click_l ~button:"right" chip in
+      let* () = Assert.is_visible_l (Pw.get_by_role env ~name:"UI position" "menuitem") in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Open Release team" "menuitem") in
+      let* () = Pw.wait_for env "div[data-testid='page title'] .block-title-wrap:text-is('Release team')" in
+      let* () = Page.goto_page env "Ship plugin" in
+      let* tabs = Pw.count env "[data-workspace-id]" in
+      let* () = Pw.click_l ~modifiers:[| "ControlOrMeta" |] chip in
+      let* () = Assert.have_count env "[data-workspace-id]" (tabs + 1) in
+      let* () = Pw.wait_for env "div[data-testid='page title'] .block-title-wrap:text-is('Release team')" in
       Fixtures.validate_graph env))

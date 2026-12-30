@@ -25,12 +25,13 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 6
+(* Melange version 10 still indexed UTF-8 literal bytes as JS accent keys. *)
+let search_db_version = if Worker_text.native_utf8_strings then 10 else 11
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
    to rowid keys in place instead of a rebuild from the graph. *)
-let fts_id_keyed_search_db_version = 4
+let fts_id_keyed_search_db_version = Search_index.fts_id_keyed_search_db_version
 
 let search_index_build_batch_size = 200
 
@@ -49,6 +50,17 @@ let search_index_build_time_budget_ms = 8
 let search_index_build_idle_status_ttl_ms = 2000.
 
 let search_index_build_pause_ms = 300.
+
+(* In-place search migrations through version 9 transform existing rows but
+   never remove rows whose indexing contract changed. Version 10 excludes
+   query-source rows, so older indexes must rebuild; future versions should
+   opt back in only when their migration produces the same rows as a full
+   rebuild. *)
+let last_row_preserving_search_db_version = 9
+
+let can_backfill_search_index version =
+  search_db_version <= last_row_preserving_search_db_version
+  && Search_index.needs_search_backfill version
 
 let node_runtime () = Runtime_env.kind () = Runtime_env.Node
 
@@ -217,7 +229,16 @@ let sanitize_repo_name repo =
 
 let search_db_path repo =
   let base = Root_dir.worker_db_dir () in
-  Filename.concat base (sanitize_repo_name repo ^ "-search.sqlite")
+  let sibling = sanitize_repo_name repo ^ "-search.sqlite" in
+  (* SQLite may append -wal, -shm or -journal to the filename. *)
+  if Common_sqlite.fits_storage_component (sibling ^ "-journal") then Filename.concat base sibling
+  else
+    (* Long legal graph names cannot use the historical sibling filename.
+       Keep their derived search database inside the already bounded graph
+       directory instead of rejecting the graph itself. *)
+    match Graph_dir.repo_to_encoded_graph_dir_name repo with
+    | Some dir -> Filename.concat (Filename.concat base dir) "search.sqlite"
+    | None -> Filename.concat base sibling
 
 (* cljs get-dbs/resolve-db-path: the search sqlite lives inside the
    graph's OPFS pool as "search/db.sqlite" (browser path is the identity
@@ -274,10 +295,7 @@ let get_search_db repo : Sqlite.db option =
           let db = open_search_db repo in
           Some db)
 
-let search_index_version (db : Sqlite.db) : int =
-  match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
-  | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
-  | _ -> 0
+let search_index_version = Search_index.search_index_version
 
 (* ---- expected vector-index metadata / persist ---- *)
 
@@ -618,29 +636,39 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
   let started_at = Time.epoch_ms_to_float (Time.now ()) in
   E.bind (E.sleep 0.) (fun () ->
       ensure_active_search_index_build repo build_id;
-      if search_index_version search_db = fts_id_keyed_search_db_version then begin
-        Search_index.start_fts_rowid_migration search_db;
+      let version = search_index_version search_db in
+      let migrate_fts = version = fts_id_keyed_search_db_version in
+      if can_backfill_search_index version
+      then begin
+        if migrate_fts then Search_index.start_fts_rowid_migration search_db;
+        let conn = Endpoint_db.require_conn repo in
         let rec loop (after : int64) (pause_ms : float) : unit E.t =
           E.bind (E.sleep pause_ms) (fun () ->
               E.bind (wait_for_search_index_idle repo build_id) (fun () ->
-                  if search_index_version search_db
-                     = fts_id_keyed_search_db_version
+                  if search_index_version search_db = version
                   then begin
                     let batch_started_at =
                       Time.epoch_ms_to_float (Time.now ())
                     in
                     match
-                      Search_index.copy_fts_rowid_batch search_db ~after
+                      (if migrate_fts then Search_index.copy_fts_rowid_batch
+                       else Search_index.batch_last_rowid) search_db ~after
                         ~limit:search_index_build_batch_size
                     with
                     | Some after' ->
+                        if version <> Search_index.pre_spelling_search_db_version then
+                          Search_index.backfill_fuzzy_titles search_db ~after ~last:after';
+                        Search_index.backfill_navigation search_db (Datascript.db conn)
+                          ~after ~last:after';
                         loop after'
                           (fts_rowid_migration_pause_ratio
                           *. (Time.epoch_ms_to_float (Time.now ())
                               -. batch_started_at))
                     | None ->
-                        Search_index.finish_fts_rowid_migration search_db
-                          search_db_version;
+                        if migrate_fts then
+                          Search_index.finish_fts_rowid_migration search_db search_db_version
+                        else Sqlite.exec search_db ~bind:[||]
+                          ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version);
                         Worker_log.info "search/fts-rowid-migration-done"
                           [ ("repo", repo)
                           ; ( "ms"
@@ -904,6 +932,9 @@ let index_item_of_wire (t : Wire.t) : Search_index.index_item =
   Search_index.mk_index_item ~id:(Option.value (str "id") ~default:"")
     ~page:(Option.value (str "page") ~default:"")
     ~title:(Option.value (str "title") ~default:"")
+    ~names:(match Wire.get "navigation-names" t with
+      | Some names -> List.filter_map Wire.as_string (Wire.as_seq names)
+      | None -> [])
     ?vector_title:(str "vector-title")
     ?embedding ()
 
@@ -912,6 +943,9 @@ let wire_of_index_item (it : Search_index.index_item) : Wire.t =
     ([ ("id", Wire.String it.item_id)
      ; ("page", Wire.String it.item_page)
      ; ("title", Wire.String it.item_title) ]
+     @ (match it.item_names with
+        | [] -> []
+        | names -> ["navigation-names", Wire.Array (List.map (fun s -> Wire.String s) names)])
      @ (match it.item_vector_title with
         | Some t -> [ ("vector-title", Wire.String t) ]
         | None -> [])
@@ -936,6 +970,23 @@ let search_blocks_handler args : Wire.t E.t =
       lt_search_blocks repo q opts
   | _ -> invalid_arg "search-blocks expects (repo q option)"
 
+let search_navigation args =
+  match normalize_repo_args args with
+  | [Wire.String repo; Wire.String q; options] ->
+      let opts = decode_search_opts options in
+      let conn = Endpoint_db.require_conn repo in
+      let rows = match get_search_db repo with
+        | None -> []
+        | Some db -> Search_index.search_navigation ~conn db ~q ~opts in
+      E.pure (outcome_to_wire (Search_index.Rows rows))
+  | _ -> invalid_arg "search-navigation expects (repo q options)"
+
+let upsert_search_items repo db items =
+  E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+      Search_index.upsert_blocks db items;
+      schedule_vector_index_upsert repo items;
+      E.pure Wire.nil)
+
 let search_upsert_blocks args : Wire.t E.t =
   let args = normalize_repo_args args in
   match args with
@@ -943,11 +994,19 @@ let search_upsert_blocks args : Wire.t E.t =
       match get_search_db repo with
       | None -> E.pure Wire.nil
       | Some db ->
-          let items = List.map index_item_of_wire (Wire.as_seq blocks_w) in
-          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
-              Search_index.upsert_blocks db items;
-              schedule_vector_index_upsert repo items;
-              E.pure Wire.nil))
+          let decode wire =
+            let item = index_item_of_wire wire in
+            if item.item_id <> item.item_page || item.item_names <> [] then item
+            else
+              (* Updating a page clears its navigation keys, even when
+                 the caller only supplies the searchable title. *)
+              let graph = Datascript.db (Endpoint_db.require_conn repo) in
+              match Datascript.entity graph (Lookup_ref ("block/uuid", Uuid item.item_id)) with
+              | None -> item
+              | Some page -> { item with item_names = Search_index.navigation_names (Ev.of_entity page) }
+          in
+          let items = List.map decode (Wire.as_seq blocks_w) in
+          upsert_search_items repo db items)
   | _ -> invalid_arg "search-upsert-blocks expects (repo blocks)"
 
 let search_delete_blocks args : Wire.t E.t =
@@ -1011,7 +1070,8 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if version = fts_id_keyed_search_db_version && not force then begin
+            else if can_backfill_search_index version
+                    && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;
               E.pure (Wire.Int version)
@@ -1125,7 +1185,10 @@ let invalidate_search_db args : Wire.t E.t =
 
    cljs db-listener :search (handler/search.cljs): on each committed tx,
    sync-search-indice then call the delete/upsert thread-api fns. Skipped
-   for tx-meta :from-disk? and the importer flags. *)
+   for tx-meta :from-disk? and graph-parser file imports, whose loader
+   performs a separate full index build. sqlite.build EDN imports commit a
+   normal user-visible transaction, so they use this transaction-scoped
+   listener like ordinary edits. *)
 
 let search_listener repo (r : tx_report) : unit =
   (* cljs wraps the whole handler in p/do! — the index update is deferred
@@ -1142,7 +1205,6 @@ let search_listener repo (r : tx_report) : unit =
         in
         if meta "from-disk?"
            || meta "logseq.graph-parser.exporter/imported-data?"
-           || meta "logseq.db.sqlite.export/imported-data?"
         then Db_worker_effect.pure ()
         else
           let include_vector_title =
@@ -1166,12 +1228,11 @@ let search_listener repo (r : tx_report) : unit =
                       ; Wire.Array
                           (List.map (fun s -> Wire.String s) blocks_to_remove) ])
                    (fun _ ->
-                     Db_worker_effect.map
-                       (fun _ -> ())
-                       (search_upsert_blocks
-                          [ Wire.String repo
-                          ; Wire.Array
-                              (List.map wire_of_index_item blocks_to_add) ])))
+                     (* The listener already has names from the transaction
+                        snapshot. Only external wire input needs enrichment. *)
+                     match get_search_db repo with
+                     | None -> E.pure ()
+                     | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
                 (fun e ->
                   Worker_log.error "search/sync-search-indice-failed"
                     [ ("repo", repo); ("error", Printexc.to_string e) ];
@@ -1183,8 +1244,12 @@ let search_listener repo (r : tx_report) : unit =
 
 (* ---- init wiring ---- *)
 
+let substring_block_exists search_db query limit ~matches =
+  Search_index.substring_block_exists search_db query ~limit ~matches
+
 let register_search_endpoints () =
   Dispatcher.register "thread-api/search-blocks" search_blocks_handler;
+  Dispatcher.register "thread-api/search-navigation" search_navigation;
   Dispatcher.register "thread-api/search-upsert-blocks" search_upsert_blocks;
   Dispatcher.register "thread-api/search-delete-blocks" search_delete_blocks;
   Dispatcher.register "thread-api/search-truncate-tables" search_truncate_tables;
@@ -1229,7 +1294,13 @@ let register_search_endpoints () =
                       | None -> None)
                   | _ -> None)
                rows
-         | None -> [])
+         | None -> []);
+  Render_deps.search_substring_blocks_fn :=
+    Some (fun ~repo ~db:_db query limit ~matches ->
+      match get_search_db repo with
+      | Some search_db when Search_index.search_index_version search_db = search_db_version ->
+          Some (substring_block_exists search_db query limit ~matches)
+      | _ -> None)
 
 let init () =
   register_search_endpoints ()

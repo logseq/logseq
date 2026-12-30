@@ -67,14 +67,28 @@ type icon_choice =
   | Icon_emoji of string
   | Icon_tabler of string * string option
 
+(* Logical block-editor focus target. The DOM node belonging to an edit
+   session is transient: opening a modal commits the session and unmounts
+   that node, so focus restoration has to re-enter the block/scope/caret
+   rather than hold an element handle. *)
+type editor_target =
+  { target_uuid : string
+  ; target_scope : string
+  ; target_caret : int
+  ; target_submit_on_enter : bool
+  ; target_reopen : (int -> unit) option
+  }
+
+type selection_target = unit -> unit
+
 type t =
   {
     (* -- host facts -------------------------------------------------- *)
     publishing : unit -> bool
+  ; breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list
   ; is_mac : unit -> bool
   ; matches_shortcut : string -> key_ev -> bool
   ; dev_build : unit -> bool
-  ; random : unit -> float
   ; now_ms : unit -> float
   ; console_error : string -> exn -> unit
   ; i18n : string -> string
@@ -104,7 +118,6 @@ type t =
   ; on_page_loaded : string -> (unit -> unit) -> unit
   ; journals_target : unit -> string Ui_task.t
   ; resolve_route : unit -> unit
-  ; jump_to_anchor : string -> unit
     (* -- document ------------------------------------------------------ *)
   ; set_input_value : string -> unit (* .cp__cmdk-search-input *)
   ; focus_search_input : unit -> unit
@@ -131,7 +144,11 @@ type t =
     (* -- editor state ----------------------------------------------------- *)
   ; editor_ready : unit -> bool
   ; editing_uuid : unit -> string option
+  ; editing_target : unit -> editor_target option
+  ; capture_focus_return : unit -> (unit -> bool)
+  ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
+  ; selection_target : unit -> selection_target option
   ; selected_uuids : unit -> string list (* document order *)
   ; selected_set : unit -> string list (* unordered selection *)
   ; find_parent_uuid : string -> string option
@@ -143,7 +160,7 @@ type t =
   ; apply_ops : Wire.t list -> unit Ui_task.t (* apply_and_refresh *)
   ; refresh_page : unit -> unit
     (* -- properties --------------------------------------------------------- *)
-  ; entity_has_prop : uuid:string -> prop:string -> bool Ui_task.t
+  ; blocks_have_icon : string list -> bool Ui_task.t
   ; open_tag_dialog : uuid:string -> db_id:int -> title:string -> unit
   ; open_property_dialog : unit -> unit
   ; open_named_property : uuids:string list -> ident:string -> unit
@@ -167,14 +184,8 @@ type t =
   ; config_bool : string -> bool -> bool
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
-  ; sidebar_add_search : string -> unit
-  ; sidebar_open_uuid : string -> unit
   ; layout_open_tab_uuid : string -> unit
-  ; sidebar_open_today : unit -> unit
-  ; sidebar_open_uuids : string list -> unit (* right-open + open each *)
-  ; sidebar_clear : unit -> unit
-  ; sidebar_close_top : unit -> unit
-  ; sidebar_ensure_contents : unit -> unit
+  ; layout_open_beside : string -> unit
   ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)
@@ -206,7 +217,6 @@ type t =
   ; ensure_comments : repo:string -> uuids:string list -> unit
     (* -- misc app effects -------------------------------------------------------- *)
   ; toggle_left_sidebar : unit -> unit
-  ; toggle_right_sidebar : unit -> unit
   ; toggle_help : unit -> unit
   ; rtc_start : string -> unit
   ; rtc_stop : unit -> unit

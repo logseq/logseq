@@ -5,6 +5,7 @@ type section = {
   page : Model.page;
   is_last : bool;
 }
+val zoom_root : Model.page -> string option
 type ancestor = { ancestor_block : Model.block; ancestor_scope : string; }
 type block_row = {
   block : Model.block;
@@ -116,6 +117,7 @@ val block_prefix :
   collapsed:(Model.block -> bool) ->
   height:float -> Model.block list -> Model.block list * float
 val initial_page_window :
+  ?collapsed:Editor_state.String_set.t ->
   height:float -> Model.page -> Model.block list * bool
 val journal_min_height : float
 val initial_journal_window :

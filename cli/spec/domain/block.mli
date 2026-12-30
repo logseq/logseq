@@ -16,6 +16,7 @@ type t = {
 
 type tree = { root : t }
 
+val relative_position : position -> string
 val position_of_string : string -> position option
 
 val make :

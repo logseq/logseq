@@ -9,6 +9,8 @@
 
 module E = Db_worker_effect
 
+external malloc_trim : unit -> bool = "caml_logseq_malloc_trim"
+
 let invoke_mu = Mutex.create ()
 let invoke_available = Condition.create ()
 let invoke_busy = ref false
@@ -38,11 +40,12 @@ let finish_invocation () =
   Condition.broadcast invoke_available;
   Mutex.unlock invoke_mu
 
-(* OCaml 5 keeps swept pools mapped until compaction, even when the
-   live graph is small. Return that burst capacity after five idle
-   seconds and at least 32 MiB of major allocations since the last
-   release. Check inactivity under the invoke mutex, then release it
-   before compacting so signal handlers can still close the graph. *)
+(* OCaml 5 keeps swept pools mapped until compaction, while glibc keeps
+   free memory in per-thread arenas after native allocation bursts. Return
+   both kinds of burst capacity after five idle seconds and at least 32 MiB
+   of major allocations since the last release. Check inactivity under the
+   invoke mutex, then release it before compacting so signal handlers can
+   still close the graph. *)
 let release_idle_heap () =
   let candidate =
     if Mutex.try_lock invoke_mu then
@@ -58,11 +61,13 @@ let release_idle_heap () =
   | Some stats ->
       let started = Time.monotonic_now () in
       Gc.compact ();
+      let malloc_trimmed = malloc_trim () in
       let after = Gc.quick_stat () in
       released_major_words := stats.major_words;
       Worker_log.debug "native/idle-heap-release"
         [ "heap-words-before", string_of_int stats.heap_words
         ; "heap-words-after", string_of_int after.heap_words
+        ; "malloc-trimmed", string_of_bool malloc_trimmed
         ; "duration-ms", string_of_float
             (Time.diff_monotonic_ms started (Time.monotonic_now ())) ]
 
@@ -154,7 +159,7 @@ let run_create_graph_mode root_dir graphs_dir repo =
 
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
-let run_account_auth keys_root =
+let run_account_auth ?(scan=false) keys_root =
   let interactive = Option.is_some keys_root in
   Worker_core.init ();
   let read_frame () = Transit_codec.of_string (input_line stdin) in
@@ -167,8 +172,8 @@ let run_account_auth keys_root =
         read_ui_replies ()
     | _ | exception End_of_file -> exit 1
   in
-  if interactive then begin
-    (* The UI handles password prompts and OS keychain requests. *)
+  if interactive || scan then begin
+    (* The UI handles interactive prompts and lazy directory reads. *)
     Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
     Sync_platform.post_message_fn := print_endline
   end;
@@ -184,19 +189,24 @@ let run_account_auth keys_root =
         ; Wire.Array args ] when not interactive ->
         E.timeout (Dispatcher.invoke name args) 10000.
     | Wire.Array
-        [ Wire.String ("thread-api/scan-file-graph" as name); Wire.Array args ]
+        [ Wire.String (("thread-api/scan-file-graph"
+                        | "thread-api/discard-file-graph-scan") as name); Wire.Array args ]
       when not interactive ->
         Worker_core.invoke name (Transit_codec.to_string (Wire.Array args))
         |> E.map Transit_codec.of_string
+    | Wire.Array
+        [ Wire.String ("thread-api/validate-export" as name); Wire.Array args ]
+      when not interactive ->
+        E.catch (Dispatcher.invoke name args)
+          (fun error -> E.pure (Dispatcher.encode_error name error))
     | _ -> E.pure Wire.Nil
   in
   let rec serve () =
     match read_frame () with
     | exception End_of_file -> ()
     | request ->
-        (* Only the reply reader uses stdin until the one-shot keys worker
-           exits. The worker's existing UI-request timer still runs. *)
-        if interactive then ignore (Thread.create read_ui_replies ());
+        (* Only the reply reader uses stdin until this one-shot worker exits. *)
+        if interactive || scan then ignore (Thread.create read_ui_replies ());
         let ready = Semaphore.Binary.make false in
         let result = ref Wire.Nil in
         let complete value =
@@ -209,7 +219,7 @@ let run_account_auth keys_root =
           print_endline (Transit_codec.to_string !result)
         in
         match keys_root with
-        | None -> respond (); serve ()
+        | None -> respond (); if not scan then serve ()
         | Some root ->
             (* Native windows have separate processes. Keep the lock through the
                initial server check, password prompt, and upload so the next
@@ -223,16 +233,32 @@ let run_account_auth keys_root =
   in
   serve ()
 
+let watch_parent stop =
+  if Array.length Sys.argv > 1 && Sys.argv.(1) = "--parent-pipe" then
+    ignore (Thread.create (fun () ->
+        while In_channel.input_char stdin <> None do () done;
+        (* Other native windows can still be using this graph. *)
+        while not (Db_worker_node.begin_parent_shutdown ()) do Thread.delay 0.25 done;
+        stop ()) ())
+
 let () =
+  Common_version.set_defaults
+    ~build_time:Build_metadata.build_time
+    ~revision:Build_metadata.revision;
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
        run_create_graph_mode root_dir graphs_dir repo
+   | [_; "--scan-file-graph"] -> run_account_auth ~scan:true None; exit 0
    | [_; "--account-auth"] -> run_account_auth None; exit 0
    | [_; "--account-keys"; root] -> run_account_auth (Some root); exit 0
    | _ -> ());
   (* Bursty graph reads allocate temporary index and wire data. Keep the
      major heap closer to its live size while the worker is busy. *)
   Gc.set { (Gc.get ()) with space_overhead = 20 };
+  Ds_wire.set_serializable_db_writer
+    (Wire_transit.write_serializable_db
+       ~transit_of_schema:Ds_wire.transit_of_schema
+       ~transit_of_datom:Ds_wire.transit_of_datom);
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)
@@ -265,7 +291,9 @@ let () =
          (fun (m, r, p) ->
             Dispatcher.invoke m [ Wire.String r; Wire.Binary p ])
          (method_str, repo, payload));
-  Db_worker_node.main ();
+  let clients_mutex = Mutex.create () in
+  Db_worker_node.with_clients := Mutex.protect clients_mutex;
+  Db_worker_node.main ~on_ready:watch_parent ();
   (* Keep the daemon alive and maintain its native heap while idle. *)
   while true do
     Thread.delay 1.0;

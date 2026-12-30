@@ -4,6 +4,7 @@ module Journal_refs :
   sig
     type entry = Block_count of int | Empty_catalog_and_no_refs
     val current : (string * int * (string, entry) Hashtbl.t) option ref
+    val prime_page : string -> Model.block list -> unit Js.Promise.t
     val table : string -> (string, entry) Hashtbl.t option
     val find : ('a, 'b) Hashtbl.t option -> 'a -> 'b option
     val remember : ('a, entry) Hashtbl.t option -> 'a -> entry -> unit
@@ -38,7 +39,7 @@ val get_class_properties :
 val get_all_classes : (W.t list -> unit) -> unit
 val get_all_properties :
   ?on_error:(unit -> unit) ->
-  ?remove_non_queryable:bool -> (W.t list -> unit) -> unit
+  ?remove_non_queryable:bool -> ?idents:string list -> (W.t list -> unit) -> unit
 val get_closed_values : string -> (W.t list -> unit) -> unit
 val get_property_values : string -> (Wire.t -> unit) -> unit
 val get_all_page_titles : (string list -> unit) -> unit

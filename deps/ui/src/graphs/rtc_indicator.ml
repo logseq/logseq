@@ -2,6 +2,58 @@
 open Lui_elements
 open Promise_ext
 
+let recent_controls_visible ~graphs ~resolved (model : Model.t) =
+  Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
+  && List.exists (fun (graph : Graphs_ops.remote_graph) ->
+       model.repo = Some (Graph.full_graph_name graph.name)
+       && (resolved = model.repo || (graph.uuid <> "" &&
+           Option.bind model.rtc (fun rtc -> rtc.rtc_graph_uuid) = Some graph.uuid))) graphs
+
+let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
+  Settings_state.ensure ctx;
+  let preferences = Settings_state.signal () in
+  let auth = Rtc_flows.auth_signal ctx in
+  let requested = Logseq_el.own ctx (Signal.map2
+    (fun state session -> state.Settings_state.highlight_recent, session) preferences auth) in
+  ignore (Signal.own ctx.ui_scope
+    (Signal.subscribe ~emit_initial:true requested (fun (enabled, _) ->
+      if enabled && Rtc_flows.rtc_group () then Graphs_ops.ensure_remote_graphs ())));
+  let label state =
+    if state.Settings_state.recent_days = 0 then I18n.t "header/highlight-recent-blocks"
+    else I18n.tf "header/highlight-recent-blocks-days-ago" [string_of_int state.recent_days]
+  in
+  if_ ~test:(reactive (fun state model graphs resolved _ ->
+      state.Settings_state.highlight_recent && recent_controls_visible ~graphs ~resolved model)
+      preferences ms (Graphs_ops.remote_graphs_signal ctx)
+      (Rtc_flows.resolved_rtc_repo_signal ctx) auth)
+    (keyed ~source:(reactive (fun model -> [model.Model.repo, model.route]) ms)
+      ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ -> Lui_elements.scoped (fun context ->
+        Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
+        let request = Ui_effect.request () in
+        let refresh () =
+          let ticket = Ui_effect.issue request in
+          Settings_state.refresh_recent
+            ~current:(fun () -> Ui_effect.alive context.ui_scope && Ui_effect.is_current request ticket)
+            (Lazy_children.all_mounted_uuids context)
+        in
+        let mounted = Lazy_children.mounted_uuids ~scope:"main" context in
+        ignore (Signal.own context.ui_scope
+          (Signal.subscribe ~emit_initial:false mounted (fun _ -> refresh ())));
+        ignore (Ui_effect.timeout ~scope:context.ui_scope 0 refresh);
+        row ~key:"recent-slider" ~gap:4 ~cross:`center ~width:280
+          [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+              ~value:(reactive label preferences)
+              (slider ~key:"recent-days" ~grow:1. ~height:20 ~label:(I18n.t "header/highlight-recent-blocks")
+                ~data_attrs:(reactive (fun state -> ["data-tooltip", label state]) preferences)
+                ~value:(reactive (fun state -> float_of_int state.Settings_state.recent_days /. 100.) preferences)
+                ~on_change:(fun value ->
+                  Tooltip.hide ();
+                  Settings_state.set_recent_days (int_of_float (Float.round (value *. 100.)));
+                  refresh ()) [])
+          ; Ui_components.icon_button ~key:"recent-close" ~variant:`ghost ~size:`icon
+              ~icon:(`app "x") ~label:(I18n.t "header/quit-highlight-recent-blocks")
+              ~on_press:(fun _ -> Settings_state.toggle_recent ()) [] ]))))
+
 let count field = function Some rtc -> field rtc | None -> 0
 let sync_open = function Some rtc -> rtc.Model.rtc_lock | None -> false
 
@@ -197,6 +249,16 @@ let details ~online ~repo rtc =
           [row ~margin_top:16 [Ui_components.button ~variant:`primary ~size:`sm
              ~text:(I18n.t "sync/start-sync") ~on_press:(fun _ -> Rtc_ops.start repo) []]])))
 
+let toolbar_button ~key ?accessibility_identifier ~icon ~label ~on_press children =
+  let control =
+    Ui_components.button ~key ?accessibility_identifier ~text:"" ~label
+      ~variant:`ghost ~size:`sm ~style_class:"ui__button as-ghost"
+      ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
+      ~on_press (Icons.raw ~size:20. icon :: children)
+  in
+  (* Web header styles set the resting and hover opacity for each theme. *)
+  if Sys.backend_type = Sys.Native then Ui_components.chrome_button control else control
+
 let button repo (rtc : Model.rtc option Signal.signal) =
   Lui_elements.scoped (fun ctx ->
     let opened = Signal.state ctx.ui_scheduler false in
@@ -218,7 +280,7 @@ let button repo (rtc : Model.rtc option Signal.signal) =
                 Ui_components.with_props
                   [ Ui_components.Prop.position `absolute
                   ; Ui_components.Prop.inset_bottom 10.
-                  ; Ui_components.Prop.inset_right 4. ]
+                  ; Ui_components.Prop.inset_right 7. ]
                   (box ~width:7 ~height:7 ~corner_radius:4
                      ~background:(if idle then "var(--color-green-600, #16a34a)"
                                   else "var(--color-yellow-600, #ca8a04)") [])) status_signal ]
@@ -226,13 +288,10 @@ let button repo (rtc : Model.rtc option Signal.signal) =
     box ~key:repo ~style_class:"cp__rtc-sync-indicator"
       [ Ui_parts.class_signal status_signal
           (fun (online, rtc) -> "ui__button as-ghost " ^ button_class ~online rtc)
-          (Ui_components.chrome_button
-             (Ui_components.with_props [Ui_components.Prop.position `relative]
-                (Ui_components.button ~text:"" ~key:"rtc-sync" ~accessibility_identifier:"rtc-sync"
-                   ~label:(I18n.t "sync/status-label") ~variant:`ghost ~size:`sm
-                   ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
-                   ~on_press:(fun _ -> Signal.update opened not)
-                   (Icons.raw ~size:16. "cloud" :: status_dot))))
+          (Ui_components.with_props [Ui_components.Prop.position `relative]
+             (toolbar_button ~key:"rtc-sync" ~accessibility_identifier:"rtc-sync"
+                ~icon:"cloud" ~label:(I18n.t "sync/status-label")
+                ~on_press:(fun () -> Signal.update opened not) status_dot))
       ; if_ ~test:(Signal.value opened)
           (Ui_components.popover_card ~key:"rtc-popup" ~anchor:`below ~anchor_alignment:`end_
              ~on_dismiss:(fun _ -> Signal.set opened false)

@@ -19,6 +19,16 @@ module U = I18n
 type ac_kind =
     Slash | Page_ref | Tag_search
   | Template_search | Embed_ref | Emoji_search
+type tag_choice =
+  { label : string
+  ; title : string
+  ; alias : string option
+  ; class_id : int
+  ; show_chip : bool
+  ; flashcard_class : bool
+  ; icon : string option
+  }
+
 type item_action =
   | Journal of string
   | Emit of string * int (* ls:editor-insert {text, back} *)
@@ -26,7 +36,7 @@ type item_action =
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
   | Embed_target of int (* selected entity id *)
-  | Tag_apply of string * int (* canonical title and class id *)
+  | Tag_apply of tag_choice (* canonical title and class id *)
   | Tag_create of string (* "New tag" row — always creates a class *)
   | Template_apply of string (* template block uuid — apply-template op *)
   | Run_query of bool (* cljs editor/run-query-command; arg = advanced? *)
@@ -196,11 +206,10 @@ type cm =
     (* anchor element center-x — cljs popup-show! re-anchors
        pointer-opened dropdowns to the event target's rect and centers
        the content on it *)
-  ; cy : float (* menu top: anchor bottom, or anchor top when flipped —
-                  the ls-anchor-top CSS translate lifts it by its own
-                  height *)
+  ; cy : float (* preferred menu edge: anchor bottom, or anchor top when flipped *)
   ; atop : float (* anchor element top — bounds the flipped menu's
                     available height *)
+  ; abot : float (* anchor element bottom — bounds the menu below *)
   ; flip : bool (* menu opens above the anchor *)
   ; block_id : string (* owner block/page entity of the menu target *)
   ; occurrence_id : string option
@@ -221,6 +230,9 @@ type cm =
   ; ref_target : (string * string) option
     (* Some (uuid, title) => property-reference menu, matching the
        property value context menu in cljs *)
+  ; link_target : string option
+    (* Some ref => page/block link menu; the ref keeps its destination
+       exactly as the rendered anchor resolved it *)
   ; math_tex : string option
   }
 
@@ -241,15 +253,6 @@ type view =
   { ac : ac option
   ; cm : cm option
   ; pv : pv option
-  }
-
-type tag_choice =
-  { label : string
-  ; title : string
-  ; alias : string option
-  ; class_id : int
-  ; flashcard_class : bool
-  ; icon : string option
   }
 
 type t =
@@ -401,9 +404,11 @@ let set_cm t cm = update t (fun v -> { v with cm })
 let set_pv t pv = update t (fun v -> { v with pv })
 
 let cm_focus_return = ref None
+let cm_editing_return = ref None
 
 let prepare_context_menu () =
   Properties_state.close_transient_view_overlays ();
+  cm_editing_return := Editor_state.editing ();
   cm_focus_return :=
     (if Ui_services.env_native_block_controls ()
      then Ui_services.dom_active_element ()
@@ -411,10 +416,39 @@ let prepare_context_menu () =
 
 let restore_cm_focus () =
   let target = !cm_focus_return in
+  let editing = !cm_editing_return in
+  let selection =
+    match !active with
+    | Some t -> (
+        match (get t).cm with
+        | Some cm when not cm.multi && cm.block_id <> "" && cm.tag = None ->
+            Some (cm.scope, cm.block_id)
+        | _ -> None)
+    | None -> None
+  in
   cm_focus_return := None;
-  match target with
-  | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
-  | _ -> ()
+  cm_editing_return := None;
+  (* The caller restores before removing the menu. Wait for that removal so
+     a recreated editor is not immediately dismissed as an outside press. *)
+  Ui_services.timers_later ~ms:0 (fun () ->
+      let superseded =
+        match editing, Editor_state.editing () with
+        | Some snapshot, Some current ->
+            current.Editor_state.uuid <> snapshot.Editor_state.uuid
+            || current.Editor_state.scope <> snapshot.Editor_state.scope
+        | _ -> false
+      in
+      match editing with
+      | Some _ when superseded -> ()
+      | Some editing ->
+          Editor_actions.restore_editing_session editing
+      | None -> (
+          match target with
+          | Some el when el.Ui_services.connected () -> el.Ui_services.focus ()
+          | _ ->
+              Option.iter
+                (fun (scope, uuid) -> Editor_actions.select_single_in ~scope uuid)
+                selection))
 
 let invalidate_query t =
   t.pending_embed := None;
@@ -441,6 +475,7 @@ let close_ac_attached uuid =
 
 let close_cm t =
   cm_focus_return := None;
+  cm_editing_return := None;
   t.cm_space_epoch := None;
   set_cm t None
 let next_cm_epoch t =
@@ -458,10 +493,43 @@ let highlight_cm t highlighted =
 
 let close_pv t = set_pv t None
 
-let () = Editor_state.on_edit_exit (fun _uuid ->
+(* The same Escape that leaves a preview block editor must not also
+   dismiss the hover card. A cancellation that finishes during that key's
+   dispatch needs this marker when popup handling follows the editor. When
+   popup handling runs first, the still-active editor consumes that key and
+   explicitly suppresses the marker for the exit it is about to start. *)
+let preview_edit_exited = ref false
+let preview_edit_exit_suppressed = ref None
+
+let suppress_preview_edit_exit uuid =
+  preview_edit_exit_suppressed := Some uuid
+
+let consume_preview_edit_exit () =
+  let pending = !preview_edit_exited in
+  preview_edit_exited := false;
+  pending
+
+let preview_editor_scope scope =
+  scope = "preview"
+  || Option.exists (fun (owner : Property_navigation.owner) -> owner.scope = "preview")
+       (Property_navigation.field_owner scope)
+
+let () = Editor_state.on_edit_exit (fun ~scope uuid ->
+    let suppressed =
+      match !preview_edit_exit_suppressed with
+      | Some suppressed_uuid when suppressed_uuid = uuid ->
+          preview_edit_exit_suppressed := None;
+          true
+      | _ -> false
+    in
     match !active with
     | Some t ->
-        update t (fun v -> { v with ac = None; pv = None });
+        let keep_preview = preview_editor_scope scope in
+        if keep_preview && not suppressed
+           && Editor_actions.escape_edit_exit_in_progress () then
+          preview_edit_exited := true;
+        update t (fun v ->
+          { v with ac = None; pv = if keep_preview then v.pv else None });
         Outliner_ops.resume_pending_save ()
     | None -> ())
 
@@ -572,22 +640,30 @@ let configured_slash_items () =
   let optional_text = function
     | None | Some Wire.Nil -> None
     | Some (Wire.String text) | Some (Wire.Keyword text) -> Some text
-    | _ -> invalid_arg "Slash command metadata must be text" in
+    | _ -> None
+  in
   match Wire.get (Runtime.model ()).Model.graph_config "commands" with
   | None | Some Wire.Nil -> []
   | Some (Wire.Array rows) ->
-      List.mapi (fun index -> function
-        | Wire.Array (Wire.String label :: output :: rest) when List.length rest <= 3 ->
-            let doc = optional_text (List.nth_opt rest 0) in
-            let icon = match List.nth_opt rest 1 with
-              | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
-              | icon -> optional_text icon in
-            let group = optional_text (List.nth_opt rest 2) in
-            mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
-              ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
-              (Configured output)
-        | _ -> invalid_arg "Slash command must be [label output doc? icon? group?]") rows
-  | _ -> invalid_arg "Configured commands must be a vector"
+      List.filter_map
+        (fun (index, row) ->
+           match row with
+           | Wire.Array (Wire.String label :: output :: rest)
+             when List.length rest <= 3 ->
+               let doc = optional_text (List.nth_opt rest 0) in
+               let icon =
+                 match List.nth_opt rest 1 with
+                 | Some (Wire.Map _ as options) -> optional_text (Wire.get options "icon")
+                 | icon -> optional_text icon
+               in
+               let group = optional_text (List.nth_opt rest 2) in
+               Some
+                 (mk_item ~key:("configured:" ^ string_of_int index) ~label ?icon ?group
+                    ~desc:(match doc with Some text -> Desc_custom text | None -> Desc_none)
+                    (Configured output))
+           | _ -> None)
+        (List.mapi (fun index row -> index, row) rows)
+  | _ -> []
 
 let slash_value_label translate value =
   let title = Properties_data.ref_title value in
@@ -752,6 +828,9 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
          ~english:(U.en_text "editor.slash/cloze") ~icon:"brackets-contain"
          (Emit ("{{cloze }}", 2))]
     ] in
+  let items =
+    if Settings_state.config_bool "ui/show-command-doc?" ~default:true then items
+    else List.map (fun item -> {item with ai_title = None; ai_help = false}) items in
   let labels = Hashtbl.create (List.length items) in
   let items = List.fold_right (fun item result ->
       if (match item.ai_act with Portable_command _ -> true | _ -> false) then item :: result
@@ -931,7 +1010,7 @@ let page_items_for t kind q =
     (* db-tag rows skip the h-5 icon slot; the entity icon wraps the
        title instead, and tags always have a parent → breadcrumb row *)
     mk_item ~key:("tag:" ^ string_of_int choice.class_id) ~label:choice.label ~node:true
-      ?title_icon:choice.icon ~breadcrumb:"" (Tag_apply (choice.title, choice.class_id))
+      ?title_icon:choice.icon ~breadcrumb:"" (Tag_apply choice)
   in
   let matched =
     match kind with
@@ -1316,8 +1395,12 @@ let class_titles_of rows =
             | Some (Wire.Keyword ("logseq.class/Card" | "logseq.class/Cards")) -> true
             | _ -> false
           in
+          let show_chip = not (Decode.tag_hidden row) &&
+            match Wire.get row "db/ident" with
+            | Some (Wire.Keyword ident) -> not (Outliner_ops.internal_tag_ident ident)
+            | _ -> true in
           let choice =
-            { label = title; title; alias = None; icon; class_id; flashcard_class }
+            { label = title; title; alias = None; icon; class_id; flashcard_class; show_chip }
           in
           choice
           :: List.map
@@ -1397,38 +1480,42 @@ let load_tag_titles t =
             Ui_services.log_error ("popups classes failed", e);            Js.Promise.resolve ()))
 ;;
 
-(* template-search: blocks tagged logseq.class/Template (cljs
-   search/template-search = get-tag-objects + fuzzy) *)
 let load_templates t =
   let session = !(t.session) and graph = repo () in
+  let current () = session = !(t.session) && graph = repo () in
   ignore
-    (let* w =
-      Runtime.invoke2 "thread-api/q" (Wire.String graph)
-        (Wire.Array
-           [ Wire.String
-               "[:find ?u ?ti :where [?b :block/tags ?t] \
-                [?t :db/ident :logseq.class/Template] \
-                [?b :block/uuid ?u] [?b :block/title ?ti]]"
-           ])
-    in
-    let rows = Wire.elems w in
-    if session = !(t.session) && graph = repo () then (
-    t.templates :=
-      List.filter_map
-        (fun row ->
-          match Wire.elems row with
-          | [ u; ti ] -> (
-              match (u, Wire.as_string ti) with
-              | Wire.Uuid u, Some ti -> Some (u, ti)
-              | Wire.String u, Some ti -> Some (u, ti)
-              | _ -> None)
-          | _ -> None)
-        rows;
-    (match (get t).ac with
-     | Some ({ kind = Template_search; _ } as ac) ->
-         set_ac t (Some (refresh_items t ac))
-     | _ -> ()));
-    Js.Promise.resolve ())
+    ((let* tag = Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+         (Wire.Array [Wire.Keyword "db/id"]) (Wire.Keyword "logseq.class/Template") in
+      if not (current ()) then Js.Promise.resolve () else
+      let id = match Wire.map_get_int tag "db/id" with
+        | Some id -> id
+        | None -> failwith "Missing Template class" in
+      let* objects = Runtime.invoke2 "thread-api/get-class-objects"
+          (Wire.String graph) (Wire.Int id) in
+      if not (current ()) then Js.Promise.resolve () else
+      let rows = match objects with
+        | Wire.Array rows -> rows
+        | _ -> failwith "Invalid Template class objects" in
+      let template row =
+        match Wire.map_get_uuid row "block/uuid", Wire.map_get_string row "block/title" with
+        | Some uuid, Some title ->
+            (* The worker expands references even inside literal source ranges. *)
+            Some (match Wire.map_get_string row "block/raw-title" with
+              | Some raw when raw <> title && Title_refs.source_ranges raw <> [] ->
+                  let* label = Outliner_ops.title_for_edit raw in
+                  Js.Promise.resolve (uuid, label)
+              | _ -> Js.Promise.resolve (uuid, title))
+        | _ -> None
+      in
+      let* templates = List.filter_map template rows |> Array.of_list |> Js.Promise.all in
+      (match (get t).ac with
+       | Some ({ kind = Template_search; _ } as ac) when current () ->
+           t.templates := Array.to_list templates;
+           set_ac t (Some (refresh_items t ac))
+       | _ -> ());
+      Js.Promise.resolve ())
+     |> Views_db.catch_quiet ~on_error:(fun () ->
+          if current () then Toast.error (U.t "editor/template-load-error")))
 ;;
 
 (* ---- open / update ---- *)
@@ -1614,11 +1701,12 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   (match kind with
    | Page_ref -> load_page_titles t
    | Tag_search -> load_tag_titles t
-   | Template_search -> load_templates t
+   | Template_search -> t.templates := []
    | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
+  if kind = Template_search then load_templates t;
   position_ac t ac
   end
 ;;
@@ -1643,7 +1731,10 @@ let query_closed_kind kind q =
 ;;
 
 let query_closed ac q =
-  query_closed_kind ac.kind q || (bracketed_tag ac && S.contains q ']')
+  query_closed_kind ac.kind q
+  || (bracketed_tag ac && S.contains q ']')
+  (* An input event may insert the entire Org directive after the hash. *)
+  || (ac.kind = Tag_search && (q = " " || (not (bracketed_tag ac) && S.starts_with ~prefix:"+" q)))
 
 let title_tag_matches ac source =
   let tag = "#" ^ ac.query in
@@ -1663,7 +1754,7 @@ let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
           && S.ends_with ~suffix:(S.sub before.source stop (S.length before.source - stop))
                after.source then begin
     let query = S.sub after.source start (next_stop - start) in
-    if query_closed ac query || query = " " || query = "+" then close_ac t
+    if query_closed ac query then close_ac t
     else ac_update t ac query
   end else if after.caret <= ac.tpos + delta then begin
     let shifted = { ac with tpos = ac.tpos + delta } in
@@ -1704,6 +1795,10 @@ let on_buffer_change ?before t ~deleted uuid =
   let title_input = title_editing uuid in
   match edit_model uuid with
   | None -> ()
+  | Some m when not m.Edit_model.markup ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
   | Some m ->
       let v = m.Edit_model.source in
       let pos, stop = Editor_actions.sel_span_of m in
@@ -1769,11 +1864,7 @@ let on_buffer_change ?before t ~deleted uuid =
               if qend > S.length v then close_ac t
               else
                 let q = S.sub v (ac.tpos + ac.tlen) qend in
-                (* "# " clears hashtag search (a space right after the
-                   trigger), and "#+" is an org directive, not a tag *)
-                if query_closed ac q
-                   || (ac.kind = Tag_search && (q = " " || q = "+"))
-                then close_ac t
+                if query_closed ac q then close_ac t
                 else ac_update t ac q
       | None when deleted -> ()
       | None ->
@@ -1884,7 +1975,13 @@ let on_caret_move uuid =
        | _ -> ())
   | None -> ()
 
+let on_edit_markup_changed uuid =
+  match edit_model uuid with
+  | Some m when not m.Edit_model.markup -> close_ac_attached uuid
+  | _ -> ()
+
 let () = Editor_state.caret_changed := on_caret_move
+let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 (* ---- events ---- *)
 
@@ -2009,7 +2106,7 @@ let inline_tag_text ac (m : Edit_model.t) pos title =
    stored under its leaf name. Only the creation result identifies it. *)
 let resolve_tag ~graph ~existing title =
   match existing with
-  | Some id -> Js.Promise.resolve (Some id)
+  | Some choice -> Js.Promise.resolve (Some choice.class_id)
   | None ->
       let current () = graph = repo () in
       let* result = Outliner_ops.apply_result ~current ~flush_save:false
@@ -2028,9 +2125,7 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Page titles discard surrounding whitespace. Block editors keep the
-   separator before # so typing can continue at the insertion point. *)
-let trim_page_title_after_tag ac =
+let trim_page_title_after_cancel ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2047,6 +2142,51 @@ let trim_page_title_after_tag ac =
             ~anchor:caret ~focus:caret)
       end
 
+(* Only an immediately preceding [[reference]] owns a completed tag.
+   Scan from the trigger, since the caret can be in the middle of a block. *)
+let adjacent_tag_reference source pos =
+  let rec scan i =
+    if i < 1 then None
+    else match source.[i] with
+    | '[' when source.[i - 1] = '[' ->
+        let name = S.sub source (i + 1) (pos - i - 3) in
+        if S.trim name = "" || Title_refs.in_source (Title_refs.source_ranges source) (i - 1)
+        then None else Some name
+    | '[' | ']' | '\r' | '\n' -> None
+    | _ -> scan (i - 1)
+  in
+  if Str_util.starts_at source (pos - 2) "]]" then scan (pos - 3) else None
+
+let resolve_tag_reference graph uuid raw =
+  let name = S.trim raw in
+  let* target = Outliner_ops.lookup_page_reference ~origin_repo:graph uuid name in
+  Outliner_ops.check_loader_result target;
+  if graph <> repo () then Js.Promise.resolve Wire.Nil else
+  let target_id = Wire.map_get_uuid target "block/uuid" in
+  let resolved_ref = match target_id with
+    | Some id -> Some (raw, id)
+    | None when raw <> name -> Some (raw, name)
+    | None -> None in
+  (* A keystroke during parsing replaces the queued revision. Carry the
+     same identity into its replacement until the link is persisted. *)
+  let rec persist () =
+    match Outliner_ops.take_pending_save_for uuid with
+    | None -> Js.Promise.resolve None
+    | Some save ->
+        let* result = Outliner_ops.save_pending_result ?resolved_ref save in
+        if Option.is_none result && Option.is_some resolved_ref && graph = repo ()
+           && Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+        then persist () else Js.Promise.resolve result in
+  let* saved = persist () in
+  if Option.is_some target_id || graph <> repo () then Js.Promise.resolve target
+  else
+    (* A new link materializes on save. If more typing superseded that
+       revision, wait for the replacement before resolving the link. *)
+    let* () = if Option.is_none saved &&
+                 Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+      then Outliner_ops.await_saves graph else Js.Promise.resolve () in
+    Sdk_util.get_by_id_for_repo graph (Wire.page_ref name)
+
 let apply_tag t ac ~existing ~inline title =
   match edit_model ac.auuid with
   | Some before when ac_current ac ->
@@ -2058,19 +2198,43 @@ let apply_tag t ac ~existing ~inline title =
       let text =
         if inline && Option.is_none ac.title_editor && title <> "Page"
         then inline_tag_text ac before pos title else "" in
+      let reference = match ac.title_editor with
+        | None when not in_ref -> adjacent_tag_reference before.source ac.tpos
+        | _ -> None in
       insert_text ac text 0;
-      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
            must never overwrite a later edit or a replacement editor. *)
         let completed = edit_model ac.auuid in
+        let finish_preview = match existing with
+          | Some { class_id = id; show_chip = true; _ } when not inline
+              && Option.is_none ac.title_editor && Option.is_none reference ->
+              Editor_state.preview_tag ~repo:graph ~uuid:ac.auuid ~id ~title
+          | _ -> fun () -> () in
         let write =
           let* id = resolve_tag ~graph ~existing title in
           match id with
           | Some id when graph = repo () ->
-              Outliner_ops.apply_result
-                [Outliner_ops.set_block_property ac.auuid "block/tags" (Wire.Int id)]
+              let attach uuid = Outliner_ops.apply_result ~flush_save:(Option.is_none reference)
+                [Outliner_ops.set_block_property uuid "block/tags" (Wire.Int id)] in
+              (match reference with
+               | None -> attach ac.auuid
+               | Some name ->
+                   let* target = resolve_tag_reference graph ac.auuid name in
+                   if graph <> repo () then Js.Promise.resolve None
+                   else begin
+                     Outliner_ops.check_loader_result target;
+                     let uuid = match Wire.map_get_uuid target "block/uuid" with
+                       | Some uuid -> uuid
+                       | None -> invalid_arg "Missing adjacent tag reference" in
+                     let* result = attach uuid in
+                     if graph = repo () && Option.is_some result then begin
+                       let label = Option.value (Wire.map_get_string target "block/title") ~default:(S.trim name) in
+                       Toast.success (U.tf "page/added-tag-to-node" [ title; label ])
+                     end;
+                     Js.Promise.resolve result
+                   end)
           | _ -> Js.Promise.resolve None
         in
         let saved = write |> Js.Promise.catch (fun error ->
@@ -2080,6 +2244,8 @@ let apply_tag t ac ~existing ~inline title =
                update_model ac.auuid (fun _ -> before);
                if Option.is_none ac.title_editor then
                  Outliner_ops.schedule_save ac.auuid before.source
+           | _ when graph = repo () && Option.is_some reference ->
+               Toast.error (U.t "ui/save-changes-error")
            | _ -> ());
           Ui_services.log_error ("Tag completion failed", error);
           Js.Promise.resolve None) in
@@ -2090,7 +2256,8 @@ let apply_tag t ac ~existing ~inline title =
           | _ -> Js.Promise.resolve ())
           |> Js.Promise.catch (fun error ->
             Ui_services.log_error ("Tag refresh failed", error);
-            Js.Promise.resolve ()))
+            Js.Promise.resolve ())
+          |> Js.Promise.then_ (fun () -> finish_preview (); Js.Promise.resolve ()))
       end
   | _ -> close_ac t
 
@@ -2110,6 +2277,7 @@ let apply_template t ac uuid =
       close_ac t;
       ignore
         ((let* sop = Outliner_ops.save_block_parsed buuid buf in
+         if not (current ()) then Js.Promise.resolve () else
          let* result = Outliner_ops.apply_and_refresh_result
            ~opts:(Outliner_ops.op_opts "apply-template")
            [ sop; Outliner_ops.apply_template uuid buuid ] in
@@ -2120,7 +2288,11 @@ let apply_template t ac uuid =
                   && live.buffer = buf
               | _ -> false in
          let* () =
-           if unchanged () && Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
+           if not (unchanged ()) then Js.Promise.resolve ()
+           else if Option.bind result (fun r -> Wire.get r "result") = Some Wire.Nil then begin
+             Toast.warning (U.t "editor/template-empty-hint");
+             Js.Promise.resolve ()
+           end else if Option.is_some (Outliner_ops.last_inserted_uuid result) then begin
              Editor_state.set_silent (fun st ->
                match st.Editor_state.editing with
                | Some e -> {st with Editor_state.editing = Some {e with base = buf}}
@@ -2237,7 +2409,7 @@ let run_query t ac ~advanced =
             Editor_state.clear_editor_start_pos ();
             Editor_state.retire_title_override buuid !conversion_buffer;
             Editor_state.set (fun st -> {st with Editor_state.editing = None});
-            Editor_state.notify_edit_exit buuid
+            Editor_state.notify_edit_exit ~scope:editing.scope buuid
           end;
           Js.Promise.resolve ())
         |> Views_db.catch_quiet ~on_error:(fun () ->
@@ -2946,7 +3118,7 @@ let apply_item t ac ~meta it =
         pid tag
   | Run_query advanced -> run_query t ac ~advanced
 
-  | Tag_apply (title, class_id) -> apply_tag t ac ~existing:(Some class_id) ~inline:meta title
+  | Tag_apply choice -> apply_tag t ac ~existing:(Some choice) ~inline:meta choice.title
   | Tag_create title -> apply_tag t ac ~existing:None ~inline:meta title
   | Template_apply uuid -> apply_template t ac uuid
   | Noop -> close_ac t
@@ -3053,6 +3225,16 @@ let ac_position_closed ac =
       || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
 ;;
 
+let dismiss_ac t =
+  (* A literal # cannot be saved in a page title. *)
+  (match (get t).ac with
+   | Some ({ title_editor = Some _; _ } as ac)
+     when ac_current ac && not (ac_position_closed ac) ->
+       insert_text ac "" 0;
+       trim_page_title_after_cancel ac
+   | _ -> ());
+  close_ac t
+
 (* true if the keydown was consumed by the open popup *)
 let ac_keydown t ev =
   if ev.Ui_services.composing then false
@@ -3099,12 +3281,7 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
-            (* A literal # cannot be saved in a page title. *)
-            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
-              insert_text ac "" 0;
-              trim_page_title_after_tag ac
-            end;
-            close_ac t;
+            dismiss_ac t;
             true
         | _ ->
             (if ac_position_closed ac then close_ac t);
@@ -3143,10 +3320,9 @@ let mod_cap () =
 
 (* mirrors content.cljs block-context-menu-content. Shortcut caps match
    shortcut utils decorate-binding/print-shortcut-key output *)
-let block_entries ~delete_label =
+let block_entries ~show_file_in_folder ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
-  ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
   ; Ci_item (U.t "block.comments/add-comment", None, "add-comment")
   ; Ci_sub (U.t "command.editor/add-reaction", Sub_picker Picker_emoji)
   ; Ci_sub (U.t "context-menu/set-icon", Sub_picker Picker_icon)
@@ -3155,6 +3331,9 @@ let block_entries ~delete_label =
   ]
   @ (if Ui_services.env_native_block_controls () then
        [Ci_item (U.t "block/copy-url", None, "copy-block-url")]
+     else [])
+  @ (if show_file_in_folder then
+       [Ci_item (U.t "asset/show-file-in-folder", None, "show-file-in-folder")]
      else [])
   @ [
     Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
@@ -3288,8 +3467,8 @@ let icon_of_cmd = function
   | "edit-paste" -> "clipboard"
   | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
+  | "show-file-in-folder" -> "folder-pin"
   | "copy-export-as" -> "export"
-  | "open-in-sidebar" -> "layout-sidebar-right"
   | "add-comment" -> "message-circle-plus"
   | "make-flashcard" -> "cards"
   | "toggle-numbered-list" -> "list-numbers"
@@ -3316,7 +3495,14 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let initial_cm_highlight ~keyboard entries =
+  if keyboard then
+    List.find_index (function Ci_item _ | Ci_sub _ -> true | _ -> false) entries
+    |> Option.map (fun index -> Main_item index)
+  else None
+
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None)
+    ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3325,7 +3511,12 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
         if Editor_actions.library_context ~scope () then U.t "library/remove-pages"
         else U.t "editor/delete-selection" in
       if multi then multi_entries ~delete_label ?allow_cut ?allow_delete ()
-      else block_entries ~delete_label @ dev_entries ()
+      else
+        let show_file_in_folder =
+          Ui_services.env_native_block_controls ()
+          && Option.is_some (Option.bind (Editor_state.find block_id) (Editor_state.local_asset_file block_id))
+        in
+        block_entries ~show_file_in_folder ~delete_label @ dev_entries ()
     in
     let available =
       if not multi || selection_can_comment ~scope then base
@@ -3349,33 +3540,34 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
   let flip = anchor_above atop abot in
   let cm =
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None
+    ; sub_focus_first = false; highlighted = initial_cm_highlight ~keyboard entries
+    ; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
 ;;
 
-let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
+let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
   prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; ref_target = None; highlighted; math_tex })
+    ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
-let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_edit ?math_tex ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id =
   let entries = match math_tex with
     | Some _ -> [ Ci_item (U.t "ui/copy-to-clipboard", None, "copy-math-tex") ]
     | None -> edit_entries ()
   in
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
-    ~entries ~highlighted:None
+    ~entries ~highlighted:(initial_cm_highlight ~keyboard entries)
 ;;
 
 let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =
@@ -3390,16 +3582,24 @@ let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
     ~highlighted:(Some (Main_item 0))
 ;;
 
-(* Tag menu: Open #tag (click) / Open in
-   sidebar (shift+click) / Remove tag — the last hidden for private
+let link_window_entry () =
+  Ci_item (U.t "context-menu/open-link-in-new-window", None, "open-link-in-new-window")
+
+let open_cm_link t ~scope ~ax ~atop ~abot ~block_id ~target =
+  let entries =
+    link_window_entry ()
+    :: (if block_id = "" then [] else [Ci_sep; Ci_item (U.t "editor/edit-block", None, "edit-block")])
+  in
+  open_cm_for_block ~link_target:target t ~scope ~ax ~atop ~abot ~block_id ~entries
+    ~highlighted:(Some (Main_item 0))
+;;
+
+(* Tag menu: Open #tag (click) / Remove tag — the last hidden for private
    class idents *)
 let tag_entries ~title ~priv =
   [ Ci_item
       ( U.t1 "ui/open-named" ("#" ^ title), None, "go-to-tag" )
-  ; Ci_item
-      ( U.t "sidebar.right/open"
-      , Some ("shift+click", [ {js|⇧|js}; U.t "ui/click" ])
-      , "open-tag-sidebar" ) ]
+  ; link_window_entry () ]
   @ if priv then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]
 
@@ -3410,30 +3610,30 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = Some tag_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
 (* cljs property/value.cljs: page-like reference values expose Open
-   <title> and Open in sidebar instead of the owner block menu. *)
+   <title> instead of the owner block menu. *)
 let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
   prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id = ""; occurrence_id = None; occurrence_type = None; scope
     ; multi = false
     ; entries =
         [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
-        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
+        ; link_window_entry () ]
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = None; ref_target = Some (ref_uuid, ref_title); math_tex = None
+    ; tag = None; ref_target = Some (ref_uuid, ref_title); link_target = Some ref_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3446,11 +3646,12 @@ let open_cm_sub t ~index ~x ~y =
   | _ -> ()
 ;;
 
-let close_cm_sub t =
+let close_cm_sub ?(restore_trigger = true) t =
   match (get t).cm with
   | Some cm when cm.sub_open <> -1 ->
       set_cm t (Some { cm with sub_open = -1; sub_focus_first = false
-                            ; highlighted = Some (Main_item cm.sub_open) })
+                            ; highlighted = if restore_trigger then Some (Main_item cm.sub_open)
+                              else cm.highlighted })
   | _ -> ()
 ;;
 
@@ -3488,6 +3689,9 @@ let run_cm_item t label =
   | Some cm when label = "edit-block" ->
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)
+  | Some cm when label = "open-link-in-new-window" ->
+      Option.iter Page_ops.open_ref_in_new_window cm.link_target;
+      close_cm t
   | Some cm ->
       (match cm.ref_target with
        | Some (ruuid, _) -> (
@@ -3496,9 +3700,6 @@ let run_cm_item t label =
                Runtime.mark_nav ();
                Ui_services.nav_set_hash
                  (Runtime.nav_hash ("#/page/" ^ ruuid))
-           | "open-property-ref-sidebar" ->
-               Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                 (Json.Object [ "uuid", Json.String ruuid ])
            | _ -> ())
        | None ->
        (match cm.tag, cm.math_tex, label with
@@ -3508,9 +3709,6 @@ let run_cm_item t label =
            | "go-to-tag" ->
                Ui_services.nav_set_hash
                  (Runtime.nav_hash ("#/page/" ^ tuuid))
-           | "open-tag-sidebar" ->
-               Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                 (Json.Object [ "uuid", Json.String tuuid ])
            | "remove-tag" ->
                ignore
                  (Outliner_ops.apply_and_refresh

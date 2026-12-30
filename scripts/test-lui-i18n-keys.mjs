@@ -1,5 +1,5 @@
 /**
- * Fail if deps/ui OCaml sources reference translation keys missing from
+ * Fail if UI or core plugin OCaml sources reference translation keys missing from
  * resources/dicts/en.edn, or pass hardcoded string literals to user-facing
  * LUI text props without routing through I18n. Complements
  * bb lang:validate-translations (AST) with a lightweight Node scan that
@@ -7,12 +7,15 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const uiSrc = join(root, "deps/ui/src");
+const uiSources = [
+  ...walkMl(join(root, "deps/ui/src")),
+  ...walkMl(join(root, "core_plugins")).filter(path => !relative(root, path).split(sep).includes("test")),
+];
 const enEdn = join(root, "resources/dicts/en.edn");
 
 const STR = String.raw`(?:\\[\s\S]|[^"\\])*`;
@@ -148,7 +151,7 @@ test("LUI I18n.t/tf/t1 keys exist in resources/dicts/en.edn", () => {
   const enKeys = loadEnKeys();
   assert.ok(enKeys.size > 1000, `expected a full English dictionary, got ${enKeys.size}`);
   const missing = [];
-  for (const path of walkMl(uiSrc)) {
+  for (const path of uiSources) {
     const text = readFileSync(path, "utf8");
     for (const { key, line } of extractKeys(path, text)) {
       if (!enKeys.has(key)) {
@@ -165,7 +168,7 @@ test("LUI I18n.t/tf/t1 keys exist in resources/dicts/en.edn", () => {
 
 test("LUI UI text props do not take hardcoded English literals", () => {
   const hits = [];
-  for (const path of walkMl(uiSrc)) {
+  for (const path of uiSources) {
     const text = readFileSync(path, "utf8");
     for (const { prop, lit, line } of extractHardcodedProps(path, text)) {
       hits.push(`${relative(root, path)}:${line}: ~${prop}:"${lit}"`);
@@ -175,5 +178,17 @@ test("LUI UI text props do not take hardcoded English literals", () => {
     hits,
     [],
     `Hardcoded UI string props (route through I18n or add to HARDCODED_ALLOW):\n${hits.join("\n")}`,
+  );
+});
+
+test("Recycle describes page retention and permanent ordinary block deletion", () => {
+  const text = readFileSync(enEdn, "utf8");
+  const match = text.match(
+    /:storage\.recycle\/retention-desc\s+"((?:\\[\s\S]|[^"\\])*)"/,
+  );
+  assert.ok(match, "storage.recycle/retention-desc exists");
+  assert.equal(
+    unescapeOcaml(match[1]),
+    "Deleted pages stay here until restored or automatically garbage collected after 30 days. Ordinary block deletion is permanent.",
   );
 });

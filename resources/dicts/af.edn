@@ -176,7 +176,6 @@
  :cmdk.action/create "Skep"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Maak oop"
- :cmdk.action/open-in-sidebar "Maak oop in sypaneel"
  :cmdk.action/search "Soek"
  :cmdk.action/trigger "Voer uit"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Druk {1} om die soekfilter skoon te maak"
  :cmdk.tip/filter-results "Druk {1} om soekresultate te filter"
  :cmdk.tip/label "Tip:"
- :cmdk.tip/open-sidebar "Druk {1} om soek in die sybalk oop te maak"
 
  :collaboration/email-address "E-posadres"
  :collaboration/invite "Nooi"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Voeg skakel in"
  :command.editor/insert-youtube-timestamp "Voeg YouTube-tydstempel in"
  :command.editor/italics "Kursief"
- :command.editor/jump "Springen"
  :command.editor/kill-line-after "Verwyder reël na wyser"
  :command.editor/kill-line-before "Verwyder reël voor wyser"
  :command.editor/left "Links"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Skep 'n nuwe blok"
  :command.editor/new-line "Nuwe lyn in blok"
  :command.editor/open-edit "Maak wysiging oop"
- :command.editor/open-link-in-sidebar "Maak skakel in kantlys oop"
- :command.editor/open-selected-blocks-in-sidebar "Geselecteerde blokken in zijbalk maak oop"
  :command.editor/outdent "Oningekeepte blok"
  :command.editor/paste-text-in-one-block-at-point "Plak teks in een blok"
  :command.editor/quick-add "Snel voeg by"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Voer uit"
 
- :command.sidebar/clear "Maak sypaneel skoon"
- :command.sidebar/close-top "Sluit boonste paneel"
- :command.sidebar/open-today-page "Maak vandag se bladsy oop"
 
  :command.ui/clear-all-notifications "Alle meldingen wissen"
  :command.ui/customize-appearance "Uiterlijk aanpassen"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Installeer uitbreidings vanaf lêer"
  :command.ui/select-theme-color "Kies temakleur"
  :command.ui/toggle-brackets "Wissel hakies"
- :command.ui/toggle-contents "Wissel inhoud"
  :command.ui/toggle-document-mode "Wissel dokument modus"
  :command.ui/toggle-help "Wissel hulp"
  :command.ui/toggle-left-sidebar "Wissel linker sypaneel"
- :command.ui/toggle-right-sidebar "Wissel regter sybalk"
  :command.ui/toggle-settings "Wissel instellings"
  :command.ui/toggle-theme "Wissel tussen donker/lig temas"
  :command.ui/toggle-wide-mode "Wissel wye modus"
@@ -728,8 +718,6 @@
  :help/handbook "Handboek"
  :help/learn-more "Leer meer"
  :help/markdown-syntax "Markdown-sintaksis"
- :help/open-link-in-sidebar "Maak skakel in kantlys oop"
- :help/open-link-in-sidebar-action "Shift-kliek verwysing"
  :help/privacy "Privaatheidsbeleid"
  :help/reference-autocomplete "Blad verwysing Outovoltooi"
  :help/release-notes "Vrystellingsnotas"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} lêers overgeslagen. Details in console."
  :import/cannot-import-block-into-non-block-entity "Kan blok nie voer in in niet-blokentiteit."
  :import/db-edn-desc "Voer 'n DB-grafiek se EDN-uitvoer in na 'n nuwe DB-grafiek"
- :import/db-edn-title "EDN na DB-grafiek"
  :import/debug-transit-desc "Voer ontfoutings-transit-lêer in na 'n nuwe DB-grafiek"
- :import/debug-transit-title "Ontfoutings-Transit"
  :import/default-db-graph-behavior "Verstek DB-grafiekgedrag"
  :import/empty-graph-name "Grafieknaam mag nie leeg zijn."
  :import/extract-inline-code-snippets "Inline codefragmenten extraheren als subblokken"
@@ -935,7 +921,6 @@
  :nav/graph "Grafiek"
  :nav/help "Hulp"
  :nav/home "Tuis"
- :nav/invalid-jump-error "Ongeldige sprong"
  :nav/journals "Joernale"
  :nav/plugins "Uitbreidings"
  :nav/search "Soek"
@@ -952,11 +937,6 @@
 
  :notification/copied "Gekopieer"
 
- :onboarding.import/desc "Beschrijving van voer in"
- :onboarding.import/sqlite-desc "Importeer vanuit SQLite-database"
- :onboarding.import/title "Voer in"
-
- :onboarding.import-option/desc "Importeer gegevens uit andere applicaties"
  :onboarding.import-option/title "Data-invoer"
 
  :onboarding.setup/desc "Werkspasie vir jou kennis"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Outomatiese opdaterings"
  :settings.advanced/developer-mode "Ontwikkelaar modus"
  :settings.advanced/developer-mode-desc "Ontwikkelaarmodus help bydraers en ontwikkelaars van uitbreidings om hul integrasie met Logseq doeltreffender te toets."
- :settings.advanced/disable-sentry "Deaktiveer Sentry"
- :settings.advanced/disable-sentry-desc "Deaktiveer ongelukrapportering"
  :settings.advanced/network-proxy "Netwerkvolmag"
  :settings.advanced/server-url-warning "Jou Logseq-verifikasietokens sal na hierdie bediener gestuur word, gebruik dus slegs 'n betroubare URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigasie"
  :sidebar.left/recent-pages "Onlangse bladsye"
 
- :sidebar.right/close "Sluit paneel"
- :sidebar.right/close-all "Sluit alle panele"
- :sidebar.right/close-others "Sluit ander panele"
- :sidebar.right/collapse "Vou paneel op"
- :sidebar.right/collapse-all "Vou alle panele op"
- :sidebar.right/collapse-others "Vou ander panele op"
- :sidebar.right/expand "Brei paneel uit"
- :sidebar.right/expand-all "Brei alle panele uit"
- :sidebar.right/more "Meer"
- :sidebar.right/open "Maak in kantlys oop"
- :sidebar.right/open-as-page "Maak oop as bladsy"
- :sidebar.right/resize-handle "Skeiding"
- :sidebar.right/toggle "Wissel regter sypaneel"
 
  :storage/invalid-data-writing "Ongeldige gegevensschrijving."
  :storage/sqlitedb-error "SQLiteDB-fout: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Bladsy uitgevee {1}"
  :storage.recycle/readonly "Prullenbak (alleen-lezen)"
  :storage.recycle/restore "Herstel"
- :storage.recycle/retention-desc "Geskrapte bladsye en blokke bly hier totdat hulle herstel word of na 30 dae outomaties opgeskoon word."
+ :storage.recycle/retention-desc "Uitgevee bladsye bly hier totdat hulle herstel word of na 30 dae outomaties opgeskoon word. Gewone blokverwydering is permanent."
  :storage.recycle/title "Herwinning"
 
  :sync/assets-downloading-count "Bates word afgelaai ({1})"

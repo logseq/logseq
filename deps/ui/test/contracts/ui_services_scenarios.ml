@@ -95,6 +95,7 @@ let run () =
         { hash = (fun () -> !hash_ref)
         ; set_hash
         ; replace_hash = (fun h -> hash_ref := h)
+        ; cancel_navigation = (fun h -> hash_ref := h)
         ; pop_hash = (fun () ->
             match !hist with [] -> None | h :: t -> hist := t; Some h)
         ; back =
@@ -227,6 +228,7 @@ let run () =
            ; closest = (fun _ -> None)
            ; attr = (fun _ -> None)
            ; rect = (fun () -> (0., 0., 0., 0.))
+           ; has_layout_box = (fun () -> false)
            ; rect_pending = (fun () -> false)
            ; set_style = (fun _ _ -> ())
            ; add_class = (fun _ -> ())
@@ -249,7 +251,7 @@ let run () =
            ; scroll_into_view_nearest = (fun () -> ())
            ; scroll_by = (fun _ _ -> ())
            ; scroll_top = (fun () -> 0.)
-           ; set_scroll_top = (fun _ -> ())
+           ; set_scroll_top = (fun ?clamp:_ _ -> ())
            ; scroll_height = (fun () -> 0.)
            ; client_height = (fun () -> 0.)
            ; scroll_width = (fun () -> 0.)
@@ -364,7 +366,8 @@ let run () =
          ; ensure_fixups = (fun () -> ())
          })
     ; timers =
-        { Ui_services.timeout = (fun f _ -> schedule pending_timers f)
+        { Ui_services.after_paint = (fun f -> ignore (schedule pending_timers f))
+        ; timeout = (fun f _ -> schedule pending_timers f)
         ; clear_timeout = (fun id -> unschedule pending_timers id)
         ; interval = (fun f _ -> schedule pending_intervals f)
         ; clear_interval = (fun id -> unschedule pending_intervals id)

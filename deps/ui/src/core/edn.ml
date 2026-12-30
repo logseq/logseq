@@ -27,19 +27,30 @@ let rec skip_ws s i =
         skip_ws s (to_eol i)
     | _ -> i
 
-let read_string s i =
+exception Parse_error of string
+
+let read_string ?(regex = false) s i =
   let b = Buffer.create 16 in
   let rec go j =
-    if j >= String.length s then (Buffer.contents b, j)
+    if j >= String.length s then raise (Parse_error "Unterminated string")
     else
       match String.get s j with
       | '"' -> (Buffer.contents b, j + 1)
+      | '\\' when regex && j + 1 < String.length s ->
+          Buffer.add_substring b s j 2;
+          go (j + 2)
+      | '\\' when j + 1 < String.length s && s.[j + 1] = 'u' ->
+          let pos = ref (j + 2) in
+          Ui_unicode.add_json_escape b s pos (Parse_error "Invalid Unicode escape");
+          go !pos
       | '\\' when j + 1 < String.length s ->
           let c =
             match String.get s (j + 1) with
             | 'n' -> '\n'
             | 't' -> '\t'
             | 'r' -> '\r'
+            | 'b' -> '\b'
+            | 'f' -> '\012'
             | '"' -> '"'
             | '\\' -> '\\'
             | c -> c
@@ -93,11 +104,13 @@ let atom_to_wire a =
           | Some f -> Wire.Float f
           | None -> Wire.Symbol a))
 
-exception Parse_error of string
-
 let rec parse_value s i =
   match read_token s i with
   | Some (TStr v), j -> (Wire.String v, j)
+  | Some (TAtom "#"), j when j < String.length s && s.[j] = '"' ->
+      let pattern, next = read_string ~regex:true s j in
+      Wire.Tagged ("", Wire.String pattern), next
+  | Some (TAtom "#"), _ -> raise (Parse_error "Missing EDN tag")
   | Some (TAtom tag), j when String.starts_with ~prefix:"#" tag ->
       let value, j = parse_value s j in
       let tag = String.sub tag 1 (String.length tag - 1) in
@@ -170,7 +183,15 @@ let rec write b (w : Wire.t) =
   | Wire.Bool v -> Buffer.add_string b (string_of_bool v)
   | Wire.Int n -> Buffer.add_string b (string_of_int n)
   | Wire.Int64 n -> Buffer.add_string b (Int64.to_string n)
-  | Wire.Float f -> Buffer.add_string b (Printf.sprintf "%.17g" f)
+  | Wire.Float f ->
+      let text = Printf.sprintf "%.17g" f in
+      (match classify_float f with
+       | Float.FP_nan | Float.FP_infinite -> Buffer.add_string b text
+       | _ ->
+           let is_float_form =
+             String.contains text '.' || String.contains text 'e' || String.contains text 'E'
+           in
+           Buffer.add_string b (if is_float_form then text else text ^ ".0"))
   | Wire.String s -> Buffer.add_string b (esc_str s)
   | Wire.Keyword s -> Buffer.add_string b (":" ^ s)
   | Wire.Symbol s -> Buffer.add_string b s
@@ -187,6 +208,10 @@ let rec write b (w : Wire.t) =
           write b v)
         kvs;
       Buffer.add_char b '}'
+  | Wire.Tagged ("", Wire.String pattern) ->
+      Buffer.add_string b "#\"";
+      Buffer.add_string b pattern;
+      Buffer.add_char b '"'
   | Wire.Tagged (t, v) ->
       Buffer.add_string b ("#" ^ t ^ " ");
       write b v

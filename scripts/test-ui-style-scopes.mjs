@@ -14,7 +14,7 @@ test('root stylesheet does not compound the shared application font size', async
   assert.deepEqual(fontSizes, [], 'The shared root applies relative page text sizes exactly once')
 })
 
-test('left sidebar groups are independent of the right sidebar scope', async () => {
+test('left sidebar groups have one owner', async () => {
   const source = await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8')
   const root = postcss.parse(source)
   for (const selector of ['.sidebar-navigations', '.sidebar-content-group']) {
@@ -23,9 +23,6 @@ test('left sidebar groups are independent of the right sidebar scope', async () 
     assert.equal(matches.length, 1, `${selector} must have one semantic owner`)
     assert.equal(matches[0].parent.type, 'root', `${selector} must style the left sidebar`)
   }
-  const rightOnly = []
-  root.walkRules('.sidebar-item-list', rule => rightOnly.push(rule.parent.selector))
-  assert.deepEqual(rightOnly, ['.cp__right-sidebar'], 'Right panel list spacing stays scoped')
 })
 
 test('dialog surface declarations do not apply to dropdown menu items or slots', async () => {
@@ -169,6 +166,28 @@ test('application font family has one shared typed owner', async () => {
 })
 
 
+test('top-level chrome owns a visible keyboard focus indicator', async () => {
+  const source = await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8')
+  const root = postcss.parse(source)
+  const owners = []
+  root.walkRules(rule => {
+    if (!rule.selector.includes(':focus-visible')) return
+    if (!rule.selector.includes('.cp__leading-toolbar') && !rule.selector.includes('.cp__sidebar-help-btn')) return
+    const declarations = Object.fromEntries(rule.nodes.filter(node => node.type === 'decl')
+      .map(node => [node.prop, node.value]))
+    owners.push({ selectors: rule.selectors, declarations })
+  })
+  assert.equal(owners.length, 1, 'Top-level chrome focus must have one semantic owner')
+  assert.deepEqual(owners[0].selectors, [
+    ':is(.cp__leading-toolbar, .cp__header) :is(.lui-button, .lui-toggle-button):focus-visible',
+    '.cp__sidebar-help-btn:focus-visible',
+  ])
+  assert.equal(owners[0].declarations.outline, '2px solid hsl(var(--ring))')
+  assert.equal(owners[0].declarations['outline-offset'], '2px')
+  assert.ok(!owners[0].selectors.some(selector => selector.includes('.cp__right-sidebar')),
+    'Top-level chrome focus must not restyle the right sidebar')
+})
+
 test('leading toolbar geometry and visibility have no stylesheet implementation', async () => {
   const source = await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8')
   const root = postcss.parse(source)
@@ -215,14 +234,4 @@ test('shortcut glyphs do not add a second cell around shared keycaps', async () 
     })
   })
   assert.deepEqual(dimensions, [], 'The typed outer cell owns dimensions; the glyph must stay intrinsic')
-})
-
-test('right sidebar toggle visibility has one shared typed owner', async () => {
-  const root = postcss.parse(await readFile(new URL('../resources/css/lui-core.css', import.meta.url), 'utf8'))
-  const display = []
-  root.walkRules(rule => {
-    if (!rule.selector.includes('.toggle-right-sidebar')) return
-    rule.walkDecls('display', declaration => display.push(declaration.value))
-  })
-  assert.deepEqual(display, [], 'A browser-only breakpoint cannot hide the matching native control')
 })

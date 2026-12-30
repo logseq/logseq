@@ -28,6 +28,8 @@ type service =
 (* ---- the cljs *-atom state ---- *)
 
 let master_client = ref false
+
+let is_master_client () = !master_client
 let master_re_check_trigger : string option ref = ref None
 (* cljs add-watch :check-master — watcher fns keyed by name, called
    with the new value. *)

@@ -1,3 +1,4 @@
+module Sidebar = Installed_plugins.Sidebar
 (* Root view: shell + current route page. The view builds once; model
    changes flow through signal-driven props and reactive children. *)
 
@@ -20,6 +21,8 @@ let with_shell shell _context model_source _send : t =
     | _ -> ());
   Runtime.install_appearance_guard ~scope:ctx.Lui_ui.ui_state_scope;
   Settings_state.ensure ctx;
+  Settings_state.bind_journal_format ctx model_source;
+  Editor_state.bind_edit_markup ctx.ui_scope model_source;
   Rtc_flows.bind_editor_presence ctx model_source;
   ignore (Outline_viewport_state.ensure ctx model_source);
   (Ui_parts.string_prop Lui_protocol.FontFamily
@@ -43,7 +46,7 @@ let settings context model send =
   let shell ms =
     Lui_elements.scoped (fun ctx ->
       Dialogs_state.ensure ctx;
-      ignore (Sidebar_state.ensure ms);
+      ignore (Sidebar.ensure ms);
       Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
         (stack ~key:"settings-window"
            [ reactive ~equal:(fun (a : Model.t) b -> a.phase = b.phase)

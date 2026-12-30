@@ -750,10 +750,77 @@ let test_get_class_extends () =
     | None -> failwith "class page z not found"
   in
   let titles =
-    sort_uniq
-      (List.filter_map ent_title (Db_class.get_class_extends z))
+    List.filter_map ent_title (Db_class.get_class_extends z)
   in
   check "get-class-extends" (titles = [ "x"; "y" ])
+
+let test_get_class_extends_cycle_terminates () =
+  let conn = Db_test_util.create_conn () in
+  let class_entity title uuid =
+    Entity
+      { db_id = None
+      ; attrs =
+          [ "block/tags", One_value (Ref_to (Ident "logseq.class/Tag"))
+          ; "block/title", One_value (String title)
+          ; "block/name", One_value (String title)
+          ; "block/uuid", One_value (Uuid uuid) ] }
+  in
+  let uuid_a = "6c353967-f79b-4785-b804-a39b81d72461"
+  and uuid_b = "7008db08-ba0c-4aa9-afc6-7e4783e40a99" in
+  ignore
+    (Datascript.transact_conn conn
+       [ class_entity "cycle-a" uuid_a; class_entity "cycle-b" uuid_b ]);
+  let db = db_of conn in
+  let get title =
+    match Ldb.get_page db (String title) with
+    | Some e -> e
+    | None -> failwith ("class page not found: " ^ title)
+  in
+  let a = get "cycle-a" and b = get "cycle-b" in
+  ignore
+    (Datascript.transact_conn conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "block/tags", One_value (Ref a.id)
+               ; "block/title", One_value (String "cycle-object")
+               ; "block/name", One_value (String "cycle-object")
+               ; "block/uuid",
+                 One_value (Uuid "043f1c90-bd4f-4f12-bf3d-1a2aa6cbfe99") ] }
+       ; Add (Entity_id a.id, "logseq.property.class/extends", Ref b.id)
+       ; Add (Entity_id b.id, "logseq.property.class/extends", Ref a.id) ]);
+  let db = db_of conn in
+  let a =
+    match Ldb.get_page db (String "cycle-a") with
+    | Some e -> e
+    | None -> failwith "class page cycle-a not found"
+  in
+  let titles nodes = sort_uniq (List.filter_map (fun f -> f) nodes) in
+  check "get-class-extends terminates on a cycle"
+    (titles
+       (List.map ent_title (Db_class.get_class_extends a))
+     = [ "cycle-b" ]);
+  check "entity-view get-class-extends terminates on a cycle"
+    (titles
+       (List.map Entity_view.title
+          (Entity_view.get_class_extends (Entity_view.of_entity a)))
+     = [ "cycle-b" ]);
+  let b =
+    match Ldb.get_page db (String "cycle-b") with
+    | Some e -> e
+    | None -> failwith "class page cycle-b not found"
+  and obj =
+    match Ldb.get_page db (String "cycle-object") with
+    | Some e -> e
+    | None -> failwith "cycle object not found"
+  in
+  check "markdown mirror class-instance terminates on a cycle"
+    (Markdown_mirror.class_instance b obj);
+  let descendants =
+    List.sort compare (Db_class.get_structured_children db a.id)
+  in
+  check "recursive class-extends query terminates on a cycle"
+    (List.mem b.id descendants)
 
 (* (deftest q-returns-nil-for-nonexistent-conn ...) *)
 let test_q_returns_nil_for_nonexistent_conn () =
@@ -1377,10 +1444,9 @@ let test_get_class_objects_dedupes_inherited_tags_test () =
   check "get-class-objects-dedupes-inherited-tags ids match"
     (Db_class.get_class_object_ids db parent_id = ids)
 
-(* get-class-object-ids-does-not-hydrate-each-object-test is not portable:
-   it counts d/entity calls via with-redefs. The OCaml
-   get_class_object_ids shares the same id-only query path as
-   get_class_objects by construction. *)
+(* get-class-object-ids-does-not-hydrate-each-object-test is ported once in
+   the canonical frontend suite (Test_db_frontend_native); the endpoint group
+   intentionally does not duplicate that class_test case. *)
 
 (* (deftest get-class-objects-filters-hidden-objects-test ...) *)
 let test_get_class_objects_filters_hidden_objects_test () =
@@ -1432,7 +1498,18 @@ let test_get_class_objects_filters_hidden_objects_test () =
          (Db_class.get_class_objects db parent_id))
   in
   check "get-class-objects-filters-hidden-objects titles"
-    (titles = [ "Nested visible"; "Visible" ])
+    (titles = [ "Nested visible"; "Visible" ]);
+  let hidden = Option.get (Ldb.get_page db (String "hidden parent")) in
+  let child = (List.hd (Ldb.get_children hidden)).id in
+  check "never use an incomplete hidden subtree"
+    (Db_class.descendant_set db ~budget:1 [hidden.id] = None);
+  let subtree = Option.get (Db_class.descendant_set db ~budget:2 [hidden.id; hidden.id]) in
+  check "count distinct descendants, including the hidden root"
+    (Hashtbl.mem subtree hidden.id && Hashtbl.mem subtree child);
+  let visible = (Option.get (Ldb.get_page db (String "visible"))).id in
+  check "batch and point visibility checks preserve order and deduplicate"
+    (Db_class.filter_visible_class_object_ids db [child; visible; hidden.id; visible]
+     = [visible])
 
 (* (deftest get-class-objects-includes-hide-by-default-properties-test ...) *)
 let test_get_class_objects_includes_hide_by_default_properties_test () =
@@ -1809,6 +1886,63 @@ let test_upsert_property_rejects_many_to_one_with_existing_data () =
        Outliner_property.upsert_property conn (Some "user.property/note")
          (Wire.Map [ kw "db/cardinality", kw "one" ])
          ~property_name:None ~properties:[])
+
+let test_upsert_property_updates_and_clears_classes () =
+  let conn = Db_test_util.create_conn () in
+  Db_test_util.transact_maps conn
+    [ [ "db/ident", Db_test_util.Kw "user.class/person"
+      ; "block/name", Db_test_util.Str "person"
+      ; "block/title", Db_test_util.Str "Person"
+      ; "block/tags", Db_test_util.Kw "logseq.class/Tag" ]
+    ; [ "db/ident", Db_test_util.Kw "user.class/team"
+      ; "block/name", Db_test_util.Str "team"
+      ; "block/title", Db_test_util.Str "Team"
+      ; "block/tags", Db_test_util.Kw "logseq.class/Tag" ] ];
+  let db = db_of conn in
+  let person_id = (Option.get (ent_ident db "user.class/person")).id in
+  let team_id = (Option.get (ent_ident db "user.class/team")).id in
+  let stored_class_ids () =
+    let prop = Option.get (ent_ident (db_of conn) "user.property/owner") in
+    Ldb.values prop "logseq.property/classes"
+    |> List.filter_map (function Ref id -> Some id | _ -> None)
+    |> List.sort Int.compare
+  in
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map
+          [ kw "logseq.property/type", kw "node"
+          ; kw "logseq.property/classes",
+            Wire.Set [ Wire.Int person_id; Wire.Int team_id ] ])
+       ~property_name:(Some "owner") ~properties:[]);
+  check "initial classes stored"
+    (stored_class_ids () = List.sort Int.compare [ person_id; team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map
+          [ kw "logseq.property/classes", Wire.Set [ Wire.Int team_id ] ])
+       ~property_name:None ~properties:[]);
+  check "replacement retracts omitted class" (stored_class_ids () = [ team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map [ kw "logseq.property/hide?", Wire.Bool true ])
+       ~property_name:None ~properties:[]);
+  check "omitting classes leaves existing classes untouched"
+    (stored_class_ids () = [ team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map [ kw "logseq.property/classes", Wire.Set [] ])
+       ~property_name:None ~properties:[]);
+  check "empty classes set clears all classes" (stored_class_ids () = []);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/open-rel")
+       (Wire.Map
+          [ kw "logseq.property/type", kw "node"
+          ; kw "logseq.property/classes", Wire.Set [] ])
+       ~property_name:(Some "open-rel") ~properties:[]);
+  let open_rel = Option.get (ent_ident (db_of conn) "user.property/open-rel") in
+  check "create with empty classes set stores node property without classes"
+    (Ldb.value open_rel "logseq.property/type" = Some (Keyword "node")
+     && Ldb.values open_rel "logseq.property/classes" = [])
 
 (* (deftest convert-property-input-string ...)
    cljs calls the private fn with a bare property map; the OCaml fn takes an
@@ -3187,6 +3321,51 @@ let test_upsert_closed_value () =
         | None -> check "upsert-closed-value! update choice content" false)
    | _ -> check "upsert-closed-value! added choice is closed value" false)
 
+let test_rename_choice_preserves_icon () =
+  let uuid = "aaaaaaaa-0000-4000-8000-00000000c010" in
+  let choice = Db_test_util.{ cv_uuid = Some uuid; cv_value = "Red"; cv_ident = None;
+                               cv_icon = Some ["type", Kw "emoji"; "id", Str "heart"];
+                               cv_properties = [] } in
+  let conn = Db_test_util.create_conn_with_blocks
+      ~properties:["color", { Db_test_util.default_property with p_closed_values = [choice] }] () in
+  let icon () = Ldb.value (Option.get (ent_uuid (db_of conn) uuid)) "logseq.property/icon" in
+  let before = Option.get (icon ()) in
+  Outliner_property.upsert_closed_value conn "user.property/color" ~id:(Some uuid)
+    ~value:(Wire.String "Rose") ~description:None ~scoped_class_id:Wire.Nil;
+  check "renamed choice keeps its icon" (icon () = Some before);
+  let edit_icon image =
+    ignore (Outliner_op.apply_op conn (Wire.Map []) "upsert-closed-value"
+      [kw "user.property/color";
+       kw_map ["id", Wire.Uuid uuid; "value", Wire.String "Rose"; "icon", image]])
+  in
+  edit_icon (kw_map ["type", kw "emoji"; "id", Wire.String "rose"]);
+  check "changing only the icon updates the choice" (Option.get (icon ()) <> before);
+  edit_icon Wire.Nil;
+  check "explicit removal clears the icon" (icon () = None)
+
+let test_matching_choice_keeps_nested_default () =
+  let conn = Db_test_util.create_conn_with_blocks
+      ~properties:["color", Db_test_util.default_property; "note", Db_test_util.default_property]
+      ~pages_and_blocks:
+        [ Db_test_util.{ page = { default_page with pg_title = Some "page" };
+                         blocks = [ { default_block with b_title = Some "A" } ] } ] () in
+  let ident = "user.property/color" in
+  let property () = Option.get (ent_ident (db_of conn) ident) in
+  let holder () = Option.get (Db_test_util.find_block_by_content (db_of conn) "A") in
+  ignore (Outliner_property.create_property_text_block conn
+    ~block_id:(Some (Wire.Int (property ()).id)) "logseq.property/default-value" (Wire.String "blue") ());
+  let default () = Option.get (Ldb.ref_ent (property ()) "logseq.property/default-value") in
+  let default_id = (default ()).id in
+  Outliner_property.set_block_property conn (Wire.Int (holder ()).id) ident (Wire.Int default_id);
+  Outliner_property.set_block_property conn (Wire.Int default_id) "user.property/note" (Wire.String "keep");
+  Outliner_property.upsert_closed_value conn ident ~id:None ~value:(Wire.String "blue")
+    ~description:None ~scoped_class_id:Wire.Nil;
+  check "explicit holder now points at the choice"
+    (Ldb.closed_value (Option.get (Ldb.ref_ent (holder ()) ident)));
+  check "the configured default and its child stay intact"
+    ((default ()).id = default_id
+     && List.map prop_value_content (prop_value_ents (default ()) "user.property/note") = ["keep"])
+
 let test_reorder_property_closed_value () =
   let ident = "user.property/reorder" in
   let alpha = "aaaaaaaa-0000-4000-8000-00000000c011" in
@@ -3317,6 +3496,28 @@ let test_class_remove_property () =
          (List.map ident_kw (Ldb.ref_ents c "logseq.property.class/properties")
           = [ "user.property/p2" ])
    | None -> check "class-remove-property! removes property" false)
+
+let test_template_schema () =
+  let conn = Db_test_util.create_conn_bare () in
+  ignore (Datascript.transact_conn conn
+    (Sqlite_create_graph.initial_tx_data ~db:(db_of conn) ~config_content:"" ()));
+  let template () = Option.get (ent_ident (db_of conn) "logseq.class/Template") in
+  let property = "logseq.property/template-applied-to" in
+  let attr = "logseq.property.class/properties" in
+  let properties () = List.map ident_kw (Ldb.ref_ents (template ()) attr) in
+  check "template is seeded with the assignment property" (properties () = [property]);
+  Outliner_property.class_remove_property conn (uuid_of (template ())) property;
+  check "the assignment property cannot be removed" (properties () = [property]);
+  let other = "logseq.property/priority" in
+  let id = Datascript.Entity_id (template ()).id in
+  ignore (Datascript.transact_conn conn
+    [ Datascript.Add (id, attr, Ref_to (Ident other))
+    ; Datascript.Retract (id, attr, Some (Ref_to (Ident property))) ]);
+  check "simulate a graph saved with the link removed" (properties () = [other]);
+  check "opening the graph repairs the link" (Db_migrate.migrate conn <> None);
+  check "the repair preserves other properties"
+    (List.sort String.compare (properties ()) = [other; property]);
+  check "the repair only runs once" (Db_migrate.migrate conn = None)
 
 (* (deftest get-block-classes-properties ...) *)
 let test_get_block_classes_properties () =
@@ -4167,6 +4368,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "upsert-property-schema-restore-skips-many-to-one-when-other-fields-present" `Quick test_upsert_property_schema_restore_skips_many_to_one;
     Alcotest.test_case "upsert-property-omitted-cardinality-keeps-many-with-closed-values" `Quick test_upsert_property_omitted_cardinality_keeps_many_with_closed_values;
     Alcotest.test_case "upsert-property-rejects-many-to-one-with-existing-data" `Quick test_upsert_property_rejects_many_to_one_with_existing_data;
+    Alcotest.test_case "upsert-property-updates-and-clears-classes" `Quick test_upsert_property_updates_and_clears_classes;
     Alcotest.test_case "convert-property-input-string" `Quick test_convert_property_input_string;
     Alcotest.test_case "create-property-text-block" `Quick test_create_property_text_block;
     Alcotest.test_case "create-property-text-block-2" `Quick test_create_property_text_block_2;
@@ -4198,9 +4400,12 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "sibling-drop-on-single-value-moves-to-owner-outline" `Quick test_sibling_drop_on_single_value_moves_to_owner_outline;
     Alcotest.test_case "add-existing-generated-value-to-closed-values-reparents-to-property" `Quick test_add_existing_generated_value_to_closed_values_reparents_to_property;
     Alcotest.test_case "upsert-closed-value" `Quick test_upsert_closed_value;
+    Alcotest.test_case "rename-choice-preserves-icon" `Quick test_rename_choice_preserves_icon;
+    Alcotest.test_case "matching-choice-keeps-nested-default" `Quick test_matching_choice_keeps_nested_default;
     Alcotest.test_case "reorder-property-closed-value" `Quick test_reorder_property_closed_value;
     Alcotest.test_case "delete-closed-value" `Quick test_delete_closed_value;
     Alcotest.test_case "class-add-property" `Quick test_class_add_property;
+    Alcotest.test_case "protect and repair template schema" `Quick test_template_schema;
     Alcotest.test_case "class-remove-property" `Quick test_class_remove_property;
     Alcotest.test_case "get-block-classes-properties" `Quick test_get_block_classes_properties;
     Alcotest.test_case "validate-block-title-unique-for-properties" `Quick test_validate_block_title_unique_for_properties;
@@ -4246,6 +4451,7 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "read-only-graph-retention" `Quick test_read_only_graph_retention;
     Alcotest.test_case "q-executes-datascript-query" `Quick test_q_executes_datascript_query;
     Alcotest.test_case "get-class-extends" `Quick test_get_class_extends;
+    Alcotest.test_case "get-class-extends-cycle-terminates" `Quick test_get_class_extends_cycle_terminates;
     Alcotest.test_case "q-returns-nil-for-nonexistent-conn" `Quick test_q_returns_nil_for_nonexistent_conn;
     Alcotest.test_case "datoms-returns-formatted-datoms" `Quick test_datoms_returns_formatted_datoms;
     Alcotest.test_case "pull-returns-entity-data" `Quick test_pull_returns_entity_data;
@@ -4328,6 +4534,9 @@ let test_migrate_repairs_journals ~minor () =
   check "ordinary name resolves to the ordinary page after a journal rename"
     (uuid (Ldb.get_page db (String "02.01.2024"))
      = Some "33333333-3333-3333-3333-333333333333");
+  check "exact title import targets the ordinary page, not the older journal"
+    (uuid (Ldb.get_case_page db (String "02.01.2024"))
+     = Some "33333333-3333-3333-3333-333333333333");
   check "the journal remains addressable by its day"
     (uuid (Ldb.get_journal_page_by_day db 20240102)
      = Some "22222222-2222-2222-2222-222222222222");
@@ -4339,7 +4548,9 @@ let test_migrate_repairs_journals ~minor () =
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
 let () =
-  Alcotest.run "db-worker"
+  if Graph_corpus.write_graph_cli Sys.argv then ()
+  else
+    Alcotest.run "db-worker"
     [ "connection-lifetime", connection_lifetime_cases
     ; "db_test", db_test_cases
     ; "endpoint", endpoint_cases

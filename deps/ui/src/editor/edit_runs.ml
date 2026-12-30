@@ -116,6 +116,12 @@ let runs s : run list =
   | ([] | [_]) as runs -> runs
   | last :: rest -> merge_plains sb last rest
 
+let literal_runs s : run list =
+  if s = "" then []
+  else
+    let sb = Bytes.of_string s in
+    [ plain sb 0 (String.length s) "" ]
+
 (* Reuse the editor's tokenizer. Complete constructs retain their source,
    while a selection inside a label or an emphasis span stays literal. *)
 let rendered_copy ~source ~before ~selected ~after =

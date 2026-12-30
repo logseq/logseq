@@ -4,8 +4,8 @@ val cp_len : units -> string -> int -> int
 val decode_cp : units -> string -> int -> int
 val prev_cp : units -> string -> int -> int
 val next_off : units -> string -> int -> int
+val caret_positions : units -> string -> int -> int Seq.t
 val next_caret_off : units -> string -> int -> int
-val prev_caret_off : units -> string -> int -> int
 val prev_off : units -> string -> int -> int
 val clamp_caret : units -> string -> int -> int
 type cp_class = Space | Word | Punct
@@ -14,14 +14,16 @@ val word_bounds :
 type t = {
   source : string;
   document : Block_document.t;
+  stops : int array option ref;
   version : int;
   runs : E.run list;
+  markup : bool;
   units : units;
   caret : int;
   folded_entry : bool;
   caret_upstream : bool;
   anchor : int option;
-  pending_ref_closers : int;
+  pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ];
   pointer_anchor_upstream : bool option;
   composition : (int * int) option;
   composition_text : string;
@@ -31,8 +33,10 @@ type t = {
 }
 val lines_of_source : string -> (int * int) list
 val is_uuid_tag : string -> bool
+val is_block_ref : E.run -> bool
 val snap_ref : t -> int -> forward:bool -> int
-val create : ?units:units -> string -> t
+val create : ?markup:bool -> ?units:units -> string -> t
+val set_markup : t -> bool -> t
 val offset_of_utf16 : t -> int -> int option
 val set_source : t -> string -> t
 val selection_range : t -> (int * int) option
@@ -54,6 +58,7 @@ val splice : t -> int -> int -> string -> t
 val insert_text : t -> string -> t
 val atomic_ending_at : t -> int -> E.run option
 val atomic_starting_at : t -> int -> E.run option
+val delete_span : t -> int -> int -> t
 val delete_backward : t -> t
 val delete_forward : t -> t
 val delete_word_backward : ?separate_line_endings:bool -> t -> t

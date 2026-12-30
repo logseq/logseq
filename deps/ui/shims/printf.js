@@ -12,4 +12,4 @@ export {
   printf,
   ifprintf,
   ibprintf,
-} from "../_build/default/js_app/js_app/src/shared/sprintf.js";
+} from "../_build/default/js_app/js_app/src/shared/web/sprintf.js";

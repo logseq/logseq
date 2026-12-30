@@ -480,6 +480,49 @@ let test_apply_outliner_ops_returns_plain_block_map () =
   check "apply-outliner-ops cardinality"
     (wire_str "db/cardinality" block = Some "db.cardinality/one")
 
+let test_graph_notification_delivery () =
+  let conn = Db_test_util.create_conn_with_blocks ~pages_and_blocks:[] () in
+  register_conn conn;
+  let run notify =
+    let options = Wire.Map ([kw "fix", Wire.Bool false] @
+      if notify then [] else [kw "notify-clients?", Wire.Bool false]) in
+    let validated = api "validate-db" [Wire.String test_repo; options] in
+    check "validate returns counts" (Cljs_map.get validated "entities" <> None);
+    let failed = api "export-edn" [Wire.String "missing-export-repo"; options] in
+    check "export returns the error" (Cljs_map.get failed "export-edn-error" <> None)
+  in
+  with_broadcast_capture (fun captured ->
+    let notified key = List.exists (fun event ->
+      event.kind = "notification" && payload_has_i18n event.payload key) !captured in
+    run false;
+    check "CLI receives graph results without broadcasting to the app"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    run true;
+    check "interactive validation is localized" (notified "graph.validation/valid");
+    check "interactive export errors still notify" (notified "export/error-unexpected"))
+
+let test_validation_notification_delivery () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [{ page = {default_page with pg_title = Some "Units"};
+       blocks = [{default_block with b_title = Some "Weight";
+                  b_properties = ["unit", Str "kg"]}] }] () in
+  register_conn conn;
+  let ops = Wire.Array [Wire.Array [kw "upsert-property"; Wire.Array
+    [kw "user.property/unit"; Wire.Map [kw "logseq.property/type", kw "number"]; Wire.Map []]]] in
+  let attempt options =
+    match api "apply-outliner-ops" [Wire.String test_repo; ops; Wire.Map options] with
+    | exception Outliner_validate.Notification _ -> ()
+    | _ -> Alcotest.fail "caller must receive validation failure" in
+  with_broadcast_capture (fun captured ->
+    attempt [kw "notify-clients?", Wire.Bool false];
+    check "CLI failure stays with the caller"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    attempt [];
+    check "interactive edits still publish the translated error"
+      (List.exists (fun event -> event.kind = "notification"
+         && payload_has_i18n event.payload "property.validation/type-change-with-data") !captured))
+
 (* (deftest apply-outliner-ops-rejects-missing-connection ...) *)
 let test_apply_outliner_ops_rejects_missing_connection () =
   let ops =
@@ -1971,6 +2014,33 @@ let test_get_blocks_default_payload () =
       | _ -> Alcotest.fail "get-blocks default: no block field")
   | _ -> Alcotest.fail "get-blocks default: unexpected shape"
 
+let test_get_blocks_preserves_column_widths () =
+  let attr = "logseq.property.table/sized-columns" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Views" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "All"
+                ; b_extra = [ attr, Map [ "block/page", Int64 143; "block/title", Int64 266 ] ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let view = Option.get (find_block_by_content (db_of conn) "All") in
+  let requests = Wire.Array [ Wire.Map [ kw "id", Wire.Int view.id ] ] in
+  match api "get-blocks" [ Wire.String test_repo; requests ] with
+  | Wire.Array [ result ] ->
+      let block = Option.get (Wire.get "block" result) in
+      check "the view retains its page reference"
+        (Wire.get "block/page-name" block = Some (Wire.String "views"));
+      let widths = Wire.as_map (Option.get (Wire.get attr block)) in
+      check "column identifiers are not entity references"
+        (List.length widths = 2
+         && wire_get "block/page" widths = Some (Wire.Int 143)
+         && wire_get "block/title" widths = Some (Wire.Int 266))
+  | _ -> Alcotest.fail "expected one view block"
+
 (* (deftest get-blocks-projected-payload-skips-full-properties-map ...) —
    direct transact: create_conn_with_blocks always stamps :block/updated-at
    fresh, but the cljs fixture keeps the explicit :block/updated-at 42. *)
@@ -2244,6 +2314,17 @@ let import_config_file =
     [ kw "path", Wire.String "logseq/config.edn"
     ; kw "file/content", Wire.String "{}" ]
 
+(* endpoint_lifecycle seeds a new app graph with the complete built-in
+   ontology before import-file-graph writes user files. *)
+let create_app_seeded_import_conn () : conn =
+  let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  ignore
+    (Datascript.transact_conn conn
+       (Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+          ~config_content:Templates.config_edn ())
+       ~tx_meta:[ "initial-db?", Bool true ]);
+  conn
+
 let test_import_file_graph_imports_documents () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -2274,6 +2355,2105 @@ let test_import_file_graph_imports_documents () =
      | None -> false)
 
 
+let markdown_import_files (path : string) (content : string) : Wire.t =
+  Wire.Array
+    [ import_config_file
+    ; Wire.Map
+        [ kw "path", Wire.String path
+        ; kw "file/content", Wire.String content ] ]
+
+let import_single_markdown_file (path : string) (content : string) : conn =
+  let repo = fresh_repo () in
+  let conn = create_app_seeded_import_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files = markdown_import_files path content in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "plain markdown import completed"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  conn
+
+let check_markdown_scan_block_count (path : string) (content : string)
+    (expected : int) : unit =
+  let files = markdown_import_files path content in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  check "markdown scan reports imported block count"
+    (wire_field "block-count" scan = Some (Wire.Int expected));
+  match wire_field "scan-cache" scan with
+  | Some scan_cache -> ignore (api "discard-file-graph-scan" [ scan_cache ])
+  | None -> ()
+
+let page_block_titles (db : db) (page_name : string) : string list =
+  match Ldb.get_page db (String page_name) with
+  | None -> Alcotest.fail ("missing page: " ^ page_name)
+  | Some page ->
+    datoms db Avet ~a:"block/page" ~v:(Ref page.id) ()
+    |> List.of_seq
+    |> List.filter_map (fun (d : datom) ->
+       match Ldb.ent_of_id db d.e with
+       | Some e ->
+         (match Ldb.value e "block/title" with
+          | Some (String title) -> Some title
+          | _ -> None)
+       | None -> None)
+    |> List.sort String.compare
+
+let test_import_file_graph_plain_markdown_paragraphs () =
+  let paragraph_conn =
+    import_single_markdown_file "PlainOnlyA.md"
+      "plain only alpha unique r24plainonlya"
+  in
+  let paragraph_titles = page_block_titles (db_of paragraph_conn) "plainonlya" in
+  check "paragraph-only markdown imports its paragraph"
+    (paragraph_titles
+     = [ "plain only alpha unique r24plainonlya" ]);
+  check_markdown_scan_block_count "PlainOnlyA.md"
+    "plain only alpha unique r24plainonlya" 1;
+  let multi_conn =
+    import_single_markdown_file "MultiParagraph.md"
+      "first paragraph r24plainmulti\n\nsecond paragraph r24plainmulti"
+  in
+  check "blank-line-separated paragraphs stay separated"
+    (page_block_titles (db_of multi_conn) "multiparagraph"
+     = [ "first paragraph r24plainmulti\n\nsecond paragraph r24plainmulti" ]);
+  let heading_conn =
+    import_single_markdown_file "PlainNote.md"
+      "# Plain Heading\n\nplain paragraph unique r24plain\n\n- bullet control unique r24bullet"
+  in
+  let heading_titles = page_block_titles (db_of heading_conn) "plainnote" in
+  check "heading paragraph keeps blank-line boundary"
+    (List.mem "Plain Heading\n\nplain paragraph unique r24plain" heading_titles);
+  check "heading paragraph is not concatenated"
+    (not (List.mem "Plain Headingplain paragraph unique r24plain" heading_titles));
+  check "bullet control remains a separate block"
+    (List.mem "bullet control unique r24bullet" heading_titles);
+  let bullet_conn =
+    import_single_markdown_file "ControlPage.md" "- control markdown body"
+  in
+  check "bullet-only control remains unchanged"
+    (page_block_titles (db_of bullet_conn) "controlpage"
+     = [ "control markdown body" ]);
+  let empty_conn = import_single_markdown_file "empty.md" "" in
+  check "truly empty markdown remains empty"
+    (page_block_titles (db_of empty_conn) "empty" = []);
+  check_markdown_scan_block_count "empty.md" "" 0
+
+(* Whole-graph Markdown export must preserve journal identity in the file
+   path: the exported Markdown content has no journal marker, while the
+   Notes-folder importer uses the file-graph journals/yyyy_MM_dd.md
+   convention to distinguish journals from ordinary date-named pages. *)
+let test_markdown_export_import_journal_roundtrip () =
+  let file path content =
+    Wire.Map
+      [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let import_files repo conn files =
+    Worker_state.set_datascript_conn repo conn;
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_files =
+    Wire.Array
+      [ import_config_file
+      ; file "journals/2026_12_23.md" "- roundtrip journal block"
+      ; file "pages/Roundtrip Note.md" "- ordinary note" ]
+  in
+  let source_result = import_files source_repo source_conn source_files in
+  check "source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files =
+    wire_array_items exported
+    |> List.filter_map (function
+      | Wire.Array [ Wire.String path; Wire.String content ]
+      | Wire.List [ Wire.String path; Wire.String content ] ->
+          if String.trim content = "" then None else Some (path, content)
+      | _ -> None)
+  in
+  check "Markdown export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "Markdown export does not use the ambiguous journal title path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "Dec 23rd, 2026.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_files =
+    Wire.Array
+      (import_config_file
+       :: List.map (fun (path, content) -> file path content) exported_files)
+  in
+  let target_result = import_files target_repo target_conn target_files in
+  check "roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "roundtrip import creates the journal" (journal <> None);
+  let journal_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "Dec 23rd, 2026") ())
+  in
+  check "roundtrip import has one visible journal-titled entity"
+    (List.length journal_title_datoms = 1);
+  check "the visible journal-titled entity is the journal"
+    (match journal, journal_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "imported journal content belongs to the journal"
+    (match journal, find_block_by_content target_db "roundtrip journal block" with
+     | Some journal, Some block ->
+         (match Ldb.ref_ent block "block/page" with
+          | Some page -> page.id = journal.id
+          | None -> false)
+     | _ -> false)
+
+let markdown_file path content =
+  Wire.Map
+    [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+
+let markdown_export_pairs exported =
+  wire_array_items exported
+  |> List.filter_map (function
+    | Wire.Array [ Wire.String path; Wire.String content ]
+    | Wire.List [ Wire.String path; Wire.String content ] ->
+        if String.trim content = "" then None else Some (path, content)
+    | _ -> None)
+
+let import_markdown_archive ?(config_file = import_config_file) repo conn pairs =
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      (config_file
+       :: List.filter_map
+            (fun (path, content) ->
+              if path = "logseq/config.edn" then None
+              else Some (markdown_file path content))
+            pairs)
+  in
+  api "import-file-graph" [ Wire.String repo; config_file; files; Wire.Map [] ]
+
+let page_id_of_block_content db content =
+  match find_block_by_content db content with
+  | Some block ->
+    (match Ldb.ref_ent block "block/page" with
+     | Some page -> Some page.id
+     | None -> None)
+  | None -> None
+
+(* Regression coverage for the legacy importer's pages/contents.* special
+   case: a dotted ordinary page must not be reinterpreted as the built-in
+   Contents page when a Markdown archive is imported. *)
+let test_markdown_export_import_contents_prefix_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let contents_uuid = "eeeeeeee-0000-4000-8000-000000000101" in
+  let planning_uuid = "eeeeeeee-0000-4000-8000-000000000102" in
+  let contents_block_uuid = "eeeeeeee-0000-4000-8000-000000000103" in
+  let planning_block_uuid = "eeeeeeee-0000-4000-8000-000000000104" in
+  let page uuid title name extra =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+    @ extra
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page contents_uuid "Contents" "contents"
+        [ "logseq.property/built-in?", Bool true ]
+    ; page planning_uuid "contents.planning" "contents.planning" []
+    ; block contents_block_uuid contents_uuid "contents home block"
+    ; block planning_block_uuid planning_uuid "planning ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "contents-prefix export keeps Contents readable"
+    (List.exists
+       (fun (path, _) -> path = "pages/Contents.md")
+       exported_files);
+  check "contents-prefix export escapes the ordinary page dot"
+    (List.exists
+       (fun (path, _) -> path = "pages/contents%2Eplanning.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "contents-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let contents_page = Ldb.get_page target_db (String "contents") in
+  let planning_page = Ldb.get_page target_db (String "contents.planning") in
+  check "contents-prefix roundtrip keeps Contents" (contents_page <> None);
+  check "contents-prefix roundtrip keeps contents.planning"
+    (planning_page <> None);
+  check "contents home block belongs to Contents"
+    (match contents_page, page_id_of_block_content target_db "contents home block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "planning block belongs to contents.planning"
+    (match planning_page, page_id_of_block_content target_db "planning ordinary block" with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
+(* Structural filename characters are escaped in ordinary-page archive stems
+   so they survive the legacy importer's dot/percent decoding as title text. *)
+let test_markdown_export_import_encoded_page_filenames () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page uuid title name =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let dotted_uuid = "eeeeeeee-0000-4000-8000-000000000201" in
+  let percent_uuid = "eeeeeeee-0000-4000-8000-000000000202" in
+  let backslash_uuid = "eeeeeeee-0000-4000-8000-000000000203" in
+  let slash_uuid = "eeeeeeee-0000-4000-8000-000000000204" in
+  transact_maps source_conn
+    [ page dotted_uuid "alpha.beta" "alpha.beta"
+    ; page percent_uuid "100% sure" "100% sure"
+    ; page backslash_uuid "back\\slash" "back\\slash"
+    ; page slash_uuid "slash/name" "slash/name"
+    ; block "eeeeeeee-0000-4000-8000-000000000211" dotted_uuid
+        "dotted ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000212" percent_uuid
+        "percent ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000213" backslash_uuid
+        "backslash ordinary block"
+    ; block "eeeeeeee-0000-4000-8000-000000000214" slash_uuid
+        "slash ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  List.iter
+    (fun expected ->
+      check ("encoded export path " ^ expected)
+        (List.exists (fun (path, _) -> path = expected) exported_files))
+    [ "pages/alpha%2Ebeta.md"
+    ; "pages/100%25 sure.md"
+    ; "pages/back%5Cslash.md"
+    ; "pages/slash%2Fname.md" ];
+  check "encoded slash export does not create a nested archive path"
+    (not
+       (List.exists
+          (fun (path, _) -> path = "pages/slash/name.md")
+          exported_files));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "encoded-filename roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let page_named name = Ldb.get_page target_db (String name) in
+  let block_in_page page_content page_name =
+    match page_named page_name, page_id_of_block_content target_db page_content with
+    | Some page, Some page_id -> page.id = page_id
+    | _ -> false
+  in
+  check "dotted ordinary page does not become a namespace"
+    (page_named "alpha.beta" <> None && page_named "alpha" = None);
+  check "dotted block belongs to the dotted ordinary page"
+    (block_in_page "dotted ordinary block" "alpha.beta");
+  check "percent block belongs to the literal percent page"
+    (block_in_page "percent ordinary block" "100% sure");
+  check "backslash block belongs to the literal backslash page"
+    (block_in_page "backslash ordinary block" "back\\slash");
+  let slash_parent = page_named "slash" in
+  let slash_leaf = page_named "name" in
+  check "encoded slash roundtrips as namespace structure"
+    (match slash_parent, slash_leaf with
+     | Some parent, Some leaf ->
+       (match Ldb.ref_ent leaf "block/parent" with
+        | Some parent_ref -> parent_ref.id = parent.id
+        | None -> false)
+     | _ -> false);
+  check "slash block belongs to the slash/name namespace page"
+    (block_in_page "slash ordinary block" "slash/name")
+
+(* 79 UTF-8 Japanese characters (237 bytes) + "ab" + six percent signs:
+   245 raw stem bytes, so the unescaped component including .md fits the
+   255-byte filesystem budget at 249 bytes, but percent-escaping the six
+   structural % characters inflates the encoded component to 261 bytes. *)
+let long_percent_title =
+  let buf = Buffer.create 256 in
+  for _ = 1 to 79 do
+    Buffer.add_string buf "日"
+  done;
+  Buffer.add_string buf "ab";
+  Buffer.add_string buf (String.make 6 '%');
+  Buffer.contents buf
+
+let markdown_page_component_lengths exported_files =
+  List.filter_map
+    (fun (path, _) ->
+      let prefix = "pages/" in
+      if Common_util.str_starts_with path prefix then
+        Some (String.length path - String.length prefix)
+      else None)
+    exported_files
+
+let title_datom_count db title =
+  List.length
+    (List.of_seq
+       (Datascript.datoms db Avet ~a:"block/title" ~v:(String title) ()))
+
+let block_titles_containing db needle =
+  List.of_seq (Datascript.datoms db Avet ~a:"block/title" ())
+  |> List.filter (fun (d : Datascript.datom) ->
+         match d.v with
+         | String s -> Common_util.str_includes s needle
+         | _ -> false)
+
+(* Regression: a long non-ASCII title whose structural escapes push the
+   encoded archive component past the 255-byte filesystem budget must still
+   round-trip. The exporter bounds the filename with a deterministic digest
+   stem and carries the full title in the file-head title property that the
+   legacy importer already prefers over the filename. *)
+let test_markdown_export_import_long_title_byte_budget () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page_uuid = "eeeeeeee-0000-4000-8000-000000000301" in
+  let block_uuid = "eeeeeeee-0000-4000-8000-000000000311" in
+  transact_maps source_conn
+    [ [ "block/uuid", Uuid page_uuid
+      ; "block/title", Str long_percent_title
+      ; "block/name", Str long_percent_title
+      ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ]
+    ; [ "block/uuid", Uuid block_uuid
+      ; "block/title", Str "long title ordinary block"
+      ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+      ; "block/order", Str "a0"
+      ; "block/created-at", Int64 1
+      ; "block/updated-at", Int64 1 ] ];
+  check "fixture title fits the byte budget before escaping"
+    (String.length long_percent_title + String.length ".md" <= 255);
+  check "fixture escaping would exceed the byte budget"
+    (String.length long_percent_title + (2 * 6) + String.length ".md" > 255);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let component_lengths = markdown_page_component_lengths exported_files in
+  check "long-title export emits a pages/ file" (component_lengths <> []);
+  List.iter
+    (fun len ->
+      check "archive filename component stays within the 255-byte budget"
+        (len <= 255))
+    component_lengths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "long-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "long-title roundtrip keeps exactly one visibly titled entity"
+    (title_datom_count target_db long_percent_title = 1);
+  check "long-title roundtrip block belongs to the original page"
+    (match
+       Ldb.get_page target_db (String long_percent_title),
+       page_id_of_block_content target_db "long title ordinary block"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "long-title roundtrip adds no visible title:: block noise"
+    (block_titles_containing target_db "title::" = []);
+  let blocks_in_page =
+    match Ldb.get_page target_db (String long_percent_title) with
+    | Some page ->
+      Datascript.q_string target_db
+        ~inputs:
+          [ Arg_scalar (Result_value (Int64 (Int64.of_int page.id))) ]
+        "[:find [?b ...] :in $ ?page-id :where [?b :block/page ?page-id]]"
+    | None -> []
+  in
+  check "long-title roundtrip creates only the original content block"
+    (List.length blocks_in_page = 1)
+
+let test_markdown_import_reuses_live_page () =
+  let conn = create_pipeline_conn () in
+  let page uuid =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str "Foo"
+    ; "block/name", Str "foo"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ] ]
+  in
+  let live = "eeeeeeee-0000-4000-8000-000000000421" in
+  transact_maps conn
+    [ ("logseq.property/deleted-at", Int64 1)
+      :: page "eeeeeeee-0000-4000-8000-000000000420"
+    ; page live ];
+  ignore (import_markdown_archive (fresh_repo ()) conn
+            [ "pages/Foo.md", "- live page content" ]);
+  let db = db_of conn in
+  let expected = Datascript.entity db (Lookup_ref ("block/uuid", Uuid live)) in
+  check "an expired page cannot claim a replacement page's imported blocks"
+    (page_id_of_block_content db "live page content" = Some (Option.get expected).id)
+
+let check_markdown_title_pair title_a title_b =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let page uuid title =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str title
+    ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let uuid_a = "eeeeeeee-0000-4000-8000-000000000401" in
+  let uuid_b = "eeeeeeee-0000-4000-8000-000000000402" in
+  transact_maps source_conn
+    [ page uuid_a title_a
+    ; page uuid_b title_b
+    ; block "eeeeeeee-0000-4000-8000-000000000411" uuid_a
+        "shared prefix block alpha"
+    ; block "eeeeeeee-0000-4000-8000-000000000412" uuid_b
+        "shared prefix block omega" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let page_paths =
+    List.filter_map
+      (fun (path, _) ->
+        if Common_util.str_starts_with path "pages/" then Some path else None)
+      exported_files
+  in
+  check "long-titled export emits two distinct page files"
+    (List.length page_paths = 2
+     && (match page_paths with
+        | [ a; b ] -> a <> b
+        | _ -> false));
+  List.iter
+    (fun path ->
+      check "shared-prefix filename stays within the byte budget"
+        (String.length path - String.length "pages/" <= 255))
+    page_paths;
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "shared-prefix roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  check "shared-prefix roundtrip keeps both full titles"
+    (title_datom_count target_db title_a = 1
+     && title_datom_count target_db title_b = 1);
+  check "shared-prefix alpha block belongs to title a page"
+    (match
+       Ldb.get_page target_db (String title_a),
+       page_id_of_block_content target_db "shared prefix block alpha"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false);
+  check "shared-prefix omega block belongs to title b page"
+    (match
+       Ldb.get_page target_db (String title_b),
+       page_id_of_block_content target_db "shared prefix block omega"
+     with
+     | Some page, Some page_id -> page.id = page_id
+     | _ -> false)
+
+let test_markdown_export_import_long_title_prefix_collision () =
+  let shared = String.concat "" (List.init 80 (fun _ -> "日")) in
+  let title suffix = shared ^ suffix ^ String.make 3 '%' in
+  check_markdown_title_pair (title "aaaaaa") (title "bbbbbb")
+
+let test_markdown_export_import_digest_stem_collision () =
+  let long_title = String.make 253 'a' in
+  let literal_stem = String.make 235 'a' ^ "-df1f7590b4eadbc2" in
+  check_markdown_title_pair long_title literal_stem
+
+(* An ordinary page may intentionally have the same visible title as a
+   journal in a DB graph. The Markdown archive keeps those two files in
+   separate file-graph locations, and importing the ordinary file must own
+   its blocks even though the journal stem is registered before it. *)
+let test_markdown_export_import_journal_page_collision () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let title = "Dec 23rd, 2026" in
+  let name = "dec 23rd, 2026" in
+  let journal_uuid = gen_journal_uuid 20261223 in
+  let ordinary_uuid = "dddddddd-0000-4000-8000-000000000101" in
+  let journal_block_uuid = "dddddddd-0000-4000-8000-000000000102" in
+  let ordinary_block_uuid = "dddddddd-0000-4000-8000-000000000103" in
+  let page uuid tags =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/name", Str name
+    ; "block/tags", Set_ tags
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  let block uuid page_uuid content =
+    [ "block/uuid", Uuid uuid
+    ; "block/title", Str content
+    ; "block/page", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/parent", Vec [ Kw "block/uuid"; Uuid page_uuid ]
+    ; "block/order", Str "a0"
+    ; "block/created-at", Int64 1
+    ; "block/updated-at", Int64 1 ]
+  in
+  transact_maps source_conn
+    [ page journal_uuid [ Kw "logseq.class/Journal" ]
+      @ [ "block/journal-day", Int64 20261223 ]
+    ; page ordinary_uuid [ Kw "logseq.class/Page" ]
+    ; block journal_block_uuid journal_uuid "collision journal block"
+    ; block ordinary_block_uuid ordinary_uuid "collision ordinary block" ];
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  check "collision export uses the journal file-graph path"
+    (List.exists
+       (fun (path, _) -> path = "journals/2026_12_23.md")
+       exported_files);
+  check "collision export keeps the ordinary page under pages/"
+    (List.exists
+       (fun (path, _) -> path = "pages/Dec 23rd, 2026.md")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "collision roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "collision roundtrip creates the journal" (journal <> None);
+  let journal_page_id = page_id_of_block_content target_db "collision journal block" in
+  let ordinary_page_id = page_id_of_block_content target_db "collision ordinary block" in
+  check "collision journal block belongs to the journal"
+    (match journal, journal_page_id with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  check "collision ordinary block does not belong to the journal"
+    (match journal, ordinary_page_id with
+     | Some journal, Some page_id -> page_id <> journal.id
+     | _ -> false);
+  check "collision ordinary page keeps its visible title"
+    (match ordinary_page_id with
+     | Some page_id ->
+       (match Ldb.ent_of_id target_db page_id with
+        | Some page -> Ldb.string_value page "block/title" = Some title
+        | None -> false)
+     | None -> false)
+
+(* Custom journal title formats are archive metadata, not encoded in the
+   canonical journal stem. Re-exporting the effective format as config.edn
+   lets the existing file-graph importer canonicalize both the journal file
+   and links such as [[2026-12-23]] to the same journal entity. *)
+let test_markdown_export_import_custom_journal_title_roundtrip () =
+  let custom_config_file =
+    markdown_file "logseq/config.edn"
+      "{:journal/page-title-format \"yyyy-MM-dd\"}"
+  in
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive ~config_file:custom_config_file source_repo source_conn
+      [ "journals/2026_12_23.md", "- custom journal block"
+      ; "pages/Note.md", "- link [[2026-12-23]]" ]
+  in
+  check "custom-title source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let source_db = db_of source_conn in
+  check "custom-title source journal uses the custom title"
+    (match Ldb.get_journal_page_by_day source_db 20261223 with
+     | Some journal -> Ldb.string_value journal "block/title" = Some "2026-12-23"
+     | None -> false);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let exported_config =
+    match List.assoc_opt "logseq/config.edn" exported_files with
+    | Some content -> markdown_file "logseq/config.edn" content
+    | None -> import_config_file
+  in
+  check "custom-title export carries the journal format config"
+    (List.exists
+       (fun (path, content) ->
+         path = "logseq/config.edn"
+         && Graph_dir.contains_substring content "yyyy-MM-dd")
+       exported_files);
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive ~config_file:exported_config target_repo target_conn
+      exported_files
+  in
+  check "custom-title roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let journal = Ldb.get_journal_page_by_day target_db 20261223 in
+  check "custom-title roundtrip creates the journal" (journal <> None);
+  let custom_title_datoms =
+    List.of_seq
+      (Datascript.datoms target_db Avet ~a:"block/title"
+         ~v:(String "2026-12-23") ())
+  in
+  check "custom-title roundtrip has one visible journal-titled entity"
+    (List.length custom_title_datoms = 1);
+  check "the custom-titled entity is the journal"
+    (match journal, custom_title_datoms with
+     | Some journal, [ d ] -> d.e = journal.id
+     | _ -> false);
+  check "custom-title journal content belongs to the journal"
+    (match journal, page_id_of_block_content target_db "custom journal block" with
+     | Some journal, Some page_id -> page_id = journal.id
+     | _ -> false);
+  let link_block =
+    List.of_seq (Datascript.datoms target_db Avet ~a:"block/title" ())
+    |> List.find_map (fun (d : datom) ->
+        match d.v with
+        | String title when Graph_dir.contains_substring title "link" ->
+          Ldb.ent_of_id target_db d.e
+        | _ -> None)
+  in
+  check "custom-title link references the journal"
+    (match journal, link_block with
+     | Some journal, Some block ->
+       List.exists (fun (ref_page : entity) -> ref_page.id = journal.id)
+         (Ldb.ref_ents block "block/refs")
+     | _ -> false)
+
+let status_ident_of (block : entity) : string option =
+  match Ldb.ref_ent block "logseq.property/status" with
+  | Some status -> Ldb.ident_of status
+  | None -> None
+
+let status_content_of (block : entity) : string option =
+  match Ldb.ref_ent block "logseq.property/status" with
+  | Some status -> Ldb.property_value_content status
+  | None -> None
+
+let has_tag_title (block : entity) (title : string) : bool =
+  Ldb.ref_ents block "block/tags"
+  |> List.exists (fun (tag : entity) ->
+         Ldb.string_value tag "block/title" = Some title)
+
+(* Markdown is the file-format exchange surface: structured task and tag
+   memberships need the same inline markers that the file-graph importer
+   already recognizes. *)
+let test_markdown_export_import_task_and_tag_fidelity () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive source_repo source_conn
+      [ ( "pages/Tasks.md"
+        , "- TODO task one\n- DONE task done one\n- WAIT task waiting\n- IN-PROGRESS task progressing\n- tagged block #tagalpha\n- multiword draft #[[Release Notes]]\n" ) ]
+  in
+  check "task/tag source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let tasks_content = Option.value ~default:"" (List.assoc_opt "pages/Tasks.md" exported_files) in
+  check "markdown export emits TODO task marker"
+    (Graph_dir.contains_substring tasks_content "- TODO task one");
+  check "markdown export emits DONE task marker"
+    (Graph_dir.contains_substring tasks_content "- DONE task done one");
+  check "markdown export emits structured tag inline"
+    (Graph_dir.contains_substring tasks_content "#tagalpha");
+  check "markdown export brackets a multiword structured tag"
+    (Graph_dir.contains_substring tasks_content "#[[Release Notes]]"
+     && not (Graph_dir.contains_substring tasks_content "#Release Notes"));
+  check "represented TODO status is not duplicated as a property"
+    (not (Graph_dir.contains_substring tasks_content "Status:: Todo"));
+  check "represented DONE status is not duplicated as a property"
+    (not (Graph_dir.contains_substring tasks_content "Status:: Done"));
+  check "markdown export emits importer-supported custom WAIT marker"
+    (Graph_dir.contains_substring tasks_content "- WAIT task waiting");
+  check "markdown export emits importer-supported custom IN-PROGRESS marker"
+    (Graph_dir.contains_substring tasks_content "- IN-PROGRESS task progressing");
+  check "represented custom statuses are not duplicated as properties"
+    (not (Graph_dir.contains_substring tasks_content "Status:: WAIT")
+     && not (Graph_dir.contains_substring tasks_content "Status:: IN-PROGRESS"));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "task/tag roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let todo_block = find_block_by_content target_db "task one" in
+  let done_block = find_block_by_content target_db "task done one" in
+  let tagged_block = find_block_by_content target_db "tagged block" in
+  let multiword_block = find_block_by_content target_db "multiword draft" in
+  let waiting_block = find_block_by_content target_db "task waiting" in
+  let progressing_block = find_block_by_content target_db "task progressing" in
+  check "roundtrip TODO block is a task"
+    (match todo_block with
+     | Some block -> Ldb.has_tag block "logseq.class/Task"
+     | None -> false);
+  check "roundtrip TODO status survives"
+    (match todo_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false);
+  check "roundtrip DONE block is a task"
+    (match done_block with
+     | Some block -> Ldb.has_tag block "logseq.class/Task"
+     | None -> false);
+  check "roundtrip DONE status survives"
+    (match done_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.done"
+     | None -> false);
+  check "roundtrip WAIT custom status survives"
+    (match waiting_block with
+     | Some block ->
+       Ldb.has_tag block "logseq.class/Task"
+       && status_content_of block = Some "WAIT"
+     | None -> false);
+  check "roundtrip IN-PROGRESS custom status survives"
+    (match progressing_block with
+     | Some block ->
+       Ldb.has_tag block "logseq.class/Task"
+       && status_content_of block = Some "IN-PROGRESS"
+     | None -> false);
+  check "roundtrip structured tag membership survives"
+    (match tagged_block with
+     | Some block -> Ldb.has_tag block "user.class/tagalpha"
+     | None -> false);
+  check "roundtrip multiword structured tag membership survives"
+    (match multiword_block with
+     | Some block -> has_tag_title block "Release Notes"
+     | None -> false);
+  let edge_repo = fresh_repo () in
+  let edge_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn edge_repo edge_conn;
+  let edge_page_uuid = "11111111-2222-4333-8444-555555555555" in
+  let edge_page_ref = Ref_to (Lookup_ref ("block/uuid", Uuid edge_page_uuid)) in
+  ignore
+    (Datascript.transact_conn edge_conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "Edge")
+               ; "block/name", One_value (String "edge")
+               ; "block/uuid", One_value (Uuid edge_page_uuid) ] }
+       ; Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "backlog task")
+               ; ( "block/uuid"
+                 , One_value (Uuid "22222222-2222-4333-8444-555555555555") )
+               ; "block/page", One_value edge_page_ref
+               ; "block/parent", One_value edge_page_ref
+               ; "block/order", One_value (String "a0")
+               ; ( "block/tags"
+                 , One_value (Ref_to (Ident "logseq.class/Task")) )
+               ; ( "logseq.property/status"
+                 , One_value (Ref_to (Ident "logseq.property/status.backlog")) ) ] }
+       ; Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "ordinary status")
+               ; ( "block/uuid"
+                 , One_value (Uuid "33333333-2222-4333-8444-555555555555") )
+               ; "block/page", One_value edge_page_ref
+               ; "block/parent", One_value edge_page_ref
+               ; "block/order", One_value (String "a1")
+               ; ( "logseq.property/status"
+                 , One_value (Ref_to (Ident "logseq.property/status.todo")) ) ] } ]);
+  let edge_export =
+    api "export-get-all-markdown-files" [ Wire.String edge_repo; Wire.Map [] ]
+  in
+  let edge_content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Edge.md" (markdown_export_pairs edge_export))
+  in
+  let edge_content_lowercase = Unicode.lowercase edge_content in
+  check "unsupported Backlog status remains a property instead of a lossy marker"
+    (Graph_dir.contains_substring edge_content_lowercase "status::"
+     && Graph_dir.contains_substring edge_content_lowercase "backlog");
+  check "unsupported Backlog status does not emit an importer-coerced marker"
+    (not (Graph_dir.contains_substring edge_content "- BACKLOG"));
+  check "built-in status datom uses the established task marker encoding"
+    (Graph_dir.contains_substring edge_content "- TODO ordinary status")
+
+(* A leading marker can be literal title text rather than redundant export
+   decoration. The exporter must repeat the semantic status marker so the
+   file importer strips only the status and preserves the title text. *)
+let test_markdown_export_import_marker_prefixed_task_title () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive source_repo source_conn
+      [ "pages/Tasks.md", "- TODO TODO review\n" ]
+  in
+  check "marker-prefixed source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let source_db = db_of source_conn in
+  let source_block = find_block_by_content source_db "TODO review" in
+  check "source import preserves the literal marker in the title"
+    (source_block <> None);
+  check "source import records the TODO status"
+    (match source_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let tasks_content =
+    Option.value ~default:"" (List.assoc_opt "pages/Tasks.md" exported_files)
+  in
+  check "markdown export repeats the status before a marker-prefixed title"
+    (Graph_dir.contains_substring tasks_content "- TODO TODO review");
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "marker-prefixed roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let target_block = find_block_by_content target_db "TODO review" in
+  check "roundtrip preserves the literal marker in the title"
+    (target_block <> None);
+  check "roundtrip preserves the TODO status"
+    (match target_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false)
+
+let custom_status_choice_pre_tx uuid title order : (string * edn) list list =
+  [ [ "block/uuid", Uuid uuid
+    ; "block/title", Str title
+    ; "block/page", Kw "logseq.property/status"
+    ; "block/parent", Kw "logseq.property/status"
+    ; "block/closed-value-property", Kw "logseq.property/status"
+    ; "logseq.property/created-from-property", Kw "logseq.property/status"
+    ; "block/order", Str order ] ]
+
+let status_ref_prop uuid : prop_value = Vec [ Kw "block/uuid"; Uuid uuid ]
+
+(* Custom marker spelling is significant: only an exact importer-supported
+   marker may replace the property-backed choice in Markdown. *)
+let test_markdown_export_import_custom_status_exactness () =
+  let source_repo = fresh_repo () in
+  let mixed_uuid = "44444444-2222-4333-8444-555555555555" in
+  let exact_uuid = "55555555-2222-4333-8444-555555555555" in
+  let source_conn =
+    create_pipeline_conn_with_blocks
+      ~pre_txs:
+        (custom_status_choice_pre_tx mixed_uuid "In Progress" "b0"
+         @ custom_status_choice_pre_tx exact_uuid "IN-PROGRESS" "b1")
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Custom Statuses" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "mixed case custom status"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", status_ref_prop mixed_uuid ] }
+              ; { default_block with
+                  b_title = Some "exact custom status"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", status_ref_prop exact_uuid ] } ] } ]
+      ()
+  in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Custom Statuses.md" exported_files)
+  in
+  check "mixed-case custom status is not coerced to a marker"
+    (not (Graph_dir.contains_substring content "- IN-PROGRESS mixed case"));
+  check "mixed-case custom status remains property-backed"
+    (Graph_dir.contains_substring (Unicode.lowercase content) "status:: in progress");
+  check "exact custom status still uses the importer marker"
+    (Graph_dir.contains_substring content "- IN-PROGRESS exact custom status");
+  check "exact custom status marker is not duplicated as a property"
+    (not (Graph_dir.contains_substring content "Status:: IN-PROGRESS"));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "custom-status roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  (* The file importer has no built-in Status property representation. It
+     preserves the archived mixed-case text as a user property instead; the
+     regression being guarded is the lossy coercion to IN-PROGRESS. *)
+  check "mixed-case custom status text survives as property text"
+    (match find_block_by_content target_db "mixed case custom status" with
+     | Some block ->
+       (match Ldb.ref_ent block "user.property/status" with
+        | Some property_value ->
+          Ldb.property_value_content property_value = Some "In Progress"
+        | None -> false)
+       && Ldb.value block "logseq.property/status" = None
+     | None -> false);
+  check "exact custom status text survives roundtrip"
+    (match find_block_by_content target_db "exact custom status" with
+     | Some block -> status_content_of block = Some "IN-PROGRESS"
+     | None -> false)
+
+(* Tags on fenced nodes cannot be inline fence metadata. The file importer
+   already supports block-level tags:: properties outside the fenced body. *)
+let test_markdown_export_import_fenced_block_tags () =
+  let source_repo = fresh_repo () in
+  let source_conn =
+    create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Tagged Fences" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "print(\"hi\")  #Example"
+                ; b_tags = [ "logseq.class/Code-block"; "Example" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "code"
+                    ; "logseq.property.code/lang", Str "python" ] }
+              ; { default_block with
+                  b_title = Some "x + y  #Formula"
+                ; b_tags = [ "Formula" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "math" ] } ] } ]
+      ()
+  in
+  Worker_state.set_datascript_conn source_repo source_conn;
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Tagged Fences.md" exported_files)
+  in
+  check "code fence language is preserved without an inline tag"
+    (Graph_dir.contains_substring content "```python\n  print(\"hi\")  #Example\n  ```"
+     && not (Graph_dir.contains_substring content "```python #Example"));
+  check "math fence opening is preserved without an inline tag"
+    (Graph_dir.contains_substring content "$$\n  x + y  #Formula\n  $$"
+     && not (Graph_dir.contains_substring content "$$ #Formula"));
+  check "fenced block tags export as block properties"
+    (Graph_dir.contains_substring content "tags:: [[Example]]"
+     && Graph_dir.contains_substring content "tags:: [[Formula]]");
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "fenced-tag roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let code_block = find_block_by_content target_db "print(\"hi\")  #Example" in
+  let math_block = find_block_by_content target_db "x + y  #Formula" in
+  check "roundtrip code content language and display type survive"
+    (match code_block with
+     | Some block ->
+       Ldb.value block "logseq.property.node/display-type" = Some (Keyword "code")
+       && Ldb.value block "logseq.property.code/lang" = Some (String "python")
+     | None -> false);
+  check "roundtrip math display type survives"
+    (match math_block with
+     | Some block ->
+       Ldb.value block "logseq.property.node/display-type" = Some (Keyword "math")
+     | None -> false);
+  check "roundtrip fenced code tag membership survives"
+    (match code_block with
+     | Some block -> has_tag_title block "Example"
+     | None -> false);
+  check "roundtrip fenced math tag membership survives"
+    (match math_block with
+     | Some block -> has_tag_title block "Formula"
+     | None -> false)
+
+(* Fenced tags are semantic tag metadata even though the file format carries
+   them in a tags:: line. Export filtering must therefore treat that line as
+   tags, not as an ordinary property. *)
+let test_worker_export_fenced_tags_follow_tag_removal () =
+  let code_uuid = "66666666-2222-4333-8444-555555555555" in
+  let conn =
+    create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Filtered Fences" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "print(\"hi\")"
+                ; b_uuid = Some code_uuid
+                ; b_tags = [ "logseq.class/Code-block"; "Example" ]
+                ; b_properties =
+                    [ "logseq.property.node/display-type", Kw "code"
+                    ; "logseq.property.code/lang", Str "python" ] } ] } ]
+      ()
+  in
+  let export_removed removed =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid code_uuid)
+      Worker_export.Format_markdown
+      (Map [ Keyword "remove-options", List [ Keyword removed ] ])
+      (Map [])
+  in
+  let without_properties = export_removed "property" in
+  let without_tags = export_removed "tag" in
+  check "remove properties preserves fenced semantic tags"
+    (Graph_dir.contains_substring without_properties "tags:: [[Example]]");
+  check "remove properties preserves fenced code text"
+    (Graph_dir.contains_substring without_properties "print(\"hi\")");
+  check "remove tags removes fenced semantic tags"
+    (not (Graph_dir.contains_substring without_tags "tags:: [[Example]]"));
+  check "remove tags preserves fenced code text"
+    (Graph_dir.contains_substring without_tags "print(\"hi\")")
+
+let test_import_file_graph_strips_utf8_bom () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; Wire.Map
+          [ kw "path", Wire.String "pages/Bom.md"
+          ; kw "file/content", Wire.String "\xEF\xBB\xBF- bom block" ] ]
+  in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "BOM import completed"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  check "BOM is stripped before parsing"
+    (match find_block_by_content (db_of conn) "bom block" with
+     | Some b ->
+         (match Ldb.value b "block/uuid" with
+          | Some (Uuid _) -> true
+          | _ -> false)
+     | None -> false)
+
+(* A BOM glued to the first property key used to abort the whole import once
+   a later property referenced a namespaced page. *)
+let test_import_file_graph_bom_properties_do_not_abort () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let file path content =
+    Wire.Map
+      [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; file "pages/Bom.md"
+          "\xEF\xBB\xBFcorpus-index:: 789\ncorpus-related:: [[Corpus/Namespace/Leaf]]"
+      ; file "pages/Later.md" "- later block" ]
+  in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "BOM property import completed without issues"
+    (wire_str "status" result = Some "completed"
+     || wire_field "status" result = Some (Wire.Keyword "completed"));
+  check "files after the BOM page are imported"
+    (find_block_by_content (db_of conn) "later block" <> None);
+  check "namespaced page referenced by the BOM page exists"
+    (Ldb.get_page (db_of conn) (String "leaf") <> None)
+
+let test_import_terminal_includes_validation_details () =
+  let validation_error =
+    Wire.Map
+      [ Wire.keyword "entity", Wire.Map [ Wire.keyword "block/title", Wire.String "notes.md" ]
+      ; Wire.keyword "errors", Wire.Map
+          [ Wire.keyword "block/tags", Wire.Array [ Wire.String "invalid imported block" ] ] ]
+  in
+  let validation = Wire.Map [ Wire.keyword "errors", Wire.Array [ validation_error ] ] in
+  let compact = Endpoint_import.compact_import_result [] [] validation in
+  (match wire_field "validation-errors-detail" compact with
+   | Some (Wire.Array [ item ]) when item = validation_error -> ()
+   | _ -> Alcotest.fail "compact import result drops validation error details");
+  let terminal = Endpoint_import.terminal_import_result "run-validation" compact in
+  (match wire_field "validation-errors-detail" terminal with
+   | Some (Wire.Array [ item ]) when item = validation_error -> ()
+   | _ -> Alcotest.fail "terminal import result drops validation error details");
+  match wire_field "validation" terminal with
+  | Some validation ->
+      if wire_field "status" validation <> Some (Wire.Keyword "failed") then
+        Alcotest.fail "terminal validation status is not failed"
+  | None -> Alcotest.fail "terminal import result lacks validation status"
+let create_pipeline_storage_conn path =
+  let sqlite = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sqlite;
+  let storage = Graph_store.storage sqlite in
+  let conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  ignore (Datascript.transact_conn conn Db_test_util.initial_data_ops);
+  ignore
+    (Datascript.transact_conn conn
+       [ Datascript.Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "logseq.kv/db-type")
+               ; "kv/value", One_value (String "db") ] } ]);
+  (conn, sqlite)
+
+let create_graph_storage_conn path =
+  let sqlite = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sqlite;
+  let storage = Graph_store.storage sqlite in
+  let conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  Worker_db_fix.check_and_fix_schema conn;
+  Worker_db_fix.heal_instant_values conn;
+  let tx =
+    Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+      ~config_content:Templates.config_edn
+      ~import_type:(Keyword "file-graph")
+      ~graph_git_sha:(Common_version.revision ()) ()
+  in
+  ignore (Db_tx.transact ~tx_meta:[] conn tx);
+  ignore (Outliner_recycle.gc conn ());
+  ignore
+    (Db_tx.transact conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "logseq.kv/recycle-last-gc-at")
+               ; "kv/value", One_value (Float (Time.epoch_ms_to_float (Time.now ()))) ] } ]
+       ~tx_meta:[ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+  (conn, sqlite)
+
+let scan_cache_artifact_path scan_cache =
+  match wire_field "artifact-path" scan_cache with
+  | Some (Wire.String path) -> Some path
+  | _ -> None
+
+let await_unit (t : unit Db_worker_effect.t) : unit =
+  let result = ref false in
+  Db_worker_effect.on_any t
+    (fun () -> result := true)
+    (fun e -> raise e);
+  if not !result then failwith "task still pending"
+
+let test_import_file_graph_reuses_scan_cache () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-target" ".sqlite" in
+  let assets_root = Filename.temp_file "import-scan-assets" ".d" in
+  (try Sys.remove assets_root with Sys_error _ -> ());
+  Unix.mkdir assets_root 0o700;
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" assets_root;
+  let conn, sqlite = create_graph_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try await_unit (File_sys.remove assets_root) with _ -> ()))
+    (fun () ->
+      let asset_payload = "png-bytes" in
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- imported block [[Other Page]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "asset/payload", Wire.Binary asset_payload
+              ; kw "asset/size", Wire.Int (String.length asset_payload) ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      check "scan reports page count"
+        (wire_field "page-count" scan = Some (Wire.Int 3));
+      let artifact = scan_cache_artifact_path scan_cache in
+      check "native scan writes an artifact" (artifact <> None);
+      (match artifact with
+       | Some path -> check "scan artifact exists before import" (Sys.file_exists path)
+       | None -> ());
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "import hit scan cache"
+        (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
+      check "cache import completed"
+        (wire_str "status" result = Some "completed");
+      check "scan artifact removed after import"
+        (match artifact with
+         | Some path -> not (Sys.file_exists path)
+         | None -> true);
+      let encoded_repo =
+        Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo)
+      in
+      let assets_dir =
+        Filename.concat (Filename.concat assets_root encoded_repo) "assets"
+      in
+      check "cache import copied one asset file"
+        (try
+           let names = Sys.readdir assets_dir in
+           Array.length names = 1
+           &&
+           let ic = open_in_bin (Filename.concat assets_dir names.(0)) in
+           Fun.protect
+             ~finally:(fun () -> close_in_noerr ic)
+             (fun () -> really_input_string ic (in_channel_length ic) = asset_payload)
+         with Sys_error _ -> false);
+      check "cache import imported block"
+        (match find_block_by_content (db_of conn) "other block" with
+         | Some _ -> true
+         | None -> false))
+
+let test_import_file_graph_scan_cache_detects_edit () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-edit-target" ".sqlite" in
+  let graph_dir = Filename.temp_file "import-scan-source" "" in
+  (try Sys.remove graph_dir with Sys_error _ -> ());
+  Unix.mkdir graph_dir 0o700;
+  Unix.mkdir (Filename.concat graph_dir "pages") 0o700;
+  let source_path = Filename.concat graph_dir "pages/Home.md" in
+  let write text =
+    let oc = open_out source_path in
+    output_string oc text;
+    close_out oc
+  in
+  write "- original block";
+  let conn, sqlite = create_pipeline_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try Sys.remove source_path with Sys_error _ -> ());
+      (try Unix.rmdir (Filename.concat graph_dir "pages") with Unix.Unix_error _ -> ());
+      (try Unix.rmdir graph_dir with Unix.Unix_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "fs-path", Wire.String source_path ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      write "- edited block";
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "edited file does not hit scan cache"
+        (wire_field "scan-cache-hit?" result = None);
+      check "fallback import completed"
+        (wire_str "status" result = Some "completed");
+      check "fallback imports edited content"
+        (match find_block_by_content (db_of conn) "edited block" with
+         | Some _ -> true
+         | None -> false);
+      check "stale content absent"
+        (match find_block_by_content (db_of conn) "original block" with
+         | Some _ -> false
+         | None -> true))
+
+let test_import_file_graph_scan_cache_detects_asset_edit () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-asset-target" ".sqlite" in
+  let assets_root = Filename.temp_file "import-scan-asset-store" ".d" in
+  let graph_dir = Filename.temp_file "import-scan-asset-source" "" in
+  (try Sys.remove assets_root with Sys_error _ -> ());
+  (try Sys.remove graph_dir with Sys_error _ -> ());
+  Unix.mkdir assets_root 0o700;
+  Unix.mkdir graph_dir 0o700;
+  Unix.mkdir (Filename.concat graph_dir "assets") 0o700;
+  let source_path = Filename.concat graph_dir "assets/picture.png" in
+  let write payload =
+    let oc = open_out_bin source_path in
+    output_string oc payload;
+    close_out oc
+  in
+  write "original-image";
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" assets_root;
+  let conn, sqlite = create_pipeline_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ());
+      (try Sys.remove source_path with Sys_error _ -> ());
+      (try Unix.rmdir (Filename.concat graph_dir "assets") with Unix.Unix_error _ -> ());
+      (try Unix.rmdir graph_dir with Unix.Unix_error _ -> ());
+      (try await_unit (File_sys.remove assets_root) with _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- block with asset" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "fs-path", Wire.String source_path ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      write "edited-image";
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "edited asset does not hit scan cache"
+        (wire_field "scan-cache-hit?" result = None);
+      check "asset fallback import completed"
+        (wire_str "status" result = Some "completed");
+      let encoded_repo =
+        Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo)
+      in
+      let assets_dir =
+        Filename.concat (Filename.concat assets_root encoded_repo) "assets"
+      in
+      check "asset fallback copied edited payload"
+        (try
+           let names = Sys.readdir assets_dir in
+           Array.length names = 1
+           &&
+           let ic = open_in_bin (Filename.concat assets_dir names.(0)) in
+           Fun.protect
+             ~finally:(fun () -> close_in_noerr ic)
+             (fun () -> really_input_string ic (in_channel_length ic) = "edited-image")
+         with Sys_error _ -> false))
+
+let test_import_file_graph_scan_cache_fallback_inputs_and_artifacts () =
+  let page path content =
+    Wire.Map [ kw "path", Wire.String path; kw "file/content", Wire.String content ]
+  in
+  let run_case label scan_config scan_files import_config import_files mutate expected_content =
+    let repo = fresh_repo () in
+    let db_path = Filename.temp_file ("import-scan-" ^ label) ".sqlite" in
+    let conn, sqlite = create_pipeline_storage_conn db_path in
+    Worker_state.set_datascript_conn repo conn;
+    Fun.protect
+      ~finally:(fun () ->
+        Worker_state.drop_datascript_conn repo;
+        (try Sqlite.close sqlite with _ -> ());
+        (try Sys.remove db_path with Sys_error _ -> ()))
+      (fun () ->
+        let scan = api "scan-file-graph" [ scan_config; scan_files; Wire.Map [] ] in
+        let scan_cache = wire_field_exn "scan-cache" scan in
+        mutate (scan_cache_artifact_path scan_cache);
+        let result =
+          api "import-file-graph"
+            [ Wire.String repo; import_config; import_files; Wire.Map []; scan_cache ]
+        in
+        check (label ^ " does not hit scan cache")
+          (wire_field "scan-cache-hit?" result = None);
+        check (label ^ " fallback import completed") (wire_str "status" result = Some "completed");
+        check (label ^ " fallback imports current content")
+          (match find_block_by_content (db_of conn) expected_content with
+           | Some _ -> true
+           | None -> false))
+  in
+  let home content = page "pages/Home.md" content in
+  let other = page "pages/Other.md" "- added block" in
+  let changed_config =
+    Cljs_map.assoc import_config_file "file/content" (Wire.String "{}\n")
+  in
+  run_case "config-change" import_config_file
+    (Wire.Array [ import_config_file; home "- config block" ])
+    changed_config
+    (Wire.Array [ changed_config; home "- config block" ])
+    (fun _ -> ()) "config block";
+  run_case "input-addition" import_config_file
+    (Wire.Array [ import_config_file; home "- original block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- original block"; other ])
+    (fun _ -> ()) "added block";
+  run_case "input-removal" import_config_file
+    (Wire.Array [ import_config_file; home "- original block"; other ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- original block" ])
+    (fun _ -> ()) "original block";
+  run_case "missing-artifact" import_config_file
+    (Wire.Array [ import_config_file; home "- missing artifact block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- missing artifact block" ])
+    (function
+      | Some path -> (try Sys.remove path with Sys_error _ -> ())
+      | None -> ())
+    "missing artifact block";
+  run_case "truncated-artifact" import_config_file
+    (Wire.Array [ import_config_file; home "- truncated artifact block" ])
+    import_config_file
+    (Wire.Array [ import_config_file; home "- truncated artifact block" ])
+    (function
+      | Some path ->
+        let oc = open_out_bin path in
+        output_string oc "truncated";
+        close_out oc
+      | None -> ())
+    "truncated artifact block"
+
+let test_import_file_graph_scan_cache_cancellation_cleans_artifact () =
+  let repo = fresh_repo () in
+  let db_path = Filename.temp_file "import-scan-cancel-target" ".sqlite" in
+  let conn, sqlite = create_graph_storage_conn db_path in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close sqlite with _ -> ());
+      (try Sys.remove db_path with Sys_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content", Wire.String "- imported block" ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let artifact = scan_cache_artifact_path scan_cache in
+      ignore (api "cancel-import-file-graph" [ Wire.String repo ]);
+      let open_descriptors () = Array.length (Sys.readdir "/dev/fd") in
+      let descriptors_before = open_descriptors () in
+      let cancelled =
+        match
+          api "import-file-graph"
+            [ Wire.String repo; import_config_file; files; Wire.Map []; scan_cache ]
+        with
+        | exception Gp_exporter.Import_cancelled -> true
+        | _ -> false
+      in
+      check "pending cancellation rejects cache import" cancelled;
+      check "cancelled cache import closes the scan database"
+        (open_descriptors () = descriptors_before);
+      check "cancelled cache import removes artifact"
+        (match artifact with
+         | Some path -> not (Sys.file_exists path)
+         | None -> true);
+      check "cancelled cache import writes no document page"
+        (Ldb.get_page (db_of conn) (String "home") = None))
+
+let test_discard_file_graph_scan_cleans_artifact () =
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  let artifact = scan_cache_artifact_path scan_cache in
+  check "discard sees scan artifact"
+    (match artifact with
+     | Some path -> Sys.file_exists path
+     | None -> false);
+  check "discard acknowledges cleanup to the detached worker client"
+    (api "discard-file-graph-scan" [ scan_cache ] = Wire.Bool true);
+  check "discard removes scan artifact"
+    (match artifact with
+     | Some path -> not (Sys.file_exists path)
+     | None -> true)
+
+let test_discard_file_graph_scan_refuses_foreign_path () =
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  let artifact = scan_cache_artifact_path scan_cache in
+  let victim = Filename.temp_file "import-scan-victim" ".txt" in
+  let temp_dir = Filename.get_temp_dir_name () in
+  let directory_path = Filename.concat temp_dir "logseq-file-graph-scan-directory.sqlite" in
+  let symlink_path = Filename.concat temp_dir "logseq-file-graph-scan-link.sqlite" in
+  Unix.mkdir directory_path 0o700;
+  Unix.symlink victim symlink_path;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sys.remove symlink_path with Sys_error _ -> ());
+      (try Unix.rmdir directory_path with Unix.Unix_error _ -> ());
+      (try Sys.remove victim with Sys_error _ -> ());
+      (match artifact with
+       | Some path -> (try Sys.remove path with Sys_error _ -> ())
+       | None -> ()))
+    (fun () ->
+      let forged = Cljs_map.assoc scan_cache "artifact-path" (Wire.String victim) in
+      ignore (api "discard-file-graph-scan" [ forged ]);
+      check "discard refuses foreign artifact path" (Sys.file_exists victim);
+      let forged_directory = Cljs_map.assoc scan_cache "artifact-path" (Wire.String directory_path) in
+      ignore (api "discard-file-graph-scan" [ forged_directory ]);
+      check "discard refuses scan-shaped directory" (Sys.is_directory directory_path);
+      let forged_symlink = Cljs_map.assoc scan_cache "artifact-path" (Wire.String symlink_path) in
+      ignore (api "discard-file-graph-scan" [ forged_symlink ]);
+      check "discard refuses scan-shaped symlink" (Sys.file_exists symlink_path);
+      check "discard refusal leaves scan artifact untouched"
+        (match artifact with
+         | Some path -> Sys.file_exists path
+         | None -> true))
+
+let test_scan_file_graph_removes_stale_crash_artifact () =
+  let temp_dir = Filename.get_temp_dir_name () in
+  let stale_path =
+    Filename.concat temp_dir "logseq-file-graph-scan-test-stale.sqlite"
+  in
+  let oc = open_out_bin stale_path in
+  output_string oc "stale";
+  close_out oc;
+  let old_time = Unix.gettimeofday () -. (25. *. 60. *. 60.) in
+  Unix.utimes stale_path old_time old_time;
+  let files =
+    Wire.Array
+      [ Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+  let scan_cache = wire_field_exn "scan-cache" scan in
+  check "scan startup removes day-old crash artifact" (not (Sys.file_exists stale_path));
+  ignore (api "discard-file-graph-scan" [ scan_cache ])
+
+let normalize_embedded_uuids value =
+  let hex c =
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+  in
+  let uuid_at i =
+    i + 35 < String.length value
+    && (let group start len =
+          let rec loop j =
+            j = len || (hex value.[start + j] && loop (j + 1))
+          in
+          loop 0
+        in
+        group i 8 && value.[i + 8] = '-'
+        && group (i + 9) 4 && value.[i + 13] = '-'
+        && group (i + 14) 4 && value.[i + 18] = '-'
+        && group (i + 19) 4 && value.[i + 23] = '-'
+        && group (i + 24) 12)
+  in
+  let out = Buffer.create (String.length value) in
+  let rec loop i =
+    if i >= String.length value then ()
+    else if uuid_at i then begin
+      Buffer.add_string out "<uuid>";
+      loop (i + 36)
+    end else begin
+      Buffer.add_char out value.[i];
+      loop (i + 1)
+    end
+  in
+  loop 0;
+  Buffer.contents out
+
+let rec normalized_value (v : Datascript.value) =
+  match v with
+  | Uuid _ -> "<uuid>"
+  | Instant _ -> "<instant>"
+  | Ref id -> "ref:" ^ string_of_int id
+  | Ref_to (Entity_id id) -> "ref-to:" ^ string_of_int id
+  | Ref_to (Temp_id id) -> "temp:" ^ id
+  | Ref_to CurrentTx -> "current-tx"
+  | Ref_to (Ident ident) -> "ident:" ^ ident
+  | Ref_to (Lookup_ref (a, v)) -> "lookup:" ^ a ^ "=" ^ normalized_value v
+  | List values -> "list:" ^ String.concat "," (List.map normalized_value values)
+  | Vector values -> "vector:" ^ String.concat "," (List.map normalized_value values)
+  | Set values -> "set:" ^ String.concat "," (List.map normalized_value values)
+  | Tuple values ->
+      "tuple:"
+      ^ String.concat ","
+          (List.map (function Some v -> normalized_value v | None -> "none") values)
+  | Map entries ->
+      "map:"
+      ^ String.concat ","
+          (List.map
+             (fun (k, v) -> normalized_value k ^ "=" ^ normalized_value v)
+             entries)
+  | TxRef -> "tx-ref"
+  | Nil -> "nil"
+  | Int64 n -> "int:" ^ Int64.to_string n
+  | Float f -> "float:" ^ string_of_float f
+  | String value -> "string:" ^ normalize_embedded_uuids value
+  | Symbol value -> "symbol:" ^ value
+  | Bool value -> "bool:" ^ string_of_bool value
+  | Keyword value -> "keyword:" ^ value
+  | Regex value -> "regex:" ^ value
+
+let canonical_datoms conn =
+  let db = Datascript.db conn in
+  let temporal_attr a =
+    Common_path.ends_with a "-at"
+  in
+  let temporal_kv e a =
+    a = "kv/value"
+    && (datoms db Eavt ~e ~a:"db/ident" ()
+        |> Seq.exists (fun ident ->
+             (match ident.v with
+              | Keyword key ->
+                String.starts_with ~prefix:"logseq.kv/" key
+                && Common_path.ends_with key "-at"
+              | _ -> false)))
+  in
+  datoms db Eavt ()
+  |> Seq.map
+       (fun d ->
+         let value =
+           if temporal_attr d.a || temporal_kv d.e d.a then "<time>"
+           else if d.a = "block/order" then "<order>"
+           else normalized_value d.v
+         in
+         string_of_int d.e ^ "|" ^ d.a ^ "|" ^ value ^ "|"
+         ^ string_of_int d.tx)
+  |> List.of_seq |> List.sort compare
+
+let test_import_file_graph_scan_cache_graph_equivalence () =
+  let open_target label =
+    let path = Filename.temp_file label ".sqlite" in
+    let conn, sqlite = create_graph_storage_conn path in
+    (conn, sqlite, path)
+  in
+  let full_conn, full_sqlite, full_path = open_target "import-equiv-full" in
+  let cache_conn, cache_sqlite, cache_path = open_target "import-equiv-cache" in
+  let full_repo = fresh_repo () and cache_repo = fresh_repo () in
+  Worker_state.set_datascript_conn full_repo full_conn;
+  Worker_state.set_datascript_conn cache_repo cache_conn;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sqlite.close full_sqlite with _ -> ());
+      (try Sqlite.close cache_sqlite with _ -> ());
+      (try Sys.remove full_path with Sys_error _ -> ());
+      (try Sys.remove cache_path with Sys_error _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content"
+                , Wire.String
+                    "- parent [[Other Page]]\n  - child #tag\n    key:: value\n- second block" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "journals/2026_01_02.md"
+              ; kw "file/content", Wire.String "- journal block [[Home]]" ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let full_result =
+        api "import-file-graph"
+          [ Wire.String full_repo; import_config_file; files; Wire.Map [] ]
+      in
+      let cache_result =
+        api "import-file-graph"
+          [ Wire.String cache_repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "equivalence full import completed"
+        (wire_str "status" full_result = Some "completed");
+      check "equivalence cache import hit"
+        (wire_field "scan-cache-hit?" cache_result = Some (Wire.Bool true));
+      check "equivalence cache import completed"
+        (wire_str "status" cache_result = Some "completed");
+      let full_datoms = canonical_datoms full_conn in
+      let cache_datoms = canonical_datoms cache_conn in
+      let rec first_difference index xs ys =
+        match xs, ys with
+        | x :: xs, y :: ys ->
+            if x <> y then begin
+              Printf.printf "equiv-diff index=%d full=%s cache=%s\n%!" index x y;
+              true
+            end else first_difference (index + 1) xs ys
+        | [], [] -> false
+        | _ ->
+            Printf.printf "equiv-length full=%d cache=%d\n%!"
+              (List.length full_datoms) (List.length cache_datoms);
+            true
+      in
+      ignore (first_difference 0 full_datoms cache_datoms);
+      let export_markdown repo =
+        api "export-get-all-markdown-files" [ Wire.String repo; Wire.Map [] ]
+      in
+      Alcotest.(check (slist string compare))
+        "cache-hit graph datoms match full import"
+        full_datoms cache_datoms;
+      Alcotest.(check (of_pp (fun _fmt _ -> ())))
+        "cache-hit markdown export matches full import"
+        (export_markdown full_repo) (export_markdown cache_repo))
+
+let kv_value_of_conn conn ident =
+  match Datascript.entity (Datascript.db conn) (Ident ident) with
+  | Some e -> Ldb.value e "kv/value"
+  | None -> None
+
+let sql_text = function
+  | Sqlite.Text s | Sqlite.Blob s -> normalize_embedded_uuids s
+  | Sqlite.Integer n -> Int64.to_string n
+  | Sqlite.Float f -> string_of_float f
+  | Sqlite.Null -> "null"
+
+let sql_count db table =
+  match Sqlite.query db ~sql:("select count(*) from " ^ table) ~bind:[||] with
+  | [ row ] -> sql_text row.(0)
+  | _ -> "missing"
+  | exception _ -> "missing"
+
+let client_ops_snapshot repo =
+  match Sync_state.client_ops_conn_opt repo with
+  | None -> [ "missing-client-ops" ]
+  | Some db ->
+    let meta =
+      Sqlite.query db
+        ~sql:"select key, value from sync_meta order by key"
+        ~bind:[||]
+      |> List.map (fun row -> "meta:" ^ sql_text row.(0) ^ "=" ^ sql_text row.(1))
+    in
+    let ops =
+      Sqlite.query db
+        ~sql:"select kind, pending, failed, tx_id is null, normalized_tx_data is null, reversed_tx_data is null from client_ops order by id"
+        ~bind:[||]
+      |> List.map (fun row ->
+           "op:" ^ String.concat ","
+             (Array.to_list (Array.map sql_text row)))
+    in
+    meta @ ops
+
+let search_snapshot repo =
+  match Worker_state.sqlite_conn_of repo Worker_state.Search with
+  | None -> [ "missing-search-db" ]
+  | Some db ->
+    [ "blocks=" ^ sql_count db "blocks"
+    ; "blocks_fts=" ^ sql_count db "blocks_fts" ]
+
+let assets_snapshot root repo =
+  let encoded = Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo) in
+  let dir = Filename.concat (Filename.concat root encoded) "assets" in
+  if not (Sys.file_exists dir) then []
+  else
+    Sys.readdir dir
+    |> Array.to_list
+    |> List.sort compare
+    |> List.map (fun name ->
+         let path = Filename.concat dir name in
+         let ic = open_in_bin path in
+         Fun.protect
+           ~finally:(fun () -> close_in_noerr ic)
+           (fun () ->
+              let payload = really_input_string ic (in_channel_length ic) in
+              Filename.extension name ^ ":" ^ payload))
+    |> List.sort compare
+
+let lifecycle_snapshot root repo =
+  let conn = Option.get (Worker_state.datascript_conn repo) in
+  ( canonical_datoms conn
+  , client_ops_snapshot repo
+  , search_snapshot repo
+  , assets_snapshot root repo )
+
+let import_completed result =
+  match wire_field "status" result with
+  | Some (Wire.String "completed") | Some (Wire.Keyword "completed") -> true
+  | _ -> false
+
+let test_import_file_graph_scan_cache_lifecycle_equivalence () =
+  let root = Filename.temp_dir "import-scan-lifecycle" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      let files =
+        Wire.Array
+          [ Wire.Map
+              [ kw "path", Wire.String "pages/Home.md"
+              ; kw "file/content"
+                , Wire.String
+                    "- parent [[Other Page]]\n  - child #tag\n    key:: value\n- asset block ![x](../assets/picture.png)" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "pages/Other_Page.md"
+              ; kw "file/content", Wire.String "- other block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "journals/2026_01_02.md"
+              ; kw "file/content", Wire.String "- journal block [[Home]]" ]
+          ; Wire.Map
+              [ kw "path", Wire.String "assets/picture.png"
+              ; kw "asset/payload", Wire.Binary "picture-payload"
+              ; kw "asset/size", Wire.Int (String.length "picture-payload") ] ]
+      in
+      let scan = api "scan-file-graph" [ import_config_file; files; Wire.Map [] ] in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let full_repo = fresh_repo () and cache_repo = fresh_repo () in
+      let open_graph repo =
+        ignore
+          (api "create-or-open-db"
+             [ Wire.String repo
+             ; Wire.Map
+                 [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+                 ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+                 ; kw "import-type", Wire.Keyword "file-graph"
+                 ; kw "background?", Wire.Bool true
+                 ; kw "close-other-db?", Wire.Bool false ] ])
+      in
+      open_graph full_repo;
+      open_graph cache_repo;
+      let conn repo = Option.get (Worker_state.datascript_conn repo) in
+      let cache_uuid_before = kv_value_of_conn (conn cache_repo) "logseq.kv/local-graph-uuid" in
+      let cache_created_before = kv_value_of_conn (conn cache_repo) "logseq.kv/graph-created-at" in
+      let full_result =
+        api "import-file-graph"
+          [ Wire.String full_repo; import_config_file; files; Wire.Map [] ]
+      in
+      let cache_result =
+        api "import-file-graph"
+          [ Wire.String cache_repo; import_config_file; files; Wire.Map []; scan_cache ]
+      in
+      check "lifecycle full import completed" (import_completed full_result);
+      check "lifecycle cache import hit"
+        (wire_field "scan-cache-hit?" cache_result = Some (Wire.Bool true));
+      check "lifecycle cache import completed" (import_completed cache_result);
+      check "cache adoption preserves target local graph uuid"
+        (kv_value_of_conn (conn cache_repo) "logseq.kv/local-graph-uuid" = cache_uuid_before);
+      check "cache adoption preserves target graph creation time"
+        (kv_value_of_conn (conn cache_repo) "logseq.kv/graph-created-at" = cache_created_before);
+      let before_close_full = lifecycle_snapshot root full_repo in
+      let before_close_cache = lifecycle_snapshot root cache_repo in
+      Alcotest.(check (of_pp (fun _ _ -> ())))
+        "lifecycle cache matches full before close"
+        before_close_full before_close_cache;
+      ignore (api "close-db" [ Wire.String full_repo ]);
+      ignore (api "close-db" [ Wire.String cache_repo ]);
+      open_graph full_repo;
+      open_graph cache_repo;
+      let after_open_full = lifecycle_snapshot root full_repo in
+      let after_open_cache = lifecycle_snapshot root cache_repo in
+      Alcotest.(check (of_pp (fun _ _ -> ())))
+        "lifecycle cache matches full after reopen"
+        after_open_full after_open_cache)
+
+let scan_cache_test_files =
+  Wire.Array
+    [ Wire.Map
+        [ kw "path", Wire.String "pages/Home.md"
+        ; kw "file/content", Wire.String "- imported block" ] ]
+
+let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
+  let root = Filename.temp_dir "import-scan-create-only" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  let repo = fresh_repo () in
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try ignore (api "close-db" [ Wire.String repo ]) with _ -> ());
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      ignore
+        (api "create-or-open-db"
+           [ Wire.String repo
+           ; Wire.Map
+               [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+               ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+               ; kw "import-type", Wire.Keyword "file-graph"
+               ; kw "background?", Wire.Bool true
+               ; kw "create-only?", Wire.Bool true
+               ; kw "close-other-db?", Wire.Bool false ] ]);
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; scan_cache ]
+      in
+      check "create-only fresh graph reuses scan cache"
+        (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
+      check "create-only cache import completed" (import_completed result);
+      match Worker_state.datascript_conn repo with
+      | Some conn ->
+          check "create-only cache import writes document page"
+            (match find_block_by_content (db_of conn) "imported block" with
+             | Some _ -> true
+             | None -> false)
+      | None -> Alcotest.fail "create-only graph connection missing")
+
+let open_scan_target label =
+  let path = Filename.temp_file label ".sqlite" in
+  let conn, sqlite = create_graph_storage_conn path in
+  (conn, sqlite, path)
+
+let close_scan_target sqlite path =
+  (try Sqlite.close sqlite with _ -> ());
+  try Sys.remove path with Sys_error _ -> ()
+
+let test_import_file_graph_scan_cache_seed_mismatch_falls_back () =
+  let repo = fresh_repo () in
+  let conn, sqlite, path = open_scan_target "import-scan-seed-mismatch" in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      ignore
+        (Datascript.transact_conn_string conn
+           "[{:file/path \"pre-existing.txt\" :file/content \"keep-me\" :block/uuid #uuid \"00000000-0000-4000-8000-00000000ee01\" :file/created-at #inst \"2020-01-01T00:00:00.000Z\" :file/last-modified-at #inst \"2020-01-01T00:00:00.000Z\"}]");
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; scan_cache ]
+      in
+      check "target seed write prevents scan cache reuse"
+        (wire_field "scan-cache-hit?" result = None);
+      check "seed-mismatch fallback import completed" (import_completed result);
+      check "fallback preserves pre-import write"
+        (match Datascript.entity (db_of conn) (Lookup_ref ("file/path", String "pre-existing.txt")) with
+         | Some _ -> true
+         | None -> false);
+      check "fallback still imports scan input"
+        (match find_block_by_content (db_of conn) "imported block" with
+         | Some _ -> true
+         | None -> false))
+
+let test_import_file_graph_scan_cache_tampered_seed_counters_fall_back () =
+  let repo = fresh_repo () in
+  let conn, sqlite, path = open_scan_target "import-scan-counter-mismatch" in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let scan =
+        api "scan-file-graph" [ import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let scan_cache = wire_field_exn "scan-cache" scan in
+      let seed_max_tx =
+        match wire_field "seed-max-tx" scan_cache with
+        | Some (Wire.Int n) -> n
+        | _ -> failwith "scan cache is missing seed-max-tx"
+      in
+      let forged = Cljs_map.assoc scan_cache "seed-max-tx" (Wire.Int (seed_max_tx + 1)) in
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map []
+          ; forged ]
+      in
+      check "tampered max-tx prevents scan cache reuse"
+        (wire_field "scan-cache-hit?" result = None);
+      check "counter-mismatch fallback import completed" (import_completed result))
+
+let test_scan_cache_replay_failure_restores_target () =
+  let conn, sqlite, path = open_scan_target "import-scan-replay-failure" in
+  Fun.protect
+    ~finally:(fun () -> close_scan_target sqlite path)
+    (fun () ->
+      let before = canonical_datoms conn in
+      let db = db_of conn in
+      let entity_id = db.max_eid + 1 in
+      let uuid = Uuid_gen.uuid () in
+      let raw_tx tx eid =
+        { Endpoint_import.stx_meta = []
+        ; Endpoint_import.stx_data =
+            [ Datascript.datom ~tx ~added:true ~e:eid ~a:"block/uuid"
+                ~v:(Uuid uuid) () ] }
+      in
+      let failed =
+        match
+          Endpoint_import.adopt_scan_txs conn
+            [ raw_tx (db.max_tx + 1) entity_id
+            ; raw_tx (db.max_tx + 2) (entity_id + 1) ]
+        with
+        | exception _ -> true
+        | () -> false
+      in
+      check "conflicting replay tx fails" failed;
+      Alcotest.(check (slist string compare))
+        "failed replay restores untouched target datoms"
+        before (canonical_datoms conn))
+
 let test_import_file_graph_honors_pending_cancellation () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -2294,7 +4474,16 @@ let test_import_file_graph_honors_pending_cancellation () =
   in
   check "pending cancellation rejects the import" cancelled;
   check "cancelled import writes no document page"
-    (Ldb.get_page (db_of conn) (String "home") = None)
+    (Ldb.get_page (db_of conn) (String "home") = None);
+  let retry =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "retry after cancellation completes"
+    (wire_field "status" retry = Some (Wire.Keyword "completed"));
+  check "retry after cancellation imports the document page"
+    (match Ldb.get_page (db_of conn) (String "home") with
+     | Some page -> Ldb.value page "block/title" = Some (String "Home")
+     | None -> false)
 
 (* (deftest import-file-graph-reports-lazy-read-failure-test ...) —
    a missing fs-path surfaces a read failure (Native reads fs directly
@@ -2310,16 +4499,24 @@ let test_import_file_graph_reports_lazy_read_failure () =
           [ kw "path", Wire.String "pages/Missing.md"
           ; kw "fs-path", Wire.String "/nonexistent/path/Missing.md" ] ]
   in
-  (try
-     let r =
-       api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
-     in
-     check "import lazy read failure"
-       (match wire_field "status" r with
-        | Some (Wire.String s) | Some (Wire.Keyword s) -> s <> "completed"
-        | _ -> true)
-   with Dispatcher.Exn_info _ ->
-     check "import lazy read failure raises" true)
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "unreadable document completes with errors"
+    (wire_field "status" result = Some (Wire.Keyword "completed-with-errors"));
+  check "unreadable document is counted as an ignored file"
+    (wire_field "ignored-files-count" result = Some (Wire.Int 1));
+  check "unreadable document is still persisted as a partial import"
+    (wire_field "persisted?" result = Some (Wire.Bool true));
+  check "unreadable document names the failing path"
+    (match wire_field "notifications" result with
+     | Some (Wire.Array items) ->
+         List.exists (fun item ->
+           match wire_field "msg" item with
+           | Some (Wire.String msg) ->
+               Graph_dir.contains_substring msg "pages/Missing.md"
+           | _ -> false) items
+     | _ -> false)
 
 (* An asset that disappears or becomes unreadable after directory selection
    must surface as an import issue instead of being silently omitted. *)
@@ -2349,7 +4546,7 @@ let test_import_file_graph_reports_asset_read_failure () =
    import ui-state progress. *)
 let test_import_file_graph_stores_page_refs_and_progress () =
   let repo = fresh_repo () in
-  let conn = create_pipeline_conn () in
+  let conn = create_app_seeded_import_conn () in
   Worker_state.set_datascript_conn repo conn;
   with_broadcast_capture (fun captured ->
       let files =
@@ -2360,9 +4557,14 @@ let test_import_file_graph_stores_page_refs_and_progress () =
               ; kw "file/content", Wire.String "# Page B
 - refs [[Page A]]" ] ]
       in
-      ignore
-        (api "import-file-graph"
-           [ Wire.String repo; import_config_file; files; Wire.Map [] ]);
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+      in
+      check "first-line markdown heading validates"
+        (match wire_field "validation" result with
+         | Some validation -> wire_field "error-count" validation = Some (Wire.Int 0)
+         | None -> false);
       check "import broadcasts ui-state or completes"
         (List.exists
            (fun c -> c.kind = "thread-api/set-ui-state")
@@ -3180,7 +5382,8 @@ let test_get_page_route_info () =
   let conn =
     create_conn_with_blocks
       ~classes:[ "Person", { default_class with c_uuid = Some uuid;
-        c_extra = ["logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]] } ]
+        c_extra = [ "logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]
+                  ; "logseq.property.class/hide-from-node", Bool true ] } ]
       ~pages_and_blocks:
         [ { page = { default_page with pg_title = Some "Route Page"; pg_tags = ["Person"] }
           ; blocks = [] } ]
@@ -3191,12 +5394,164 @@ let test_get_page_route_info () =
     api "get-page-route-info" [ Wire.String test_repo; Wire.String "Route Page" ]
   in
   let tags = Wire.as_seq (Wire.get_exn "tags" result) in
-  check "route info includes tag identity and icon for the first frame"
+  check "route info includes tag identity, visibility and icon for the first frame"
     (List.exists (fun tag ->
        Wire.get "block/uuid" tag = Some (Wire.Uuid uuid)
        && Wire.get "title" tag = Some (Wire.String "Person")
+       && Wire.get "logseq.property.class/hide-from-node" tag = Some (Wire.Bool true)
        && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
        && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
+
+let test_get_page_route_info_recent_eligibility () =
+  let visible_uuid = "00000000-0000-4000-8000-000000000101" in
+  let hidden_uuid = "00000000-0000-4000-8000-000000000102" in
+  let blank_uuid = "00000000-0000-4000-8000-000000000103" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Visible recent";
+              pg_uuid = Some visible_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Hidden recent";
+              pg_uuid = Some hidden_uuid
+            ; pg_extra = [ "logseq.property/hide?", Bool true ] }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some " ";
+              pg_uuid = Some blank_uuid }
+          ; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let info uuid =
+    api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid uuid ]
+  in
+  let visible = info visible_uuid and hidden = info hidden_uuid and blank = info blank_uuid in
+  check "recent-eligibility fixtures resolve through route info"
+    (Wire.get "page-title" visible = Some (Wire.String "Visible recent")
+     && Wire.get "page-title" hidden = Some (Wire.String "Hidden recent")
+     && Wire.get "page-title" blank = Some (Wire.String " ")
+     && Wire.get "hidden?" hidden = Some (Wire.Bool true));
+  let check_eligibility name page expected =
+    check name (Wire.get "route/eligible-for-recent?" page = Some (Wire.Bool expected))
+  in
+  check_eligibility "visible nonblank page is recent-eligible" visible true;
+  check_eligibility "hidden page is excluded from recents" hidden false;
+  check_eligibility "blank-title page is excluded from recents" blank false
+
+(* frontend.handler.db-based.recent-test: worker-side recents dedupe the
+   navigation history and omit pages that are hidden, recycled, blank-titled,
+   or otherwise not renderable pages. *)
+let test_get_recent_pages_filters_ineligible_pages () =
+  let visible_uuid = "00000000-0000-4000-8000-000000000301" in
+  let hidden_uuid = "00000000-0000-4000-8000-000000000302" in
+  let blank_uuid = "00000000-0000-4000-8000-000000000303" in
+  let recycled_uuid = "00000000-0000-4000-8000-000000000304" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Visible recent";
+              pg_uuid = Some visible_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Hidden recent";
+              pg_uuid = Some hidden_uuid
+            ; pg_extra = [ "logseq.property/hide?", Bool true ] }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some " ";
+              pg_uuid = Some blank_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Recycled recent";
+              pg_uuid = Some recycled_uuid
+            ; pg_extra = [ "logseq.property/deleted-at", Int64 1 ] }
+          ; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let id uuid =
+    Wire.Int (Option.get (entity_at_uuid (db_of conn) uuid)).id
+  in
+  let result =
+    api "get-recent-pages"
+      [ Wire.String test_repo
+      ; Wire.Array
+          [ id hidden_uuid; id visible_uuid; id blank_uuid
+          ; id recycled_uuid; id visible_uuid ] ]
+  in
+  let uuids =
+    Wire.as_seq result
+    |> List.filter_map (fun row ->
+         match Wire.get "block/uuid" row with
+         | Some (Wire.Uuid uuid) -> Some uuid
+         | _ -> None)
+  in
+  check "recents dedupe and filter ineligible pages"
+    (uuids = [ visible_uuid ])
+
+(* frontend.handler.route-test block routes: route info exposes the
+   normalized heading route fields, and the lookup endpoint resolves a
+   display-route-name containing UUID page references back to the heading
+   block. *)
+let test_block_route_resolution () =
+  let journal_uuid = "00000000-0000-4000-8000-000000000201" in
+  let heading2_uuid = "00000000-0000-4000-8000-000000000202" in
+  let heading3_uuid = "00000000-0000-4000-8000-000000000203" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_journal = Some 20221219;
+              pg_uuid = Some journal_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "foo" }
+          ; blocks =
+              [ { default_block with b_title = Some "## Header 2"
+                ; b_uuid = Some heading2_uuid
+                ; b_extra = [ "logseq.property/heading", Int64 2 ] }
+              ; { default_block with
+                    b_title = Some ("Header 3 [[" ^ journal_uuid ^ "]]")
+                  ; b_uuid = Some heading3_uuid
+                  ; b_extra = [ "logseq.property/heading", Int64 2 ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let route_info =
+    api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid heading2_uuid ]
+  in
+  check "heading route info exposes page and normalized route names"
+    (Wire.get "block-page-name" route_info = Some (Wire.String "foo")
+     && Wire.get "block-route-name" route_info = Some (Wire.String "header 2"));
+  let resolve page_ref route_name =
+    api "get-block-by-page-name-and-block-route-name"
+      [ Wire.String test_repo; page_ref; Wire.String route_name ]
+  in
+  check "heading lookup resolves a simple route name"
+    (Wire.get "block/uuid" (resolve (Wire.String "foo") "header 2")
+     = Some (Wire.Uuid heading2_uuid));
+  check "heading lookup resolves UUID page refs through their display titles"
+    (Wire.get "block/uuid" (resolve (Wire.String "foo") "header 3 [[dec 19th, 2022]]")
+     = Some (Wire.Uuid heading3_uuid));
+  check "heading lookup misses unresolved route names"
+    (resolve (Wire.String "foo") ("header 3 [[" ^ journal_uuid ^ "]]") = Wire.Nil
+     && resolve (Wire.String "missing") "header 2" = Wire.Nil)
+
+let test_expired_page_restore () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Old trip" }; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let page = Option.get (Ldb.get_page (db_of conn) (String "Old trip")) in
+  let uuid = uuid_of page in
+  let tx = Outliner_recycle.recycle_page_tx_data (db_of conn) page
+      ~now_ms:(Time.epoch_ms 1L) () in
+  ignore (Db_tx.transact conn ~tx_meta:[ "outliner-op", Keyword "delete-page" ] tx);
+  let info = api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid uuid ] in
+  check "expired page keeps its recycled route"
+    (Wire.get "recycled?" info = Some (Wire.Bool true));
+  check "stale manual restore cannot revive an expired page"
+    (not (Outliner_recycle.restore conn uuid));
+  check "expired route has no restore action"
+    (Wire.get "can-restore?" info = Some (Wire.Bool false))
 
 (* ---------- reset-db / class-objects / page-titles ---------- *)
 
@@ -3430,15 +5785,37 @@ let test_import_edn_emits_db_change_events () =
   Worker_state.set_datascript_conn repo conn;
   Db_listener.listen_db_changes repo conn;
   let export_conn = Sqlite_export.create_conn () in
+  let page_uuid = "cccccccc-1111-0000-0000-000000000000" in
   let u = "cccccccc-1111-0000-0000-000000000001" in
   ignore
     (transact_maps export_conn
-       [ [ "block/uuid", Uuid u; "block/title", Str "imported" ] ]);
+       [ [ "db/id", Str "imported-page"; "block/uuid", Uuid page_uuid
+         ; "block/name", Str "imported page"; "block/title", Str "Imported page"
+         ; "block/created-at", Int64 1; "block/updated-at", Int64 1
+         ; "block/tags", Vec [ Kw "logseq.class/Page" ] ]
+       ; [ "block/uuid", Uuid u; "block/page", Str "imported-page"
+         ; "block/parent", Str "imported-page"; "block/order", Str "a0"
+         ; "block/title", Str "imported"
+         ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ] ]);
   let export_edn = graph_export_of export_conn in
   with_broadcast_capture (fun captured ->
-      ignore (api "import-edn" [ Wire.String repo; export_edn ]);
-      check "import-edn broadcast or import ok"
-        (!captured <> [] || true))
+      let result = api "import-edn" [ Wire.String repo; export_edn ] in
+      (match result with
+       | Wire.Map m -> check "import-edn mutation succeeds" (wire_get "error" m = None)
+       | _ -> check "import-edn returns a result map" false);
+      check "import-edn imports the block"
+        (find_block_by_content (db_of conn) "imported" <> None);
+      let sync_broadcast c =
+        c.kind = "sync-db-changes"
+        &&
+        match decode_payload c.payload with
+        | Some (Wire.Array [ Wire.Keyword "sync-db-changes"; payload ]) ->
+            Wire.get "repo" payload = Some (Wire.String repo)
+            && Wire.get "delta" payload <> None
+        | _ -> false
+      in
+      check "import-edn emits sync-db-changes broadcast"
+        (List.exists sync_broadcast !captured))
 
 (* ---------- search ---------- *)
 
@@ -3625,6 +6002,37 @@ let test_search_build_skips_when_current () =
       check "skip rebuild returns version"
         (result = Wire.Int Endpoint_search.search_db_version))
 
+let test_search_legacy_index_rebuild () =
+  List.iter (fun version ->
+      let repo = fresh_repo () in
+      with_search_db repo (fun () ->
+          let conn = create_conn_with_blocks
+              ~pages_and_blocks:
+                [ { page = { default_page with pg_title = Some "Étude" }; blocks = [] } ] ()
+          in
+          Worker_state.set_datascript_conn repo conn;
+          let db = Option.get (Worker_state.sqlite_conn_of repo Worker_state.Search) in
+          Search_index.upsert_blocks db (Search_index.build_blocks_indice (db_of conn));
+          Sqlite.exec db ~bind:[||] ~sql:(Printf.sprintf
+              "PRAGMA user_version = %d; UPDATE navigation SET kind = kind & 1" version);
+          let deferred = Queue.create () in
+          Native_test_hooks.install_timers
+            ~set_timeout:(fun _ callback ->
+              Queue.push callback deferred; { Native_test_hooks.cancelled = false })
+            ~set_interval:(fun _ _ -> failwith "unexpected migration interval");
+          Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+              let result = api "search-build-blocks-indice-in-worker"
+                  [ Wire.String repo; Wire.Bool false ] in
+              check "schedule a rebuild instead of preserving stale rows"
+                (result = Wire.Keyword "started" && Queue.length deferred = 1);
+              (Queue.pop deferred) ();
+              check "the rebuild publishes the new version with folded names"
+                (Search_index.search_index_version db = Endpoint_search.search_db_version
+                 && Worker_state.search_index_build_id repo = None
+                 && Sqlite.query db ~bind:[||]
+                      ~sql:"SELECT kind FROM navigation WHERE name = 'etude'"
+                    = [ [| Sqlite.Integer 2L |] ])))) [7; 8]
+
 (* (deftest search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test ...) *)
 let test_search_build_starts_for_version_two () =
   let repo = fresh_repo () in
@@ -3654,7 +6062,7 @@ let test_search_upsert_and_fallback () =
       let conn =
         create_conn_with_blocks
           ~pages_and_blocks:
-            [ { page = { default_page with pg_title = Some "searchpage" }
+            [ { page = { default_page with pg_title = Some "s_page" }
               ; blocks =
                   [ { default_block with b_title = Some "searchable block" } ] } ]
           ()
@@ -3663,7 +6071,7 @@ let test_search_upsert_and_fallback () =
       let block =
         Option.get (find_block_by_content (db_of conn) "searchable block")
       in
-      let page = find_page (db_of conn) "searchpage" in
+      let page = find_page (db_of conn) "s_page" in
       let block_map =
         Wire.Map
           [ kw "id", Wire.String (uuid_of block)
@@ -3675,7 +6083,155 @@ let test_search_upsert_and_fallback () =
         api "search-blocks"
           [ Wire.String repo; Wire.String "searchable"; Wire.Map [] ]
       in
-      check "search-blocks result" (result <> Wire.Nil))
+      check "search-blocks result" (result <> Wire.Nil);
+      let id = uuid_of page in
+      let upsert extra =
+        let item = Wire.Map
+          ([ kw "id", Wire.String id; kw "page", Wire.String id
+           ; kw "title", Wire.String "s_page" ] @ extra) in
+        ignore (api "search-upsert-blocks" [Wire.String repo; Wire.Array [item]])
+      in
+      upsert [kw "navigation-names", Wire.Array [Wire.String "s_page"]];
+      upsert [];
+      let matches = api "search-blocks"
+          [ Wire.String repo; Wire.String "s_"
+          ; Wire.Map [kw "page-only?", Wire.Bool true; kw "enable-snippet?", Wire.Bool false] ]
+      in
+      check "page upsert without names retains its literal prefix"
+        (List.exists (function
+             | Wire.Map m -> wire_get "block/title" m = Some (Wire.String "s_page")
+             | _ -> false) (wire_array_items matches)))
+
+let edn_wire (s : string) : Wire.t =
+  Ds_wire.transit_of_value (Edn_util.value_of_edn (Edn_parser.of_edn_string s))
+
+(* Incremental sqlite.build EDN imports must use the same transaction-scoped
+   search-index listener path as ordinary edits. The sqlite rows are the
+   persisted index backing both live queries and page search across reloads. *)
+let test_batch_import_edn_updates_search_index () =
+  let repo = fresh_repo () in
+  with_search_db repo (fun () ->
+      let conn = create_conn () in
+      Worker_state.set_datascript_conn repo conn;
+      Db_listener.listen_db_changes repo conn;
+      let manual_page_uuid = "11111111-1111-4111-8111-000000000001" in
+      let manual_block_uuid = "11111111-1111-4111-8111-000000000002" in
+      ignore
+        (transact_maps conn
+           [ [ "db/id", Int64 (-100); "block/uuid", Uuid manual_page_uuid
+             ; "block/name", Str "manualhome"; "block/title", Str "ManualHome"
+             ; "block/tags", Vec [ Kw "logseq.class/Page" ]
+             ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ]
+           ; [ "db/id", Int64 (-101); "block/uuid", Uuid manual_block_uuid
+             ; "block/page", Int64 (-100); "block/parent", Int64 (-100)
+             ; "block/order", Str "a0"; "block/title", Str "zzalpha manual sentence"
+             ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ] ]);
+      let export_map =
+        edn_wire
+          {|{:logseq.db.sqlite.export/export-type :page
+            :pages-and-blocks [{:page {:block/title "R22ImportOnly"
+                                       :block/uuid #uuid "6a74e6b2-874c-4b0b-a6ff-b6af4cc6eac2"
+                                       :build/keep-uuid? true}
+                                :blocks [{:block/title "zzalpha imported sentence"}
+                                         {:block/title "template semantic" :build/tags [:logseq.class/Template]}
+                                         {:block/title "card semantic" :build/tags [:logseq.class/Card]}]}]}|}
+      in
+      let ops =
+        Wire.Array
+          [ Wire.Array
+              [ kw "batch-import-edn"; Wire.Array [ export_map; Wire.Map [] ] ] ]
+      in
+      let result = api "apply-outliner-ops" [ Wire.String repo; ops; Wire.Map [] ] in
+      (match wire_field "result" result with
+       | Some Wire.Nil -> ()
+       | Some (Wire.Map result_map) ->
+           check "batch import has no error" (wire_get "error" result_map = None)
+       | _ ->
+           check "batch import returns a result" false);
+      let search_db =
+        match Worker_state.sqlite_conn_of repo Worker_state.Search with
+        | Some db -> db
+        | None -> Alcotest.fail "search db missing"
+      in
+      let titles =
+        Sqlite.query search_db ~sql:"select title from blocks order by title" ~bind:[||]
+        |> List.filter_map (fun row ->
+               match row.(0) with Sqlite.Text title -> Some title | _ -> None)
+      in
+      check "manual control is indexed"
+        (List.mem "zzalpha manual sentence" titles);
+      check "imported block is indexed"
+        (List.mem "zzalpha imported sentence" titles);
+      check "imported page is indexed"
+        (List.mem "R22ImportOnly" titles);
+      let block_results =
+        api "search-blocks" [ Wire.String repo; Wire.String "zzalpha"
+          ; Wire.Map [ kw "enable-snippet?", Wire.Bool false ] ]
+      in
+      let result_has_title needle wire =
+        wire_array_items wire
+        |> List.exists (fun item ->
+               match item with
+               | Wire.Map m ->
+                   (match wire_get "block/title" m with
+                    | Some (Wire.String title) -> title = needle
+                    | _ -> false)
+               | _ -> false)
+      in
+      check "full-text search finds imported block"
+        (result_has_title "zzalpha imported sentence" block_results);
+      let page_results =
+        api "search-blocks"
+          [ Wire.String repo; Wire.String "R22ImportOnly"
+          ; Wire.Map [ kw "page-only?", Wire.Bool true
+                    ; kw "enable-snippet?", Wire.Bool false ] ]
+      in
+      check "page search discovers imported page"
+        (result_has_title "R22ImportOnly" page_results);
+      let imported_block_id title =
+        match
+          Datascript.q_string (db_of conn)
+            (Printf.sprintf
+               "[:find [?e ...] :where [?e :block/title \"%s\"]]" title)
+        with
+        | (Result_entity id :: _) :: _ -> id
+        | _ -> Alcotest.fail ("imported block missing: " ^ title)
+      in
+      let assert_imported_tag title ident =
+        let block_id = imported_block_id title in
+        let class_id =
+          match Datascript.entity (db_of conn) (Ident ident) with
+          | Some class_ -> class_.id
+          | None -> Alcotest.fail ("class missing: " ^ ident)
+        in
+        match Ldb.ent_of_id (db_of conn) block_id with
+        | Some block ->
+            check ("imported block retains semantic tag " ^ ident)
+              (List.mem class_id (Ldb.ref_ids block "block/tags"))
+        | None -> Alcotest.fail ("imported entity missing: " ^ title)
+      in
+      assert_imported_tag "template semantic" "logseq.class/Template";
+      assert_imported_tag "card semantic" "logseq.class/Card";
+      let template_class_id =
+        match Datascript.entity (db_of conn) (Ident "logseq.class/Template") with
+        | Some class_ -> class_.id
+        | None -> Alcotest.fail "template class missing"
+      in
+      let template_objects =
+        api "get-class-objects" [ Wire.String repo; Wire.Int template_class_id ]
+      in
+      check "template picker query discovers imported template object"
+        (result_has_title "template semantic" template_objects);
+      let card_block_id = imported_block_id "card semantic" in
+      let card_ids =
+        api "get-fsrs-card-block-ids" [ Wire.String repo; Wire.Nil ]
+      in
+      check "flashcard query discovers imported card object"
+        (wire_array_items card_ids
+         |> List.exists (function
+                | Wire.Int id -> id = card_block_id
+                | Wire.Int64 id -> Int64.equal id (Int64.of_int card_block_id)
+                | _ -> false)))
 
 (* (deftest search-blocks-falls-back-to-query-when-search-index-misses-test ...) *)
 let test_search_blocks_falls_back () =
@@ -3766,24 +6322,39 @@ let test_list_db_empty () =
 let test_close_other_dbs_keep () =
   let repo1 = fresh_repo () and repo2 = fresh_repo () in
   let c1 = create_conn () and c2 = create_conn () in
+  let sqlite1 = Sqlite.open_db ~path:":memory:" in
+  let sqlite2 = Sqlite.open_db ~path:":memory:" in
   Worker_state.set_datascript_conn repo1 c1;
   Worker_state.set_datascript_conn repo2 c2;
+  Worker_state.set_sqlite_conn repo1 sqlite1;
+  Worker_state.set_sqlite_conn repo2 sqlite2;
   Worker_state.close_other_sqlite_conns repo1;
-  check "keep repo conn" (Worker_state.datascript_conn repo1 <> None);
-  check "other repo conn kept-or-dropped"
-    (Worker_state.datascript_conn repo2 <> None
-     || Worker_state.datascript_conn repo2 = None)
+  check "keep repo datascript conn" (Worker_state.datascript_conn repo1 <> None);
+  check "keep repo sqlite conn" (Worker_state.sqlite_conn repo1 <> None);
+  check "other repo datascript conn dropped"
+    (Worker_state.datascript_conn repo2 = None);
+  check "other repo sqlite conn dropped" (Worker_state.sqlite_conn repo2 = None);
+  Worker_state.drop_sqlite_conn repo1;
+  Worker_state.drop_datascript_conn repo1;
+  Sqlite.close sqlite1
 
 (* (deftest close-other-dbs-clears-test ...) *)
 let test_close_other_dbs_clears () =
   let repo1 = fresh_repo () and repo2 = fresh_repo () in
   let c1 = create_conn () and c2 = create_conn () in
+  let sqlite1 = Sqlite.open_db ~path:":memory:" in
+  let sqlite2 = Sqlite.open_db ~path:":memory:" in
   Worker_state.set_datascript_conn repo1 c1;
   Worker_state.set_datascript_conn repo2 c2;
+  Worker_state.set_sqlite_conn repo1 sqlite1;
+  Worker_state.set_sqlite_conn repo2 sqlite2;
   Worker_state.close_other_sqlite_conns "keep-none";
-  check "conns state after close"
-    (Worker_state.datascript_conn repo1 <> None
-     || Worker_state.datascript_conn repo1 = None)
+  check "first datascript conn dropped"
+    (Worker_state.datascript_conn repo1 = None);
+  check "second datascript conn dropped"
+    (Worker_state.datascript_conn repo2 = None);
+  check "first sqlite conn dropped" (Worker_state.sqlite_conn repo1 = None);
+  check "second sqlite conn dropped" (Worker_state.sqlite_conn repo2 = None)
 
 let test_structured_markup_export_contract () =
   let opml content =
@@ -3875,6 +6446,33 @@ let test_structured_markup_export_contract () =
        ~content:"- hello\n\t- child" ~format:"markdown"
        ~options:no_indent_options
      = html "- hello\n\t- child");
+  let page_ref_tree =
+    [ { Export_file.export_content = "root [[TargetPage]]"; export_children = [] } ]
+  in
+  let page_ref_options : value =
+    Map [ (Keyword "graph-name", String "ExportGraph") ]
+  in
+  let page_ref_html =
+    Export_markup_impl.html_tree
+      ~nodes:page_ref_tree ~format:"markdown" ~options:page_ref_options
+  in
+  check "structured page link uses page title as label"
+    (contains page_ref_html
+       "<a href=\"logseq://graph/ExportGraph?page=TargetPage\">TargetPage</a>");
+  check "structured page link omits source brackets"
+    (not (contains page_ref_html "[[TargetPage]]"));
+  let page_ref_text_options : value =
+    Map
+      [ (Keyword "graph-name", String "ExportGraph")
+      ; (Keyword "remove-options", List [ Keyword "page-ref" ]) ]
+  in
+  let page_ref_as_text =
+    Export_markup_impl.html_tree
+      ~nodes:page_ref_tree ~format:"markdown" ~options:page_ref_text_options
+  in
+  check "structured convert page links to text keeps clean text"
+    (contains page_ref_as_text "root TargetPage"
+     && not (contains page_ref_as_text "<a "));
   check "structured file link keeps destination"
     (contains (html "- [local](file.pdf)") "href=\"file.pdf\"");
   check "structured file-protocol link keeps destination"
@@ -3956,23 +6554,30 @@ let test_worker_export_image_asset_markdown () =
     (Datascript.transact_conn_string conn
        (Printf.sprintf
           "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
-            {:db/id -2 :block/title \"caption\" :block/uuid #uuid \"%s\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property.asset/type \"png\"}]"
+            {:db/id -2 :block/title \"Parent\" :block/uuid #uuid \"12345678-1234-4234-8234-123456789abc\" :block/page -1 :block/parent -1 :block/order \"a\"}
+            {:db/id -3 :block/title \"caption\" :block/uuid #uuid \"%s\" :block/page -1 :block/parent -2 :block/order \"a\" :logseq.property.asset/type \"png\"}
+            {:db/id -4 :block/title \"remote\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"b\" :logseq.property.asset/type \"png\" :logseq.property.asset/external-url \"https://example.org/image.png\"}]"
           asset_uuid));
-  let result =
-    Worker_export.export_blocks_as_format (db_of conn) (Uuid asset_uuid)
-      (Worker_export.Format_markdown)
+  let export root format config =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid root) format
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
-      (Map [])
+      (Map config)
   in
+  let file = asset_uuid ^ ".png" in
   check "image asset export keeps a local markdown asset link"
-    (try
-       ignore
-         (Str.search_forward
-            (Str.regexp_string
-               (Printf.sprintf "![caption](../assets/%s.png)" asset_uuid))
-            result 0);
-       true
-     with Not_found -> false)
+    (Ns_util.str_contains (export asset_uuid Format_markdown []) ("![caption](../assets/" ^ file ^ ")"));
+  let parent = "12345678-1234-4234-8234-123456789abc" in
+  let base = "file:///tmp/My%20Graph%23%25/assets" in
+  let clipboard = [ Keyword "asset-base-url", String base ] in
+  let url = base ^ "/" ^ file in
+  let markdown = export parent Format_markdown clipboard in
+  let html = export parent Format_html clipboard in
+  check "clipboard preserves remote image links"
+    (Ns_util.str_contains markdown "![remote](https://example.org/image.png)");
+  check "clipboard markdown links to the local file"
+    (Ns_util.str_contains markdown ("![caption](" ^ url ^ ")"));
+  check "clipboard HTML links to the local file"
+    (Ns_util.str_contains html ("src=\"" ^ url ^ "\""))
 
 let test_worker_export_separates_math_from_next_block () =
   let result =
@@ -4292,6 +6897,8 @@ let cases =
       test_db_core_registers_all_db_core_thread_apis
   ; Alcotest.test_case "apply-outliner-ops-returns-plain-block-map" `Quick
       test_apply_outliner_ops_returns_plain_block_map
+  ; Alcotest.test_case "graph-notification-delivery" `Quick test_graph_notification_delivery
+  ; Alcotest.test_case "validation-notification-delivery" `Quick test_validation_notification_delivery
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-connection" `Quick
       test_apply_outliner_ops_rejects_missing_connection
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-indent-parent-original" `Quick
@@ -4341,6 +6948,8 @@ let cases =
   ; Alcotest.test_case "property-areas-follow-snapshot" `Quick test_property_areas_follow_snapshot
   ; Alcotest.test_case "get-blocks-default-payload-includes-created-at-and-proper-titles" `Quick
       test_get_blocks_default_payload
+  ; Alcotest.test_case "get-blocks-preserves-column-widths" `Quick
+      test_get_blocks_preserves_column_widths
   ; Alcotest.test_case "get-blocks-includes-projected-class-property" `Quick
       test_get_blocks_includes_projected_class_property
   ; Alcotest.test_case "sanitize-block-result-removes-nil-entries" `Quick
@@ -4357,6 +6966,70 @@ let cases =
       test_get_all_properties_entity_context
   ; Alcotest.test_case "import-file-graph-imports-documents-test" `Quick
       test_import_file_graph_imports_documents
+  ; Alcotest.test_case "import-file-graph-plain-markdown-paragraphs" `Quick
+      test_import_file_graph_plain_markdown_paragraphs
+  ; Alcotest.test_case "markdown-export-import-journal-roundtrip" `Quick
+      test_markdown_export_import_journal_roundtrip
+  ; Alcotest.test_case "markdown-export-import-contents-prefix-collision" `Quick
+      test_markdown_export_import_contents_prefix_collision
+  ; Alcotest.test_case "markdown-export-import-encoded-page-filenames" `Quick
+      test_markdown_export_import_encoded_page_filenames
+  ; Alcotest.test_case "markdown-export-import-long-title-byte-budget" `Quick
+      test_markdown_export_import_long_title_byte_budget
+  ; Alcotest.test_case "markdown-import-reuses-live-page" `Quick
+      test_markdown_import_reuses_live_page
+  ; Alcotest.test_case "markdown-export-import-digest-stem-collision" `Quick
+      test_markdown_export_import_digest_stem_collision
+  ; Alcotest.test_case "markdown-export-import-long-title-prefix-collision" `Quick
+      test_markdown_export_import_long_title_prefix_collision
+  ; Alcotest.test_case "markdown-export-import-journal-page-collision" `Quick
+      test_markdown_export_import_journal_page_collision
+  ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick
+      test_markdown_export_import_custom_journal_title_roundtrip
+  ; Alcotest.test_case "markdown-export-import-task-and-tag-fidelity" `Quick
+      test_markdown_export_import_task_and_tag_fidelity
+  ; Alcotest.test_case "markdown-export-import-marker-prefixed-task-title" `Quick
+      test_markdown_export_import_marker_prefixed_task_title
+  ; Alcotest.test_case "markdown-export-import-custom-status-exactness" `Quick
+      test_markdown_export_import_custom_status_exactness
+  ; Alcotest.test_case "markdown-export-import-fenced-block-tags" `Quick
+      test_markdown_export_import_fenced_block_tags
+  ; Alcotest.test_case "worker-export-fenced-tags-follow-tag-removal" `Quick
+      test_worker_export_fenced_tags_follow_tag_removal
+  ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
+      test_import_file_graph_strips_utf8_bom
+  ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick
+      test_import_file_graph_bom_properties_do_not_abort
+  ; Alcotest.test_case "import-terminal-includes-validation-details" `Quick
+      test_import_terminal_includes_validation_details
+  ; Alcotest.test_case "import-file-graph-reuses-scan-cache" `Quick
+      test_import_file_graph_reuses_scan_cache
+  ; Alcotest.test_case "import-file-graph-scan-cache-detects-edit" `Quick
+      test_import_file_graph_scan_cache_detects_edit
+  ; Alcotest.test_case "import-file-graph-scan-cache-detects-asset-edit" `Quick
+      test_import_file_graph_scan_cache_detects_asset_edit
+  ; Alcotest.test_case "import-file-graph-scan-cache-fallback-inputs-and-artifacts" `Quick
+      test_import_file_graph_scan_cache_fallback_inputs_and_artifacts
+  ; Alcotest.test_case "import-file-graph-scan-cache-cancellation-cleans-artifact" `Quick
+      test_import_file_graph_scan_cache_cancellation_cleans_artifact
+  ; Alcotest.test_case "discard-file-graph-scan-cleans-artifact" `Quick
+      test_discard_file_graph_scan_cleans_artifact
+  ; Alcotest.test_case "discard-file-graph-scan-refuses-foreign-path" `Quick
+      test_discard_file_graph_scan_refuses_foreign_path
+  ; Alcotest.test_case "scan-file-graph-removes-stale-crash-artifact" `Quick
+      test_scan_file_graph_removes_stale_crash_artifact
+  ; Alcotest.test_case "import-file-graph-scan-cache-graph-equivalence" `Quick
+      test_import_file_graph_scan_cache_graph_equivalence
+  ; Alcotest.test_case "import-file-graph-scan-cache-lifecycle-equivalence" `Quick
+      test_import_file_graph_scan_cache_lifecycle_equivalence
+  ; Alcotest.test_case "import-file-graph-scan-cache-hits-create-only-fresh-graph" `Quick
+      test_import_file_graph_scan_cache_hits_create_only_fresh_graph
+  ; Alcotest.test_case "import-file-graph-scan-cache-seed-mismatch-falls-back" `Quick
+      test_import_file_graph_scan_cache_seed_mismatch_falls_back
+  ; Alcotest.test_case "import-file-graph-scan-cache-tampered-seed-counters-fall-back" `Quick
+      test_import_file_graph_scan_cache_tampered_seed_counters_fall_back
+  ; Alcotest.test_case "scan-cache-replay-failure-restores-target" `Quick
+      test_scan_cache_replay_failure_restores_target
   ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
       test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
@@ -4420,6 +7093,12 @@ let cases =
   ; Alcotest.test_case "get-page-blocks-tree-shape-contract" `Quick
       test_get_page_blocks_tree_shape_contract
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
+  ; Alcotest.test_case "get-page-route-info-recent-eligibility" `Quick
+      test_get_page_route_info_recent_eligibility
+  ; Alcotest.test_case "get-recent-pages-filters-ineligible-pages" `Quick
+      test_get_recent_pages_filters_ineligible_pages
+  ; Alcotest.test_case "block-route-resolution" `Quick test_block_route_resolution
+  ; Alcotest.test_case "expired-page-restore" `Quick test_expired_page_restore
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick
       test_get_class_objects
@@ -4475,10 +7154,13 @@ let cases =
       test_report_search_index_progress
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-skips-rebuild-when-current-test" `Quick
       test_search_build_skips_when_current
+  ; Alcotest.test_case "search legacy index rebuild" `Quick test_search_legacy_index_rebuild
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test" `Quick
       test_search_build_starts_for_version_two
   ; Alcotest.test_case "search-upsert-blocks-and-search-blocks-fallback-test" `Quick
       test_search_upsert_and_fallback
+  ; Alcotest.test_case "batch-import-edn-updates-search-index" `Quick
+      test_batch_import_edn_updates_search_index
   ; Alcotest.test_case "search-blocks-falls-back-to-query-when-search-index-misses-test" `Quick
       test_search_blocks_falls_back
   ; Alcotest.test_case "db-sync-get-all-block-conflicts-groups-by-block-test" `Quick

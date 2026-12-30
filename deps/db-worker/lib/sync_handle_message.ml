@@ -205,6 +205,13 @@ let handle_tx_reject repo (client : Sync_state.client)
            ; (match message.Sync_msg.tx_reject_error_detail with
               | Some detail -> Some (Wire.keyword "error-detail", Wire.String detail)
               | None -> None)
+           ; (* cljs assoc :retryable verbatim whenever the server sends it —
+                the rejection detail is diagnostic, distinct from the effective
+                retry decision computed above *)
+             (match message.Sync_msg.tx_reject_retryable with
+              | Some retryable_flag ->
+                  Some (Wire.keyword "retryable", Wire.Bool retryable_flag)
+              | None -> None)
            ; (match data with
               | Some d -> Some (Wire.keyword "data", d)
               | None -> None) ])
@@ -240,6 +247,9 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx_n
     ~enqueue_asset_task:Sync_assets.enqueue_asset_task ~current_client
     ~broadcast_rtc_state;
   Sync_replay.resume_journal_titles repo client;
+  (match client.Sync_state.graph_id with
+   | Some graph_id -> Sync_assets.resume_pending_snapshot_assets repo graph_id
+   | None -> ());
   Worker_log.info "db-sync/handle-hello"
     [ ("empty-inflight?", string_of_bool (!(client.upload_request) = None))
     ; ("online?", string_of_bool (Sync_state.online ()))

@@ -21,7 +21,9 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
+external process_exited : int -> bool = "logseq_native_process_exited"
 
 external read_online : unit -> bool option = "logseq_native_network_online"
 
@@ -49,19 +51,38 @@ let asset_path path =
     in
     Filename.concat root path
 
+let file_url ~windows ~external_link path =
+  let path = if windows then String.map (function '\\' -> '/' | c -> c) path else path in
+  let path =
+    if not (windows && external_link) then path
+    else if String.starts_with ~prefix:"//?/UNC/" path then
+      "//" ^ String.sub path 8 (String.length path - 8)
+    else if String.starts_with ~prefix:"//?/" path then
+      String.sub path 4 (String.length path - 4)
+    else path
+  in
+  let host, path =
+    if windows && external_link && String.starts_with ~prefix:"//" path then
+      (* Clipboard consumers require a UNC authority. Internal loaders keep
+         the server in the path so their local-file round trip is lossless. *)
+      match String.index_from_opt path 2 '/' with
+      | Some i when i > 2 && i + 1 < String.length path ->
+          String.sub path 2 (i - 2), String.sub path i (String.length path - i)
+      | _ -> invalid_arg "A Windows share file URL requires a host and share"
+    else if windows && not (String.starts_with ~prefix:"/" path) then "", "/" ^ path
+    else "", path
+  in
+  let encoded = Uri.pct_encode ~component:(`Custom (`Path, "/", "")) path in
+  Uri.to_string (Uri.make ~scheme:"file" ~host ~path:encoded ())
+
 let resource_url path =
   let resource_path = asset_path path in
   let absolute_path =
     if Filename.is_relative resource_path then Filename.concat (Sys.getcwd ()) resource_path
     else resource_path in
-  let absolute_path =
-    if Sys.win32 then
-      let path = String.map (function '\\' -> '/' | c -> c) absolute_path in
-      if String.starts_with ~prefix:"/" path then path else "/" ^ path
-    else absolute_path
-  in
-  let encoded = Uri.pct_encode ~component:(`Custom (`Path, "/", "")) absolute_path in
-  Uri.to_string (Uri.make ~scheme:"file" ~host:"" ~path:encoded ())
+  file_url ~windows:Sys.win32 ~external_link:false absolute_path
+
+let external_file_url ~windows path = file_url ~windows ~external_link:true path
 
 let file_uri_path uri =
   let path = Uri.pct_decode (Uri.path uri) in
@@ -73,6 +94,14 @@ let file_uri_path uri =
       else path
     in
     String.map (function '/' -> '\\' | c -> c) path
+
+(* Structured host logs have no static payload type. Keep existing plain
+   messages byte-for-byte intact and use bounded structural formatting only
+   for values that previously disappeared. *)
+let log_value value =
+  Printf.eprintf "%s\n%!" (Native_log_format.format value)
+
+let console_error = log_value
 
 (* ---------- host request channel ---------- *)
 
@@ -321,6 +350,8 @@ let preferences_changed = ref (fun () -> ())
 
 let update_preferences update =
   let result = with_state_lock (fun () ->
+    let previous = Hashtbl.copy ls and loaded = !ls_loaded in
+    try
       reload_state_unlocked ();
       let result = update () in
       (* Keep embedded legacy credentials untouched. Before credential
@@ -332,15 +363,14 @@ let update_preferences update =
           deferred_preferences_file ()
         else state_file () in
       write_state_unlocked path;
-      result) in
+      result
+    with (Sys_error _ | Unix.Unix_error _) as error ->
+      Hashtbl.clear ls;
+      Hashtbl.iter (Hashtbl.replace ls) previous;
+      ls_loaded := loaded;
+      raise error) in
   !preferences_changed ();
   result
-
-let update_shortcuts compute =
-  update_preferences (fun () ->
-    let data, snapshot = compute () in
-    Hashtbl.replace ls "ls-shortcuts" data;
-    snapshot)
 
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
@@ -349,6 +379,17 @@ let local_storage_set k v =
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";
   update_preferences (fun () -> Hashtbl.remove ls k)
+
+let content_zoom_key = "desktop-content-zoom"
+
+let content_zoom () =
+  match Option.bind (local_storage_get content_zoom_key) float_of_string_opt with
+  | Some value when value >= 0.5 && value <= 3. -> value
+  | _ -> 1.
+
+let save_content_zoom value =
+  if value = 1. then local_storage_remove content_zoom_key
+  else local_storage_set content_zoom_key (Printf.sprintf "%.17g" value)
 
 let session : (string, string) Hashtbl.t = Hashtbl.create 16
 
@@ -746,6 +787,8 @@ let theme_apply_dataset effective = document_set_data "theme" effective
    the application tokens before the ui-state mode flip that follows
    apply_dataset/apply_classes. *)
 let theme_apply_snapshot (snap : Ui_services.theme_snapshot) =
+  let snap = Omarchy_theme.select ~system:(theme_mode () = "system")
+      ~custom:(Option.is_some (Ui_theme.active_theme_id ())) snap in
   Hashtbl.replace theme_snapshots snap.mode snap;
   push_theme_snapshot snap
 
@@ -900,6 +943,11 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         { hash = location_hash
         ; set_hash = set_location_hash
         ; replace_hash = replace_url_fragment
+        ; cancel_navigation = (fun hash ->
+            match !fwd_stack, !back_stack with
+            | next :: _, _ when next = hash -> history_forward ()
+            | _, prev :: _ when prev = hash -> history_back ()
+            | _ -> set_location_hash hash)
         ; pop_hash
         ; back = history_back
         ; forward = history_forward
@@ -935,7 +983,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; parse = date_parse
         ; fmt_date
         }
-    ; log = { error = (fun _ -> ()); info = (fun _ -> ())
+    ; log = { error = log_value; info = log_value
             ; error_message = prerr_endline }
     ; perf = { mark = perf_mark }
     ; uri =

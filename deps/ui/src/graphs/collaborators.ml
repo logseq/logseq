@@ -129,12 +129,18 @@ let leave_graph ~uuid : bool Js.Promise.t =
 
 (* ---------- avatar (cljs avatar.cljs user-avatar) ---------- *)
 
-(* cljs uuid-color via uniqolor — deterministic pastel; approximate
-   with a stable hue from the uuid (no uniqolor in the bundle) *)
+(* shui/uuid-color uses uniqolor's signed 32-bit hash of UTF-16 units.
+   The avatar fallback appends 0x50 alpha to the resulting RGB color. *)
 let uuid_color uuid =
-  let h = ref 0 in
-  String.iter (fun c -> h := (!h * 31 + Char.code c) land 0xffffff) uuid;
-  Printf.sprintf "hsla(%d,60%%,70%%,0.314)" (!h mod 360)
+  let hash =
+    Array.fold_left (fun hash code_unit ->
+      Int32.add (Int32.mul hash 31l) (Int32.of_int code_unit))
+      0l (Ui_unicode.utf16_units uuid)
+  in
+  let bucket n = abs (Int32.to_int (Int32.rem hash n)) in
+  let hue = bucket 360l and saturation = 55 + bucket 15l in
+  let r, g, b = Ui_theme.Contrast.hsl_to_rgb (float_of_int hue) (float_of_int saturation) 70. in
+  Printf.sprintf "#%02x%02x%02x50" r g b
 
 (* cljs initials: 2 leading graphemes for latin/number-leading names,
    else 1 — covers the account names we render *)
@@ -153,22 +159,35 @@ let initials name =
 let mask_emails config =
   Wire.get config "ui/mask-email?" <> Some (Wire.Bool false)
 
-(* cljs avatar.cljs user-avatar: rounded initials chip tinted by
-   uuid-color (the app-region:no-drag attr has no component equivalent;
-   avatars are text-only so far) *)
+(* A non-interactive group owns the accessible label. Painting the initials
+   as text avoids the native avatar's fixed white-on-solid fallback. *)
+let initials_badge ?key ?label ?data_attrs ?data_attrs_signal ~size ~uuid ?value ?value_signal () =
+  button_group ?key ?label ?data_attrs ?data_attrs_signal
+    ~width:size ~height:size ~corner_radius:(size / 2)
+    ~background:(uuid_color uuid) ~main:`center ~cross:`center
+    [ text ~font_size:(if size < 20 then "9px" else "11px") ~font_weight:400
+        ~line_height:"16px" ~text_alignment:`center ~max_width:size ~overflow:`hidden
+        ?value ?value_signal [] ]
+
+let user_avatar ?key ?uuid ?tooltip ~size name =
+  let data_attrs = ("role", "img") ::
+    (match tooltip with None -> [] | Some label -> ["data-tooltip", label]) in
+  initials_badge ?key ~label:name ~data_attrs ~size
+    ~uuid:(Option.value uuid ~default:name) ~value:(initials name) ()
+
 let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
-  let u = Signal.get usig in
-  Ui_parts.string_prop Lui_protocol.AccessibilityLabel
-    ~value:(reactive (fun (m : Model.t) (u : Model.rtc_user) ->
+  Lui_elements.scoped (fun ctx ->
+    let user = Signal.get usig in
+    let email = Lui_ui.map2 ctx (fun (m : Model.t) (u : Model.rtc_user) ->
       match u.ru_email with
       | None -> ""
       | Some email -> if mask_emails m.graph_config then Page_menu.mask_email email else email)
-      ms usig)
-    (Ui_components.with_props [Ui_components.Prop.font_size "11px";
-                               Ui_components.Prop.font_weight 600]
-       (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
-          ~background:(uuid_color u.ru_uuid)
-          ~text:(reactive (fun u -> initials u.Model.ru_name) usig) []))
+      ms usig in
+    Ui_parts.string_prop Lui_protocol.AccessibilityLabel ~value_signal:email
+      (initials_badge ~key:user.ru_uuid ~size:20 ~uuid:user.ru_uuid
+         ~data_attrs:(reactive (fun label ->
+           ["role", "img"; "data-tooltip", label; "style", "-webkit-app-region:no-drag"]) email)
+         ~value:(reactive (fun u -> initials u.Model.ru_name) usig) ()))
 
 (* ---------- members panel (dialog body) ---------- *)
 
@@ -324,27 +343,34 @@ let members_view ms ~in_settings ~repo ~session : t =
       | None -> fragment []
       | Some (uuid, members) ->
           let manager = is_manager members in
-          column ~gap:4
-            (List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members
-             @ if manager then
-                 [ row ~key:"collab-form" ~orientation:(if in_settings then `horizontal else `vertical)
-                     ~gap:(if in_settings then 8 else 16) ~margin_top:16 ~cross:(if in_settings then `center else `stretch)
-                     [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
-                         ?grow:(if in_settings then Some 1. else None) ~min_width:0
-                         ?height:(if in_settings then Some Settings_controls.field_height else None)
-                         ~text_signal:(Signal.value email_st)
-                         ~disabled_signal:(Signal.value inviting_st)
-                         ~placeholder:(T.t "collaboration/email-address")
-                         ~on_input:(Runtime.signal_set email_st)
-                         ~on_submit:(fun _ -> submit uuid) []
-                     ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
-                         ?size:(if in_settings then Some `sm else None)
-                         ~text:(T.t "collaboration/invite")
-                         ~disabled_signal:invite_disabled
-                         ~on_press:(fun _ -> submit uuid) []
-                     ]
-                 ]
-               else [])
+          let rows = List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members in
+          let children =
+            if not manager then rows
+            else
+              let form =
+                row ~key:"collab-form" ~orientation:(if in_settings then `horizontal else `vertical)
+                  ~gap:(if in_settings then 8 else 16)
+                  ~margin_top:(if in_settings then 16 else 0)
+                  ~margin_bottom:(if in_settings then 0 else 16)
+                  ~cross:(if in_settings then `center else `stretch)
+                  [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
+                      ?grow:(if in_settings then Some 1. else None) ~min_width:0
+                      ~height:(if in_settings then Settings_controls.field_height else 40)
+                      ~text_signal:(Signal.value email_st)
+                      ~disabled_signal:(Signal.value inviting_st)
+                      ~placeholder:(T.t "collaboration/email-address")
+                      ~on_input:(Runtime.signal_set email_st)
+                      ~on_submit:(fun _ -> submit uuid) []
+                  ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
+                      ?size:(if in_settings then Some `sm else None)
+                      ~text:(T.t "collaboration/invite")
+                      ~disabled_signal:invite_disabled
+                      ~on_press:(fun _ -> submit uuid) []
+                  ]
+              in
+              if in_settings then rows @ [form] else form :: rows
+          in
+          column ~gap:4 children
     in
     let status_section = function
       | `Idle -> fragment []
@@ -390,8 +416,7 @@ let settings_body = for_current_graph ~in_settings:true
 
 (* ---------- header widget (.rtc-collaborators) ---------- *)
 
-(* The user-plus button opens the members dialog. Each other online
-   account has one avatar. *)
+(* The worker already sends one entry per online account, including self. *)
 let widget (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let auth = Rtc_flows.auth_signal ctx in
@@ -407,16 +432,13 @@ let widget (ms : Model.t Signal.signal) : t =
          && model.Model.repo <> None
          && (resolved = model.Model.repo || model.Model.rtc <> None)
       then row ~key:"collab" ~gap:4 ~cross:`center
-       [ Ui_components.button ~variant:`ghost ~key:"collab-btn" ~size:`sm ~text:""
-           ~style_class:"ui__button as-ghost"
-           ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
+       [ Rtc_indicator.toolbar_button ~key:"collab-btn" ~icon:"user-plus"
            ~label:(T.t "collaboration/invite")
-           ~on_press:(fun _ -> Dialogs_state.open_ "rtc-collaborators")
-           [Icons.raw ~size:18. "user-plus"]
+           ~on_press:(fun () -> Dialogs_state.open_ "rtc-collaborators") []
        ; keyed
            ~source:(reactive (fun (model : Model.t) ->
              match model.rtc with
-             | Some r -> Rtc_flows.online_collaborators r.rtc_online_users
+             | Some r -> r.rtc_online_users
              | None -> []) ms)
            ~key:(fun (u : Model.rtc_user) -> u.ru_uuid)
            ~cmp:Stdlib.compare

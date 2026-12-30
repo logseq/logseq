@@ -7,3 +7,4 @@ val run_files : string -> Ui_services.file list -> unit
 val view : unit -> Lui_elements.t
 val body : Model.t Signal.signal -> Lui_elements.t
 val zip_entry_data : string -> Zip.zip_entry -> string Js.Promise.t
+val practice_graph : string -> (unit -> unit) option

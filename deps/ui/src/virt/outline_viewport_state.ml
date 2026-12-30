@@ -44,6 +44,7 @@ type t =
   ; request_scroll : key:string -> int
   ; scroll_target : string Signal.signal
   ; scroll_completed : (int * string) option Signal.state
+  ; mutable fling : bool Signal.state option
   ; row_roots : (int, unit) Hashtbl.t
   ; scroll_targets : (string, unit -> unit) Hashtbl.t
   ; window_target : (string -> bool) option ref
@@ -77,13 +78,15 @@ let journal_key (page : Model.page) =
   | None, Some uuid -> "journal:" ^ uuid
   | None, None -> invalid_arg "Journal section has no day or UUID"
 
+let journal_sections scope (model : Model.t) =
+  let last_index = List.length model.journals - 1 in
+  List.mapi (fun index page ->
+    {Outliner_projection.section_key = journal_key page; repository = model.repo;
+     scope; page; is_last = index = last_index}) model.journals
+
 let sections (model : Model.t) =
   match model.route with
-  | Model.Journals | Model.Home ->
-      let last_index = List.length model.journals - 1 in
-      List.mapi (fun index page ->
-        {Outliner_projection.section_key = journal_key page; repository = model.repo;
-         scope = "main"; page; is_last = index = last_index}) model.journals
+  | Model.Journals | Model.Home -> journal_sections "main" model
   | Model.Page "Recycle" -> []
   | (Model.Page _ | Model.Block_zoom _ | Model.Library) as route ->
       (match model.route_page with
@@ -126,7 +129,7 @@ let can_reuse_expansion (projection : Outliner_projection.t) (before : S.collaps
       List.for_all (fun (section : Outliner_projection.projected_section) ->
         List.for_all unchanged_chunk section.body) projection.sections)
 
-let create ctx (model : Model.t Signal.signal) =
+let create_with_sections source ctx (model : Model.t Signal.signal) =
   S.ensure ctx;
   let alive = ref true and cancel_navigation = ref None in
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
@@ -138,7 +141,7 @@ let create ctx (model : Model.t Signal.signal) =
     a.page == b.page && a.section_key = b.section_key && a.repository = b.repository
     && a.scope = b.scope && a.is_last = b.is_last in
   let sections = own (Signal.cutoff (List.equal same_section)
-    (own (Signal.map sections model))) in
+    (own source)) in
   let native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost in
   let previous = ref None and previous_collapse = ref None in
   let projection = own (Signal.map2 (fun sections collapse ->
@@ -219,7 +222,11 @@ let create ctx (model : Model.t Signal.signal) =
          Option.iter (fun (root : Model.block) ->
            let original block = Option.map fst block.Model.block_original in
            Option.iter (fun source ->
-             S.set_silent (fun st -> {st with S.selection_scope = source.Outliner_projection.source_scope}))
+             let scope = source.Outliner_projection.source_scope in
+             let uuid = Option.get root.block_uuid in
+             let owner = S.original_owner_in_scope ~scope uuid in
+             S.set_silent (fun st -> {st with S.selection_scope = scope;
+               selected_hosts = S.Hosts.add uuid owner st.selected_hosts}))
              (List.find_opt (fun source -> List.exists (fun (block : Model.block) ->
                block.block_uuid = root.block_uuid && original block = original root)
                source.Outliner_projection.source_blocks)
@@ -296,16 +303,38 @@ let create ctx (model : Model.t Signal.signal) =
   {native; native_windowed;
    hovered_guide = Signal.state ctx.Lui_ui.ui_scheduler None;
    model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
-   scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
+   scroll_target; scroll_completed; fling=None; row_roots = Hashtbl.create 1;
    scroll_targets = Hashtbl.create 16;
    window_target = ref None;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
+
+let create ctx model = create_with_sections (Signal.map sections model) ctx model
 
 let owner state = Option.map (fun native -> native.owner) state.native
 
 (* A unique application owns the state even when its route or localized
    shell is reconciled. Region-only hosts use the same entry point. *)
 let applications : (Lui_runtime.application * t) list ref = ref []
+
+(* Each fling has a one-shot completion signal. Rows already mounted
+   when another fling begins must keep their interactive controls. *)
+let application_state ctx =
+  List.find_map (fun (application, state) ->
+    if application == ctx.Lui_ui.ui_application then Some state else None) !applications
+
+let set_fling ctx moving =
+  match application_state ctx with
+  | None -> ()
+  | Some state ->
+      match moving, state.fling with
+      | true, None -> state.fling <- Some (Signal.state ctx.Lui_ui.ui_scheduler false)
+      | false, Some settled ->
+          state.fling <- None;
+          Signal.set settled true
+      | _ -> ()
+
+let fling_completion ctx =
+  Option.bind (application_state ctx) (fun state -> Option.map Signal.value state.fling)
 
 let current_rows (model : Model.t) =
   List.find_map (fun (_, state) ->
@@ -349,13 +378,21 @@ let install_editor_scroller () =
           | Some (target, scope) when target = uuid -> scope
           | _ -> S.interaction_scope () in
         let context = Runtime.model () in
+        let footer = (S.value ()).selected_footer = Some uuid in
         let mapped = List.find_map (fun (_, state) ->
           let snapshot = Signal.get state.model in
           if not !(state.alive) || snapshot.Model.repo <> context.Model.repo
             || snapshot.route <> context.route || snapshot.context_revision <> context.context_revision
-          then None else Option.map (fun key -> state, key)
-            (key_for_editor (Signal.get state.projection)
-              (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid)) !applications in
+          then None else
+            let projection = Signal.get state.projection in
+            let key =
+              if footer then
+                List.find_map (fun (section : Outliner_projection.projected_section) ->
+                  if section.section.scope = scope && section.section.page.page_uuid = Some uuid
+                  then Some section.footer_key else None) projection.sections
+              else key_for_editor projection
+                (Signal.get (Signal.value state.mounted_editor)) ~scope ~uuid in
+            Option.map (fun key -> state, key) key) !applications in
         match mapped with
         | None -> previous uuid
         | Some (state, key) ->
@@ -368,7 +405,8 @@ let install_editor_scroller () =
                     || (scope = "main" && element.attr "data-cid" = None) in
                   let row_key = Option.bind (element.closest "[data-projection-key]")
                     (fun row -> row.Ui_services.attr "data-projection-key") in
-                  if element.attr "data-blockid" = Some uuid && same_scope
+                  let identity = if footer then "data-parentblockid" else "data-blockid" in
+                  if element.attr identity = Some uuid && same_scope
                     && row_key = Some key && element.connected () then
                     let endpoint =
                       if S.is_selected uuid then
@@ -396,6 +434,29 @@ let ensure ctx model =
       Signal.on_dispose ctx.Lui_ui.ui_state_scope (fun () ->
         applications := List.filter (fun (current, _) -> current != application) !applications);
       state
+
+let register_pane ctx state =
+  applications := !applications @ [ctx.Lui_ui.ui_application, state];
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    applications := List.filter (fun (_, current) -> current != state) !applications);
+  state
+
+(* Pane_items owns the block source. Observe it directly so route updates
+   and other tabs cannot invalidate this pane's row projection. *)
+let page_pane ctx model scope page blocks =
+  let repository = (Signal.get model).Model.repo in
+  let sections = Signal.map (fun rows ->
+    [{Outliner_projection.section_key = scope; repository; scope;
+      page = {page with Model.page_blocks = rows}; is_last = true}]) blocks in
+  register_pane ctx (create_with_sections sections ctx model)
+
+(* A split journal keeps its own viewport while the other pane owns the route. *)
+let journal_pane ctx model scope =
+  let state = create_with_sections (Signal.map (journal_sections scope) model) ctx model in
+  let unregister = S.register_block_source ~scope ~kind:S.Journal_list (fun () ->
+    List.concat_map (fun page -> page.Model.page_blocks) (Signal.get model).Model.journals) in
+  Signal.on_dispose ctx.ui_scope unregister;
+  register_pane ctx state
 
 let register_rows ctx state root =
   Hashtbl.add state.row_roots root ();
@@ -426,7 +487,12 @@ let after_attachment ctx f =
   | _ -> ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 run)
 
 let register_editor ctx ~node ~uuid ~scope =
-  match List.find_opt (fun (application, _) -> application == ctx.Lui_ui.ui_application) !applications with
+  let states = List.filter (fun (application, _) ->
+    application == ctx.Lui_ui.ui_application) !applications in
+  let owner = List.find_opt (fun (_, state) ->
+    Option.is_some (key_for_block (Signal.get state.projection) ~scope ~uuid)) states in
+  let target = match owner with Some _ -> owner | None -> List.nth_opt states 0 in
+  match target with
   | None -> ()
   | Some (application, state) ->
       let registration = ref () in
@@ -492,9 +558,8 @@ let register_editor ctx ~node ~uuid ~scope =
 (* This is retained ownership context, independent of DOM mounting or the
    physical window. Embedded views must render ordinary content in a row. *)
 let inside_rows ctx parent =
-  match List.find_opt (fun (application, _) -> application == ctx.Lui_ui.ui_application) !applications with
-  | None -> false
-  | Some (application, state) ->
+  List.exists (fun (application, state) ->
+    if application != ctx.Lui_ui.ui_application then false else
       let canonical = Lui_runtime.canonical_node application in
       let rec contains node =
         let node = canonical node in
@@ -503,4 +568,4 @@ let inside_rows ctx parent =
            | None -> false
            | Some parent -> contains parent
       in
-      Option.fold ~none:false ~some:contains parent
+      Option.fold ~none:false ~some:contains parent) !applications

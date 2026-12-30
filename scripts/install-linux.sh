@@ -45,7 +45,7 @@ COMMANDS:
     uninstall           Removes Logseq installation (keeps user data)
 
 ARGUMENTS:
-    VERSION    Version to install (latest, nightly, or a tag such as 0.10.14). Default: latest
+    VERSION    Version to install (latest, nightly, or a native release tag such as native-beta-2.0.4-BUILD_NUMBER). Default: latest
 
 OPTIONS:
     --help, -h          Show this help message
@@ -56,7 +56,7 @@ OPTIONS:
 
 EXAMPLES:
     $0                    # Install latest version
-    $0 0.10.14           # Install specific version
+    $0 native-beta-2.0.4-BUILD_NUMBER  # Install a specific native release
     $0 --user            # Install for current user
     $0 --prefix ~/.local/share/logseq  # Custom install location
 
@@ -195,16 +195,13 @@ if [[ "$USER_INSTALL" == false && $EUID -ne 0 ]]; then
     exit 1
 fi
 
-# Release names changed from x64 to x86_64 after 0.x.
+# Native release assets use the GitHub runner architecture names.
 ARCH=$(uname -m)
 case "$ARCH" in
     x86_64|x64)
-        ARCH_PATTERN='(x86_64|x64)'
-        ARCH=x86_64
-        if [[ "$VERSION" == 0.* ]]; then ARCH=x64; fi
+        ARCH=x64
         ;;
     aarch64|arm64)
-        ARCH_PATTERN=arm64
         ARCH=arm64
         ;;
     *)
@@ -214,22 +211,47 @@ case "$ARCH" in
 esac
 
 if [[ "$VERSION" == latest || "$VERSION" == nightly ]]; then
-    API_URL="https://api.github.com/repos/logseq/logseq/releases/latest"
-    if [[ "$VERSION" == nightly ]]; then
-        API_URL="https://api.github.com/repos/logseq/logseq/releases/tags/nightly"
-    fi
     log_info "Fetching $VERSION release information..."
-    if ! RELEASE_INFO=$(curl -fsSL "$API_URL"); then
-        log_error "Failed to fetch $VERSION release information"
-        exit 1
+    if [[ "$VERSION" == nightly ]]; then
+        if ! command -v python3 >/dev/null 2>&1; then
+            log_error "python3 is required to discover the latest native nightly release"
+            exit 1
+        fi
+        API_URL="https://api.github.com/repos/logseq/logseq/releases?per_page=100"
+        if ! RELEASE_INFO=$(curl -fsSL "$API_URL"); then
+            log_error "Failed to fetch $VERSION release information"
+            exit 1
+        fi
+        if ! DOWNLOAD_URL=$(python3 -c '
+import json, sys
+arch = sys.argv[1]
+prefix = f"Logseq-linux-{arch}-"
+for release in json.load(sys.stdin):
+    if not release.get("tag_name", "").startswith("native-nightly-"):
+        continue
+    for asset in release.get("assets", []):
+        name = asset.get("name", "")
+        if name.startswith(prefix) and name.endswith(".tar.gz"):
+            print(asset["browser_download_url"])
+            raise SystemExit(0)
+raise SystemExit(1)
+' "$ARCH" <<< "$RELEASE_INFO"); then
+            DOWNLOAD_URL=""
+        fi
+    else
+        API_URL="https://api.github.com/repos/logseq/logseq/releases/latest"
+        if ! RELEASE_INFO=$(curl -fsSL "$API_URL"); then
+            log_error "Failed to fetch $VERSION release information"
+            exit 1
+        fi
+        DOWNLOAD_URL=$(grep -Eo '"browser_download_url":[[:space:]]*"[^"]*/Logseq-linux-'"$ARCH"'-[^"]+\.tar\.gz"' <<< "$RELEASE_INFO" | head -1 | cut -d'"' -f4)
     fi
-    DOWNLOAD_URL=$(grep -Eo '"browser_download_url":[[:space:]]*"[^"]*/Logseq-linux-'"$ARCH_PATTERN"'-[^"]+\.zip"' <<< "$RELEASE_INFO" | head -1 | cut -d'"' -f4)
     if [[ -z "$DOWNLOAD_URL" ]]; then
-        log_error "Could not find a Linux ZIP for $VERSION ($ARCH)"
+        log_error "Could not find a native Linux tar.gz for $VERSION ($ARCH)"
         exit 1
     fi
 else
-    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-${ARCH}-${VERSION}.zip"
+    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-${ARCH}-${VERSION}.tar.gz"
 fi
 
 # Stage on the destination filesystem. Keep other files in a custom prefix untouched.
@@ -257,7 +279,7 @@ log_info "Download URL: $DOWNLOAD_URL"
 
 # Download Logseq
 log_info "Downloading Logseq..."
-if ! wget -q --show-progress -O logseq.zip "$DOWNLOAD_URL"; then
+if ! wget -q --show-progress -O logseq.tar.gz "$DOWNLOAD_URL"; then
     log_error "Failed to download Logseq $VERSION"
     log_error "Please check if version $VERSION exists on GitHub releases"
     exit 1
@@ -265,32 +287,23 @@ fi
 
 # Extract archive
 log_info "Extracting archive..."
-unzip -q logseq.zip -d extracted
-EXTRACTED_DIR=extracted
-for dir in extracted/Logseq-linux-*; do
-    if [[ -d "$dir" ]]; then
-        EXTRACTED_DIR="$dir"
-        break
-    fi
-done
+mkdir extracted
+tar -xzf logseq.tar.gz -C extracted
+EXTRACTED_DIR=extracted/logseq-native
+if [[ ! -d "$EXTRACTED_DIR" ]]; then
+    log_error "Could not find the logseq-native bundle in the archive"
+    exit 1
+fi
 
-if [[ -f "$EXTRACTED_DIR/logseq" ]]; then
-    LOGSEQ_BIN=logseq
-elif [[ -f "$EXTRACTED_DIR/Logseq" ]]; then
-    LOGSEQ_BIN=Logseq
-else
-    log_error "Could not find the Logseq executable in the archive"
+LOGSEQ_BIN=bin/LogseqNative
+if [[ ! -f "$EXTRACTED_DIR/$LOGSEQ_BIN" ]]; then
+    log_error "Could not find the LogseqNative executable in the archive"
     exit 1
 fi
 
 chmod +x "$EXTRACTED_DIR/$LOGSEQ_BIN"
-if [[ "$USER_INSTALL" == false && -f "$EXTRACTED_DIR/chrome-sandbox" ]]; then
-    log_info "Setting sandbox permissions..."
-    chown root:root "$EXTRACTED_DIR/chrome-sandbox"
-    chmod 4755 "$EXTRACTED_DIR/chrome-sandbox"
-fi
 
-# Electron prefers app.asar over app/. Replace the entire payload on version changes.
+# Replace the entire bundle on version changes.
 log_info "Installing files..."
 touch "$EXTRACTED_DIR/.logseq-installed"
 if [[ -d "$APP_DIR" ]]; then
@@ -300,11 +313,6 @@ mv -T "$EXTRACTED_DIR" "$APP_DIR"
 if ! ln -sfT "$APP_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"; then
     mv "$APP_DIR" "$TEMP_DIR/failed"
     exit 1
-fi
-
-if [[ "$USER_INSTALL" == true && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns &&
-      $(</proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
-    log_warn "AppArmor restricts user namespaces. Ask your administrator for a profile allowing Logseq to use them or install system-wide."
 fi
 
 # Desktop integration
@@ -339,24 +347,20 @@ Terminal=false
 Type=Application
 Categories=Office;Productivity;Utility;TextEditor;
 MimeType=application/x-logseq;
-StartupWMClass=Logseq
+StartupWMClass=LogseqNative
 DESKTOP_EOF
 
     # Make desktop file executable
     chmod +x "$DESKTOP_FILE"
 
-    # 1. Find and copy the icon (try current paths first, then fallbacks)
-    if [[ -f "$APP_DIR/resources/app/icons/logseq.png" ]]; then
-        cp "$APP_DIR/resources/app/icons/logseq.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" ]]; then
-        cp "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$APP_DIR/resources/app/icon.png" ]]; then
-        cp "$APP_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$APP_DIR/logseq.png" ]]; then
-        cp "$APP_DIR/logseq.png" "$ICON_DIR/logseq.png"
+    # Copy the native bundle icon when it is present.
+    if [[ -f "$APP_DIR/Resources/icons/logseq.png" ]]; then
+        cp "$APP_DIR/Resources/icons/logseq.png" "$ICON_DIR/logseq.png"
+    else
+        log_warn "Native bundle icon not found; desktop icon was not installed"
     fi
 
-    # 2. Update desktop file to use purely the icon name for system-wide installs
+    # Use the icon name for system-wide installs.
     if [[ "$USER_INSTALL" == false ]]; then
         sed -i "s|Icon=$ICON_DIR/logseq.png|Icon=logseq|" "$DESKTOP_FILE"
     fi
@@ -369,10 +373,10 @@ DESKTOP_EOF
     fi
 fi
 
-# Report the version from the downloaded asset without launching Electron.
+# Report the version from the downloaded asset without launching Logseq.
 if command -v logseq >/dev/null 2>&1; then
     INSTALLED_VERSION=${DOWNLOAD_URL#*/Logseq-linux-*-}
-    INSTALLED_VERSION=${INSTALLED_VERSION%.zip}
+    INSTALLED_VERSION=${INSTALLED_VERSION%.tar.gz}
     INSTALLED_VERSION=${INSTALLED_VERSION//%2B/+}
 
     log_info "Logseq installed successfully!"

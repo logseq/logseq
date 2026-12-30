@@ -84,7 +84,7 @@ test('X11 search and keyboard input save two sibling blocks', async () => {
     }, ({ phase, repo }) => phase === 'ready' && repo !== null);
 
     const pageTitle = 'X11 input smoke';
-    await clickTarget({ identifier: 'search-button' });
+    await keyboard('key', '--clearmodifiers', 'ctrl+k');
     await until('focused search input', async () =>
       (await tree({ kind: 'input' })).some(node => node.focused));
     await keyboard('type', '--clearmodifiers', '--', pageTitle);

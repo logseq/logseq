@@ -566,6 +566,74 @@ let test_ac_template st (s : ('m, 'a) S.t) =
   check "Enter on empty template search closes" (ac_of st = None);
   clear_editing ()
 
+let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
+  stage_main_session [ block "b1" "" ];
+  set_editing "b1" "";
+  let template_uuid = "00000000-0000-0000-0000-0000000000a1"
+  and tag_uuid = "00000000-0000-0000-0000-0000000000a2"
+  and page_uuid = "00000000-0000-0000-0000-0000000000a3"
+  and missing_uuid = "00000000-0000-0000-0000-0000000000a4"
+  and other_uuid = "00000000-0000-0000-0000-0000000000a5"
+  and plain_uuid = "00000000-0000-0000-0000-0000000000a6" in
+  let prefix = {js|中😀 |js} in
+  let title refs literal =
+    prefix ^ refs ^ " [[" ^ missing_uuid ^ "]]\n```md\nliteral [[" ^ literal ^ "]]\n```"
+  in
+  let raw = title ("#[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]") page_uuid in
+  let resolved = title "#AlphaTag [[AlphaPage]]" in
+  let row uuid raw display =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid
+          ; W.kw "block/raw-title", W.String raw
+          ; W.kw "block/title", W.String display ]
+  in
+  let mixed uuid = row uuid raw (resolved "AlphaPage") in
+  let plain = row plain_uuid ("[[" ^ page_uuid ^ "]]") "[[AlphaPage]]"
+  in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
+    (fun name args ->
+      match name, args with
+      | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
+          Js.Promise.resolve (W.Map [W.kw "db/id", W.Int 42])
+      | "thread-api/get-class-objects", [_; W.Int 42] ->
+          Js.Promise.resolve (W.Array [mixed template_uuid; mixed other_uuid; plain])
+      | "thread-api/pull",
+        [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]]
+        when uuid = tag_uuid || uuid = page_uuid ->
+          let title = if uuid = tag_uuid then "AlphaTag" else "AlphaPage" in
+          Js.Promise.resolve
+            (W.Map
+               [ W.kw "block/title", W.String title
+               ; W.kw "block/name", W.String (String.lowercase_ascii title)
+               ; W.kw "block/uuid", W.Uuid uuid ])
+      | _ -> worker.invoke_fn name args) };
+  P.open_ac ~query:"Alpha" st P.Template_search;
+  S.flush s;
+  after 30 (fun () ->
+    (match ac_of st with
+     | Some ac ->
+         let identities items =
+           List.map (fun item -> item.P.ai_key, item.P.ai_act) items |> List.sort compare
+         in
+         let expected =
+           List.map (fun id -> "tpl:" ^ id, P.Template_apply id) [template_uuid; other_uuid]
+         in
+         check "matching duplicate template labels retain both UUIDs"
+           (identities ac.P.items = expected @ ["tpl:" ^ plain_uuid, P.Template_apply plain_uuid]);
+         List.iter (fun item ->
+           let label = if item.P.ai_act = P.Template_apply plain_uuid then "[[AlphaPage]]"
+             else resolved page_uuid in
+           eqs "template picker resolves only references outside code fences"
+             label item.P.ai_label) ac.P.items;
+         P.ac_update st ac page_uuid;
+         check "literal UUID text remains searchable in templates"
+           (Option.map (fun ac -> identities ac.P.items) (ac_of st) = Some expected)
+     | None -> check "template picker remains open while templates load" false);
+    Runtime.worker := Some worker;
+    P.close_ac st;
+    clear_editing ();
+    finish ())
+
 (* cljs: "#" at a word boundary opens the tag search; "# " closes it *)
 let test_ac_tag st (s : ('m, 'a) S.t) =
   stage_main_session [ block "b1" "" ];
@@ -595,6 +663,22 @@ let test_ac_tag st (s : ('m, 'a) S.t) =
   type_char "b1" "#";
   type_char "b1" "#";
   check "## clears the tag popup" (ac_of st = None);
+  (* frontend.handler.editor-test/org-directive cases: typing #+ closes a
+     hashtag search, and inserting # before an existing + must not open one. *)
+  set_editing "b1" "";
+  type_char "b1" "#";
+  type_char "b1" "+";
+  check "#+ closes the tag popup" (ac_of st = None);
+  set_editing "b1" "";
+  type_char "b1" "#";
+  type_char "b1" "+BEGIN_TIP";
+  check "A batched Org directive closes tag search without creating a tag"
+    (ac_of st = None && Editor_actions.live_buffer "b1" = "#+BEGIN_TIP");
+  set_editing "b1" "+BEGIN_NOTE" ~caret:0;
+  type_char "b1" "#";
+  check "inserting # before + keeps the org directive text"
+    (Editor_actions.live_buffer "b1" = "#+BEGIN_NOTE");
+  check "inserting # before + does not open tag search" (ac_of st = None);
   clear_editing ()
 
 let test_ac_parens (s : ('m, 'a) S.t) =
@@ -709,22 +793,29 @@ let test_editor_format_wraps () =
    | None -> check "editing survives removing markers" false);
   clear_editing ()
 
-(* cljs config: ctrl+shift+b/f are the mac word-movement bindings. *)
+(* macOS Cocoa owns ctrl+shift+b/f inside editable text: they extend the
+   selection by one character, replacing the old app word-movement chords. *)
 let test_editor_word_nav () =
   stage_main_session [ block "b1" "hello world" ];
   set_editing "b1" "hello world" ~caret:11;
   Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "b");
   (match Editor_state.editing () with
    | Some e ->
-       check "ctrl+shift+b moves a word left"
-         (e.Editor_state.model.Edit_model.caret = 5)
-   | None -> check "editing survives word-left" false);
+       check "ctrl+shift+b extends one character left"
+         (e.Editor_state.model.Edit_model.caret = 10
+          && Edit_model.selection_range e.model = Some (10, 11))
+   | None -> check "editing survives cocoa backward selection" false);
+  clear_editing ();
+  stage_main_session [ block "b1" "hello world" ];
+  set_editing "b1" "hello world" ~caret:0;
   Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "f");
   (match Editor_state.editing () with
    | Some e ->
-       check "ctrl+shift+f moves a word right"
-         (e.Editor_state.model.Edit_model.caret = 11)
-   | None -> check "editing survives word-right" false);
+       check "ctrl+shift+f extends one character right"
+         (e.Editor_state.model.Edit_model.caret = 1
+          && Edit_model.selection_range e.model = Some (0, 1))
+   | None -> check "editing survives cocoa forward selection" false);
+  set_editing "b1" "hello world" ~caret:11;
   Editor_keys.on_keydown (key_event ~ctrl:true "w");
   check "ctrl+w at the block end has no forward word to delete"
     (Editor_actions.live_buffer "b1" = "hello world");
@@ -772,51 +863,6 @@ let test_editor_link () =
   Editor_keys.dispatch_command "editor/insert-link";
   check "Insert link without an editing target is inert"
     (Editor_state.editing () = None && !Editor_commands.active = None)
-
-(* G3/G4 follow-link-sidebar: cljs open-link-in-sidebar! resolves
-   [[title]] via get-page-route-info into the right sidebar. *)
-let test_follow_link_sidebar () =
-  let previous_worker = !Runtime.worker in
-  let previous_sidebar = !Sidebar_state.st_ref in
-  let targets = ref [] in
-  let state v = Signal.state (Signal.scheduler ()) v in
-  let sidebar : Sidebar_state.t =
-    { favorites = state []; home_page = state None
-    ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_uuids = state []
-    ; block_sources = Hashtbl.create 4; items = state []
-    ; open_menu = state ""; groups_collapsed = state []
-    ; left_width = state 246.; right_fraction = state 0.3
-    ; viewport_w = state 1280.
-    ; restored_repo = ref None; restoring = ref true
-    ; history_repo = ref None; history_state = ref None }
-  in
-  Sidebar_state.st_ref := Some sidebar;
-  Runtime.worker := Some { (Option.get previous_worker) with Worker_client.invoke_fn =
-    (fun name args ->
-      (match name, args with
-       | "thread-api/get-page-route-info", [_; target] ->
-           targets := target :: !targets
-       | _ -> ());
-      match name with
-      | "thread-api/get-page-route-info" ->
-          Js.Promise.resolve
-            (W.Map
-               [ W.kw "block/title", W.String "Target"
-               ; W.kw "block/uuid",
-                 W.Uuid "00000000-0000-0000-0000-000000000099" ])
-      | "thread-api/get-page-blocks-tree"
-      | "thread-api/get-block-refs" | "thread-api/get-blocks" ->
-          Js.Promise.resolve (W.Array [])
-      | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
-  stage_main_session [ block "b1" "see [[Target]] here" ];
-  set_editing "b1" "see [[Target]] here" ~caret:8;
-  Editor_keys.on_keydown (key_event ~ctrl:true ~shift:true "o");
-  check "Ctrl+Shift+O looks up the page title for the right sidebar"
-    (List.mem (W.String "Target") !targets);
-  clear_editing ();
-  Sidebar_state.st_ref := previous_sidebar;
-  Runtime.worker := previous_worker
 
 let test_editor_ac_tab st s =
   stage_main_session [ block "b1" "[[Tar]]" ];
@@ -953,6 +999,18 @@ let test_editor_paste_link () =
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
 
+let test_editor_paste_source_block () =
+  stage_main_session
+    [ { (block "b1" "$x$") with Model.block_display_type = Some "math" } ];
+  set_editing ~caret:3 "b1" "$x$";
+  let ev = key_event "" in
+  Editor_actions.paste_into_editor ~clipboard:None
+    { ev with Ui_services.clipboard_get =
+        (function "text/plain" -> "root\n\tchild" | _ -> "") };
+  check "Paste inside a source block keeps the copied source text"
+    (Editor_actions.live_buffer "b1" = "$x$root\n\tchild");
+  clear_editing ()
+
 let test_editor_paste_newline_normalization () =
   let model = Edit_model.create "" in
   List.iter (fun (text, expected) ->
@@ -992,48 +1050,118 @@ let test_editor_paste_url_over_visual_selection () =
      && Editor_actions.live_buffer "b1" = "[label text](https://example.com)");
   clear_editing ()
 
-(* cljs ctrl+p/ctrl+n inside editing move to the previous/next block *)
-let test_selected_clipboard_paste () =
-  let clipboard = !Editor_state.clipboard in
+(* Clipboard routing mirrors copy/cut: selected outliner rows and the
+   document body belong to block paste; editable controls keep native paste. *)
+let test_selected_clipboard_target () =
   let previous = Editor_state.read () in
-  List.iter (fun (internal, text) ->
-    stage_main_session [ block "b1" "Plain second block" ];
-    clear_editing ();
-    Editor_actions.select_single "b1";
-    Editor_state.clipboard := (if internal then Some
-      {Ui_services.text = "Plain second block"; html = "<ul><li>Plain second block</li></ul>";
-       logseq = Editor_actions.encode_block_clipboard ~repo:(Runtime.repo ()) ~cut:false
-         [Wire.Map [Wire.kw "block/uuid", Wire.Uuid "b1";
-                    Wire.kw "block/title", Wire.String text]]}
-      else None);
+  stage_main_session
+    [ block "b1" "Plain second block" ];
+  clear_editing ();
+  Editor_actions.select_single "b1";
+  let paste target =
     let prevented = ref false in
-    Editor_keys.on_paste { (key_event "") with
-      Ui_services.clipboard_get = (function "text/plain" -> text | _ -> "");
-      prevent_default = (fun () -> prevented := true) };
-    check "Document paste outside an editor preserves the selected block without taking ownership"
-      (not !prevented && Editor_state.editing () = None
-       && Editor_state.String_set.elements (Editor_state.selected ()) = ["b1"]
-       && List.length (Editor_state.page_blocks ()) = 1))
-    [true,"Plain second block";false,"external text";false,""];
-  Editor_state.clipboard := clipboard;
+    Editor_keys.on_paste
+      { (key_event "") with Ui_services.target
+      ; clipboard_get = (function "text/plain" -> "external text" | _ -> "")
+      ; prevent_default = (fun () -> prevented := true) };
+    !prevented
+  in
+  check "Selection mode routes document paste to the outliner" (paste None);
+  let editable =
+    { (Ui_services.dom_body ()) with Ui_services.editable = (fun () -> true) }
+  in
+  check "Selection mode does not steal paste inside editable controls"
+    (not (paste (Some editable)));
   Editor_state.set (fun _ -> previous)
 
+let empty_journal_owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+(* Starts the footer-selection paste; async_checks asserts the worker op
+   after the fake worker's promise chain settles. *)
+let test_empty_journal_footer_paste () =
+  let journal = { (page []) with Model.page_uuid = Some empty_journal_owner } in
+  staged_model :=
+    { Model.initial with
+      Model.repo = Some "logseq_db_test"
+    ; route = Model.Journals
+    ; journals = [ journal ] };
+  Runtime.current_page := None;
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selected_footer = Some empty_journal_owner
+      ; selection_scope = "main"
+      ; anchor = None });
+  let current = Editor_actions.paste_session_current () in
+  Editor_state.set (fun st -> { st with selected_footer = Some "other-journal" });
+  check "Changing the selected journal cancels a pending paste" (not (current ()));
+  Editor_state.set (fun st -> { st with selected_footer = Some empty_journal_owner });
+  let copied_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" in
+  let copied =
+    [ W.Map
+        [ W.kw "block/uuid", W.Uuid copied_uuid
+        ; W.kw "block/title", W.String "copied parent" ] ]
+  in
+  let data =
+    Editor_actions.encode_block_clipboard ~repo:"logseq_db_test" ~cut:false copied
+  in
+  Editor_keys.on_paste
+    { (key_event "") with
+      Ui_services.clipboard_get =
+        (function
+          | "application/logseq" -> data
+          | "text/plain" -> "copied parent"
+          | _ -> "") }
+
+(* Cocoa control keys that are not plain editor operations must not fall
+   through to destructive block editing or document shortcuts. *)
+let test_editor_cocoa_key_guards () =
+  stage_main_session [ block "b1" "first"; block "b2" "second" ];
+  set_editing "b1" "first" ~caret:5;
+  Editor_state.merge_plan_seq := None;
+  Editor_keys.on_keydown (key_event ~ctrl:true "Delete");
+  check "ctrl+delete does not arm a block merge"
+    (!Editor_state.merge_plan_seq = None
+     && Editor_actions.live_buffer "b1" = "first");
+  clear_editing ();
+  stage_main_session [ block "b1" "alpha" ];
+  set_editing "b1" "alpha" ~caret:0;
+  Editor_actions.update_model "b1"
+    (fun m -> Edit_model.select m ~anchor:0 ~focus:5);
+  Editor_keys.on_keydown (key_event ~ctrl:true "y");
+  check "empty ctrl+y preserves the selection"
+    (Editor_actions.live_buffer "b1" = "alpha"
+     && (match Editor_state.editing () with
+        | Some e -> Edit_model.selection_range e.Editor_state.model = Some (0, 5)
+        | None -> false));
+  let prevented = ref false in
+  Editor_keys.on_global_key
+    { (key_event ~ctrl:true "l") with
+      Ui_services.prevent_default = (fun () -> prevented := true) };
+  check "ctrl+l does not dispatch clear-block"
+    (not !prevented && Editor_actions.live_buffer "b1" = "alpha");
+  clear_editing ()
+
+(* macOS Cocoa owns ctrl+p/ctrl+n inside editable text. With no measured
+   multi-line geometry in this harness they must not fall through to the
+   old block-navigation chords. *)
 let test_editor_ctrl_np () =
   stage_main_session
     [ block "b1" "first"; block "b2" "second"; block "b3" "third" ];
   set_editing "b2" "second" ~caret:0;
-  Editor_keys.on_keydown (key_event ~ctrl:true "p");
-  (* cljs editor/up / editor/down: arrow_nav saves the buffer then
-     enters the neighboring block's edit session — enter_edit resolves
-     its title asynchronously *)
-  after 8 (fun () ->
-      check "ctrl+p navigates to the previous block"
-        (Editor_state.editing_uuid () = Some "b1");
-      Editor_keys.on_keydown (key_event ~ctrl:true "n");
-      after 8 (fun () ->
-          check "ctrl+n navigates to the next block"
-            (Editor_state.editing_uuid () = Some "b2");
-          clear_editing ()))
+  let prevented key =
+    let hit = ref false in
+    Editor_keys.on_global_key
+      { (key_event ~ctrl:true key) with
+        Ui_services.prevent_default = (fun () -> hit := true) };
+    !hit
+  in
+  check "ctrl+p is not consumed by block navigation"
+    (not (prevented "p") && Editor_state.editing_uuid () = Some "b2");
+  check "ctrl+n is not consumed by block navigation"
+    (not (prevented "n") && Editor_state.editing_uuid () = Some "b2");
+  clear_editing ()
 
 (* cljs move-to-block-when-cross-boundary :left — the page title is an
    .ls-block neighbour of the first content row. Finish_exit needs a
@@ -1192,7 +1320,7 @@ let test_cm_entries st =
        List.iter
          (fun c ->
            check ("single-block menu lists " ^ c) (List.mem c cmds))
-         [ "open-in-sidebar"; "add-comment"; "copy-ref"; "copy-export-as"
+         [ "add-comment"; "copy-ref"; "copy-export-as"
          ; "cut"; "delete"; "make-flashcard"; "toggle-numbered-list"
          ; "expand-children"; "collapse-children" ];
        check "single-block menu has picker submenus"
@@ -1201,7 +1329,7 @@ let test_cm_entries st =
             cm.P.entries)
    | None -> check "context menu opens" false);
   P.close_cm st;
-  (* cljs custom-context-menu-content: no open-in-sidebar, adds copy
+  (* cljs custom-context-menu-content: adds copy
      and cycle-todo for the multi selection *)
   stage_main_session [ block "b1" "first"; block "b2" "second" ];
   Editor_state.set (fun state ->
@@ -1215,8 +1343,6 @@ let test_cm_entries st =
            (function P.Ci_item (_, _, c) -> Some c | _ -> None)
            cm.P.entries
        in
-       check "multi menu drops open-in-sidebar"
-         (not (List.mem "open-in-sidebar" cmds));
        List.iter
          (fun c ->
            check ("multi menu lists " ^ c) (List.mem c cmds))
@@ -1252,7 +1378,7 @@ let test_cm_entries st =
     ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true;
   check "private tag menu drops remove-tag"
     (match cm_of st with
-     | Some cm -> List.length cm.P.entries = 2
+     | Some cm -> List.length cm.P.entries = 2 && cm.P.link_target = Some "tu"
      | None -> false);
   P.close_cm st
 
@@ -1352,6 +1478,16 @@ let test_cm_scope st =
       check "Completing a context-menu action releases its block selection"
         (E.String_set.is_empty (E.selected ()) && (E.read ()).anchor = None
          && not (E.read ()).action_bar);
+      let nested = Option.get ev.Ui_services.target in
+      let property_hit = { nested with closest = (function
+        | ".ls-page-title-context" -> Some row
+        | selector -> nested.closest selector) } in
+      Popups_view.handle_contextmenu st {ev with target=Some property_hit};
+      check "A property bullet inside a page header targets its value block"
+        (match (P.get st).P.cm with
+         | Some cm -> cm.block_id = uuid && cm.scope = scope
+         | None -> false);
+      P.close_cm st;
       A.select_single_in ~scope uuid;
       P.close_cm st;
       check "Closing an absent context menu preserves unrelated block selection"
@@ -1380,6 +1516,13 @@ let test_cm_submenu st =
             check "picker subs expose a Sub_picker"
               (P.cm_sub_at st idx <> None)
         | None -> check "menu stays open" false);
+       List.iter (fun next ->
+         P.highlight_cm st next;
+         P.close_cm_sub ~restore_trigger:false st;
+         check "Pointer dismissal keeps the new hover target, including outside the menu"
+           (Option.exists (fun cm -> cm.P.sub_open = -1 && cm.P.highlighted = next) (cm_of st));
+         P.open_cm_sub st ~index:idx ~x:0. ~y:0.)
+         [Some (P.Main_item (idx + 1)); None];
        P.close_cm_sub st;
        (match cm_of st with
         | Some cm ->
@@ -1406,11 +1549,11 @@ let test_cm_submenu st =
   P.close_cm st
 
 let test_cm_submenu_target () =
-  check "block submenus anchor beside their trigger"
+  check "block submenus clear the parent menu edge"
     (Popups_view.cm_submenu_target 7
      = Lui_elements.Anchor
          { side = `right; source = Lui_elements.Target "cm-sub-7"
-         ; align = `start; offset = (-4.); align_offset = (-4.) })
+         ; align = `start; offset = 9.; align_offset = (-4.) })
 ;;
 
 (* menu keyboard traversal — ArrowUp/Down/Home/End walk the interactive
@@ -1646,7 +1789,7 @@ let test_cm_keynav st s =
         (fun () ->
           Popups_view.handle_keydown st (ev "Enter");
           check "Enter activates the highlighted item and closes"
-            (cm_of st = None && !fired = [ "open-in-sidebar" ])))
+            (cm_of st = None && !fired = [ "add-comment" ])))
 
 (* ================================================================
    D. Page menu — cljs components/header.cljs toolbar-dots-menu +
@@ -1795,8 +1938,13 @@ let test_page_menu () =
         ~finally:(fun () -> ignore (Lui_app.dispose menu.S.app))
         (fun () ->
           S.flush menu;
-          check "normal page menu offers delete"
-            (List.mem (I18n.t "page/delete") (menu_texts ()));
+          let item label =
+            List.find (fun node -> texts node = Some (I18n.t label)) (M.all_nodes menu.S.tree)
+          in
+          let delete = item "page/delete" in
+          check "Delete page uses the normal menu color until hovered"
+            (M.string_prop delete "foreground" = M.string_prop (item "export/page") "foreground"
+             && M.string_prop delete "hover-foreground" = Some Ui_theme.Semantic.danger_text);
           check "normal page menu offers export"
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
@@ -1871,7 +2019,103 @@ let test_page_menu () =
           check "tag page offers convert-tag-to-page"
             (List.mem
                (I18n.t "page.convert/tag-to-page-action")
-               (texts ()))))
+               (texts ())));
+      (* a recycled page keeps recovery actions but drops live-page operations *)
+      let recycled_page =
+        { (page [ block "b1" "hidden" ]) with
+          Model.page_uuid = Some "pu"
+        ; page_recycled = true
+        ; page_can_restore = true }
+      in
+      let recycled =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some recycled_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled.S.app))
+        (fun () ->
+          S.flush recycled;
+          let texts () =
+            List.filter_map texts (M.all_nodes recycled.S.tree)
+          in
+          check "recycled page menu offers restore"
+            (List.mem (I18n.t "storage.recycle/restore") (texts ()));
+          check "recycled page menu offers open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ()));
+          List.iter
+            (fun label ->
+              check ("recycled page menu hides " ^ label)
+                (not (List.mem label (texts ()))))
+            [ I18n.t "page/rename"; I18n.t "page/delete"
+            ; I18n.t "export/page"; I18n.t "publish/dialog-title"
+            ; I18n.t "page/copy-url" ]);
+      let recycled_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some recycled_page }
+          ~reducer:Update.apply
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled_route.S.app))
+        (fun () ->
+          S.flush recycled_route;
+          check "recycled route keeps the moved-to-recycle notice"
+            (find_text recycled_route (I18n.t "page/moved-to-recycle"));
+          check "recycled route offers direct restore"
+            (find_text recycled_route (I18n.t "storage.recycle/restore"));
+          check "recycled route offers open-recycle"
+            (find_text recycled_route (I18n.t "storage.recycle/open"));
+          ignore
+            (Lui_app.send recycled_route.S.app
+               (Action.Page_loaded
+                  { recycled_page with Model.page_can_restore = false }));
+          S.flush recycled_route;
+          check "same recycled route drops restore when eligibility expires"
+            (not (find_text recycled_route (I18n.t "storage.recycle/restore"))));
+      (* expired pages stay addressable for journal replay, but manual restore
+         is outside the retention window and would shadow replacement pages *)
+      let expired_page =
+        { recycled_page with Model.page_can_restore = false }
+      in
+      let expired_menu =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some expired_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_menu.S.app))
+        (fun () ->
+          S.flush expired_menu;
+          let texts () =
+            List.filter_map texts (M.all_nodes expired_menu.S.tree)
+          in
+          check "expired recycled page menu hides restore"
+            (not (List.mem (I18n.t "storage.recycle/restore") (texts ())));
+          check "expired recycled page menu keeps open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ())));
+      let expired_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some expired_page }
+          ~reducer:(fun m _ -> m)
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_route.S.app))
+        (fun () ->
+          S.flush expired_route;
+          check "expired recycled route keeps the moved-to-recycle notice"
+            (find_text expired_route (I18n.t "page/moved-to-recycle"));
+          check "expired recycled route hides direct restore"
+            (not (find_text expired_route (I18n.t "storage.recycle/restore")));
+          check "expired recycled route keeps open-recycle"
+            (find_text expired_route (I18n.t "storage.recycle/open"))))
 
 (* ================================================================
    E. Settings dialog — cljs components/settings.cljs: nav items
@@ -1923,7 +2167,7 @@ let test_settings_tabs () =
 
 let prop_ctx : Properties_value.ctx =
   { owner_key = "parity-fixture"
-  ; jump_owner = Jump_state.owner ~scope:"main" ~container:"b1"
+  ; navigation_owner = Property_navigation.owner ~scope:"main" ~container:"b1"
   ; block_uuid = "b1"
   ; block_id = None
   ; refresh = (fun () -> ())
@@ -2031,14 +2275,10 @@ let test_sidebar_nav () =
           ; recents = state []
           ; nav_checked = state [ "flashcards"; "all-pages" ]
           ; nav_tag_uuids = state []
-          ; block_sources = Hashtbl.create 8; items = state []
           ; open_menu = state ""
           ; groups_collapsed = state []
           ; left_width = state 246.
-          ; right_fraction = state 0.3
-          ; viewport_w = state 1280.
-          ; restored_repo = ref None; restoring = ref true
-          ; history_repo = ref None; history_state = ref None }
+          ; viewport_w = state 1280. }
         in
         Left_sidebar_view.nav_group ms sidebar)
       ()
@@ -2079,8 +2319,72 @@ let async_checks () =
   check "Enter emits the split commit"
     (ops_named "insert-blocks" <> [] || ops_named "save-block" <> []
      || (Editor_state.editing_uuid () <> Some "b1"
-         && Editor_state.editing_uuid () <> None))
+         && Editor_state.editing_uuid () <> None));
+  check "Copied blocks paste into the selected empty journal footer"
+    (List.exists
+       (function
+         | [ _; W.Uuid target; W.Map _ as opts ]
+           when target = empty_journal_owner ->
+             W.get opts "sibling?" = Some (W.Bool false)
+             && W.get opts "outliner-op" = Some (W.Keyword "paste")
+         | _ -> false)
+       (ops_named "insert-blocks"))
 
+
+let test_comments_area () =
+  let editor = !Editor_state.st and fields = !Editor_state.field_sigs_opt in
+  let previous_language = Platform.local_storage_get "preferred-language" in
+  let previous_dictionary = Hashtbl.find_opt I18n.locale_tbls "zh-CN" in
+  Editor_state.st := None;
+  Editor_state.field_sigs_opt := None;
+  let dictionary = Hashtbl.create 4 in
+  Hashtbl.replace dictionary "block.comments/label" "评论";
+  Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
+  Platform.local_storage_set "preferred-language" "\"zh-CN\"";
+  let area =
+    { (block "thread" "Stored English title") with Model.block_is_comments_area = true }
+  in
+  let comment = { (block "reply" "First reply") with
+    Model.block_created_at = Some 1704110400000.; block_reactions_loaded = true } in
+  let session =
+    S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+      ~initial:area ~reducer:(fun m children -> { m with Model.block_children = children })
+      ~view:(fun ctx blocks _ -> Editor_state.ensure ctx; Comments_view.area_el blocks) ()
+  in
+  let matches cls = find_where session (fun n -> has_tok n cls) in
+  Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose session.S.app);
+      Editor_state.st := editor;
+      Editor_state.field_sigs_opt := fields;
+      (match previous_language with
+       | Some language -> Platform.local_storage_set "preferred-language" language
+       | None -> Platform.local_storage_remove "preferred-language");
+      (match previous_dictionary with
+       | Some existing -> Hashtbl.replace I18n.locale_tbls "zh-CN" existing
+       | None -> Hashtbl.remove I18n.locale_tbls "zh-CN"))
+    (fun () ->
+      S.flush session;
+      check "comments header is localized static text independent of the stored title"
+        (match matches "ls-comments-label" with
+         | [label] ->
+             label.M.kind = "text" && M.string_prop label "text" = Some "评论"
+         | _ -> false);
+      check "comments header never mounts a title editor"
+        (matches "ls-comments-title-editor" = []);
+      check "empty thread shows reply without a scroll region"
+        (matches "ls-comment-reply-placeholder" <> [] && matches "ls-comments-list" = []);
+      ignore (Lui_app.send session.S.app [comment]);
+      S.flush session;
+      check "first reply mounts the list and exposes the full local timestamp"
+        (matches "ls-comments-list" <> [] &&
+         match matches "ls-comment-time" with
+         | [time] -> Option.fold ~none:false ~some:(fun date -> String.length date = 16)
+                       (data_attr time "data-tooltip")
+         | _ -> false);
+      ignore (Lui_app.send session.S.app []);
+      S.flush session;
+      check "removing the last reply leaves the composer mounted"
+        (matches "ls-comments-list" = [] && matches "ls-comment-reply-placeholder" <> []))
 
 (* G4 add-comment-ctrl-space: ctrl+space while editing ensures a comments
    area for the edited block (cljs add-comment-to-current-context!). *)
@@ -2102,6 +2406,7 @@ let test_add_comment_ctrl_space () =
           Js.Promise.resolve (W.Array [])
       | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
   stage_main_session [ block "b1" "comment host" ];
+  Outliner_ops.invalidate_autosave "b1";
   set_editing "b1" "comment host" ~caret:12;
   let prevented = ref false in
   Editor_keys.on_global_key
@@ -2174,52 +2479,6 @@ let test_select_theme_color () =
   Dialogs_state.close_named "themes-select";
   Dialogs_state.st := prev_dialogs
 
-(* G4 toggle-contents + sidebar-clear: second Alt+Shift+C removes Contents
-   and closes an empty right sidebar; clear hides after emptying. *)
-let test_toggle_contents_and_clear () =
-  let previous_sidebar = !Sidebar_state.st_ref in
-  let previous_model = Runtime.model () in
-  let svs = Cmdk_host.services () in
-  let state v = Signal.state (Signal.scheduler ()) v in
-  let sidebar : Sidebar_state.t =
-    { favorites = state []; home_page = state None
-    ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_uuids = state []
-    ; block_sources = Hashtbl.create 4; items = state []
-    ; open_menu = state ""; groups_collapsed = state []
-    ; left_width = state 246.; right_fraction = state 0.3
-    ; viewport_w = state 1280.
-    ; restored_repo = ref None; restoring = ref true
-    ; history_repo = ref None; history_state = ref None }
-  in
-  Sidebar_state.st_ref := Some sidebar;
-  if not previous_model.Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar;
-  let contents : Sidebar_state.item =
-    { key = "contents"; kind = "contents"; uuid = None; title = "Contents"
-    ; icon = None; breadcrumb = []; blocks = []; linked_refs = []
-    ; page = None; props_collapsed = true; collapsed = false; page_ref = None }
-  in
-  Signal.set sidebar.items [ contents ];
-  svs.Cmdk_services.sidebar_ensure_contents ();
-  check "second Alt+Shift+C removes Contents"
-    (Runtime.signal_get sidebar.items = []);
-  check "removing the last Contents item closes the right sidebar"
-    (not (Runtime.model ()).Model.right_sidebar_open);
-  Runtime.send Action.Toggle_right_sidebar;
-  Signal.set sidebar.items
-    [ contents
-    ; { contents with key = "help"; kind = "help"; title = "Help" } ];
-  svs.Cmdk_services.sidebar_clear ();
-  check "sidebar/clear empties items"
-    (Runtime.signal_get sidebar.items = []);
-  check "sidebar/clear closes the right sidebar"
-    (not (Runtime.model ()).Model.right_sidebar_open);
-  Sidebar_state.st_ref := previous_sidebar;
-  if (Runtime.model ()).Model.right_sidebar_open
-     <> previous_model.Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
-
 (* ---------- runner ---------- *)
 
 (* State_cell singletons + first-mount refs: this suite mounts the app
@@ -2232,7 +2491,7 @@ type snapshot =
   ; editor_fields : Editor_state.field_sigs option
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
-  ; editor_pending_actions : (unit -> unit) list
+  ; editor_pending_actions : Editor_state.focus_action list
   ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option
@@ -2260,7 +2519,7 @@ let snapshot () =
   ; editor_display_overrides = Hashtbl.copy Editor_state.display_overrides
   ; sidebar = !Sidebar_state.st_ref
   ; cards = !Cards_state.st_ref
-  ; due = !Cards_state.Due_count.st
+  ; due = !Workspace_badges.Due_count.st
   ; settings = !Settings_state.st
   ; dialogs = !Dialogs_state.st
   ; quick_add = !Quick_add_state.st
@@ -2289,7 +2548,7 @@ let restore snap =
   Editor_state.pending_edit_real := 0;
   Sidebar_state.st_ref := snap.sidebar;
   Cards_state.st_ref := snap.cards;
-  Cards_state.Due_count.st := snap.due;
+  Workspace_badges.Due_count.st := snap.due;
   Settings_state.st := snap.settings;
   Dialogs_state.st := snap.dialogs;
   Quick_add_state.st := snap.quick_add;
@@ -2305,6 +2564,23 @@ let restore snap =
   Editor_commands.popup_vs := snap.editor_popup_vs
 
 let test_preview_lifetime st ~finish =
+  let previews ancestors =
+    let element classes =
+      let el = Stub_dom.make_element "span" in
+      let set : string -> string -> unit = Stub_dom.get_field el "setAttribute" in
+      set "class" classes;
+      el in
+    let link = element "preview-ref-link page-ref" in
+    ignore (List.fold_left (fun child classes ->
+      let parent = element classes in
+      Stub_dom.append_child parent child;
+      parent) link ancestors);
+    Option.is_some (Popups_view.preview_link (Ui_dom_web.el_of link)) in
+  check "References in text properties allow hover previews"
+    (previews ["property-value-title"; "property-block-container"; "property-value-container"]);
+  check "A property chip keeps its own hover behavior"
+    (not (previews ["property-value-title"; "property-value-container"]));
+  check "Table references still allow hover previews" (previews ["ls-table-cell"]);
   let previous_worker = !Runtime.worker in
   let child = "00000000-0000-0000-0000-000000000321" in
   let rejected = ref false and reads = ref 0 in
@@ -2387,7 +2663,16 @@ let test_preview_lifetime st ~finish =
   after 40 (fun () ->
     check "A measurement completed after pointer exit cannot reopen the preview"
       (!measured && (P.get st).P.pv = None);
-    run ["Preview page"; "00000000-0000-0000-0000-000000000123"])
+    let rect () =
+      P.open_cm_link st ~scope:"main" ~ax:120. ~atop:240. ~abot:260.
+        ~block_id:child ~target:"Preview page";
+      (120., 240., 80., 20.) in
+    Popups_view.pv_open st {link with rect};
+    after 40 (fun () ->
+      check "Opening a context menu during measurement prevents a late reference preview"
+        ((P.get st).P.cm <> None && (P.get st).P.pv = None);
+      P.close_cm st;
+      run ["Preview page"; "00000000-0000-0000-0000-000000000123"]))
 
 let run ~finish =
   ignore (Fake_worker.install worker_handler);
@@ -2460,14 +2745,14 @@ let run ~finish =
   test_add_comment_blank_ctrl_space_scalar_tag ();
   test_editor_shift_enter ();
   test_editor_format_wraps ();
+  test_editor_cocoa_key_guards ();
   test_editor_word_nav ();
   test_editor_link ();
-  test_follow_link_sidebar ();
   test_add_comment_ctrl_space ();
+  test_comments_area ();
   test_go_back_fwd_brackets ();
   test_modified_escape_preserves_selection ();
   test_select_theme_color ();
-  test_toggle_contents_and_clear ();
   test_editor_ac_tab st s;
   test_editor_quick_add_clipboard_override ();
   test_editor_unbound_enter ();
@@ -2475,8 +2760,9 @@ let run ~finish =
   test_outline_serialization_text ();
   test_editor_paste_link ();
   test_editor_paste_newline_normalization ();
+  test_editor_paste_source_block ();
   test_editor_paste_url_over_visual_selection ();
-  test_selected_clipboard_paste ();
+  test_selected_clipboard_target ();
   test_editor_ctrl_np ();
   test_editor_enter_split ();
   (* D. page menu *)
@@ -2488,7 +2774,9 @@ let run ~finish =
   test_property_commits ();
   (* G. sidebar *)
   test_sidebar_nav ();
+  test_empty_journal_footer_paste ();
   after 30 (fun () ->
+      test_ac_template_display_title st s ~finish:(fun () ->
       test_editor_tab ~finish:(fun () ->
       async_checks ();
       test_editor_escape ~finish:(fun () ->
@@ -2507,4 +2795,4 @@ let run ~finish =
       P.close_cm st;
       ignore (Lui_app.dispose s.S.app);
       restore snap;
-      finish ()))))))
+      finish ())))))))

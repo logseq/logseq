@@ -190,7 +190,7 @@ let () =
     in
     let* _ = E2e_assert.is_visible_l (scalar_with env "20200101") in
     let* () =
-      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
+      E2e_assert.have_count env ".custom-query-results [id^='vtype-']" 0
     in
     let* () =
       edit_query env
@@ -201,7 +201,7 @@ let () =
       E2e_assert.is_visible_l (scalar_with env ":block/journal-day")
     in
     let* () =
-      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
+      E2e_assert.have_count env ".custom-query-results [id^='vtype-']" 0
     in
     Fixtures.validate_graph env)
 
@@ -209,19 +209,21 @@ let () =
   Fest.Promise.test "partial-query-result-transform-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* _journals = seed_journals env in
+    let* journals = seed_journals env in
     let* () =
       create_query env
         "{:query [:find (pull ?p [:block/journal-day]) :where [?p \
          :block/journal-day ?day] [(<= 20200101 ?day 20200103)]] \
-         :result-transform (fn [rows] (filter (fn [row] (= 20200102 \
-         (:block/journal-day row))) rows))}"
+         :result-transform (fn [rows] (letfn [(keep-day? [row] \
+         (= 20200102 (:block/journal-day row)))] \
+         (into [] (filter keep-day?) rows)))}"
     in
     let* _ = assert_query_count env 1 in
     let* () = select_view env "Table View" in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 1
     in
+    let* _ = E2e_assert.is_visible_l (row_with env (journal_title (List.nth journals 1))) in
     Fixtures.validate_graph env)
 
 let () =
@@ -328,7 +330,7 @@ let () =
     let candidate_uuid = Option.value ~default:"" candidate_uuid in
     let* () = Util.input_command env "query" in
     let add_reference name =
-      let* () = Pw.click env ".cp__query-builder .jtrigger" in
+      let* () = Pw.click env ".cp__query-builder .query-add-filter" in
       let* () = Pw.click env ".query-builder-picker .ls-view-select-option[aria-label='Page reference']" in
       Pw.click_l (Ls_locator.filter env ~has_text:name ".query-builder-picker .ls-view-select-option")
     in
@@ -374,8 +376,10 @@ let () =
         (Ls_locator.filter env ~has_text:reference
            ".cp__query-builder .query-clause")
     in
-    let* () = Pw.click_l (Util.get_by_text env "Delete" true) in
-    let* () = add_reference empty_reference in
+    let* () = Pw.click_l
+        (Ls_locator.filter env ~has_text:empty_reference
+           ".query-builder-picker .ls-view-select-option") in
+    let* () = E2e_assert.have_count env ".cp__query-builder .query-clause" 1 in
     let* _ = assert_query_count env 0 in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 0
@@ -497,6 +501,46 @@ let () =
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible_l (scalar_with env "Live query (1)") in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-view-menus-open-in-their-pane" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
+      let* () = Block.new_blocks env ["Review #Task"; "(tags [[Task]])"] in
+      let* () = Util.input_command env "query" in
+      let* () = assert_query_count env 1 in
+      let* { Panes.side; main = _ } =
+        Panes.open_beside env (Option.get (Api.get_uuid page ())) in
+      let open_menu label item =
+        let button = Pw.q env (Printf.sprintf
+          "%s.custom-query-results button[aria-label='%s']" side label) in
+        let* () = Pw.click_l button in
+        let* () = E2e_assert.is_visible_l item in
+        let bounds loc =
+          let* box = Playwright.bounding_box loc in
+          let box = Option.get (Js.Nullable.toOption box) in
+          let x = Playwright.box_x box in
+          Js.Promise.resolve (x, x +. Playwright.box_width box)
+        in
+        let* left, right = bounds button in
+        let* start, finish = bounds item in
+        Fest.equal (start < right && finish > left) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let check_fields label =
+        let item = Pw.get_by_role env ~name:label "menuitem" in
+        let* () = open_menu "Show more" item in
+        let* () = Pw.hover_l item in
+        let* () = E2e_assert.is_visible_l (Pw.get_by_role env ~name:"Created At" "menuitemcheckbox") in
+        Util.double_esc env
+      in
+      let* () = check_fields "Columns visibility" in
+      let gallery = Pw.get_by_role env ~name:"Gallery View" "button" in
+      let* () = open_menu "View Type" gallery in
+      let* () = Pw.click_l gallery in
+      let* _ = E2e_assert.is_visible env (side ^ ".ls-card-item") in
+      check_fields "Display properties"))
 
 let () =
   Fest.Promise.test "query-view-tags-use-all-unfiltered-query-rows" (fun () ->

@@ -9,6 +9,6 @@
 (source
  (fetch
   (url
-   git+https://github.com/logseq/melange-edn.git#3cb79f278e972388a0a2b2ea1caec7a008a0b956)))
+   git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b)))
 
 (dev)

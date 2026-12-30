@@ -24,6 +24,7 @@ val updated_column : unit -> V.column
 val page_column : unit -> V.column
 val column_of_ident : V.vstate -> string -> V.column option
 val build_columns : ?state:V.vstate -> V.inst -> W.t list -> V.column list
+val table_height : string list -> int
 val visible_columns : V.vstate -> V.column list
 val is_pinned : V.vstate -> V.column -> bool
 val fmt_cell_value : V.column -> W.t -> string
@@ -33,12 +34,14 @@ val cell_id : V.inst -> group_key:string option -> string -> string -> string
 val selected_uuids : V.inst -> string list
 val set_column_hidden : V.inst -> V.column -> bool -> unit
 val hideable_column : V.column -> bool
+val gallery_configuration : V.inst -> V.vstate -> string option * string list
+val gallery_dimensions : V.vstate -> string option * string list -> int * int
 val ref_view : V.inst -> bool
 val retains_flat_table : V.inst -> V.vstate -> bool
 val error_el : title:string -> content:string -> Lui_elements.t
+val breadcrumb_blocks : refs:Wire.t option -> Wire.t list -> Model.block list
 val result_breadcrumb_row :
-  ?property:string * string ->
-  ?shift_activate:(string -> unit) -> Model.block list -> Lui_elements.t
+  ?static:bool -> Model.block list -> Lui_elements.t
 val foldable :
   V.inst ->
   key:string ->
@@ -53,6 +56,7 @@ val result_el :
 val list_row_el : V.inst -> row_uuid:string -> blk:W.t -> t
 val cell_content :
   ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) ->
+  ?bind_toggle:(Signal.scope -> (unit -> unit) -> unit) ->
   V.inst -> row_uuid:string -> blk:W.t -> V.column -> t
 val block_line : V.inst -> V.vstate -> string -> Lui_elements.t
 val ref_grouped_list_lines : V.inst -> V.vstate -> Wr.vrow_group_list list -> t list
@@ -72,3 +76,5 @@ val refs_count_column : unit -> V.column
 val delete_selected : V.inst -> V.vstate -> (unit -> bool) -> unit -> unit
 val title_cell : V.inst -> row_uuid:string -> blk:W.t -> V.column -> Lui_elements.t
 val title_column : unit -> V.column
+
+val query_preview : V.inst -> t

@@ -176,7 +176,6 @@
  :cmdk.action/create "إنشاء"
  :cmdk.action/filter "تصفية"
  :cmdk.action/open "فتح"
- :cmdk.action/open-in-sidebar "فتح في الشريط الجانبي"
  :cmdk.action/search "بحث"
  :cmdk.action/trigger "تنفيذ"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "اضغط على {1} لمسح فلتر البحث"
  :cmdk.tip/filter-results "اضغط على {1} لتصفية نتائج البحث"
  :cmdk.tip/label "نصيحة:"
- :cmdk.tip/open-sidebar "اضغط على {1} لفتح البحث في الشريط الجانبي"
 
  :collaboration/email-address "عنوان البريد الإلكتروني"
  :collaboration/invite "دعوة"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "إدراج رابط"
  :command.editor/insert-youtube-timestamp "إدراج طابع زمني YouTube"
  :command.editor/italics "مائل"
- :command.editor/jump "انتقال"
  :command.editor/kill-line-after "حذف السطر بعد المؤشر"
  :command.editor/kill-line-before "حذف السطر قبل المؤشر"
  :command.editor/left "يسار"
@@ -292,8 +289,6 @@
  :command.editor/new-block "إنشاء كتلة جديدة"
  :command.editor/new-line "إنشاء سطر جديد في الكتلة الحالية"
  :command.editor/open-edit "فتح التحرير"
- :command.editor/open-link-in-sidebar "فتح الرابط في الشريط الجانبي"
- :command.editor/open-selected-blocks-in-sidebar "فتح الكتل المحددة في الشريط الجانبي"
  :command.editor/outdent "خفض رتبة الكتلة"
  :command.editor/paste-text-in-one-block-at-point "لصق النص في كتلة واحدة"
  :command.editor/quick-add "إضافة سريعة"
@@ -357,9 +352,6 @@
 
  :command.shell/run "تشغيل"
 
- :command.sidebar/clear "مسح الشريط الجانبي"
- :command.sidebar/close-top "إغلاق اللوحة العلوية"
- :command.sidebar/open-today-page "فتح صفحة اليوم"
 
  :command.ui/clear-all-notifications "مسح كل الإشعارات"
  :command.ui/customize-appearance "تخصيص المظهر"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "تثبيت إضافات من ملف"
  :command.ui/select-theme-color "اختيار لون السمة"
  :command.ui/toggle-brackets "تبديل الأقواس"
- :command.ui/toggle-contents "تبديل المحتويات"
  :command.ui/toggle-document-mode "تبديل وضع المستند"
  :command.ui/toggle-help "تبديل المساعدة"
  :command.ui/toggle-left-sidebar "تبديل الشريط الجانبي الأيسر"
- :command.ui/toggle-right-sidebar "إظهار/إخفاء النافذة الجانبية اليمنى"
  :command.ui/toggle-settings "تبديل الإعدادات"
  :command.ui/toggle-theme "التبديل في المظهر فاتح/داكن"
  :command.ui/toggle-wide-mode "تبديل الوضع العريض"
@@ -728,8 +718,6 @@
  :help/handbook "الدليل"
  :help/learn-more "اعرف المزيد"
  :help/markdown-syntax "صيغة Markdown"
- :help/open-link-in-sidebar "فتح الرابط في الشريط الجانبي"
- :help/open-link-in-sidebar-action "Shift+النقر على المرجع"
  :help/privacy "سياسة الخصوصية"
  :help/reference-autocomplete "مرجع الصفحة للإكمال التلقائي"
  :help/release-notes "ملاحظات الإصدار"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} ملف تم تخطيها. التفاصيل في وحدة التحكم."
  :import/cannot-import-block-into-non-block-entity "لا يمكن استيراد كتلة إلى كيان غير كتلة."
  :import/db-edn-desc "استيراد تصدير EDN لرسم بياني DB إلى رسم بياني DB جديد"
- :import/db-edn-title "EDN إلى رسم بياني DB"
  :import/debug-transit-desc "استيراد ملف transit للتصحيح إلى رسم بياني DB جديد"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "سلوك رسم DB الافتراضي"
  :import/empty-graph-name "اسم الرسم البياني لا يمكن أن يكون فارغاً."
  :import/extract-inline-code-snippets "استخراج مقتطفات الكود كأجزاء فرعية"
@@ -935,7 +921,6 @@
  :nav/graph "الرسم البياني"
  :nav/help "مساعدة"
  :nav/home "الرئيسية"
- :nav/invalid-jump-error "انتقال غير صالح"
  :nav/journals "اليوميات"
  :nav/plugins "الإضافات"
  :nav/search "بحث"
@@ -952,11 +937,6 @@
 
  :notification/copied "تم النسخ"
 
- :onboarding.import/desc "وصف الاستيراد"
- :onboarding.import/sqlite-desc "الاستيراد من قاعدة بيانات SQLite"
- :onboarding.import/title "استيراد"
-
- :onboarding.import-option/desc "استيراد البيانات من تطبيقات أخرى"
  :onboarding.import-option/title "استيراد البيانات"
 
  :onboarding.setup/desc "مساحة عمل لمعرفتك"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "التحديثات التلقائية"
  :settings.advanced/developer-mode "وضع المطور"
  :settings.advanced/developer-mode-desc "يساعد وضع المطورين المساهمين ومطوري الإضافات على اختبار عمليات التكامل الخاصة بهم مع Logseq بكفاءة أكبر."
- :settings.advanced/disable-sentry "تعطيل Sentry"
- :settings.advanced/disable-sentry-desc "تعطيل تقارير الأعطال"
  :settings.advanced/network-proxy "وكيل الشبكة"
  :settings.advanced/server-url-warning "سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "التنقل"
  :sidebar.left/recent-pages "الصفحات الأخيرة"
 
- :sidebar.right/close "إغلاق اللوحة"
- :sidebar.right/close-all "إغلاق كل اللوحات"
- :sidebar.right/close-others "إغلاق اللوحات الأخرى"
- :sidebar.right/collapse "طي اللوحة"
- :sidebar.right/collapse-all "طي كل اللوحات"
- :sidebar.right/collapse-others "طي اللوحات الأخرى"
- :sidebar.right/expand "توسيع اللوحة"
- :sidebar.right/expand-all "توسيع كل اللوحات"
- :sidebar.right/more "المزيد"
- :sidebar.right/open "فتح في الشريط الجانبي"
- :sidebar.right/open-as-page "فتح كصفحة"
- :sidebar.right/resize-handle "فاصل"
- :sidebar.right/toggle "تبديل الشريط الجانبي الأيمن"
 
  :storage/invalid-data-writing "كتابة بيانات غير صالحة."
  :storage/sqlitedb-error "خطأ SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "تم حذف الصفحة «{1}»"
  :storage.recycle/readonly "سلة المهملات (للقراءة فقط)"
  :storage.recycle/restore "استعادة"
- :storage.recycle/retention-desc "تبقى الصفحات والكتل المحذوفة هنا حتى تتم استعادتها أو يتم تنظيفها تلقائياً بعد 30 يوماً."
+ :storage.recycle/retention-desc "تبقى الصفحات المحذوفة هنا حتى تتم استعادتها أو يتم تنظيفها تلقائيًا بعد 30 يومًا. حذف الكتل بالطريقة العادية نهائي."
  :storage.recycle/title "سلة المحذوفات"
 
  :sync/assets-downloading-count "تنزيل الأصول ({1})"

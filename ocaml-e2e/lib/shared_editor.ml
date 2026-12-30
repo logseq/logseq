@@ -59,19 +59,6 @@ let assert_editing_text_eventually (d : E2e_driver.t) expected =
   loop 20
 
 
-let assert_right_sidebar_eventually (d : E2e_driver.t) expected =
-  let rec loop n =
-    let* actual = d.right_sidebar_open () in
-    if actual = expected then Js.Promise.resolve ()
-    else if n <= 0 then (
-      Fest.deep_equal actual expected Fest.expect;
-      Js.Promise.resolve ())
-    else
-      let* () = d.wait_ms 100. in
-      loop (n - 1)
-  in
-  loop 20
-
 let insert_edit_and_readback (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "alpha" ] in
@@ -113,11 +100,11 @@ let delete_joins_next_block_at_end (d : E2e_driver.t) =
 let indent_outdent_nested_structure (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "parent"; "child" ] in
-      let* () = d.press_key "Tab" in
+      let* () = d.indent () in
       let* () = d.press_key "Enter" in
       let* () = d.input_text "grandchild" in
-      let* () = d.press_key "Tab" in
-      let* () = d.press_key "Shift+Tab" in
+      let* () = d.indent () in
+      let* () = d.outdent () in
       let* () = d.exit_edit () in
       let expected =
         [ E2e_driver.node "parent"
@@ -136,6 +123,10 @@ let copy_paste_preserves_structure (d : E2e_driver.t) =
       let* () = d.press_key "End" in
       let* () = d.press_key "Enter" in
       let* () = d.paste () in
+      (* Structured paste is asynchronous on native hosts. Wait until its
+         documented focus handoff reaches the last inserted block before
+         closing the editor. *)
+      let* () = assert_editing_text_eventually d (Some "copy two") in
       let* () = d.exit_edit () in
       let* () =
         assert_contents_eventually d
@@ -162,6 +153,7 @@ let undo_redo_restores_structure (d : E2e_driver.t) =
       let* () = d.press_key "End" in
       let* () = d.press_key "Enter" in
       let* () = d.paste () in
+      let* () = assert_editing_text_eventually d (Some "undo two") in
       let* () = d.wait_ms 400. in
       let* () = d.undo () in
       let* () = d.exit_edit () in
@@ -183,13 +175,4 @@ let search_opens_created_page (d : E2e_driver.t) =
       let* () = d.search_open page_name in
       let* landed = d.current_page_name () in
       Fest.deep_equal landed page_name Fest.expect;
-      Js.Promise.resolve ())
-
-let right_sidebar_toggles_open_state (d : E2e_driver.t) =
-  fresh_page d (fun () ->
-      let* () = assert_right_sidebar_eventually d false in
-      let* () = d.toggle_right_sidebar () in
-      let* () = assert_right_sidebar_eventually d true in
-      let* () = d.toggle_right_sidebar () in
-      let* () = assert_right_sidebar_eventually d false in
       Js.Promise.resolve ())

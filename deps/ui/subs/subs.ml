@@ -113,6 +113,16 @@ let perf_time_p name p =
   end
   else p
 
+let notify_subscribers affected =
+  perf_time "sync_subs" (fun () -> Subs_state.run_sync_subs affected)
+
+let already_applied_echo_batch () =
+  !pending_deltas <> []
+  && (not !pending_unknown_delta)
+  && (not !pending_apply_template)
+  && Page_delta.deferred_empty ()
+  && List.for_all Page_delta.delta_already_applied !pending_deltas
+
 let rec schedule_reload () =
   reload_last_ms := Ui_services.time_now ();
   if !reload_first_ms = 0.0 then reload_first_ms := !reload_last_ms;
@@ -130,11 +140,16 @@ and fire_reload gen =
       now -. !reload_last_ms < reload_debounce_ms
       && now -. !reload_first_ms < reload_max_wait_ms
     in
-    if flood_active || h.ui_busy ~now ~last_fire:!reload_last_fire_ms
-    then h.schedule (fun () -> fire_reload gen)
+    let retry () = h.schedule (fun () -> fire_reload gen) in
+    if flood_active then retry ()
+    else if already_applied_echo_batch () then (
+      (* A full load can clear the applied revisions while the apply queue
+         is blocked. Never enqueue these echoes for a second splice. *)
+      let deltas = List.rev !pending_deltas in
+      clear_pending_deltas ();
+      notify_subscribers (List.concat_map Page_delta.delta_affected deltas))
+    else if h.ui_busy ~now ~last_fire:!reload_last_fire_ms then retry ()
     else (
-      reload_pending := false;
-      reload_first_ms := 0.0;
       reload_last_fire_ms := now;
       Ui_services.perf_mark "reload:fire";
       ignore (apply_pending ()))
@@ -154,7 +169,10 @@ and apply_pending () : unit Ui_task.t =
       Option.compare Int.compare (Wire.map_get_int a "rev") (Wire.map_get_int b "rev"))
   in
   let unknown = !pending_unknown_delta in
-  let apply_template = !pending_apply_template in
+  let all_dup =
+    not unknown && not !pending_apply_template
+    && List.for_all Page_delta.delta_already_applied deltas
+  in
   clear_pending_deltas ();
   (* unioned affected-keys of the batch; [] = unknown/no info -> sync
      subs run unfiltered *)
@@ -163,8 +181,7 @@ and apply_pending () : unit Ui_task.t =
     else List.concat_map Page_delta.delta_affected deltas
   in
   let finish ~resync () =
-    perf_time "sync_subs"
-      (fun () -> Subs_state.run_sync_subs affected);
+    notify_subscribers affected;
     if resync then h.resync_editing ()
   in
   (* The sidebar, tables and other subscriber stores are independent of
@@ -172,10 +189,6 @@ and apply_pending () : unit Ui_task.t =
      them when its broadcast arrives. *)
   match (!Subs_state.current_page, deltas, unknown) with
   | Some _, _ :: _, false -> (
-      let all_dup =
-        (not apply_template)
-        && List.for_all Page_delta.delta_already_applied deltas
-      in
       let prune () =
         h.prune_overrides
           (List.concat_map Page_delta.delta_uuids deltas)
@@ -231,7 +244,8 @@ and apply_pending () : unit Ui_task.t =
                delta so the refetch/reload fallback still runs *)
             Ui_task.resolve Page_delta.Failed)
       in
-      finish ~resync:(not all_dup) ();
+      (* Failed batches resync only after publishing the refetched page. *)
+      finish ~resync:(not all_dup && merged <> Page_delta.Failed) ();
       (match merged with
       | Page_delta.Applied _ ->
           (* the spliced rows are authoritative for the uuids these txs
@@ -243,37 +257,27 @@ and apply_pending () : unit Ui_task.t =
           (* irrelevant — nothing to republish, nothing to prune *)
           Ui_task.resolve ()
       | Page_delta.Failed -> (
-          (* relevant but unspliceable — refetch only this page's
-             blocks, never the whole route *)
-          match !Subs_state.current_page with
-          | Some p -> (
-              let* fresh =
-                Ui_task.catch (h.refetch_page p)
-                  (fun _ -> Ui_task.resolve None)
-              in
-              match fresh with
-              | Some p' ->
-                  (* the route may have moved on while the fetch was
-                     in flight — publishing would clobber the new
-                     route's store with the old page *)
-                  (match !Subs_state.current_page with
-                   | Some c when c == p ->
-                       h.publish_page p';
-                       h.refresh_page_side p';
+          let checkpoint = Page_delta.checkpoint_apply () in
+          let rec refetch (page : Model.page) =
+            let* fresh = Ui_task.catch (h.refetch_page page) (fun _ -> Ui_task.resolve None) in
+            match !Subs_state.current_page with
+            | Some current when Page_delta.checkpoint_current checkpoint
+                                && current.page_uuid = page.page_uuid ->
+                (* A local splice can republish this page during the read.
+                   Retry against that tree without following a navigation. *)
+                if current != page then refetch current
+                else (
+                  (match fresh with
+                   | Some page' ->
+                       Page_delta.publish_refetch deltas (fun () -> h.publish_page page');
+                       h.refresh_page_side page';
                        if not all_dup then prune ();
-                       (* the refetched tree already contains these
-                          deltas' effects — mark their revs so the next
-                          broadcast splices instead of refetching *)
-                       List.iter Page_delta.note_applied_of_delta
-                         deltas;
-                       (* Resync the editor now that the refetched tree
-                          has replaced the pre-refetch model. *)
                        h.resync_editing ()
-                   | _ -> ());
-                  Ui_task.resolve ()
-              | None ->
-                  h.reload ();
+                   | None -> h.reload ());
                   Ui_task.resolve ())
+            | _ -> Ui_task.resolve () in
+          match !Subs_state.current_page with
+          | Some page -> refetch page
           | None -> Ui_task.resolve ())))
   | _ ->
       (* journals route keeps its pages in current_journals — splice
@@ -281,10 +285,6 @@ and apply_pending () : unit Ui_task.t =
       if !Subs_state.current_journals <> [] && deltas <> []
          && not unknown
       then
-        let all_dup =
-          (not apply_template)
-          && List.for_all Page_delta.delta_already_applied deltas
-        in
         let* merged, start_js =
           Ui_task.catch
             (Page_delta.with_apply_queue (fun () ->
@@ -360,10 +360,7 @@ and apply_pending () : unit Ui_task.t =
              match js' with
              | Some js'
                when !Subs_state.current_journals == start_js ->
-                 h.publish_journals js';
-                 (* refetched days already contain the deltas' effects
-                    — mark so the next broadcast splices *)
-                 List.iter Page_delta.note_applied_of_delta deltas;
+                 Page_delta.publish_refetch deltas (fun () -> h.publish_journals js');
                  finish ~resync:(not all_dup) ();
                  if not all_dup then begin
                    h.prune_overrides
@@ -381,6 +378,7 @@ and apply_pending () : unit Ui_task.t =
 
 let invalidate_all h =
   pending_unknown_delta := true;
+  Subs_state.mark_graph_config_dirty ();
   h.invalidate_pull_caches ()
 
 (* A stream gap needs the delta-less reload path without a synthetic
@@ -397,7 +395,22 @@ let on_db_changes (payload : Wire.t) =
   (match Wire.get payload "delta" with
    | Some delta ->
        pending_deltas := delta :: !pending_deltas;
-       h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
+       (* A tag icon edit changes references to nodes outside the delta. *)
+       let affected_keys =
+         match Wire.get delta "affected-keys" with
+         | Some keys -> Wire.elems keys
+         | None -> []
+       in
+       if affected_keys = []
+          || List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "file/content"])
+               affected_keys then
+         Subs_state.mark_graph_config_dirty ();
+       let icon_changed =
+         List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
+           affected_keys
+       in
+       if icon_changed then h.invalidate_pull_caches ()
+       else h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
    | None -> invalidate_all h);
   (match
      Option.bind (Wire.get payload "tx-meta")

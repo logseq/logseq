@@ -106,6 +106,16 @@ let run path =
        Wire.kw "logseq.property.class/extends", Wire.Set [Wire.kw "logseq.class/Root"];
        Wire.kw "logseq.property/built-in?", Wire.Bool true]]; Wire.Nil; Wire.Nil]);
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+    Wire.Map [Wire.kw "block/uuid", Wire.Uuid "00000000-0000-0000-0000-000000000117";
+      Wire.kw "block/title", Wire.String "portable asset";
+      Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Asset"];
+      Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1;
+      Wire.kw "block/order", Wire.String "a2";
+      Wire.kw "block/parent", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid page_uuid];
+      Wire.kw "block/page", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid page_uuid];
+      Wire.kw "logseq.property.asset/type", Wire.String "png";
+      Wire.kw "logseq.property.asset/checksum", Wire.String "fixture";
+      Wire.kw "logseq.property.asset/size", Wire.Int 42];
     special_page "portable url" "114" "logseq.class/Property"
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/url";
        Wire.kw "logseq.property/type", Wire.kw "url";
@@ -141,6 +151,7 @@ let run path =
     ignore (Lui_runtime.flush application);
     Option.get (Popups_state.get popup).ac in
   let buffer () = Option.get (Editor_state.editing ()) |> fun editor -> editor.buffer in
+  Plugin_broker.chrome_wired := true;
   let id = success (plugin_id "command-probe") in
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read; Db_query; Graph_write] in
@@ -150,7 +161,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 24);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 25);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -158,6 +169,16 @@ let run path =
      | Ok () -> ()
      | Error error -> failwith (key ^ ": " ^ error_name error));
     check (key ^ " preserves the active editor") (buffer () = text) in
+  let invoke_link ?(plugin="command-probe") group payload =
+    Plugin_host.invoke_external ~id:plugin ~group ~key:"clip" ~payload;
+    let drained = ref false in
+    ignore (Host.set_timeout (fun () -> drained := true) 0);
+    spin (fun () -> !drained && not (Plugin_runner.invoking runner.Plugin_host.runner)) in
+  invoke_link "commands" (Some "payload");
+  invoke_link ~plugin:"other" "models" (Some "wrong target");
+  invoke_link "models" (Some "a + %20 中");
+  invoke_link "models" None;
+  run_preserving_editor "check-links";
   let reports = Queue.create () in
   worker.on_message <- (fun kind payload ->
     if kind = "sync-db-changes" then Queue.add payload reports);
@@ -216,6 +237,56 @@ let run path =
   let session = Plugin_broker.open_session broker id [Editor_command] in
   ignore (Plugin_broker.activate_commands broker session |> success);
   let invocation = Plugin_broker.begin_invocation ~reads broker session services in
+  let () =
+    let open Json in
+    let state = ref (Array [||]) in
+    let reads = { reads with Plugin_broker.query = (fun _ -> Ui_task.resolve (Ok !state)) } in
+    let session = Plugin_broker.open_session broker id [Graph_read; Db_query] in
+    let request = Plugin_broker.begin_invocation ~reads broker session services in
+    let dispatch op = task (Plugin_broker.dispatch broker session request op) in
+    let spec = success (query ~text:"fixture" ~inputs:[||]) in
+    let refresh revision = dispatch (Query_window (1, revision, 128, spec)) in
+    let receive revision = match success (refresh revision) with
+      | Query_result value -> value
+      | _ -> failwith "expected a window" in
+    let row i title = Array [| Number (float i); String title |] in
+    let fixture = Array.init 128 (fun i -> row i (String.make 80 'a')) in
+    state := Array fixture;
+    let initial = receive 0 in
+    check "initial ordered window" (get "reset" initial = Some (Bool true) &&
+      get "rows" initial = Some !state);
+    check "unchanged window sends no payload" (receive 1 = Null);
+    let changed = row 71 "updated" in
+    let edited = Array.copy fixture in
+    edited.(71) <- changed;
+    state := Array edited;
+    let delta = receive 1 in
+    check "one edit transfers one row and no order"
+      (get "order" delta = Some Null && get "rows" delta = Some (Array [|changed|]));
+    Printf.printf "Query projection bytes, initial %d, one edit %d\n%!"
+      (String.length (stringify initial)) (String.length (stringify delta));
+    state := Array [|edited.(71); edited.(2); row 140 "new"|];
+    let moved = receive 2 in
+    check "ordered membership includes removals and additions"
+      (get "order" moved = Some (Array [|Number 71.; Number 2.; Number 140.|]) &&
+       get "rows" moved = Some (Array [|row 140 "new"|]) &&
+       Option.map Array.length (Option.bind (get "removed" moved) as_array) = Some 126);
+    check "missing revision resets" (get "reset" (receive 1) = Some (Bool true));
+    state := Array [|edited.(2); edited.(2)|];
+    check "duplicate identities rejected" (refresh 4 = Error Invalid_request);
+    state := Array (Array.init 128 (fun i -> row i (String.make 520 'a')));
+    check "oversized projection rejected locally" (refresh 4 = Error Invalid_request);
+    state := Array [|edited.(71); edited.(2); row 140 "new"|];
+    check "invalid results preserve last accepted revision" (receive 4 = Null);
+    ignore (success (dispatch (Release_window 1)));
+    state := Array [||];
+    check "released projection carries no prior rows" (get "reset" (receive 4) = Some (Bool true));
+    let start id = dispatch (Query_window (id, 0, 1, spec)) in
+    for id = 2 to 16 do ignore (success (start id)) done;
+    check "projection count bounded per session" (start 17 = Error Invalid_request);
+    ignore (success (dispatch (Release_window 2)));
+    ignore (success (start 17));
+    Plugin_broker.close_session broker session in
   check "link-hover subscriptions require graph-read"
     (task (Plugin_broker.dispatch broker session invocation
       (Subscribe_event (Event_link_hover, callback_id ~owner:1))) = Error Permission_denied);

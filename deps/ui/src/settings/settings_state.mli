@@ -69,6 +69,7 @@ val state : unit -> t Signal.state
 val value : unit -> t
 val signal : unit -> t Signal.signal
 val set : (t -> t) -> unit
+val bind_journal_format : Lui_ui.ui_context -> Model.t Signal.signal -> unit
 val ensure : Lui_ui.ui_context -> unit
 val capture_context : unit -> unit -> bool
 val poke : unit -> unit
@@ -97,19 +98,20 @@ val config_toggle : string -> default:bool -> unit
 type home_result = Home_ok | Home_missing | Home_error
 val set_home_page : string -> (home_result -> unit) -> unit
 val storage_bool : string -> default:bool -> bool
+val supports_automatic_backups : unit -> bool
+val automatic_backups : unit -> bool
+val set_automatic_backups : bool -> unit
 val document_mode : unit -> bool
 val toggle_document_mode : unit -> unit
 val doc_mode_newline : unit -> bool
 val toggle_recent : unit -> unit
 val set_recent_days : int -> unit
 val clear_recent : unit -> unit
-val refresh_recent : string list -> unit
+val refresh_recent : current:(unit -> bool) -> string list -> unit
 val apply_wide_mode : bool -> unit
 val set_wide_mode : bool -> unit
 val toggle_wide_mode : unit -> unit
 val set_shortcut_tooltip : bool -> unit
-val instrument_disabled : unit -> bool
-val set_usage_diagnostics : bool -> unit
 val developer_mode : unit -> bool
 val set_developer_mode : bool -> unit
 val plugin_system : unit -> bool
@@ -122,6 +124,7 @@ val quick_capture_failed : unit -> Keymap_data.global_hotkey option
 val current_accent : unit -> string
 val set_accent : string -> unit
 type font_cfg = { ftype : string; fglobal : bool; }
+val cjk_font_family : lang:string -> string -> string option
 val editor_font_family : ?apple:bool -> string -> string
 val current_editor_font : unit -> font_cfg
 val application_font_family : apple:bool -> unit -> string

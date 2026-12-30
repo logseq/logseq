@@ -1,9 +1,11 @@
 """Find reusable switches from desktop releases and LUI CI."""
 
+import argparse
 import json
 import os
 import subprocess
 import sys
+import time
 
 
 RELEASE = (".github/workflows/build-desktop-release.yml", "workflow_dispatch")
@@ -20,16 +22,14 @@ def select_toolchain(artifacts, runs, *, repo, branch, prefix, key, source=RELEA
     }
     compatible = None
     for artifact in artifacts:
-        if artifact["expired"] or not artifact["name"].startswith(prefix):
-            continue
-        if source == CI and artifact["name"] != key:
+        if artifact["expired"]:
             continue
         origin = artifact["workflow_run"]
-        if (origin["id"], origin["head_sha"]) not in trusted:
+        if origin is None or (origin["id"], origin["head_sha"]) not in trusted:
             continue
         if artifact["name"] == key:
             return artifact
-        if compatible is None:
+        if compatible is None and source == RELEASE and prefix and artifact["name"].startswith(prefix):
             compatible = artifact
     return compatible
 
@@ -38,20 +38,34 @@ def api(endpoint, **fields):
     args = ["gh", "api", "-X", "GET", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{endpoint}"]
     for name, value in fields.items():
         args.extend(["-f", f"{name}={value}"])
-    return json.loads(subprocess.check_output(args))
+    # A transient GitHub outage can otherwise trigger a full compiler rebuild.
+    for delay in (2, 4, 0):
+        try:
+            return json.loads(subprocess.check_output(args, stderr=subprocess.PIPE, encoding="utf-8"))
+        except subprocess.CalledProcessError as error:
+            print(error.stderr.strip(), file=sys.stderr)
+            if not delay or "(HTTP 5" not in error.stderr:
+                raise
+            time.sleep(delay)
 
 
 def main():
-    source = CI if sys.argv[1:] == ["--ci"] else RELEASE
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ci", action="store_true")
+    parser.add_argument("--compiler", action="store_true")
+    args = parser.parse_args()
+    source = CI if args.ci else RELEASE
     workflow, event = source
     branch = os.environ["GITHUB_REF_NAME"]
     if source == CI:
         branch = os.environ.get("GITHUB_BASE_REF") or branch
+    if args.ci or args.compiler:
         family = "toolchain-"
-        prefix = family
+        prefix = None
     else:
         family = "toolchain-" + os.environ["SWITCH_FAMILY"]
-        prefix = family + os.environ["SWITCH_PREFIX"]
+        switch_prefix = os.environ["SWITCH_PREFIX"]
+        prefix = family + switch_prefix if switch_prefix else None
     key = family + os.environ["SWITCH_KEY"]
     runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
                event=event, per_page=100)["workflow_runs"]
@@ -62,7 +76,7 @@ def main():
 
     # The repository can produce hundreds of unrelated artifacts per day.
     match = select(api("artifacts", name=key, per_page=100)["artifacts"])
-    if not match and source == RELEASE:
+    if not match and prefix:
         # Reuse the compiler after a pin change. The caller reinstalls the
         # locked dependencies unless the entire key matched.
         for run in runs[:10]:

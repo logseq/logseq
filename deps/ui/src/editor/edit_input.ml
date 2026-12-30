@@ -190,10 +190,10 @@ let delete m = function
   | Del_line_backward ->
       (* DOM soft/hard-line backward deletes to the visual line start *)
       let lo, _ = Edit_model.line_bounds m in
-      Edit_model.splice m lo m.Edit_model.caret ""
+      Edit_model.delete_span m lo m.Edit_model.caret
   | Del_line_forward ->
       let _, hi = Edit_model.line_bounds m in
-      Edit_model.splice m m.Edit_model.caret hi ""
+      Edit_model.delete_span m m.Edit_model.caret hi
   | Del_selection -> (
       match Edit_model.selection_range m with
       | Some (lo, hi) -> Edit_model.splice m lo hi ""
@@ -215,10 +215,18 @@ let paragraph_row (m : Edit_model.t) d =
 (* Hit-test the target row at the original horizontal goal. Use the
    midpoint of its own caret rect to account for the caret's inset. *)
 let vertical ?(by_paragraph = false) ~conduit ~extend m d =
-  match conduit.caret_rect ~upstream:m.Edit_model.caret_upstream m.caret with
+  (* A blank row may have no measured caret yet. Once the column is
+     established, only the destination needs geometry. *)
+  let goal =
+    match m.Edit_model.vertical_goal_x with
+    | Some _ as goal -> goal
+    | None ->
+        Option.map (fun r -> r.x)
+          (conduit.caret_rect ~upstream:m.caret_upstream m.caret)
+  in
+  match goal with
   | None -> m
-  | Some r ->
-      let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
+  | Some goal_x ->
       let row =
         if by_paragraph then paragraph_row m d
         else
@@ -231,6 +239,7 @@ let vertical ?(by_paragraph = false) ~conduit ~extend m d =
       in
       let target =
         match row, d with
+        | Some (lo, hi), _ when lo = hi -> Some lo
         | Some (lo, _), _ ->
             Option.bind (conduit.caret_rect lo) (fun tr ->
               conduit.offset_at ~x:goal_x ~y:(tr.y + (tr.h / 2)))

@@ -36,7 +36,11 @@ function request({ socketPath }, op, fields) {
     const socket = createConnection(socketPath);
     let reply = '';
     socket.setEncoding('utf8');
-    socket.setTimeout(12_000, () => socket.destroy(new Error(`Native ${op} socket timeout`)));
+    socket.setTimeout(12_000, () => {
+      const error = new Error(`Native ${op} socket timeout`);
+      error.code = 'ETIMEDOUT';
+      socket.destroy(error);
+    });
     socket.once('connect', () => socket.write(JSON.stringify({ v: 1, op, ...fields }) + '\n'));
     socket.on('data', chunk => { reply += chunk; });
     socket.once('error', reject);
@@ -104,6 +108,27 @@ async function stop(running, { group = false } = {}) {
   await Promise.race([running.done, delay(2000, undefined, { ref: false })]);
   if (!running.status) {
     throw new Error(`Native process ${running.child.pid} did not exit during fixture cleanup`);
+  }
+  if (group) {
+    // running.done only observes the direct host child. Worker processes in
+    // the fixture process group can still be exiting (and flushing mirror
+    // files) when recursive cleanup starts, which intermittently makes rm see
+    // a directory entry reappear and fail with ENOTEMPTY on macOS.
+    const deadline = performance.now() + 2000;
+    for (;;) {
+      let exists = true;
+      try {
+        process.kill(-running.child.pid, 0);
+      } catch (error) {
+        if (error.code === 'ESRCH') exists = false;
+        else if (error.code !== 'EPERM') throw error;
+      }
+      if (!exists) break;
+      if (performance.now() >= deadline) {
+        throw new Error(`Native process group ${running.child.pid} did not empty during fixture cleanup`);
+      }
+      await delay(25);
+    }
   }
 }
 
@@ -207,14 +232,23 @@ async function withHost(run, { prepare } = {}) {
   const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
   const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
   let host;
-  async function start() {
+  async function startingState() {
+    try {
+      return await request(fixture, 'state', {});
+    } catch (error) {
+      if (['ENOENT', 'ECONNREFUSED', 'ETIMEDOUT'].includes(error.code)) return false;
+      throw error;
+    }
+  }
+  async function start(initialHash) {
     const logFd = openSync(join(dir, 'host.log'), 'a', 0o600);
     try {
-      host = observe(spawn(hostBin, [], {
+      host = observe(spawn(hostBin, initialHash ? ['--initial-hash', initialHash] : [], {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: {
           ...hostEnv,
+          HOME: dir,
           LOGSEQ_NATIVE_TEST_DIR: dir,
           LOGSEQ_ROOT_DIR: join(dir, 'root'),
           LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
@@ -234,24 +268,21 @@ async function withHost(run, { prepare } = {}) {
     }
     await waitFor('the native control socket', 15_000, async () => {
       if (host.status) throw new Error(`Native host: ${host.status}`);
-      try {
-        return await request(fixture, 'state', {});
-      } catch (error) {
-        if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) return false;
-        throw error;
-      }
+      return await startingState();
     });
   }
-  fixture.restart = async () => {
+  fixture.restart = async ({ initialHash, expectedRoute } = {}) => {
     await stop(host, { group: true });
     rmSync(fixture.socketPath, { force: true });
-    await start();
+    await start(initialHash);
     // phase=ready precedes the initial home-route load; interacting before
     // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const { phase, repo, page, journalsStatus } = await request(fixture, 'state', {});
+      const state = await startingState();
+      if (!state) return false;
+      const { phase, repo, page, journalsStatus, route } = state;
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
-      return phase === 'ready' && repo && (page || journalsStatus === 'loaded');
+      return phase === 'ready' && repo && (expectedRoute ? route === expectedRoute : page || journalsStatus === 'loaded');
     });
   };
   try {

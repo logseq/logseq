@@ -88,11 +88,17 @@ val show_empty : show_empty_state ref
 val show_empty_enabled : String_set.elt -> bool
 val toggle_hidden :
   ?selected:String_set.elt list -> ?editing:String_set.elt -> unit -> unit
+val choice_display_version : Lui_ui.ui_context -> int -> int Signal.signal
+val refresh_choice_display : int -> unit
 val hidden_rows_signal : Lui_ui.ui_context -> int Signal.signal
 val hidden_row_visible : string -> bool
 val toggle_hidden_row : string -> unit
+type status_change =
+  { id : int; title : string; created_at : float; choice : W.t option }
+
 type area_data = {
   left : W.t list;
+  task_time : (int * status_change list) option;
   right : W.t list;
   below : W.t list;
   rows : W.t list;
@@ -116,10 +122,18 @@ type area = {
   a_initial_load : unit Js.Promise.t option;
 }
 val areas : (string, area) Hashtbl.t
-type snapshot = { hidden : bool; data : area_data; mutable last_used : int; }
+type snapshot = {
+  hidden : bool;
+  task_history : bool;
+  data : area_data;
+  mutable last_used : int;
+  mutable stale : bool;
+}
 val primed : (string, snapshot) Hashtbl.t
+val primed_height_revision : int ref
+(** Increases when a cached value that changes its row height arrives or is dropped. *)
 val primed_area : String_set.elt -> area_data option
-val prime_area : String_set.elt -> area_data -> unit
+val prime_area : ?task_history:bool -> String_set.elt -> area_data -> unit
 val is_panel_row : D.W.t -> bool
 val page_area_key : string -> string
 val class_schema_row : D.W.t -> W.t option
@@ -131,10 +145,16 @@ val area_data_of_block_wire : W.t -> area_data
 val prime_empty_block_areas : string list -> unit
 val block_needs_area : Model.block -> bool
 val block_area_primed : string -> bool
+val block_area_fresh : string -> bool
+(** False while a primed snapshot still paints but awaits a refresh. *)
 val prime_block_areas :
   current:(unit -> bool) -> String.t list -> unit Js.Promise.t
 val prime_block_tree_areas :
   current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
+val prime_tree_areas : current:(unit -> bool) -> Model.block list -> unit Js.Promise.t
+val prime_tree_in_background : ?current:(unit -> bool) -> Model.block list -> unit
+(** Loads the missing property values of these trees without blocking the caller.
+    Loads again if a property value changes first; stops if the graph changes. *)
 val area :
   Lui_ui.ui_context ->
   key:String_set.elt ->
@@ -143,6 +163,8 @@ val area_state :
   Lui_ui.ui_context ->
   key:String_set.elt ->
   fetch:((area_data -> unit) -> unit Js.Promise.t) -> area_data Signal.state
+val block_key : string -> string
+val block_data : Lui_ui.ui_context -> string -> area
 val refresh_key : string -> unit
 val drop_row : owner_uuid:string -> title:string -> unit
 val refresh_entity : string -> unit

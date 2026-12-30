@@ -24,11 +24,13 @@ val markdown_heading_level : string -> int option
 val strip_markdown_heading : string -> int -> string
 val is_source_block : Model.block -> bool
 val trim_title : String.t -> string -> string
+val caret_after_title_trim : String.t -> string -> int -> int
 val pending_autosave_revision : string -> int option
 val invalidate_autosave : string -> unit
 val saves_in_flight : string -> bool
 val after_saves : string -> (unit -> unit) -> unit
 val await_saves : string -> unit Js.Promise.t
+val lookup_page_reference : origin_repo:string -> string -> string -> Wire.t Js.Promise.t
 val block_map_parsed_source :
   ?page:bool ->
   origin_repo:string ->
@@ -49,8 +51,9 @@ val paste_blocks :
   Wire.t list ->
   string -> cut:bool -> sibling:bool -> replace_empty:bool -> Wire.t
 val move_blocks : string list -> string -> sibling:bool -> Wire.t
+val move_blocks_before : string list -> string -> Wire.t
 val move_blocks_bottom : string list -> string -> Wire.t
-val move_blocks_top : string list -> string -> Wire.t
+val move_blocks_top : ?property:string -> string list -> string -> Wire.t
 val move_up_down : string list -> bool -> Wire.t
 val indent_outdent :
   ?parent_original:string -> logical:bool -> string list -> bool -> Wire.t
@@ -58,6 +61,8 @@ val collapse_expand : (string * bool) list -> Wire.t
 val create_page : string -> Wire.t
 val create_class : string -> Wire.t
 val set_block_property : string -> string -> Wire.t -> Wire.t
+val pdf_highlight_color_ops :
+  uuid:string -> color:string -> color_id:int -> Wire.t -> Wire.t list option
 val batch_set_property :
   string list -> string -> Wire.t -> entity_id:bool -> Wire.t
 val remove_block_property : string -> string -> Wire.t
@@ -68,6 +73,8 @@ val merge_collapsed :
   ?current:(unit -> bool) -> S.String_set.t -> S.String_set.t -> unit
 exception Worker_load_error of Wire.t
 val check_loader_result : Wire.t -> unit
+val block_ref_counts :
+  string -> string list -> (string, int) Hashtbl.t Js.Promise.t
 val tree_ref_counts :
   string -> Model.block list -> (String.t, int) Hashtbl.t Js.Promise.t
 val resolve_embed_ref_counts :
@@ -80,7 +87,6 @@ val fill_embed_children :
 val ancestors_of : Model.page -> int list
 val internal_tag_ident : string -> bool
 val collect_tag_ids : int list -> Model.block -> int list
-val tag_hidden : Wire.t -> bool
 val resolve_block_tags_for :
   ?load_titles:(string ->
                 int list ->
@@ -88,32 +94,44 @@ val resolve_block_tags_for :
                 list Js.Promise.t) ->
   string option -> Model.block list -> Model.block list Js.Promise.t
 val resolve_block_tags : Model.block list -> Model.block list Js.Promise.t
-val resolve_page_tags : string -> Model.page -> Model.page Js.Promise.t
+val resolve_page_tags : ?refresh_title:bool -> string -> Model.page -> Model.page Js.Promise.t
 val fetch_zoom_blocks : string -> string -> Wire.t Js.Promise.t
 val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :
-  ?plain:bool ->
   string -> Model.page -> Wire.t -> Model.block list Js.Promise.t
-val prime_queries_hook : (string list -> unit Js.Promise.t) ref
+val prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref
+val prefetch_title_refs :
+  current:(unit -> bool) -> string -> string list -> unit Js.Promise.t
+val prefetch_anchor_refs_for :
+  current:(unit -> bool) -> string -> Model.block list -> unit Js.Promise.t
 val fetch_page_tree_for :
   current:(unit -> bool) ->
-  plain:bool ->
   prefetch_refs:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
+val prime_query_rows :
+  current:(unit -> bool) ->
+  ?collapsed:S.String_set.t ->
+  ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
 val prime_rows :
   current:(unit -> bool) ->
-  ?task:String.t -> Model.block list -> unit Js.Promise.t
+  ?collapsed:S.String_set.t ->
+  ?task:String.t ->
+  ?visible_query_rows:int ->
+  ?prime_queries:bool -> Model.block list -> unit Js.Promise.t
+(** [visible_query_rows] limits how many rows of a flat query table priming
+    waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
-  ?plain:bool ->
   ?initial_viewport:bool ->
+  ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_blocks :
-  ?plain:bool -> string -> Model.page -> Model.block list Js.Promise.t
+  string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_parents : string -> string -> Model.block list Js.Promise.t
 val fetch_unlinked_exists : stale:(unit -> bool) -> Model.page -> unit
+val publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref
 val refresh_page_then :
   ?owner:refresh_owner -> (unit -> unit Js.Promise.t) -> unit Js.Promise.t
 val refresh_page : unit -> unit Js.Promise.t
@@ -148,6 +166,7 @@ val accept_save : ?opts:Wire.t -> String.t -> string -> queued_save
 val release_save : queued_save -> unit
 val save_pending_result :
   ?current:(unit -> bool) ->
+  ?resolved_ref:(string * string) ->
   ?refresh_quick_add:bool -> queued_save -> Wire.t option Js.Promise.t
 val save_pending :
   ?current:(unit -> bool) ->
@@ -190,11 +209,13 @@ val apply_parsed_and_refresh :
   ?opts:Wire.t ->
   ?retract_attributes:bool ->
   rest:Wire.t list -> (String.t * string) list -> unit Js.Promise.t
+val apply_block_prefix : string -> [ `Math | `Quote | `Undo_quote | `Number ] -> string -> unit Js.Promise.t
 val apply_and_refresh_result :
   ?opts:Wire.t -> Wire.t list -> Wire.t option Js.Promise.t
 val fetch_block_by_uuid : string -> string -> Model.block option Js.Promise.t
 val resync_open_editor : ?force:bool -> unit -> unit Js.Promise.t
 val flush_pending_save : unit -> unit Js.Promise.t
+val flush_pending_save_for_unload : unit -> unit Js.Promise.t
 val history_cursor : Wire.t -> Wire.t option
 val undo : ?owner:refresh_owner -> unit -> unit Js.Promise.t
 val redo : ?owner:refresh_owner -> unit -> unit Js.Promise.t

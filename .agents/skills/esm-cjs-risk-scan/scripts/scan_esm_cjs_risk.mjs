@@ -8,7 +8,7 @@ const repoRoot = process.cwd();
 
 function parseArgs(argv) {
   const out = {
-    scope: 'electron',
+    scope: 'all-node',
     format: 'table',
     verbose: false,
   };
@@ -31,44 +31,52 @@ function parseArgs(argv) {
 
 function scopeConfig(scope) {
   switch (scope) {
-    case 'electron':
+    case 'db-sync':
       return {
-        name: 'electron',
-        sourceDirs: ['src/electron/electron'],
-        packageDirs: ['static/node_modules', 'resources/node_modules', 'node_modules'],
-        requireCwds: ['static', 'resources', '.'],
+        name: 'db-sync',
+        sourceDirs: ['deps/db-sync/src', 'deps/db-sync/test'],
+        packageDirs: ['deps/db-sync/node_modules', 'node_modules'],
+        requireCwds: ['deps/db-sync', '.'],
       };
     case 'all-node':
-      // Covers all shadow-cljs :node-script/:node-test builds in this repo, plus
-      // deps/ sub-projects that have their own Node-targeted CLJS source.
-      //
-      // Basis:
-      //  - src/electron/electron              ← :electron :node-script (Electron main process)
-      //  - src/test                           ← :test/:test-no-worker :node-test (test runner)
-      //  - deps/cli/src                       ← CLI tool (nbb Node script)
-      //  - deps/db-sync/src+test              ← DB sync server / Node adapter
-      //  - deps/db/script+test                ← DB utility scripts (Node)
-      //  - deps/graph-parser/src+test+script  ← Parser CLI + tests
-      //
-      // Browser/Worker builds (app, db-worker, inference-worker, mobile) are
-      // intentionally excluded because their npm deps are resolved at bundle
-      // time via webpack/shadow-cljs and never require()-called directly.
+      // Covers the remaining shadow-cljs Node scripts/tests and the CLJS
+      // libraries they load. Browser/worker bundles are intentionally
+      // excluded because their npm deps are resolved at bundle time.
       return {
         name: 'all-node',
         sourceDirs: [
-          'src/electron/electron',
-          'src/test',
-          'deps/cli/src',
+          'deps/common/src',
+          'deps/common/test',
           'deps/db-sync/src',
           'deps/db-sync/test',
           'deps/db/script',
+          'deps/db/src',
           'deps/db/test',
           'deps/graph-parser/src',
           'deps/graph-parser/test',
           'deps/graph-parser/script',
+          'deps/outliner/src',
+          'deps/publish/src',
+          'deps/publish/test',
+          'scripts/src',
+          'scripts/test',
         ],
-        packageDirs: ['static/node_modules', 'resources/node_modules', 'node_modules'],
-        requireCwds: ['static', 'resources', '.'],
+        packageDirs: [
+          'deps/db-sync/node_modules',
+          'deps/publish/node_modules',
+          'deps/db/node_modules',
+          'deps/graph-parser/node_modules',
+          'scripts/node_modules',
+          'node_modules',
+        ],
+        requireCwds: [
+          'deps/db-sync',
+          'deps/publish',
+          'deps/db',
+          'deps/graph-parser',
+          'scripts',
+          '.',
+        ],
       };
     default:
       throw new Error(`Unknown scope: ${scope}`);
@@ -115,6 +123,14 @@ function basePackageName(name) {
     return parts.length >= 2 ? parts.slice(0, 2).join('/') : name;
   }
   return name.split('/')[0];
+}
+
+function runtimeModuleName(name) {
+  // nbb uses a `$export` suffix in the module specifier (for example
+  // `fs-extra$default`) to select a non-default export shape. The suffix is
+  // not part of the npm package or subpath being loaded.
+  const exportSeparator = name.lastIndexOf('$');
+  return exportSeparator === -1 ? name : name.slice(0, exportSeparator);
 }
 
 function collectUsages(files) {
@@ -270,50 +286,6 @@ function tryImport(packageName, cwd) {
   }
 }
 
-function shouldSkipRequireProbe(packageName) {
-  return packageName === 'electron';
-}
-
-// Returns true if the probe error is caused by electron runtime not being
-// available (not a real ESM-loading failure). This happens when a package
-// imports from the 'electron' framework internally — it loads fine via
-// require() inside Electron but fails in a plain-node probe context.
-function isElectronRuntimeError(probePart) {
-  const result = probePart.includes('=')
-    ? probePart.split('=').slice(1).join('=')
-    : probePart;
-  if (result === 'OK' || result.startsWith('skip=')) return false;
-  return (
-    result.includes('\'electron\'') ||
-    result.includes('"electron"') ||
-    result.includes('BrowserWindow') ||
-    result.includes('ipcMain') ||
-    result.includes('ipcRenderer')
-  );
-}
-
-// Returns true when every probe failure is either an electron-runtime error or
-// a plain MODULE_NOT_FOUND (package not installed at that CWD), AND at least
-// one probe location produced an electron-runtime error. This distinguishes
-// "real" electron-dep packages from packages that simply aren't installed anywhere.
-function probeAllElectronErrors(probeStr) {
-  if (!probeStr || probeStr === '-' || probeStr.startsWith('skip=SKIP:')) return false;
-  const parts = probeStr.split(';');
-  const probed = parts.filter((p) => !p.includes('SKIP:'));
-  if (probed.length === 0) return false;
-  let hasElectronErr = false;
-  for (const p of probed) {
-    const result = p.includes('=') ? p.split('=').slice(1).join('=') : p;
-    if (result === 'OK') continue;
-    if (isElectronRuntimeError(p)) { hasElectronErr = true; continue; }
-    // MODULE_NOT_FOUND means the package simply isn't installed at this CWD — neutral.
-    if (result.includes('MODULE_NOT_FOUND')) continue;
-    // Any other error (ERR_REQUIRE_ESM, syntax errors, etc.) is a real failure.
-    return false;
-  }
-  return hasElectronErr;
-}
-
 function probeHasSuccess(result) {
   return result.split(';').some((part) =>
     part === 'OK' ||
@@ -350,9 +322,6 @@ function moduleMode(entry) {
   if (probeHasActualOk(entry.requireProbe || '') && !probeHasRealError(entry.requireProbe || '')) {
     return 'module-require-compatible';
   }
-  // ESM package whose probe failures are all caused by missing Electron runtime,
-  // not a real loading failure. require() succeeds in actual Electron context.
-  if (probeAllElectronErrors(entry.requireProbe || '')) return 'module-electron-dep';
   if (probeHasActualOk(entry.importProbe || '')) return 'module-import-only';
   return 'module-unloadable';
 }
@@ -362,15 +331,12 @@ function classify(entry) {
   if (entry.kind === 'dynamic-import') return probeHasSuccess(entry.importProbe) ? 'ok' : 'high';
   if (entry.kind === 'js-require') {
     if (probeHasSuccess(entry.requireProbe)) return 'ok';
-    // Probe fails only because Electron runtime is absent — not a loading error
-    if (probeAllElectronErrors(entry.requireProbe)) return 'ok';
     return 'high';
   }
   if (entry.kind === 'npm-import') {
     // Use probe-based moduleMode as authoritative classifier.
     // Static esmOnly is only metadata; the actual load result determines risk.
     const mode = entry.moduleMode;
-    if (mode === 'module-electron-dep') return 'ok';
     if (mode === 'module-unloadable') return 'high';
     if (mode === 'module-import-only') return 'medium';
     return 'ok';
@@ -385,7 +351,6 @@ function simplifyProbe(probeStr, verbose) {
   if (probeStr.startsWith('skip=SKIP:')) {
     const reason = probeStr.replace('skip=SKIP:', '');
     const shortNames = {
-      'electron-runtime-package': 'electron',
       'dynamic-import-callsite': 'dynamic',
       'relative-path-or-builtin': 'relative',
     };
@@ -400,11 +365,8 @@ function simplifyProbe(probeStr, verbose) {
     const cwdShort = cwd === 'static' ? 'S' : cwd === 'resources' ? 'R' : cwd === '.' ? '.' : cwd;
     if (result === 'OK') return { cwd: cwdShort, ok: true, detail: 'OK' };
     const errMsg = result.replace(/^ERR:/, '');
-    const isElectronDep = isElectronRuntimeError(p);
     let detail;
-    if (isElectronDep) {
-      detail = 'ERR(e-dep)';
-    } else if (verbose) {
+    if (verbose) {
       detail = 'ERR(' + errMsg.substring(0, 25) + ')';
     } else {
       detail = 'ERR';
@@ -413,12 +375,7 @@ function simplifyProbe(probeStr, verbose) {
   });
 
   if (parts.every((p) => p.ok)) return 'ALL:OK';
-  if (parts.every((p) => !p.ok)) {
-    const hasEdep = parts.some((p) => p.detail === 'ERR(e-dep)');
-    const allEdepOrPlain = parts.every((p) => p.detail === 'ERR(e-dep)' || p.detail === 'ERR');
-    if (hasEdep && allEdepOrPlain) return 'ALL:ERR(e-dep)';
-    return 'ALL:ERR';
-  }
+  if (parts.every((p) => !p.ok)) return 'ALL:ERR';
   return parts.map((p) => p.cwd + ':' + (p.ok ? 'OK' : p.detail)).join(' ');
 }
 
@@ -508,7 +465,6 @@ function renderTable(results, summary, args) {
           'builtin': 'blt',
           'cjs-or-nonmodule': 'cjs',
           'module-require-compatible': 'esm-req',
-          'module-electron-dep': 'esm-edep',
           'module-import-only': 'esm-imp',
           'module-unloadable': 'esm-?',
           'relative-or-builtin': 'rel',
@@ -567,19 +523,8 @@ function renderTable(results, summary, args) {
 
   console.log(line);
   console.log('  NOTES');
-  console.log('  - Probe CWDs: S=static/  R=resources/  .=root/');
-  console.log(
-    '  - For electron scope, static/ is the primary runtime directory.'
-  );
-  console.log(
-    '    Errors in R or . are expected for Electron-only packages.'
-  );
-  console.log(
-    '  - Packages with S:OK but R:ERR/.:ERR are normal — installed'
-  );
-  console.log(
-    '    only in static/node_modules (the Electron app directory).'
-  );
+  console.log('  - Probe CWDs are the owning package directories plus the repository root.');
+  console.log('  - MODULE_NOT_FOUND in a non-owning directory is neutral.');
   console.log('  - Use --format=tsv for machine-readable output.');
   console.log(
     '  - Use --verbose (-v) for full error messages in probes.'
@@ -657,8 +602,9 @@ function main() {
       continue;
     }
 
-    if (isNodeBuiltin(usage.packageName)) {
-      const baseName = basePackageName(usage.packageName);
+    const moduleName = runtimeModuleName(usage.packageName);
+    if (isNodeBuiltin(moduleName)) {
+      const baseName = basePackageName(moduleName);
       if (!findPackageJson(baseName, cfg.packageDirs)) {
         results.push({
           ...usage,
@@ -678,16 +624,12 @@ function main() {
       }
     }
 
-    const baseName = basePackageName(usage.packageName);
+    const baseName = basePackageName(moduleName);
     const meta = packageMeta(baseName, cfg.packageDirs);
     const requireProbe = usage.kind === 'dynamic-import'
       ? 'skip=SKIP:dynamic-import-callsite'
-      : shouldSkipRequireProbe(usage.packageName)
-      ? 'skip=SKIP:electron-runtime-package'
-      : formatProbeResults('require', usage.packageName, cfg.requireCwds);
-    const importProbe = shouldSkipRequireProbe(usage.packageName)
-      ? 'skip=SKIP:electron-runtime-package'
-      : formatProbeResults('import', usage.packageName, cfg.requireCwds);
+      : formatProbeResults('require', moduleName, cfg.requireCwds);
+    const importProbe = formatProbeResults('import', moduleName, cfg.requireCwds);
 
     const entry = {
       ...usage,

@@ -12,11 +12,12 @@ val wrap :
   ?video_macros:Render_inline.video_macro list ->
   ?wrap_attrs:(string * string) list ->
   ?prefix:Lui_elements.t option ->
-  ?source_offsets:bool ->
+  ?source_offsets:bool -> ?asset_context:Render_inline.asset_reference ->
   ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) ->
   ?highlight:string ->
   ?parsed:Lui_elements.t list -> Js.String.t -> Lui_elements.t
 val heading_level : string -> (int * string) option
+val heading_content : ?heading:int -> string -> string * int option
 val src_block_with_save :
   Js.String.t ->
   (string * Js.String.t * (string -> string) * Js.String.t) option
@@ -42,7 +43,7 @@ val content :
   ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) ->
   ?wrap_attrs:(string * string) list ->
   ?prefix:Lui_elements.t option ->
-  ?source_offsets:bool -> ?highlight:string -> Js.String.t -> Lui_elements.t
+  ?source_offsets:bool -> ?asset_context:Render_inline.asset_reference -> ?highlight:string -> Js.String.t -> Lui_elements.t
 val quote_body : string -> string option
 val horizontal_rule : string -> bool
 val title_outer_kind :

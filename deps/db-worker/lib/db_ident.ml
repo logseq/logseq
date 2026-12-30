@@ -93,7 +93,10 @@ let create_db_ident_from_name ~(user_namespace : string) ~(name_string : string)
           && (String.length ns = 5 || ns.[5] = '.')
   then invalid_arg "New ident is not allowed to use an internal namespace";
   if Option.is_some (Runtime_env.env "LOGSEQ_STABLE_IDENTS") then
-    user_namespace ^ "/" ^ normalize_ident_name_part name_string
+    (* Without the random suffix, a name with no ident characters would
+       leave an empty keyword name. *)
+    let name_part = normalize_ident_name_part name_string in
+    user_namespace ^ "/" ^ (if name_part = "" then "unnamed" else name_part)
   else
     let plugin =
       String.length user_namespace >= 13

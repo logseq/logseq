@@ -188,7 +188,7 @@ let colors mode =
     ; selection = "#e4f2ff"
     ; on_selection = "#161e2e"
     ; focus_ring = "rgba(66, 133, 244, 0.5)"
-    ; danger = "#b91c1c"
+    ; danger = "#dc2626"
     ; success = "#15803d"
     ; warning = "#a16207"
     ; overlay = "#00000066"
@@ -214,7 +214,7 @@ let colors mode =
     ; selection = "#338fff"
     ; on_selection = "#ffffff"
     ; focus_ring = "rgba(18, 98, 119, 0.5)"
-    ; danger = "#d98a8a"
+    ; danger = "#f87171"
     ; success = "#7dbb8a"
     ; warning = "#c9a86a"
     ; overlay = "#00000088"
@@ -344,6 +344,24 @@ let semantic_color_var name = List.assoc_opt name semantic_color_vars
 let application_foreground =
   "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
 
+let application_background = "var(--ls-primary-background-color, hsl(var(--background)))"
+
+let gray_token step =
+  Printf.sprintf "var(--lx-gray-%02d, var(--rx-gray-%02d))" step step
+
+(* Keep ANSI black and bright white distinct even on themes where the
+   default text is gray-12. Ghostty owns explicit RGB and extended colors. *)
+let terminal_palette mode ~resolve =
+  let gray step = resolve (gray_token step) in
+  let black, white = match mode with
+    | Light -> gray 12, gray 10
+    | Dark -> gray 10, gray 12 in
+  let hues step = List.map (fun name ->
+      resolve (Printf.sprintf "var(--rx-%s-%d)" name step))
+      ["red"; "green"; "amber"; "blue"; "purple"; "cyan"] in
+  Array.of_list ([black] @ hues 11 @ [gray 11; resolve "muted-foreground"]
+                 @ hues 12 @ [white])
+
 let faded_link_opacity = 0.8
 
 (* canonical-only tokens: elevation/overlay, status colors, component
@@ -360,7 +378,6 @@ let canonical_vars (c : colors) (cs : components) (t : typography) (e : editor) 
   [ "--lx-overlay-color", c.overlay
   ; "--lx-faded-link-opacity", string_of_float faded_link_opacity
   ; "--lx-danger-color", c.danger
-  ; "--lx-danger-foreground", c.on_accent
   ; "--lx-success-color", c.success
   ; "--lx-success-foreground", c.on_accent
   ; "--lx-warning-color", c.warning
@@ -501,6 +518,11 @@ let checkbox_vars = function
   | Light -> ["--lx-checkbox-border", "var(--lx-gray-12, var(--ls-primary-text-color))"]
   | Dark -> ["--lx-checkbox-border", "var(--lx-gray-11, var(--ls-primary-text-color))"]
 
+(* Workspace tab chrome is derived from the active theme's canvas surface
+   in [workspace_vars_for] below (after [Contrast] is defined) so active
+   and hovered tabs always stay in the theme's own hue family instead of
+   clashing with neutral Radix gray steps. *)
+
 let property_vars = function
   | Light -> ["--lx-property-overdue-fg", "var(--rx-yellow-08)"]
   | Dark -> ["--lx-property-overdue-fg", "var(--rx-yellow-10)"]
@@ -544,8 +566,407 @@ let css_palette mode ~accent =
   ; body; application
   }
 
-let base_snapshot mode =
-  let c = colors mode in
+module Contrast = struct
+  (* -------------------------------------------------------------------------
+     WCAG 2.1 contrast constants
+     Adjusting any constant here automatically re-calibrates theme snapshots
+     on startup and theme switch, with zero per-widget render-time cost.
+     ------------------------------------------------------------------------- *)
+
+  (* WCAG 2.1 AA minimum contrast ratio for normal body text. *)
+  let wcag_aa_normal_text = 4.5
+
+  (* WCAG 2.1 AA minimum contrast ratio for large text, muted UI labels,
+     section headings, and icon-scale labels. *)
+  let wcag_aa_large_text = 3.0
+
+  (* WCAG 2.1 AA minimum non-text contrast ratio for borders and UI controls. *)
+  let wcag_ui_component = 3.0
+
+  (* Minimum luminance separation between adjacent surface layers. *)
+  let wcag_surface_step = 1.12
+
+  (* Minimum contrast ratio for active tab pill borders against adjacent surfaces. *)
+  let wcag_tab_border = 1.35
+
+  (* Binary-search precision when mixing a color toward the higher-contrast
+     pole; 24 iterations exceeds 8-bit channel precision. *)
+  let contrast_search_steps = 24
+
+  (* Default high-contrast poles for auto-selected text on filled surfaces. *)
+  let readable_light_pole = "#ffffff"
+  let readable_dark_pole = "#111827"
+
+  type rgb = { r : int; g : int; b : int }
+
+  let clamp_byte n = Int.max 0 (Int.min 255 n)
+
+  let hex_digit = function
+    | '0' .. '9' as c -> Some (Char.code c - Char.code '0')
+    | 'a' .. 'f' as c -> Some (10 + Char.code c - Char.code 'a')
+    | 'A' .. 'F' as c -> Some (10 + Char.code c - Char.code 'A')
+    | _ -> None
+
+  let hex_byte s i =
+    match hex_digit s.[i], hex_digit s.[i + 1] with
+    | Some hi, Some lo -> Some ((hi * 16) + lo)
+    | _ -> None
+
+  let parse_hex s =
+    let len = String.length s in
+    if len = 4 then
+      match hex_digit s.[1], hex_digit s.[2], hex_digit s.[3] with
+      | Some r, Some g, Some b -> Some { r = r * 17; g = g * 17; b = b * 17 }
+      | _ -> None
+    else if len = 7 then
+      match hex_byte s 1, hex_byte s 3, hex_byte s 5 with
+      | Some r, Some g, Some b -> Some { r; g; b }
+      | _ -> None
+    else if len = 9 then
+      match hex_byte s 1, hex_byte s 3, hex_byte s 5, hex_byte s 7 with
+      | Some r, Some g, Some b, Some 255 -> Some { r; g; b }
+      | _ -> None
+    else None
+
+  let parse_rgb_func s =
+    let open_idx = String.index_opt s '(' in
+    let close_idx = String.rindex_opt s ')' in
+    match open_idx, close_idx with
+    | Some o, Some c when c > o ->
+        let inner = String.sub s (o + 1) (c - o - 1) |> String.trim in
+        let before_slash, slash_alpha =
+          match String.index_opt inner '/' with
+          | Some i ->
+              ( String.sub inner 0 i
+              , Some (String.sub inner (i + 1) (String.length inner - i - 1) |> String.trim) )
+          | None -> inner, None
+        in
+        let parts =
+          before_slash
+          |> String.map (fun ch -> if ch = ',' then ' ' else ch)
+          |> String.split_on_char ' '
+          |> List.filter (fun p -> p <> "")
+        in
+        let alpha_opaque a_str =
+          let a_str = String.trim a_str in
+          if String.ends_with ~suffix:"%" a_str then
+            match float_of_string_opt (String.sub a_str 0 (String.length a_str - 1)) with
+            | Some pct -> pct >= 99.5
+            | None -> false
+          else
+            match float_of_string_opt a_str with
+            | Some a -> a >= 0.995
+            | None -> false
+        in
+        let rgb_of r g b =
+          match float_of_string_opt r, float_of_string_opt g, float_of_string_opt b with
+          | Some rf, Some gf, Some bf ->
+              Some
+                { r = clamp_byte (int_of_float (Float.round rf))
+                ; g = clamp_byte (int_of_float (Float.round gf))
+                ; b = clamp_byte (int_of_float (Float.round bf))
+                }
+          | _ -> None
+        in
+        (match parts, slash_alpha with
+         | [ r; g; b ], None -> rgb_of r g b
+         | [ r; g; b ], Some a when alpha_opaque a -> rgb_of r g b
+         | [ r; g; b; a ], None when alpha_opaque a -> rgb_of r g b
+         | _ -> None)
+    | _ -> None
+
+  let hsl_to_rgb h s l =
+    let clamp01 x = Float.min 1. (Float.max 0. x) in
+    let h = Float.rem h 360. /. 60. in
+    let h = if h < 0. then h +. 6. else h in
+    let s = clamp01 (s /. 100.) and l = clamp01 (l /. 100.) in
+    let c = (1. -. Float.abs ((2. *. l) -. 1.)) *. s in
+    let x = c *. (1. -. Float.abs (Float.rem h 2. -. 1.)) in
+    let m = l -. (c /. 2.) in
+    let r, g, b =
+      if h < 1. then c, x, 0.
+      else if h < 2. then x, c, 0.
+      else if h < 3. then 0., c, x
+      else if h < 4. then 0., x, c
+      else if h < 5. then x, 0., c
+      else c, 0., x
+    in
+    let channel v = int_of_float (Float.round ((v +. m) *. 255.)) in
+    channel r, channel g, channel b
+
+  let parse_rgb raw =
+    let s = String.trim raw in
+    let len = String.length s in
+    if len = 0 then None
+    else if s.[0] = '#' then parse_hex s
+    else if
+      String.starts_with ~prefix:"rgb(" s || String.starts_with ~prefix:"rgba(" s
+    then parse_rgb_func s
+    else None
+
+  let hex_of_rgb { r; g; b } =
+    Printf.sprintf "#%02x%02x%02x" (clamp_byte r) (clamp_byte g) (clamp_byte b)
+
+  (* WCAG 2.1 sRGB channel linearization. *)
+  let linearize channel =
+    let c = float_of_int (clamp_byte channel) /. 255.0 in
+    if c <= 0.03928 then c /. 12.92
+    else ((c +. 0.055) /. 1.055) ** 2.4
+
+  let relative_luminance { r; g; b } =
+    (0.2126 *. linearize r)
+    +. (0.7152 *. linearize g)
+    +. (0.0722 *. linearize b)
+
+  let contrast_ratio a b =
+    let la = relative_luminance a in
+    let lb = relative_luminance b in
+    let lighter = Float.max la lb in
+    let darker = Float.min la lb in
+    (lighter +. 0.05) /. (darker +. 0.05)
+
+  let contrast_ratio_css a b =
+    match parse_rgb a, parse_rgb b with
+    | Some ca, Some cb -> Some (contrast_ratio ca cb)
+    | _ -> None
+
+  let mix_rgb a b t =
+    let lerp x y =
+      clamp_byte (int_of_float (Float.round (float_of_int x +. (float_of_int (y - x) *. t))))
+    in
+    { r = lerp a.r b.r; g = lerp a.g b.g; b = lerp a.b b.b }
+
+  let mix_hex a b t =
+    match parse_rgb a, parse_rgb b with
+    | Some ca, Some cb -> hex_of_rgb (mix_rgb ca cb t)
+    | _ -> a
+
+  let white_rgb = { r = 255; g = 255; b = 255 }
+  let black_rgb = { r = 0; g = 0; b = 0 }
+
+  let pole_for_backgrounds bgs =
+    let min_contrast pole =
+      List.fold_left (fun acc bg -> Float.min acc (contrast_ratio pole bg)) 21.0 bgs
+    in
+    if min_contrast white_rgb >= min_contrast black_rgb then white_rgb
+    else black_rgb
+
+  let ensure_against_rgb_list ~target ~backgrounds color_str =
+    match parse_rgb color_str, backgrounds with
+    | None, _ | _, [] -> color_str
+    | Some fg, bgs ->
+        let meets candidate =
+          List.for_all (fun bg -> contrast_ratio candidate bg >= target) bgs
+        in
+        if meets fg then color_str
+        else
+          let pole = pole_for_backgrounds bgs in
+          if not (meets pole) then hex_of_rgb pole
+          else
+            let rec search lo hi best step =
+              if step <= 0 then hex_of_rgb best
+              else
+                let mid = (lo +. hi) *. 0.5 in
+                let candidate = mix_rgb fg pole mid in
+                if meets candidate then search lo mid candidate (step - 1)
+                else search mid hi best (step - 1)
+            in
+            search 0.0 1.0 pole contrast_search_steps
+
+  let ensure_contrast ~target ~background color =
+    match parse_rgb background with
+    | None -> color
+    | Some bg -> ensure_against_rgb_list ~target ~backgrounds:[ bg ] color
+
+  let ensure_multi_background_contrast ~target ~backgrounds color =
+    let bgs = List.filter_map parse_rgb backgrounds in
+    ensure_against_rgb_list ~target ~backgrounds:bgs color
+
+  let readable_text_for_background
+      ?(light = readable_light_pole)
+      ?(dark = readable_dark_pole)
+      ~background
+      () =
+    match parse_rgb background, parse_rgb light, parse_rgb dark with
+    | Some bg, Some l, Some d ->
+        if contrast_ratio l bg >= contrast_ratio d bg then light else dark
+    | _ -> light
+end
+
+module Semantic = struct
+  let text_primary =
+    "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
+
+  let text_secondary =
+    "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
+
+  let text_muted = "hsl(var(--muted-foreground))"
+
+  let text_strong =
+    "var(--ls-title-text-color, var(--ls-primary-text-color, hsl(var(--foreground))))"
+
+  let surface_canvas =
+    "var(--ls-primary-background-color, hsl(var(--background)))"
+
+  let surface_raised =
+    "var(--ls-secondary-background-color, hsl(var(--secondary)))"
+
+  let surface_elevated = "hsl(var(--popover))"
+
+  let border_default = "var(--ls-border-color, hsl(var(--border)))"
+
+  let accent = "var(--ls-active-primary-color, hsl(var(--primary)))"
+
+  let danger = "var(--lx-danger-color, hsl(var(--destructive)))"
+
+  let danger_bg = "var(--lx-danger-bg)"
+
+  let danger_bg_hover = "var(--lx-danger-bg-hover)"
+
+  let danger_text = "var(--lx-danger-text)"
+
+  let danger_foreground = "var(--lx-danger-foreground)"
+
+  let active_tab_bg = "var(--lx-active-tab-bg)"
+
+  let active_tab_border = "var(--lx-active-tab-border)"
+
+  let tab_hover_bg = "var(--lx-tab-hover-bg)"
+
+  let success = "var(--lx-success-color)"
+
+  let warning = "var(--lx-warning-color)"
+end
+
+(* Calibrate every semantic foreground/accent role against its paired
+   surface layers using Ui_theme_contrast's WCAG 2.1 constants. Runs once
+   when a snapshot is built (startup, theme switch, or portable-theme
+   compilation), never during component render or paint. *)
+let calibrate_colors (c : colors) : colors =
+  let text_surfaces =
+    [ c.background; c.background_raised; c.background_sunken; c.surface_elevated ]
+  in
+  let muted_surfaces =
+    [ c.background; c.background_raised; c.surface_elevated ]
+  in
+  let accent =
+    Contrast.ensure_multi_background_contrast
+      ~target:Contrast.wcag_aa_large_text
+      ~backgrounds:muted_surfaces c.accent
+  in
+  let accent_hover =
+    Contrast.ensure_multi_background_contrast
+      ~target:Contrast.wcag_aa_large_text
+      ~backgrounds:muted_surfaces c.accent_hover
+  in
+  let active = c.active in
+  let selection = c.selection in
+  let on_accent =
+    Contrast.ensure_contrast
+      ~target:Contrast.wcag_aa_normal_text ~background:accent c.on_accent
+  in
+  let on_active =
+    Contrast.ensure_contrast
+      ~target:Contrast.wcag_aa_normal_text ~background:active c.on_active
+  in
+  let on_selection =
+    Contrast.ensure_contrast
+      ~target:Contrast.wcag_aa_normal_text ~background:selection c.on_selection
+  in
+  { c with
+    foreground =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_normal_text
+        ~backgrounds:text_surfaces c.foreground
+  ; foreground_strong =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_normal_text
+        ~backgrounds:text_surfaces c.foreground_strong
+  ; foreground_muted =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_large_text
+        ~backgrounds:muted_surfaces c.foreground_muted
+  ; foreground_faint =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_large_text
+        ~backgrounds:[ c.background; c.background_raised ] c.foreground_faint
+  ; accent
+  ; accent_hover
+  ; on_accent
+  ; on_active
+  ; on_selection
+  ; danger =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_large_text
+        ~backgrounds:muted_surfaces c.danger
+  ; success =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_large_text
+        ~backgrounds:muted_surfaces c.success
+  ; warning =
+      Contrast.ensure_multi_background_contrast
+        ~target:Contrast.wcag_aa_large_text
+        ~backgrounds:muted_surfaces c.warning
+  }
+
+(* Theme-harmonized workspace tab tokens derived once from [c.background]
+   and [c.background_raised] (split-view header) so active and hovered tabs
+   stay in the active theme's hue family while satisfying
+   [Contrast.wcag_surface_step] and [Contrast.wcag_tab_border]. *)
+let workspace_vars_for mode (c : colors) =
+  let fallback = colors mode in
+  let opaque_or default candidate =
+    match Contrast.parse_rgb candidate with
+    | Some _ -> candidate
+    | None -> default
+  in
+  let bg = opaque_or fallback.background c.background in
+  let raised = opaque_or fallback.background_raised c.background_raised in
+  let pole, bg_t, hover_t, border_t =
+    match mode with
+    | Dark -> "#ffffff", 0.11, 0.065, 0.28
+    | Light -> "#000000", 0.065, 0.04, 0.22
+  in
+  let header_bgs = [ bg; raised ] in
+  let tab_bg =
+    Contrast.ensure_multi_background_contrast
+      ~target:Contrast.wcag_surface_step
+      ~backgrounds:header_bgs (Contrast.mix_hex bg pole bg_t)
+  in
+  let tab_hover_bg = Contrast.mix_hex bg pole hover_t in
+  let tab_border =
+    Contrast.ensure_multi_background_contrast ~target:Contrast.wcag_tab_border
+      ~backgrounds:(tab_bg :: header_bgs)
+      (Contrast.mix_hex bg pole border_t)
+  in
+  [ "--lx-active-tab-bg", tab_bg
+  ; "--lx-tab-hover-bg", tab_hover_bg
+  ; "--lx-active-tab-border", tab_border
+  ]
+
+(* Theme-invariant semantic danger palette calibrated against WCAG 2.1 AA
+   so destructive actions (delete, revoke, reset) stay unmistakable across
+   all built-in and custom themes. *)
+let danger_vars_for mode (c : colors) =
+  let bg, bg_hover, raw_text =
+    match mode with
+    | Light -> "#fee2e2", "#fecaca", "#b91c1c"
+    | Dark -> "#451a1a", "#5f1f23", "#f87171"
+  in
+  let text =
+    Contrast.ensure_multi_background_contrast
+      ~target:Contrast.wcag_aa_normal_text
+      ~backgrounds:[ c.background; c.surface_elevated; bg; bg_hover ] raw_text
+  in
+  let fg = Contrast.readable_text_for_background ~background:c.danger () in
+  [ "--lx-danger-bg", bg
+  ; "--lx-danger-bg-hover", bg_hover
+  ; "--lx-danger-text", text
+  ; "--lx-danger-foreground", fg
+  ]
+
+let build_base_snapshot mode =
+  let c = calibrate_colors (colors mode) in
   let cs = components c in
   let e = editor_defaults c in
   { mode
@@ -558,9 +979,20 @@ let base_snapshot mode =
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))
         (ls_vars @ lui_vars c @ canonical_vars c cs
-           typography e @ cmdk_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
+           typography e @ danger_vars_for mode c @ cmdk_vars mode
+         @ checkbox_vars mode @ workspace_vars_for mode c
+         @ property_vars mode @ handbook_vars mode)
   ; palette_overrides = []
   }
+
+(* Built-in snapshots are calibrated lazily once per mode so startup and
+   theme switches compute WCAG adjustments once, with zero per-widget cost. *)
+let light_base_snapshot = lazy (build_base_snapshot Light)
+let dark_base_snapshot = lazy (build_base_snapshot Dark)
+
+let base_snapshot = function
+  | Light -> Lazy.force light_base_snapshot
+  | Dark -> Lazy.force dark_base_snapshot
 
 (* Active portable theme generations are immutable and installed in one
    reference update. Readers either see the whole previous generation or
@@ -607,5 +1039,56 @@ let to_service (s : snapshot) : Ui_services.theme_snapshot =
   ; palette_overrides = s.palette_overrides
   }
 
+let apply_listeners : (string -> unit) list ref = ref []
+let on_apply f = apply_listeners := f :: !apply_listeners
+
+(* Accent palettes replace both header surfaces in CSS. Resolve those
+   declarations when delivering a built-in theme, leaving portable themes
+   in charge of their own calibrated canvas. *)
+let workspace_palette mode accent =
+  let palette = css_palette mode ~accent in
+  let color name base =
+    let channels = match List.assoc_opt name palette.body with
+      | None -> List.assoc base palette.root
+      | Some value ->
+          let token, _ = Option.get (Ui_theme_vars.var_ref value) in
+          List.assoc (token ^ "-hsl") palette.root in
+    match String.split_on_char ' ' channels with
+    | [h; s; l] ->
+        let percent x = float_of_string (String.sub x 0 (String.length x - 1)) in
+        let r, g, b = Contrast.hsl_to_rgb (float_of_string h) (percent s) (percent l) in
+        Contrast.hex_of_rgb {r; g; b}
+    | _ -> invalid_arg channels
+  in
+  workspace_vars_for mode
+    { (colors mode) with background = color "--ls-primary-background-color" "--background";
+                         background_raised = color "--ls-secondary-background-color" "--secondary" }
+
+let applied_mode = ref None
+let accent = ref "logseq"
+
+let deliver mode =
+  let snap = snapshot mode in
+  let vars = match !active_theme, !accent with
+    | Some _, _ | _, "logseq" -> snap.vars
+    | None, name ->
+        let tabs = workspace_palette mode name in
+        tabs @ List.filter (fun (key, _) -> not (List.mem_assoc key tabs)) snap.vars
+  in
+  Ui_services.theme_apply_snapshot (to_service {snap with vars})
+
+let valid_accent name = List.mem name Ui_theme_css.accents
+
+let apply_accent name =
+  if not (valid_accent name) then invalid_arg ("Unknown theme accent: " ^ name);
+  Ui_services.doc_set_data "color" name;
+  if name <> !accent then begin
+    accent := name;
+    Option.iter deliver !applied_mode
+  end
+
 let apply effective =
-  Ui_services.theme_apply_snapshot (to_service (snapshot (mode_of_string effective)))
+  let mode = mode_of_string effective in
+  applied_mode := Some mode;
+  deliver mode;
+  List.iter (fun f -> f effective) !apply_listeners

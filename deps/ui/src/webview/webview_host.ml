@@ -81,13 +81,17 @@ let send_event instance kind args =
   let name =
     match kind with
     | Plugin_protocol.Event_graph_changed -> "graph"
+    | Event_query_changed -> "query"
+    | Event_workspace_changed -> "workspace"
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
     | Event_key -> "key"
     | Event_network -> "network"
+    | Event_channel -> "channel"
     | Event_link_hover -> "link-hover"
     | Event_db_changed -> "db"
     | Event_macro_render -> "macro-render"
+    | Event_external_model -> "external-model"
   in
   send instance
     (envelope
@@ -227,20 +231,6 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
   | _ -> ()
 
 (* ---------- registry ---------- *)
-
-let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
-  match Plugin_protocol.plugin_id id with
-  | Error _ -> invalid_arg ("webview plugin id: " ^ id)
-  | Ok pid ->
-      let broker = Plugin_broker.create () in
-      let session = Plugin_broker.open_session broker pid capabilities in
-      (* headless quickjs plugins end `registering` when activation
-         finishes; a webview plugin has no activation round — its
-         manifest is the registration, so the session leaves the
-         registering phase immediately *)
-      ignore (Plugin_broker.activate_commands broker session);
-      Hashtbl.replace instances id
-        { id; name; entry; capabilities; asset_types; broker; session }
 
 let all () =
   Hashtbl.fold (fun _ instance acc -> instance :: acc) instances []
@@ -439,10 +429,8 @@ let install_host_info () =
 (* ---------- plugin navigation ---------- *)
 
 (* main-pane navigation matches the native hook: uuids route through the
-   page router, journals by materialized title. Sidebar intents open in
-   the main pane in v1 — the web sidebar item api is host-routed rather
-   than plugin-routed; recorded as a gap in the ADR. *)
-let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
+   page router, journals by materialized title. *)
+let navigation_hook (target : Plugin_protocol.navigation_target) =
   match target with
   | Navigate_journal date ->
       (* same shape as the native hook: journal routes materialize the
@@ -452,28 +440,37 @@ let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
          let m = int_of_string (String.sub date 5 2) in
          let d = int_of_string (String.sub date 8 2) in
          if Runtime.repo () <> "" then
-           Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
+           Page_navigation.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
        with _ -> ())
   | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page uuid
   | Navigate_page (Page_name title) ->
-      if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
+      if Runtime.repo () <> "" then Page_navigation.navigate_to_page title
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _) | Navigate_block (Entity_id _) -> ()
 
 (* ---------- initialization ---------- *)
 
-let installed = ref false
-
 let install () =
-  if not !installed then begin
-    installed := true;
-    install_message_listener ();
-    install_asset_services ();
-    install_host_info ();
-    (match !(Plugin_broker.navigation_hook) with
-     | Some _ -> ()
-     | None -> Plugin_broker.navigation_hook := Some navigation_hook);
-    (* compose with any existing fan-out instead of replacing it *)
-    let previous = !(Runtime.graph_changed_hook) in
-    Runtime.graph_changed_hook := fun () -> previous (); fire_graph_changed ()
-  end
+  install_message_listener ();
+  install_asset_services ();
+  install_host_info ();
+  (match !(Plugin_broker.navigation_hook) with
+   | Some _ -> ()
+   | None -> Plugin_broker.navigation_hook := Some navigation_hook);
+  let previous = !(Runtime.graph_changed_hook) in
+  Runtime.graph_changed_hook := fun () -> previous (); fire_graph_changed ()
+
+let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> invalid_arg ("webview plugin id: " ^ id)
+  | Ok pid ->
+      if Hashtbl.length instances = 0 then install ();
+      let broker = Plugin_broker.create () in
+      let session = Plugin_broker.open_session broker pid capabilities in
+      (* headless quickjs plugins end `registering` when activation
+         finishes; a webview plugin has no activation round — its
+         manifest is the registration, so the session leaves the
+         registering phase immediately *)
+      ignore (Plugin_broker.activate_commands broker session);
+      Hashtbl.replace instances id
+        { id; name; entry; capabilities; asset_types; broker; session }

@@ -16,26 +16,51 @@ let sub_step acc v = mask32 (acc - v)
 let hash_code (fnv, djb) code = (fnv_step fnv code, djb_step djb code)
 
 (* The wire checksum hashes JS UTF-16 code units. Native strings are UTF-8,
-   so only the ASCII prefix can be hashed directly on every runtime. *)
+   so decode scalars only as they are consumed instead of materializing the
+   remaining string as a UTF-16 array. Malformed input follows the same
+   replacement-scalar decoding as Unicode.utf16_units. *)
 let digest_string (fnv, djb) (value : string) =
-  let length = String.length value in
-  let rec loop idx fnv djb =
-    if idx < length then
-      let code = Char.code value.[idx] in
-      if code < 0x80 then
-        loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
-      else
-        let units = Unicode.utf16_units (String.sub value idx (length - idx)) in
-        let rec hash_units idx fnv djb =
-          if idx = Array.length units then (fnv, djb)
-          else
-            let code = units.(idx) in
-            hash_units (idx + 1) (fnv_step fnv code) (djb_step djb code)
-        in
-        hash_units 0 fnv djb
-    else (fnv, djb)
-  in
-  loop 0 fnv djb
+  if Sys.backend_type <> Other "Melange" then begin
+    let length = String.length value in
+    let idx = ref 0 in
+    let fnv = ref fnv in
+    let djb = ref djb in
+    while !idx < length do
+      let decoded = String.get_utf_8_uchar value !idx in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      idx := !idx + Uchar.utf_decode_length decoded;
+      if cp <= 0xFFFF then begin
+        fnv := fnv_step !fnv cp;
+        djb := djb_step !djb cp
+      end else begin
+        let cp' = cp - 0x10000 in
+        let high = 0xD800 lor (cp' lsr 10) in
+        let low = 0xDC00 lor (cp' land 0x3FF) in
+        fnv := fnv_step (fnv_step !fnv high) low;
+        djb := djb_step (djb_step !djb high) low
+      end
+    done;
+    (!fnv, !djb)
+  end else begin
+    let length = String.length value in
+    let rec loop idx fnv djb =
+      if idx < length then
+        let code = Char.code value.[idx] in
+        if code < 0x80 then
+          loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
+        else
+          let units = Unicode.utf16_units (String.sub value idx (length - idx)) in
+          let rec hash_units idx fnv djb =
+            if idx = Array.length units then (fnv, djb)
+            else
+              let code = units.(idx) in
+              hash_units (idx + 1) (fnv_step fnv code) (djb_step djb code)
+          in
+          hash_units 0 fnv djb
+      else (fnv, djb)
+    in
+    loop 0 fnv djb
+  end
 
 let unsigned_hex n = Printf.sprintf "%08x" n
 

@@ -37,7 +37,7 @@ let with_entry_lock f =
    entry so an earlier click cannot be overtaken by a later key. *)
 let with_ordered_input_entry f =
   with_entry_lock (fun () ->
-      Host.drain ();
+      Host.drain_turn ();
       f ())
 
 let take_patches () =
@@ -86,19 +86,26 @@ let std_prop_string (rt : Lui_runtime.application) node prop =
       | _ -> None)
   | None -> None
 
+let extension_props rt node =
+  Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node)
+    ~default:Lui_protocol.String_map.empty
+
+let prop_string rt node props name prop =
+  match ext_prop_string props name with
+  | Some _ as value -> value
+  | None -> std_prop_string rt node prop
+
+let style_class rt node props =
+  Option.value (prop_string rt node props "style-class" Lui_protocol.StyleClass)
+    ~default:""
+
+let accessibility_id rt node props =
+  Option.value
+    (prop_string rt node props "accessibility-identifier" Lui_protocol.AccessibilityIdentifier)
+    ~default:""
+
 let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
-  let props =
-    match
-      Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node
-    with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  let prop_string name prop =
-    match ext_prop_string props name with
-    | Some s -> Some s
-    | None -> std_prop_string rt node prop
-  in
+  let props = extension_props rt node in
   let kind = Hashtbl.find_opt rt.Lui_runtime.mounted_nodes node in
   let tag =
     match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_nodes node with
@@ -198,12 +205,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
         Js.Json.JObject kvs
     | other -> other
   in
-  let acc_id =
-    Option.value
-      (prop_string "accessibility-identifier"
-         Lui_protocol.AccessibilityIdentifier)
-      ~default:""
-  in
+  let acc_id = accessibility_id rt node props in
   let dom_id =
     match attrs with
     | Js.Json.JObject kvs -> (
@@ -215,12 +217,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
   in
   Js.Json.JObject
     [ ("tag", Js.Json.JString tag)
-    ; ( "class"
-      , Js.Json.JString
-          (Option.value
-             (prop_string "style-class" Lui_protocol.StyleClass)
-             ~default:"")
-      )
+    ; ("class", Js.Json.JString (style_class rt node props))
     ; ("id", Js.Json.JString dom_id)
     ; ( "#ref"
       , Js.Json.JString
@@ -232,7 +229,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
     ; ( "text"
       , Js.Json.JString
           (Option.value
-             (prop_string "text" Lui_protocol.TextValue)
+             (prop_string rt node props "text" Lui_protocol.TextValue)
              ~default:"") )
     ]
 
@@ -260,10 +257,6 @@ let subtree_cache : (int, Js.Json.t list) Hashtbl.t = Hashtbl.create 8
 let standard_props rt node =
   Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_properties node)
     ~default:Lui_protocol.Property_map.empty
-
-let extension_props rt node =
-  Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node)
-    ~default:Lui_protocol.String_map.empty
 
 let shallow_current rt node cached =
   cached.standard_props == standard_props rt node
@@ -362,6 +355,106 @@ let collect_subtree (root : int) : Js.Json.t list =
            Hashtbl.replace subtree_cache root els;
            els)
 
+let node_dom_id (rt : Lui_runtime.application) node : string =
+  let props = extension_props rt node in
+  (* The protocol rejects "id" in standard DataAttrs. Only extension
+     attributes can override the accessibility identifier. *)
+  if not (Lui_protocol.String_map.mem "attrs" props)
+  then accessibility_id rt node props
+  else
+    match shallow_of rt node with
+    | Js.Json.JObject kvs ->
+        Option.value (Option.bind (List.assoc_opt "id" kvs) Js.Json.decodeString)
+          ~default:""
+    | _ -> ""
+
+(* Class-only selectors need a single property, even on a cold tree. *)
+let node_dom_class rt node =
+  style_class rt node (extension_props rt node)
+
+let has_class_token (cls : string) (target : string) : bool =
+  let n = String.length cls and m = String.length target in
+  if m = 0 || m > n then false
+  else
+    let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+    let rec scan i =
+      if i >= n then false
+      else if is_ws cls.[i] then scan (i + 1)
+      else
+        let rec end_tok j =
+          if j >= n || is_ws cls.[j] then j else end_tok (j + 1)
+        in
+        let j = end_tok i in
+        if j - i = m then
+          let rec eq k =
+            if k = m then true
+            else if cls.[i + k] = target.[k] then eq (k + 1)
+            else false
+          in
+          if eq 0 then true else scan (j + 1)
+        else scan (j + 1)
+    in
+    scan 0
+
+let node_by_id (target : string) : Js.Json.t option =
+  if target = "" then None
+  else
+    match !current_app with
+    | None -> None
+    | Some app ->
+        let rt = Lui_app.runtime app in
+        invalidate_stale_snapshots rt;
+        let rec find node =
+          if node_dom_id rt node = target then Some (ext_snapshot rt node)
+          else
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_left
+                  (fun found k -> match found with Some _ -> found | None -> find k)
+                  None kids
+            | _ -> None
+        in
+        find (Lui_app.root_node app)
+
+let nodes_by_simple_selector (ids : string list) (classes : string list) ~all
+    : Js.Json.t list =
+  match !current_app with
+  | None -> []
+  | Some app ->
+      let rt = Lui_app.runtime app in
+      invalidate_stale_snapshots rt;
+      let matches node =
+        (ids <> [] &&
+         let id = node_dom_id rt node in
+         id <> "" && List.mem id ids)
+        || (classes <> [] &&
+            let cls = node_dom_class rt node in
+            cls <> "" && List.exists (has_class_token cls) classes)
+      in
+      if not all then
+        let rec find node =
+          if matches node then Some (ext_snapshot rt node)
+          else
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_left
+                  (fun found k -> match found with Some _ -> found | None -> find k)
+                  None kids
+            | _ -> None
+        in
+        Option.to_list (find (Lui_app.root_node app))
+      else
+        let rec collect node acc =
+          let acc =
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_right collect kids acc
+            | _ -> acc
+          in
+          if matches node then ext_snapshot rt node :: acc else acc
+        in
+        collect (Lui_app.root_node app) []
+
 let collect_elements () : Js.Json.t list =
   match !current_app with
   | None -> []
@@ -429,6 +522,7 @@ let perf_mark name t0 =
    app, so the load lands within the first interaction frames after the
    graph is actually ready rather than racing it. *)
 let plugins_booted = ref false
+let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
 
 let maybe_autoload_plugins () =
   if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
@@ -436,79 +530,82 @@ let maybe_autoload_plugins () =
     (* Same boot-frozen gate as Plugin_host.setup: the preference only
        takes effect after a restart. *)
     if Settings_state.plugin_system_boot () then
-      ignore (Plugin_packages.autoload ())
+      ignore (Ui_task.catch
+        (Ui_task.bind (Plugin_packages.autoload ()) (fun _ ->
+          finish_plugins (); Ui_task.resolve ()))
+        (fun error -> fail_plugins error; Ui_task.resolve ()))
+    else finish_plugins ()
   end
 
-(* Plugin navigation intents resolve to the same routing the app's own
-   chrome uses: main-pane navigation goes through
-   Sidebar_state.navigate_to_page (route-info gating, alias redirects),
-   sidebar intents through Sidebar_state.open_uuid. Title targets need a
-   lookup-ref pull before a sidebar open; entity-id targets cannot route
-   at all (numeric ids are session-local) and are dropped. *)
-let journal_day_of_date s =
-  int_of_string
-    (String.sub s 0 4 ^ String.sub s 5 2 ^ String.sub s 8 2)
-
-let sidebar_open_uuid uuid =
-  match !Sidebar_state.st_ref with
-  | Some st -> Sidebar_state.open_uuid st uuid
-  | None -> ()
-
-let plugin_navigate_uuid uuid ~in_sidebar =
-  if in_sidebar then sidebar_open_uuid uuid
-  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
-
-(* Main-pane journal navigation goes by title route rather than the
-   page uuid: the route materializes missing journal pages on the fly,
-   so clicking a date with no journal yet still navigates (the uuid
-   lookup path silently no-ops for those). The sidebar path has no
-   materializing equivalent and keeps the lookup. *)
-let plugin_navigate_journal date ~in_sidebar =
-  let y = int_of_string (String.sub date 0 4) in
-  let m = int_of_string (String.sub date 5 2) in
-  let d = int_of_string (String.sub date 8 2) in
-  if in_sidebar then begin
-    let repo = Runtime.repo () in
-    if repo <> "" then
-      ignore
-        (Js.Promise.then_
-           (fun page ->
-             (match Wire.map_get_uuid page "block/uuid" with
-              | Some uuid -> sidebar_open_uuid uuid
-              | None -> ());
-             Js.Promise.resolve ())
-           (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
-              (Wire.Int (journal_day_of_date date))))
-  end
-  else if Runtime.repo () <> "" then
-    Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
-
-let plugin_navigate_title title ~in_sidebar =
-  if in_sidebar then begin
-    let repo = Runtime.repo () in
-    if repo <> "" then
-      ignore
-        (Js.Promise.then_
-           (fun pulled ->
-             (match Wire.map_get_uuid pulled "block/uuid" with
-              | Some uuid -> sidebar_open_uuid uuid
-              | None -> ());
-             Js.Promise.resolve ())
-           (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-              (Wire.String "[:block/uuid]")
-              (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
-  end
-  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
-
-let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
+(* Plugin navigation follows the app's own route gating and alias redirects.
+   Entity ids cannot route: they are local to a session. *)
+let plugin_navigation_hook (target : Plugin_protocol.navigation_target) =
+  let navigate target =
+    if Runtime.repo () <> "" then Page_navigation.navigate_to_page target in
   match target with
-  | Navigate_journal date -> plugin_navigate_journal date ~in_sidebar
-  | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
-      plugin_navigate_uuid uuid ~in_sidebar
-  | Navigate_page (Page_name title) -> plugin_navigate_title title ~in_sidebar
+  | Navigate_journal date ->
+      (* The title route creates a journal that does not exist yet. *)
+      let part start length = int_of_string (String.sub date start length) in
+      navigate (Dates.journal_title_ymd ~y:(part 0 4) ~m:(part 5 2) ~d:(part 8 2))
+  | Navigate_page (Uuid target | Page_name target) | Navigate_block (Uuid target) ->
+      navigate target
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _)
-  | Navigate_block (Entity_id _) ->
-      ()
+  | Navigate_block (Entity_id _) -> ()
+
+let workspace_request ~titles op id before =
+  let module L = Layout_model in
+  let module S = Layout_state in
+  match !S.st_ref with
+  | Some st when st.enabled && not st.restore_pending && st.repo = (Runtime.model ()).repo &&
+                 st.repo <> None && S.workspace_token () <> "" ->
+      let key = S.workspace_key in
+      let layout = Runtime.signal_get st.layout in
+      let active = L.active layout in
+      let tab id = List.find_opt (fun (w : L.workspace) -> key w.ws_id = id) layout.workspaces in
+      let pane id = List.find_opt (fun (l : L.leaf) -> key l.leaf_id = id) (L.workspace_leaves active) in
+      let snapshot () =
+        let open Json in
+        let describe (w : L.workspace) =
+          let item (l : L.leaf) =
+            let minimized = List.exists (fun m -> m.L.pane.leaf_id = l.leaf_id) w.minimized in
+            let label = if titles then
+              ["title", String (Ui_unicode.truncate_utf16 (Pane_content.payload_title None l.payload) (Ui_unicode.utf16_budget 128))]
+              else [] in
+            Object (["id", String (key l.leaf_id); "minimized", Bool minimized;
+              "focused", Bool (l.leaf_id = w.focus)] @ label) in
+          Object ["id", String (key w.ws_id); "active", Bool (w.ws_id = layout.active_ws);
+            "panes", Array (Array.of_list (List.map item (L.workspace_leaves w)))] in
+        Object ["tabs", Array (Array.of_list (List.map describe layout.workspaces))] in
+      let apply f = f (); Ok Json.Null in
+      let invalid = Error Plugin_protocol.Invalid_request in
+      (match op with
+       | "snapshot" -> Ok (snapshot ())
+       | "newTab" when id = key layout.active_ws -> apply (fun () -> S.open_in_new_workspace st L.Home)
+       | "split" when id = key active.focus && S.can_split active -> apply (fun () -> S.pick_split st)
+       | "activateTab" | "moveTab" | "closeTab" ->
+           (match tab id with
+            | None -> invalid
+            | Some w ->
+                (match op with
+                 | "activateTab" -> apply (fun () -> S.switch_workspace st w.ws_id)
+                 | "closeTab" when List.length layout.workspaces > 1 ->
+                     apply (fun () -> S.close_workspace st w.ws_id)
+                 | "moveTab" when before = "" -> apply (fun () -> S.reorder_workspace st w.ws_id (-1))
+                 | "moveTab" -> (match tab before with
+                     | Some dest when dest.ws_id <> w.ws_id ->
+                         apply (fun () -> S.reorder_workspace st w.ws_id dest.ws_id)
+                     | _ -> invalid)
+                 | _ -> invalid))
+       | "focusPane" | "closePane" ->
+           (match pane id with
+            | Some l when op = "closePane" && List.length (L.workspace_leaves active) > 1 ->
+                apply (fun () -> S.close_leaf st l.leaf_id)
+            | Some l when op = "focusPane" ->
+                apply (fun () -> if L.find_leaf l.leaf_id active.root = None
+                  then S.restore_leaf st l.leaf_id else S.focus st l.leaf_id)
+            | _ -> invalid)
+       | _ -> invalid)
+  | _ -> Error Plugin_protocol.Unsupported
 
 let plugin_host_info () =
   let model = Runtime.model () in
@@ -543,6 +640,7 @@ let plugin_host_info () =
 let () =
   Plugin_broker.navigation_hook := Some plugin_navigation_hook;
   Plugin_broker.host_info_hook := Some plugin_host_info;
+  Plugin_broker.workspace_hook := Some workspace_request;
   (* toolbar contributions render in plugins_toolbar and shortcut chords
      dispatch through the global key handler — both consumers are live *)
   Plugin_broker.chrome_wired := true
@@ -556,6 +654,8 @@ let load_dictionary () =
    | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction")
 
 let boot (window : Boot.window) =
+  Graph_registry.install ();
+  Native_shortcuts.install ();
   let t2 = perf_ms () in
   Graph.boot_trace := Daemon_client.boot_trace;
   ignore
@@ -624,6 +724,8 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Logseq_codemirror.register registry;
   Logseq_katex.register registry;
   Logseq_editor.register registry;
+  Settings_server_view.agent_access := Agent_controls.mcp_view;
+  Native_plugins.install registry;
   let app =
     let view = match window with
       | Quick_capture _ -> View.quick_capture
@@ -635,6 +737,8 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   in
   current_app := Some app;
   Dom_ext.doc_elements_provider := collect_elements;
+  Dom_ext.node_by_id_provider := Some (collect_elements, node_by_id);
+  Dom_ext.simple_selector_provider := Some (collect_elements, nodes_by_simple_selector);
   Dom_ext.node_alive_provider := (fun id ->
     match !current_app with
     | Some app -> Lui_runtime.node_live (Lui_app.runtime app) id
@@ -666,7 +770,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
       | Some app -> Some (ext_snapshot (Lui_app.runtime app) id)
       | None -> None);
   Platform.pre_dispatch_hook := Dom_ext.note_input_event;
-  Platform.post_dispatch_hook := Dom_ext.default_event;
+  Platform.post_dispatch_hook := Dom_ext.default_event ~open_link:Plugin_slots.open_link;
   (match Sys.getenv_opt "LOGSEQ_DUMP" with
    | Some _ ->
        Platform.add_document_listener "click" (fun payload ->
@@ -687,10 +791,22 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   let flush_app () = app_flush_checked app in
   Runtime.app_send :=
     (fun action ->
+      (match action with
+       | Action.Boot_graph_ready _ | Action.Boot_failed _ | Action.Graph_closed ->
+           Agent_host.invalidate ()
+       | Action.Toast_push {toast_kind="error"; toast_text; _} ->
+           Ui_services.log_error_message toast_text
+       | _ -> ());
       let changed = Lui_app.send app action in
       Sdk_config.sync_markdown_mirror action;
       (match action with
-       | Action.Boot_graph_ready (repo, _) when window = Main -> Native_backup.start repo
+       | Action.Boot_graph_ready _ | Action.Graph_config_loaded _ | Action.Graph_closed ->
+           Keymap_data.reload_shortcuts ()
+       | _ -> ());
+      (match action with
+       | Action.Boot_graph_ready (repo, _) when window = Main ->
+          Graph_registry.register repo;
+          Native_backup.start repo
        | Action.Graph_config_loaded _ -> !config_changed ()
        | Action.Graph_closed -> Native_backup.stop ()
        | _ -> ());
@@ -955,7 +1071,7 @@ let update_editor_model ?sink ?(typing = true) block_id update =
 let pump () =
   with_entry_lock (fun () ->
       let t0 = perf_ms () in
-      Host.drain ();
+      Host.drain_turn ();
       perf_mark "pump.drain" t0;
       let t1 = perf_ms () in
       (match !current_app with
@@ -984,12 +1100,77 @@ let prepare_window_close () =
   (* The window can accept another annotation while editor saves drain. *)
   Pdf.await_writes ()
 
+let pane_drop_target layout (leaf : Layout_model.leaf) hit =
+  let open Layout_model in
+  let editable page = not page.Model.page_recycled in
+  let document uuid = match hit with
+    | Some _ -> hit
+    | None -> Option.map (fun id -> id, false) uuid in
+  let journals () = match (Runtime.model ()).journals with
+    | [page] when editable page -> document page.page_uuid
+    | _ -> hit in
+  if not (tiled (active layout)) && Layout_state.route_target layout = Some leaf.leaf_id then
+    let model = Runtime.model () in
+    match model.route, model.route_page with
+    | Model.Home, _ | Model.Journals, _ -> journals ()
+    | Model.Page "Recycle", _ -> None
+    | (Model.Page _ | Model.Page_block _ | Model.Block_zoom _ | Model.Library), Some page
+      when editable page -> document page.page_uuid
+    | _ -> None
+  else
+    match Pane_items.find_item leaf.leaf_id with
+    | Some item when editable item.page -> document item.uuid
+    | None when leaf.payload = Home -> journals ()
+    | _ -> None
+
+(* Resolve the destination at mouse-up. A tool pane can own keyboard focus
+   while an unrelated document is still the active route. *)
+let enqueue_pane_drop ~pane hit content =
+  with_entry_lock (fun () ->
+    let open Layout_model in
+    let ( let* ) = Option.bind in
+    let destination =
+      let* () = match content with
+        | `Text (text, _) when String.trim text = "" -> None
+        | _ -> Some () in
+      let* st = !Layout_state.st_ref in
+      let layout = Runtime.signal_get st.layout in
+      let* leaf = find_leaf_in layout pane in
+      match leaf.payload with
+      | Home | Page _ | Anchored_page _ | Block _ when not (Ui_services.env_publishing ()) ->
+          let* target, sibling = pane_drop_target layout leaf hit in
+          Some (st, target, sibling)
+      | _ -> None in
+    Option.iter (fun (st, target, sibling) -> Host.enqueue (fun () ->
+      Layout_state.focus st pane;
+      match content with
+      | `Png bytes ->
+          Option.iter (fun (upload : Editor_actions.asset_upload) ->
+            let upload = { upload with upload_target = target; upload_sibling = sibling;
+              upload_empty = false } in
+            Asset_dom.upload_png ~upload bytes)
+            (Editor_actions.capture_asset_upload ~drop_target:target ())
+      | `Text (text, source) ->
+          let title, props =
+            match source with
+            | Some url when String.starts_with ~prefix:"https://" url ||
+                            String.starts_with ~prefix:"http://" url ->
+                text ^ "\n\n— " ^ url,
+                [Wire.String "logseq.property.node/display-type", Wire.Keyword "quote"]
+            | _ -> text, [] in
+          let block = Wire.Map
+            ([Wire.String "block/uuid", Wire.Uuid (Platform.random_uuid ());
+              Wire.String "block/title", Wire.String title] @ props) in
+          ignore (Outliner_ops.apply_and_refresh ~opts:(Outliner_ops.op_opts "insert-blocks")
+            [Outliner_ops.insert_blocks ~bottom:(not sibling) [block] target ~sibling]))) destination;
+    Option.is_some destination)
+
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
 
-let enqueue_system_appearance dark =
+let enqueue_system_appearance ?(refresh = false) dark =
   Host.enqueue (fun () ->
-    if Host.prefers_dark () <> dark then begin
+    if refresh || Host.prefers_dark () <> dark then begin
       Host.set_dark dark;
       if Ui_services.theme_mode () = "system" then
         Settings_view.apply_theme_dom (if dark then "dark" else "light")
@@ -1081,8 +1262,14 @@ let platform_event payload =
           Host.enqueue (fun () ->
             Editor_actions.focus_pending ();
             Editor_keys.on_native_node_rect ()))
-      else if name = "node-natural-size" then
-        Dom_ext.note_node_natural_size json
+      else if name = "node-natural-size" then (
+        Dom_ext.note_node_natural_size json;
+        match Dom_ext.num_prop "nodeId" json, Dom_ext.str_prop "url" json,
+              Dom_ext.num_prop "width" json, Dom_ext.num_prop "height" json with
+        | Some node, Some url, Some width, Some height ->
+            Render_inline.image_loaded (int_of_float node) ~url
+              ~width:(int_of_float width) ~height:(int_of_float height)
+        | _ -> ())
       else if
         name = "caret-rect" || name = "selection-rects" || name = "offset-at"
         || name = "line-ranges" || name = "scroll-height"
@@ -1142,9 +1329,10 @@ let keyboard_event node payload values =
     prevented, take_patches_dbg "keyboard")
 
 let dispose () =
-  (* daemons deliberately outlive the app — they keep the repo admitted
-     and the graph open so the next launch attaches instantly *)
   with_entry_lock (fun () ->
+    Agent_host.invalidate ();
+    Native_plugins.shutdown ();
+    Daemon_client.dispose ();
     Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();
     Platform.cancel_clipboard_writes ();

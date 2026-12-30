@@ -1,27 +1,7 @@
+open Probe_support
 open Plugin_protocol
 
-let check name value = if not value then failwith name
 let success = function Ok value -> value | Error error -> failwith (error_name error)
-let repo = "logseq_db_quickjs_ui_probe"
-let model = ref Model.initial
-
-let spin ready =
-  let deadline = Unix.gettimeofday () +. 20. in
-  let rec loop () =
-    Host.drain ();
-    if not (ready ()) then begin
-      if Unix.gettimeofday () > deadline then failwith "ui probe deadline";
-      Thread.delay 0.001;
-      loop ()
-    end in
-  loop ()
-
-let promise task =
-  spin (fun () -> match task.Js.Promise.state with Js.Promise.Pending -> false | _ -> true);
-  match task.Js.Promise.state with
-  | Js.Promise.Resolved value -> value
-  | Js.Promise.Rejected error -> raise error
-  | Js.Promise.Pending -> assert false
 
 let observe task =
   let result = ref None in
@@ -120,6 +100,46 @@ let runtime_urls application root =
   in
   List.rev (walk root [])
 
+let plugin_viewport_probe application scheduler =
+  let scope = Signal.scope "plugin-viewport-probe" in
+  let context = Lui_ui.context application scope in
+  let button icon children = Plugin_ui.Button {
+    label = "Send"; on_press = 1; variant = Primary; icon; children } in
+  let view token child = Plugin_ui.Scroll {
+    child; viewport = Some (`End, token); orientation = Scroll_vertical } in
+  let tree = view 0 (button None [||]) in
+  let state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root = Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree) in
+  let rec find prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+          |> Option.map (Lui_protocol.Property_map.mem prop) with
+    | Some true -> Some node
+    | _ -> List.find_map (find prop) (Lui_runtime.children application node) in
+  let viewport () = Option.get (find Lui_protocol.ScrollEndPin root) in
+  let compact () =
+    match find Lui_protocol.HeightValue root with
+    | None -> false
+    | Some node ->
+        let props = Hashtbl.find application.Lui_runtime.runtime_properties node in
+        Lui_protocol.Property_map.find_opt Lui_protocol.HeightValue props = Some (Lui_protocol.IntValue 28) in
+  let update tree = Signal.set state tree; ignore (Lui_runtime.flush application) in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let original = viewport () in
+  check "plugin text button uses the compact height" (compact ());
+  update (view 0 (button (Some "plus") [||]));
+  check "plugin icon button uses the compact height" (compact ());
+  check "changing content preserves the viewport" (original = viewport ());
+  update (view 1 (button None [| probe_text "Preview" |]));
+  check "reset token replaces the viewport" (original <> viewport ());
+  check "composite buttons size to their content" (not (compact ()));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -128,7 +148,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -153,7 +173,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -236,7 +256,7 @@ let wheel_zoom_probe application scheduler =
         Plugin_ui.Canvas { canvas with zoom_enabled = true; on_viewport = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -301,7 +321,8 @@ let math_render_probe application scheduler =
                 ; icon = None
                 ; children =
                     [| Plugin_ui.Column
-                         { gap = 4
+                         { layout = None
+                         ; gap = 4
                          ; padding = 0
                          ; padding_horizontal = None
                          ; padding_vertical = None
@@ -536,29 +557,102 @@ let progressive_stream_probe () =
        | None -> false)
   end
 
+let check_column_layout tree =
+  let module C = Lui.Custom_layout in
+  let token = match tree with
+    | Plugin_ui.Column { layout = Some token; _ } -> token
+    | _ -> failwith "missing authorized column layout" in
+  let clock = ref 0. in
+  let tick = ref 0. in
+  let budget = Plugin_layout.create ~now:(fun () -> clock := !clock +. !tick; !clock) in
+  let algorithm = Plugin_layout.algorithm budget token in
+  let place width =
+    C.plan ~width ~children:[|C.Constrained; C.Constrained|]
+      ~natural_width:(fun _ -> failwith "constrained layout queried intrinsic width")
+      ~height_at:(fun i ~width:_ -> if i = 0 then 37. else 42.) algorithm in
+  let plan width = Plugin_layout.begin_frame budget; place width in
+  let wide = Result.get_ok (plan 400.) in
+  check "column callback allocates equal tracks" (wide.height = 42.
+    && wide.frames.(0).width = 200. && wide.frames.(1).x = 200.);
+  let narrow = Result.get_ok (plan 240.) in
+  check "column callback receives measured heights" (narrow.height = 79.
+    && narrow.frames.(1).x = 0. && narrow.frames.(1).y = 37.);
+  tick := 0.006;
+  check "two callbacks share a frame budget" (Result.is_error (plan 400.));
+  tick := 0.;
+  check "new frame renews the budget" (Result.is_ok (plan 400.));
+  tick := 0.003;
+  let invalidations = ref 0 in
+  let frame () =
+    Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+    List.map (fun width -> Result.is_ok (place width)) [420.; 440.; 460.] in
+  check "first pair spends this frame" (frame () = [true; false; false]);
+  check "second pair gets the next frame" (frame () = [true; true; false]);
+  check "last pair recovers without changing width"
+    (frame () = [true; true; true] && !invalidations = 2);
+  tick := 0.;
+  Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+  check "completed layouts need no retry" (!invalidations = 2);
+  fun () -> check "unload retires column callbacks" (Result.is_error (plan 420.))
+
+let runner_shutdown_probe () =
+  let id = success (plugin_id "runner-shutdown-probe") in
+  let source = {|export async function run(host) {
+    await host.useSettingsSchema([{key:"order",type:"string"}]);
+    let order = [];
+    await host.subscribeEvent("theme", async (current, event) => {
+      if (event.mode === "hold") {
+        for (let i = 0; i < 100; i++) await Promise.resolve();
+      }
+      order.push(event.mode);
+      await current.updateSetting("order", order.join(","));
+      return [];
+    });
+    return [];
+  }|} in
+  let runner = success (task (Plugin_runner.start_commands ~renderers:[] ~id
+    ~grants:[Editor_command] ~source)) in
+  let services, reads, writes = Plugin_read_services.capture_editor ~id in
+  let fire value consumed =
+    Plugin_runner.fire_event ~consumed ~writes runner Event_theme_changed
+      ~args:(Json.Object ["mode", Json.String value]) services reads in
+  let order () =
+    List.find_map
+      (fun (entry, value) ->
+        if settings_key entry = "order" then Some value else None)
+      (Plugin_runner.settings_snapshot runner) in
+  let normal_ack = ref 0 in
+  let send value = fire value (fun () -> incr normal_ack) in
+  send "hold";
+  check "shutdown probe blocks its first invocation" (Plugin_runner.invoking runner);
+  List.iter send ["one"; "two"; "three"];
+  spin (fun () -> !normal_ack = 4);
+  check "queued discrete callbacks keep FIFO order"
+    (order () = Some (Json.String "hold,one,two,three"));
+  let acks = Array.make 5 0 in
+  Array.iteri (fun index mode -> fire mode (fun () -> acks.(index) <- acks.(index) + 1))
+    [|"hold"; "four"; "five"; "six"; "seven"|];
+  check "shutdown probe is busy before close" (Plugin_runner.invoking runner);
+  Plugin_runner.discard runner;
+  spin (fun () -> Array.for_all ((<) 0) acks);
+  Host.drain ();
+  check "close settles each invocation once" (Array.for_all ((=) 1) acks)
+
+let runner_start_cancellation_probe () =
+  let id = success (plugin_id "runner-start-cancel-probe") in
+  let source = {|export async function run(host) { return []; }|} in
+  let starting = Plugin_runner.start_commands ~renderers:[] ~id ~grants:[Editor_command] ~source in
+  Ui_task.cancel starting;
+  Host.drain ();
+  let registered = ref false in
+  Plugin_runner.iter_instances (fun live _ ->
+    if live = "runner-start-cancel-probe" then registered := true);
+  check "cancelling activation forgets its own runner instance" (not !registered)
+
 let run path =
-  check "owned graph root" (Sys.file_exists
-    (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
-  let owner = Thread.id (Thread.self ()) in
-  Platform.install_ui_services ~paints_caret:true
-    ~assert_owner:(fun () -> check "owner thread" (Thread.id (Thread.self ()) = owner))
-    ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops
-    ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
-  Runtime.read_model := (fun () -> !model);
-  let worker = Worker_client.create () in
-  Runtime.worker := Some worker;
-  let invoke name args = promise (Worker_client.invoke worker name args) in
-  ignore (invoke "thread-api/create-or-open-db" [
-    Wire.String repo;
-    Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
-  model := {Model.initial with repo=Some repo};
-  let scheduler = Signal.scheduler () in
-  let backend = {Lui_protocol.backend_profile=Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost;
-    apply_batch=(fun _ -> true)} in
-  let application = Lui_runtime.create scheduler backend in
-  Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
-  Runtime.schedule_flush := (fun callback -> callback ());
+  let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
+  plugin_viewport_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
@@ -575,6 +669,12 @@ let run path =
         "kind", Json.String "popup"; "chrome", Json.String "bare"]) with
    | Error _ -> check "invalid surface chrome rejected" true
    | Ok _ -> failwith "invalid surface chrome accepted");
+  let module L = Workspace_sdk.Layout in
+  let sections = Workspace_sdk.Sidebar.content in
+  let tabs () = L.tabs ~count:6 ~active:3 ~width:(Some 800) ~previous:0 in
+  let split () = L.arrange ~width:800 [0.5; 0.5] in
+  let canvas () = L.canvas ~tiled:false ~tool:false in
+  let initial_workspace = tabs (), split (), canvas (), sections () in
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
@@ -582,14 +682,63 @@ let run path =
   let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  check "installed layout overrides the cached canvas and tab geometry"
+    (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
+     split () = [0,400; 405,400]);
+  let custom_sidebar () = sections () = `Surface "ui-probe/reading" in
+  check "sidebar is bound to its owning plugin" (custom_sidebar ());
+  let sidebar_plugin code =
+    let source = "export async function run(host) { " ^ code ^ " return []; }" in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:(success (plugin_id "sidebar-probe"))
+      ~grants:[Editor_command] ~source) in
+  let surface = "await host.registerSurface({key:'reading',title:'Reading',kind:'sidebar'});" in
+  let projection = "await host.registerWorkspaceProvider('sidebar','compact',() => " ^
+    "({header:['graph'],body:['recents','favorites']}));" in
+  let alternate = success (sidebar_plugin projection) in
+  check "a section provider can replace a custom tree"
+    (sections () = `Sections ([`Graph], [`Recents; `Favorites]));
+  Plugin_host.unload_command_plugin alternate;
+  check "removing the section provider restores the tree" (custom_sidebar ());
+  List.iter (fun code ->
+    check "failed activation cannot replace the current sidebar"
+      (Result.is_error (sidebar_plugin code) && custom_sidebar ()))
+    [surface; surface ^ projection; projection ^ surface;
+     surface ^ "await host.setUiTree('reading',{type:'bad'});"];
+  let foreign =
+    "await host.registerSurface({key:'other',title:'Other',kind:'pane'});" ^
+    "await host.setUiTree('other',{type:'column',layout:'pair',children:[]});" in
+  let duplicate = "await host.registerWorkspaceProvider('ui.layout','pair',()=>[]);" in
+  List.iter (fun code ->
+    check "column layouts require a unique local registration"
+      (Result.is_error (sidebar_plugin code))) [foreign; duplicate ^ duplicate];
+  let overlay body =
+    let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
+      "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
+    let id = success (plugin_id "override-probe") in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants:[Editor_command] ~source)
+    |> success in
+  let second = overlay "return [[0,500],[505,320]];" in
+  check "later provider takes precedence" (split () = [0,500; 505,320]);
+  Plugin_host.unload_command_plugin second;
+  check "unloading restores the previous provider" (split () = [0,400; 405,400]);
+  List.iter (fun body ->
+    let broken = overlay body in
+    check "bad projection restores earlier provider" (split () = [0,400; 405,400]);
+    check "failed contribution does not retire other plugin features"
+      (Plugin_runner.current broken.Plugin_host.runner && canvas () = `Panes);
+    Plugin_host.unload_command_plugin broken)
+    ["return [[0,500],[2,320]];"; "return [[0,500]];"; "throw Error('bad layout');";
+     "return Promise.resolve([]);"; "while (true) {}"];
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "four surfaces registered" (List.length surfaces = 4);
+  check "six surfaces registered" (List.length surfaces = 6);
+  check "only panes are workspace destinations"
+    (Plugin_popup_view.destinations () = ["ui-probe/study", "Study"]);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "late-panel" ]);
+     = [ "main"; "growth"; "churn"; "study"; "late-popup"; "reading" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -600,7 +749,8 @@ let run path =
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
   check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
 
-  let chrome_items = Plugin_host.portable_chrome () in
+  let chrome_items = Plugin_host.portable_chrome_items ()
+    |> List.map (fun item -> item.Plugin_host.chrome_descriptor) in
   check "eight toolbar contributions and one shortcut" (List.length chrome_items = 9);
   let toolbar, overflow = Plugin_host.toolbar_groups () in
   let keys = List.map (fun item -> Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor) in
@@ -645,6 +795,8 @@ let run path =
             (Plugin_host.portable_surfaces ()) with
     | Some surface -> surface
     | None -> failwith ("missing surface " ^ key) in
+  let after_unload = check_column_layout
+      (Option.get (surface_of "study").Plugin_host.surface_tree) in
   let surface_text surface =
     match surface.Plugin_host.surface_tree with
     | Some node -> find_text node
@@ -700,15 +852,29 @@ let run path =
     | _ -> failwith "unexpected child kinds" in
 
   let services, reads, writes = Plugin_read_services.capture_editor ~id in
-  let fire slot args =
-    match task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads) with
+  let invoke key slot args =
+    let descriptor = (surface_of key).Plugin_host.surface_descriptor in
+    let slot, args = Plugin_protocol.surface_event descriptor ~slot ~args in
+    Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads in
+  let fire ?(key = "main") slot args =
+    match task (invoke key slot args) with
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
+  let sidebar_children () =
+    children_of (Option.get (surface_of "reading").Plugin_host.surface_tree) in
+  let review_slot = match (sidebar_children ()).(1) with
+    | Plugin_ui.Button b -> b.on_press
+    | _ -> failwith "missing sidebar button" in
+  fire ~key:"reading" review_slot Json.Null;
+  check "sidebar event publishes a new tree"
+    (text_is "Reviews: 1" (sidebar_children ()).(0));
   fire press_slot Json.Null;
   check "button press increments" (text_is "count:1 text: enabled:true label:def" (tree_of ()));
 
   fire input_slot (Json.Object ["value", Json.String "hi"]);
+  check "sidebar reacts to values shared with a popup"
+    (text_is "hi" (sidebar_children ()).(2));
   check "input change updates text" (text_is "count:1 text:hi enabled:true label:def" (tree_of ()));
 
   fire toggle_slot Json.Null;
@@ -721,22 +887,19 @@ let run path =
         [ "graph", Json.Object ["name", Json.String "testgraph"]
         ; "preferences", Json.Object ["dateFormat", Json.String "yyyy-MM-dd"] ]);
   Plugin_broker.navigation_hook :=
-    Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
+    Some (fun target -> navigated := target :: !navigated);
   fire nav_slot Json.Null;
   check "host info projection round-trips"
     (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
-  let late_surface = surface_of "late-panel" in
-  check "registerPanel accepts the panel descriptor vocabulary"
-    (Plugin_protocol.surface_kind_of late_surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel
-     && Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
+  let late_surface = surface_of "late-popup" in
+  check "a popup keeps its chrome and size"
+    (Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
         = Plugin_protocol.Frameless
      && Plugin_protocol.surface_width_of late_surface.Plugin_host.surface_descriptor = Some 0.5
      && Plugin_protocol.surface_height_of late_surface.Plugin_host.surface_descriptor = Some 0.5);
-  check "registerPanel binds its view" (surface_text late_surface = Some "first");
+  check "a popup binds its view" (surface_text late_surface = Some "first");
   check "journal navigation recorded"
-    (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
-  check "sidebar page navigation recorded"
-    (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
+    (!navigated = [Plugin_protocol.Navigate_journal "2026-12-03"]);
 
 
   (* pen overlay regression (mark-map device failure): strokes committed
@@ -819,7 +982,7 @@ let run path =
   (* rapid user-driven events must queue and all land: a burst of presses
      exercises the busy/queued flush path that kills runtimes on device *)
   let burst = List.init 8 (fun _ ->
-    observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
+    observe (invoke "main" press_slot Json.Null)) in
   List.iter (fun pending -> ignore (await pending)) burst;
   spin (fun () -> text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
   check "burst of rapid presses all land" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
@@ -881,7 +1044,7 @@ let run path =
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
         | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
-        | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
+        | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
       let plugin = Plugin_protocol.plugin_id_value plugin in
@@ -914,9 +1077,9 @@ let run path =
   spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
-  spin (fun () -> surface_text (surface_of "late-panel") = Some "second");
-  check "registerPanel view re-renders on state write"
-    (surface_text (surface_of "late-panel") = Some "second");
+  spin (fun () -> surface_text (surface_of "late-popup") = Some "second");
+  check "a popup re-renders on state write"
+    (surface_text (surface_of "late-popup") = Some "second");
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
 
 
@@ -987,10 +1150,7 @@ let run path =
    | None -> ()
    | Some error -> failwith ("network probe server: " ^ error));
 
-  (* Layout-switch regression: toggling between two layouts of 128 replaced
-     controls allocates 128 slots and drops the other 128 in the same
-     invocation. Releases must travel as one bounded request, and the dropped
-     slots must really come back once the panel returns to its bare shape. *)
+  (* Adding 256 buttons must stay within a single invocation's host call budget. *)
   let churn_node () =
     match (surface_of "churn").Plugin_host.surface_tree with
     | Some node -> node
@@ -1007,27 +1167,41 @@ let run path =
     | Plugin_ui.Column column -> Array.length column.children
     | _ -> -1 in
   let callbacks_before = Plugin_runner.callback_count runner.Plugin_host.runner in
-  fire churn_slot Json.Null;
-  check "flat layout has header plus 128 controls" (churn_children () = 129);
+  fire ~key:"churn" churn_slot Json.Null;
+  check "flat layout has header plus 256 controls" (churn_children () = 257);
   check "first layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "flat layout allocated its controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "flat layout uses one dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "nested layout wraps the controls" (churn_children () = 2);
   check "second layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "nested layout reclaimed the flat controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "nested layout keeps the dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "bare layout restored" (churn_children () = 1);
   check "obsolete layout slots reclaimed"
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
+  after_unload ();
+  check "unloading restores all built-in projections"
+    ((tabs (), split (), canvas (), sections ()) = initial_workspace);
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+
+  let replacement = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  let popup = Plugin_host.Popup_visible.get_or_init scheduler None in
+  let selection = Some ("ui-probe", "late-popup", None) in
+  Runtime.signal_set popup selection;
+  Plugin_host.unload_command_plugin runner;
+  check "stale unload preserves the replacement popup" (Runtime.signal_get popup = selection);
+  Plugin_host.unload_command_plugin replacement;
+  check "current unload closes its popup" (Runtime.signal_get popup = None);
+  runner_shutdown_probe ();
+  runner_start_cancellation_probe ();
 
   (* A runnable invocation that spans more than one QuickJS poll slice must
      hand control back to the native mailbox between slices. Each slice is a

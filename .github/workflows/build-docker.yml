@@ -38,6 +38,7 @@ jobs:
       - name: Set up Babashka
         uses: DeLaGuardo/setup-clojure@13.5
         with:
+          cli: '1.12.4.1618'
           bb: ${{ env.BABASHKA_VERSION }}
 
       - name: Set up OCaml

@@ -187,6 +187,10 @@ let test_folded_pointer_drag () =
   let drag_to target = input (input entered 4 false) target true in
   let pressed = input entered 4 false in
   check "same-position press stays folded" (M.revealed_delims pressed = []);
+  let nested = M.at_read_hit (M.select (M.create "**~~abc~~**") ~anchor:5 ~focus:5) in
+  let replace_to offset = (M.insert_text (input nested offset true) "X").source in
+  eqs "forward drag keeps nested closers" "**~~aX~~**" (replace_to 11);
+  eqs "backward drag keeps nested openers" "**~~Xbc~~**" (replace_to 0);
   let dragged = input (input pressed 5 true) 7 true in
   eq "folded drag selects cde" (Some (4, 7)) (M.selection_range dragged)
     (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
@@ -219,6 +223,12 @@ let test_concealed_delimiter_delete () =
   let enter caret =
     M.at_read_hit (M.select (M.create "foo **bold** bar") ~anchor:caret ~focus:caret)
   in
+  List.iter (fun intent ->
+    let model = Edit_input.handle ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        (enter 8) (Edit_input.Delete intent) in
+    eqs "line deletion preserves hidden markers" "foo **bold** bar" model.source;
+    check "line deletion reveals markers in place" (model.caret = 8 && M.revealed_delims model <> []))
+    [Edit_input.Del_line_backward; Edit_input.Del_line_forward];
   let backward = M.delete_backward (enter 7) in
   eqs "backspace deletes the visible letter" "foo **old** bar" backward.M.source;
   eqi "visible-letter backspace caret" 6 backward.M.caret;
@@ -382,6 +392,12 @@ let test_deletes () =
   let m6 = { (M.create "e\xcc\x81x") with M.caret = 3 } in
   let m6 = M.delete_backward m6 in
   eqs "combining backspace" "x" m6.M.source;
+  List.iter (fun (text, backward, forward) ->
+    let m = M.create ("A" ^ text ^ "B") in
+    eqs ("backspace " ^ text) backward
+      (M.delete_backward { m with caret = 1 + String.length text }).source;
+    eqs ("delete " ^ text) forward (M.delete_forward { m with caret = 1 }).source)
+    [ "한", "AB", "AB"; "X‍Y", "AX‍B", "AYB"; "कि", "AकB", "AिB" ];
   (* word delete *)
   let m7 = { (M.create "foo bar baz") with M.caret = 11 } in
   let m7 = M.delete_word_backward m7 in
@@ -465,6 +481,21 @@ let test_shape () =
   check "shape changes on resplit" (M.shape m3 <> s0);
   let m4 = M.set_source m "a [[x]] c" in
   check "shape changes on atomic" (M.shape m4 <> s0)
+
+let test_set_markup_collapsed_caret () =
+  let uuid = "123e4567-e89b-42d3-a456-426614174000" in
+  let source = "before [[" ^ uuid ^ "]] after" in
+  let atomic_end = String.length ("before [[" ^ uuid ^ "]]") in
+  let inside = atomic_end - 3 in
+  let model = M.select (M.create ~markup:false source) ~anchor:inside ~focus:inside in
+  let converted = M.set_markup model true in
+  eqi "markup conversion snaps a collapsed caret out of the reference"
+    atomic_end converted.M.caret;
+  let module D = Block_document in
+  let range = D.Selection.main (D.State.selection converted.document) in
+  eqi "markup conversion updates the document caret" atomic_end (D.Range.head range);
+  check "markup conversion does not select the reference"
+    (not (M.has_selection converted))
 
 let test_source_replacement () =
   let before = "prefix short suffix" in
@@ -551,7 +582,30 @@ let test_document_transactions units prefix emoji word =
   eqs "prior snapshot remains reusable" (prefix ^ "Y" ^ word ^ "\r\nend")
     (M.insert_text selected "Y").source
 
+let test_unicode_sequences () =
+  let open Unicode_edits in
+  let exercise units convert index seed =
+    let model = ref (M.create ~units "") in
+    let mode = match units with M.Bytes -> "bytes" | M.U16 -> "UTF-16" in
+    let target = "Run node deps/ui/_build/default/test/ui_test/test/test_main.js (Edit_model "
+                 ^ mode ^ "), failing prefix" in
+    run ~target ~seed ~steps:64 (fun first last replacement expected caret ->
+        let lo = index first and hi = index last in
+        let selected = M.select !model ~anchor:hi ~focus:lo in
+        let range = if lo = hi then None else Some (lo, hi) in
+        if M.selection_range selected <> range then failwith "selection";
+        model := M.insert_text selected (convert replacement);
+        if !model.source <> convert expected then failwith "source";
+        if !model.caret <> index caret || M.has_selection !model then failwith "caret")
+  in
+  for seed = 0 to 15 do
+    exercise M.Bytes Fun.id (fun p -> p.bytes) seed;
+    exercise M.U16 (fun s -> Ui_text.of_utf8 s |> Ui_text.to_string) (fun p -> p.units) seed
+  done
+
 let run () =
+  test_unicode_sequences ();
+  test_set_markup_collapsed_caret ();
   test_document_transactions M.Bytes "中" "🦉" "文";
   test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
   test_source_replacement ();

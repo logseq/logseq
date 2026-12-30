@@ -22,6 +22,7 @@ external options :
   getItemKey:(int -> string) ->
   overscan:int ->
   scrollMargin:float ->
+  initialOffset:float ->
   (* defer ResizeObserver work (rect + item measurement) to the next
      frame so layout written by onChange cannot re-trigger observers in
      the same delivery ("ResizeObserver loop completed with undelivered
@@ -46,6 +47,8 @@ external is_scrolling : t -> bool = "isScrolling" [@@mel.get]
 external scroll_direction : t -> string Js.Nullable.t = "scrollDirection" [@@mel.get]
 external measure_element : t -> element Js.Nullable.t -> unit
   = "measureElement" [@@mel.send]
+external resize_item : t -> int -> float -> unit = "resizeItem" [@@mel.send]
+
 external scroll_to_index : t -> int -> Js.Json.t -> unit
   = "scrollToIndex" [@@mel.send]
 external scroll_to_offset : t -> float -> unit = "scrollToOffset"

@@ -176,7 +176,6 @@
  :cmdk.action/create "Создать"
  :cmdk.action/filter "Фильтр"
  :cmdk.action/open "Открыть"
- :cmdk.action/open-in-sidebar "Открыть в боковой панели"
  :cmdk.action/search "Поиск"
  :cmdk.action/trigger "Выполнить"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Нажмите {1}, чтобы очистить фильтр поиска"
  :cmdk.tip/filter-results "Нажмите {1}, чтобы отфильтровать результаты поиска"
  :cmdk.tip/label "Подсказка:"
- :cmdk.tip/open-sidebar "Нажмите {1}, чтобы открыть поиск в боковой панели"
 
  :collaboration/email-address "Адрес электронной почты"
  :collaboration/invite "Пригласить"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "HTML ссылка"
  :command.editor/insert-youtube-timestamp "Вставить временную метку на Youtube"
  :command.editor/italics "Курсив"
- :command.editor/jump "Перейти"
  :command.editor/kill-line-after "Удалить строку после курсора"
  :command.editor/kill-line-before "Удалить строку до курсора"
  :command.editor/left "Переместить курсор влево / Открыть выбранный блок в начале"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Создать новый блок"
  :command.editor/new-line "Новая строка в блоке"
  :command.editor/open-edit "Редактировать выбранный блок"
- :command.editor/open-link-in-sidebar "Открыть ссылку на боковой панели"
- :command.editor/open-selected-blocks-in-sidebar "Открыть выбранные блоки в боковой панели"
  :command.editor/outdent "Уменьшить отступ блока"
  :command.editor/paste-text-in-one-block-at-point "Вставить текст в один блок в указанном месте"
  :command.editor/quick-add "Быстрое добавление"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Выполнить команду git"
 
- :command.sidebar/clear "Очистить всё на правой боковой панели"
- :command.sidebar/close-top "Закрыть верхний элемент на правой боковой панели"
- :command.sidebar/open-today-page "Открыть сегодняшнюю страницу на правой боковой панели"
 
  :command.ui/clear-all-notifications "Очистить все уведомления"
  :command.ui/customize-appearance "Настроить внешний вид"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Установить расширения из plugins.edn"
  :command.ui/select-theme-color "Выбрать доступные цвета темы"
  :command.ui/toggle-brackets "Переключить отображение скобок"
- :command.ui/toggle-contents "Переключить Контент на боковой панели"
  :command.ui/toggle-document-mode "Переключить режим документа"
  :command.ui/toggle-help "Переключить помощь"
  :command.ui/toggle-left-sidebar "Переключить левую панель"
- :command.ui/toggle-right-sidebar "Переключить правую панель"
  :command.ui/toggle-settings "Переключить параметры"
  :command.ui/toggle-theme "Переключение между тёмной/светлой темой"
  :command.ui/toggle-wide-mode "Переключить широкоформатный режим"
@@ -728,8 +718,6 @@
  :help/handbook "Руководство"
  :help/learn-more "Подробнее"
  :help/markdown-syntax "Markdown синтаксис"
- :help/open-link-in-sidebar "Открыть ссылку на боковой панели"
- :help/open-link-in-sidebar-action "Shift+клик по ссылке"
  :help/privacy "Политика конфиденциальности"
  :help/reference-autocomplete "Автодополнение ссылок на страницу"
  :help/release-notes "Примечания к выпуску"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} ресурсов пропущено. Подробности в консоли."
  :import/cannot-import-block-into-non-block-entity "Невозможно импортировать блок в не-блочную сущность."
  :import/db-edn-desc "Импорт EDN-экспорта графа БД в новый граф БД"
- :import/db-edn-title "EDN в граф БД"
  :import/debug-transit-desc "Импорт отладочного transit-файла в новый граф БД"
- :import/debug-transit-title "Отладочный Transit"
  :import/default-db-graph-behavior "Поведение графа БД по умолчанию"
  :import/empty-graph-name "Имя графа не может быть пустым."
  :import/extract-inline-code-snippets "Извлечь инлайн-код как подблоки"
@@ -935,7 +921,6 @@
  :nav/graph "Граф"
  :nav/help "Справка"
  :nav/home "Главная"
- :nav/invalid-jump-error "Недопустимый переход"
  :nav/journals "Журналы"
  :nav/plugins "Плагины"
  :nav/search "Поиск"
@@ -952,11 +937,6 @@
 
  :notification/copied "Скопировано"
 
- :onboarding.import/desc "Описание импорта"
- :onboarding.import/sqlite-desc "Импорт из базы данных SQLite"
- :onboarding.import/title "Импорт"
-
- :onboarding.import-option/desc "Вы можете импортировать данные из других приложений"
  :onboarding.import-option/title "Импорт данных"
 
  :onboarding.setup/desc "Рабочее пространство для ваших знаний"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Обновлять автоматически"
  :settings.advanced/developer-mode "Режим разработчика"
  :settings.advanced/developer-mode-desc "Режим разработчика помогает людям, участвующим в разработке расширений, более эффективно тестировать свои интеграции с Logseq"
- :settings.advanced/disable-sentry "Отправлять данные использования и диагностики в Logseq"
- :settings.advanced/disable-sentry-desc "Logseq никогда не будет собирать вашу локальную базу данных графов или продавать ваши данные"
  :settings.advanced/network-proxy "Прокси-сервер"
  :settings.advanced/server-url-warning "Ваши токены аутентификации Logseq будут отправляться на этот сервер, поэтому используйте только доверенный URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Навигация"
  :sidebar.left/recent-pages "Недавнее"
 
- :sidebar.right/close "Закрыть панель"
- :sidebar.right/close-all "Закрыть все панели"
- :sidebar.right/close-others "Закрыть другие панели"
- :sidebar.right/collapse "Свернуть панель"
- :sidebar.right/collapse-all "Свернуть все панели"
- :sidebar.right/collapse-others "Свернуть другие панели"
- :sidebar.right/expand "Развернуть панель"
- :sidebar.right/expand-all "Развернуть все панели"
- :sidebar.right/more "Ещё"
- :sidebar.right/open "Открыть на боковой панели"
- :sidebar.right/open-as-page "Открыть как страницу"
- :sidebar.right/resize-handle "Изменение размера правой боковой панели"
- :sidebar.right/toggle "Переключить правую панель"
 
  :storage/invalid-data-writing "Недопустимая запись данных."
  :storage/sqlitedb-error "Ошибка SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Страница удалена {1}"
  :storage.recycle/readonly "Корзина (только чтение)"
  :storage.recycle/restore "Восстановить"
- :storage.recycle/retention-desc "Удалённые страницы и блоки остаются здесь, пока их не восстановят или они не будут автоматически очищены через 30 дней."
+ :storage.recycle/retention-desc "Удалённые страницы остаются здесь, пока их не восстановят или они не будут автоматически очищены через 30 дней. Обычное удаление блоков необратимо."
  :storage.recycle/title "Корзина"
 
  :sync/assets-downloading-count "Загрузка активов ({1})"

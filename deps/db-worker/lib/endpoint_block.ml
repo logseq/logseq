@@ -22,11 +22,7 @@ let resolve_block_entity db (id_or_page_name : value) : entity option =
       | Some i -> entity db (Entity_id i)
       | None -> None)
   | Keyword k -> entity db (Ident k)
-  | String s ->
-      if Ldb.is_uuid_string s then
-        entity db (Lookup_ref ("block/uuid", Uuid s))
-      else
-        Option.bind (Ldb.first_page_by_name db s) (Ldb.ent_of_id db)
+  | String _ -> Ldb.get_page db id_or_page_name
   | _ -> None
 
 let block_has_children (db : db) (block_id : entity_id) : bool =
@@ -120,6 +116,9 @@ let plain_render_block ~cache db (block : entity) : bool =
   |> ( = ) []
 
 let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
+  let own_property_ids, direct_value =
+    Render_snapshot.direct_block_property_lookup ~cache db block.id
+  in
   Wire.Map
     (List.map
        (fun (position, idents) ->
@@ -132,10 +131,8 @@ let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
        (Render_snapshot.block_positioned_property_idents_by_position
           ~cache
           ~tag_ids:(Render_snapshot.tag_ids_of db block.id)
-          ~own_property_ids:
-            (Render_snapshot.direct_block_property_ids db block.id)
-          ~direct_value:(fun a ->
-            Property_maps.entity_direct_value db block.id a)
+          ~own_property_ids
+          ~direct_value
           db
           block.id))
 
@@ -149,13 +146,6 @@ let empty_render_display_properties =
     ; (Wire.keyword "hidden-properties", Wire.Array [])
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
-
-let display_properties_render_ctx ~cache db (block : entity)
-    ~show_empty_and_hidden_properties : Wire.t =
-  Display_properties.display_properties ~cache db block ~gallery_view:false
-    ~page_title:false ~sidebar_properties:false ~tag_dialog:false
-    ~publishing:false ~state_hide_empty_properties:false
-    ~show_empty_and_hidden_properties
 
 let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
@@ -173,18 +163,20 @@ let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wir
   in
   Wire.Map m
 
-let render_property_parts ~cache db (block : entity)
+let render_property_parts ~state_hide_empty_properties ~cache db (block : entity)
     ~show_empty_and_hidden_properties =
   let plain = plain_render_block ~cache db block in
   if plain then Wire.Map [], empty_render_display_properties
   else
     block_positioned_properties_map ~cache db block,
-    display_properties_render_ctx ~cache db block ~show_empty_and_hidden_properties
+    Display_properties.display_properties ~cache db block ~gallery_view:false
+      ~page_title:false ~tag_dialog:false
+      ~publishing:false ~state_hide_empty_properties ~show_empty_and_hidden_properties
 
 let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   let positioned, display =
-    render_property_parts ~cache db block ~show_empty_and_hidden_properties
+    render_property_parts ~state_hide_empty_properties:false ~cache db block ~show_empty_and_hidden_properties
   in
   Wire.Map
     (Wire.as_map block_map
@@ -219,7 +211,7 @@ let assoc_root_render_data ~cache db (block : entity)
      |> Plain_value.assoc "block.temp/page-display-properties"
           (Display_properties.display_properties ~cache db block
              ~gallery_view:false ~page_title:true
-             ~sidebar_properties:false ~tag_dialog:false ~publishing:false
+             ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
              ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/bidirectional-properties"
@@ -267,9 +259,10 @@ let wire_merge (a : (Wire.t * Wire.t) list) (b : (Wire.t * Wire.t) list) =
    get-block-and-children
    --------------------------------------------------------------- *)
 
-let block_refs_count_dispatch db (block_id : entity_id) : int option =
+let block_refs_count_dispatch ?(cache = Render_snapshot.new_batch_cache ()) db
+    (block_id : entity_id) : int option =
   Render_snapshot.block_refs_count
-    ~cache:(Render_snapshot.new_batch_cache ())
+    ~cache
     ~tag_ids:(Render_snapshot.tag_ids_of db block_id)
     ~ident_v:
       (match Seq.uncons (datoms db Eavt ~e:block_id ~a:"db/ident" ()) with
@@ -337,6 +330,8 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
                let child_map_base =
                  Plain_value.entity_forward_map db child
                    ~include_derived:(not opts.gb_include_property_block)
+                   ~resolved:cache.Render_snapshot.title_refs_pages
+                   ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
                in
                let child_map =
                  match opts.gb_render_data with
@@ -369,10 +364,13 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
              large pages. *)
           render_data_block_map db block
         else
+          let all_datoms = List.of_seq (datoms db Eavt ~e:block.id ()) in
           let forward =
             Plain_value.entity_forward_map db block
+              ~all_datoms
               ~properties:opts.gb_properties
               ~include_derived:(not opts.gb_include_property_block)
+              ~resolved:cache.Render_snapshot.title_refs_pages
               ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
           in
           let merged =
@@ -391,7 +389,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               Wire.Map
                 (Plain_value.assoc "block/properties"
                    (Wire.Map
-                      (Display_properties.display_properties_for_block ~cache db
+                      (Display_properties.display_properties_for_block ~cache ~all_datoms db
                          block))
                    (Wire.as_map merged))
             else merged
@@ -402,7 +400,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               (Plain_value.assoc "block.temp/property-keys"
                  (Wire.Array
                     (List.map Wire.keyword
-                       (Display_properties.block_property_keys ~cache db block)))
+                       (Display_properties.block_property_keys ~cache ~all_datoms db block)))
                  (Wire.as_map merged))
       in
       let block_map =
@@ -453,13 +451,18 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
         in
         let m =
           if opts.gb_reference_breadcrumb then
-            let breadcrumb =
+            let crumbs =
               Block_breadcrumb.block_breadcrumb ~depth:1000 db (Entity_view.of_entity block)
-              |> List.map (fun attrs ->
+            in
+            let titles = Block_breadcrumb.breadcrumb_ref_titles db ~nodes:[] ~crumbs in
+            let breadcrumb =
+              crumbs |> List.map (fun attrs ->
                      Wire.Map (List.map (fun (a, v) ->
                          Wire.keyword a, Ds_wire.transit_of_value v) attrs))
             in
-            Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m
+            let m = Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m in
+            Plain_value.assoc "block.temp/breadcrumb-ref-titles"
+              (Wire.Map (List.map (fun (u, t) -> Wire.Uuid u, Wire.String t) titles)) m
           else m
         in
         Wire.Map m
@@ -573,8 +576,8 @@ let result_blocks (result : Wire.t) : Wire.t list =
        | None -> children)
   | _ -> []
 
-let assoc_block_metadata db conflicts_by_block commented_block_uuids
-    now_ms render_data (block : Wire.t) : Wire.t =
+let assoc_block_metadata ~cache db conflicts_by_block commented_block_uuids
+    now_ms render_data include_task_spent_time (block : Wire.t) : Wire.t =
   let m = Wire.as_map block in
   let block_id =
     match Plain_value.map_get "db/id" m with
@@ -589,25 +592,25 @@ let assoc_block_metadata db conflicts_by_block commented_block_uuids
   let m =
     m
     |> Plain_value.assoc "block.temp/refs-count"
-         (match block_refs_count_dispatch db block_id with
+         (match block_refs_count_dispatch ~cache db block_id with
           | Some n -> Wire.Int n
           | None -> Wire.Nil)
     |> Plain_value.assoc "block.temp/comment-thread-present?"
          (Wire.Bool
             (match block_uuid with
-             | Some u -> List.mem u commented_block_uuids
+             | Some u -> Hashtbl.mem commented_block_uuids u
              | None -> false))
     |> Plain_value.assoc "block.temp/sync-conflicts"
          (Wire.Array
             (match block_uuid with
              | Some u -> (
-                 match List.assoc_opt u conflicts_by_block with
+                 match Hashtbl.find_opt conflicts_by_block u with
                  | Some cs -> List.map conflict_wire cs
                  | None -> [])
              | None -> []))
   in
   let m =
-    if render_data then
+    if render_data && include_task_spent_time then
       Plain_value.assoc "block.temp/task-spent-time"
         (match
            Endpoint_query.task_spent_time_impl db block_id now_ms
@@ -619,12 +622,13 @@ let assoc_block_metadata db conflicts_by_block commented_block_uuids
   in
   Wire.Map m
 
-let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
-    commented_block_uuids now_ms render_data root_render_data : Wire.t =
+let assoc_result_block_metadata ~cache (result : Wire.t) db conflicts_by_block
+    commented_block_uuids now_ms render_data root_render_data
+    include_task_spent_time : Wire.t =
   let assoc_children cs =
     List.map
-      (assoc_block_metadata db conflicts_by_block commented_block_uuids now_ms
-         render_data)
+      (assoc_block_metadata ~cache db conflicts_by_block commented_block_uuids
+         now_ms render_data include_task_spent_time)
       cs
   in
   match result with
@@ -635,10 +639,10 @@ let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
              match k, v with
              | Wire.Keyword "block", (Wire.Map _ as bm) ->
                  ( k
-                 , assoc_block_metadata db conflicts_by_block
+                 , assoc_block_metadata ~cache db conflicts_by_block
                      commented_block_uuids now_ms
                      (render_data || root_render_data)
-                     bm )
+                     include_task_spent_time bm )
              | Wire.Keyword "children", Wire.Array cs ->
                  (k, Wire.Array (assoc_children cs))
              | Wire.Keyword "children", Wire.List cs ->
@@ -647,8 +651,8 @@ let assoc_result_block_metadata (result : Wire.t) db conflicts_by_block
            kvs)
   | _ -> result
 
-let wire_bool k m =
-  match Wire.get k m with Some (Wire.Bool b) -> b | _ -> false
+let wire_bool ?(default = false) k m =
+  match Wire.get k m with Some (Wire.Bool b) -> b | _ -> default
 
 let opts_of_wire (opts : Wire.t) : gb_opts =
   let props =
@@ -678,6 +682,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
    every block and every row. *)
 let pack_property_areas db requests =
   Outliner_tree.with_property_cache db @@ fun cache ->
+  let now_ms = Time.now () in
   let properties = Hashtbl.create 32 in
   let pack_property property =
     match Wire.get "db/ident" property with
@@ -698,9 +703,9 @@ let pack_property_areas db requests =
           | field -> field) row)
     | _ -> invalid_arg "Invalid block property area row"
   in
-  let pack_block block ~show_empty_and_hidden_properties =
+  let pack_block block ~state_hide_empty_properties ~show_empty_and_hidden_properties ~include_task_spent_time =
     let positioned, display =
-      render_property_parts ~cache db block ~show_empty_and_hidden_properties
+      render_property_parts ~state_hide_empty_properties ~cache db block ~show_empty_and_hidden_properties
     in
     let positioned_idents = Hashtbl.create 8 in
     let pack_positioned group =
@@ -727,6 +732,17 @@ let pack_property_areas db requests =
         |> Wire.as_map
         |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
     in
+    let values =
+      if not include_task_spent_time then values
+      else
+        match Ldb.value block "logseq.property/status" with
+        | None -> values
+        | Some _ ->
+            match Endpoint_query.task_spent_time_impl db block.id now_ms with
+            | Wire.Array [_; Wire.Int seconds] as time when seconds > 0 ->
+                (Wire.keyword "block.temp/task-spent-time", time) :: values
+            | _ -> values
+    in
     Wire.Map
       ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)
        :: (Wire.keyword "block.temp/display-properties", Wire.Map display)
@@ -740,9 +756,13 @@ let pack_property_areas db requests =
       | Some (Wire.Uuid uuid as id), Some opts ->
           let show_empty_and_hidden_properties =
             wire_bool "show-empty-and-hidden-properties?" opts in
+          let include_task_spent_time =
+            wire_bool ~default:true "include-task-spent-time?" opts in
           Option.map (fun block ->
             id, Plain_value.with_explicit_ref_fields_recursive
-                  (pack_block block ~show_empty_and_hidden_properties))
+                  (pack_block block ~show_empty_and_hidden_properties
+                     ~state_hide_empty_properties:(wire_bool "state-hide-empty-properties?" opts)
+                     ~include_task_spent_time))
             (resolve_block_entity db (Uuid uuid))
       | _ -> invalid_arg "Invalid block property area request") requests
   in
@@ -807,6 +827,7 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
           results
       in
       let commented_block_uuids =
+        let tbl = Hashtbl.create 16 in
         if metadata_blocks <> [] then
           metadata_blocks
           |> List.filter_map (fun b ->
@@ -815,7 +836,8 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
                  | Some (Wire.String u) -> Some u
                  | _ -> None)
           |> comment_thread_block_uuids db
-        else []
+          |> List.iter (fun u -> Hashtbl.replace tbl u ());
+        tbl
       in
       let conflicts_by_block =
         if metadata_blocks <> [] && not (Worker_state.publishing ()) then
@@ -836,12 +858,11 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
              let result =
                match Wire.get "opts" req with
                | Some o when wire_bool "block-metadata?" o ->
-                   assoc_result_block_metadata result db
-                     (Hashtbl.fold (fun k v acc -> (k, v) :: acc)
-                        conflicts_by_block [])
-                     commented_block_uuids now_ms
+                   assoc_result_block_metadata ~cache result db
+                     conflicts_by_block commented_block_uuids now_ms
                      (wire_bool "render-data?" o)
                      (wire_bool "root-render-data?" o)
+                     (wire_bool ~default:true "include-task-spent-time?" o)
                | _ -> result
              in
              Plain_value.with_explicit_ref_fields_recursive
@@ -1449,7 +1470,9 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
       let inline_ast = lazy
         (Gp_mldoc.to_edn_format ~content:(Unicode.trim title) ~format:"markdown") in
       let parsed =
-        if Clj_value.truthy display_type_v || Unicode.trim title = "" then bm
+        (* Quotes are prose and carry ordinary content refs; only source
+           display types suppress extraction. *)
+        if code_or_math || Unicode.trim title = "" then bm
         else parse_block_extract ~user_config ?date_formatter db bm title
             (Lazy.force inline_ast)
       in
@@ -1466,6 +1489,12 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
         match Block_map.attr_value bm "block/uuid" with
         | Some u -> Block_map.put merged "block/uuid" u
         | None -> merged
+      in
+      let merged =
+        match Block_map.attr_value bm "logseq.property.node/display-type" with
+        | Some display_type when Clj_value.truthy display_type ->
+            Block_map.put merged "logseq.property.node/display-type" display_type
+        | _ -> merged
       in
       let merged =
         match Block_map.attr_value bm "block/level" with

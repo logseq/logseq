@@ -55,8 +55,14 @@ let selection_bar_arrow ev =
   && closest "button" ev.Ui_services.target <> None
   && closest ".selection-action-bar" ev.Ui_services.target <> None
 
+let selected_property_target target =
+  S.ready () && S.selection_active () && S.editing () = None
+  && match closest "button[data-field-editor-scope]" target with
+     | Some button -> button.Ui_services.attr "data-field-editor-scope" = Some (S.selection_scope ())
+     | None -> false
+
 let control_target ev =
-  non_editor_control_target ev.Ui_services.target && not (selection_bar_arrow ev)
+  non_editor_control_target ev.Ui_services.target && not (selection_bar_arrow ev || selected_property_target ev.target)
 
 let control_owned_key ev =
   not (mods ev || ev.Ui_services.alt)
@@ -161,6 +167,14 @@ let move_shortcut_word ~backward (m : Edit_model.t) =
   let target = Edit_model.snap_ref m target ~forward:(not backward) in
   Edit_model.select m ~anchor:target ~focus:target
 
+let kill_word_range (m : Edit_model.t) lo hi first stop =
+  let updated = Edit_model.delete_span m first stop in
+  if updated.version = m.version then updated
+  else
+    let adjust pos = if pos > stop then pos - (stop - first)
+      else if pos > first then first else pos in
+    Edit_model.select updated ~anchor:(adjust lo) ~focus:(adjust hi)
+
 let kill_word_forward (m : Edit_model.t) =
   let lo, hi = A.sel_span_of m in
   let first, last = forward_word_range m in
@@ -168,10 +182,7 @@ let kill_word_forward (m : Edit_model.t) =
     | Some run -> run.end_off | None -> last in
   let stop = if last < String.length m.source && word_separator m.source.[last]
     then last + 1 else last in
-  let updated = Edit_model.splice m first stop "" in
-  let adjust pos = if pos > stop then pos - (stop - first)
-    else if pos > first then first else pos in
-  Edit_model.select updated ~anchor:(adjust lo) ~focus:(adjust hi)
+  kill_word_range m lo hi first stop
 
 (* Mirror kill_word_forward's trailing-separator rule: at
    "one two| three" (caret on the space after the word) delete "two "
@@ -202,18 +213,12 @@ let kill_word_backward (m : Edit_model.t) =
       then stop + 1
       else stop
     in
-    let updated = Edit_model.splice m first stop "" in
-    let adjust pos =
-      if pos > stop then pos - (stop - first)
-      else if pos > first then first
-      else pos
-    in
-    Edit_model.select updated ~anchor:(adjust lo) ~focus:(adjust hi)
+    kill_word_range m lo hi first stop
 
 (* kill from caret back to the start of the visual line *)
 let kill_line_before (m : Edit_model.t) =
   let lo, _ = Edit_model.line_bounds m in
-  Edit_model.splice m lo m.Edit_model.caret ""
+  Edit_model.delete_span m lo m.Edit_model.caret
 
 (* kill from caret to the end of the visual line (readline ctrl+k);
    at the line end the kill swallows the line break itself *)
@@ -222,42 +227,123 @@ let kill_line_after (m : Edit_model.t) =
   else
     let _, hi = Edit_model.line_bounds m in
     if m.Edit_model.caret < hi then
-      Edit_model.splice m m.Edit_model.caret hi ""
+      Edit_model.delete_span m m.Edit_model.caret hi
     else Edit_model.delete_forward m
 
-(* readline ctrl+t: swap the unit before the caret with the unit
-   after; at end of buffer swap the last two *)
+let kill_ring = ref ""
+
+(* Cocoa ctrl+t: swap the unit before the caret with the unit after;
+   at the buffer boundaries transpose the edge pair. The shared LUI
+   helper owns the platform range calculation. *)
 let transpose_chars (m : Edit_model.t) =
   if Edit_model.has_selection m then m
   else
     let src = m.Edit_model.source in
-    let n = String.length src in
-    if n < 2 then m
-    else
-      let caret = m.Edit_model.caret in
-      if caret >= n then
-        let p1 = Edit_model.prev_off m.units src n in
-        let p0 = Edit_model.prev_off m.units src p1 in
-        if p0 = p1 then m
-        else
-          Edit_model.splice m p0 n
-            (String.sub src p1 (n - p1) ^ String.sub src p0 (p1 - p0))
-      else if caret > 0 then
-        let a = Edit_model.prev_off m.units src caret in
-        let b = Edit_model.next_off m.units src caret in
-        if b <= caret then m
-        else
-          Edit_model.splice m a b
-            (String.sub src caret (b - caret)
-             ^ String.sub src a (caret - a))
-      else
-        (* buffer start: readline transposes the first pair *)
-        let b = Edit_model.next_off m.units src 0 in
-        let c = Edit_model.next_off m.units src b in
-        if c <= b then m
-        else
-          Edit_model.splice m 0 c
-            (String.sub src b (c - b) ^ String.sub src 0 b)
+    let rec step move off =
+      let stop = move off in
+      if Edit_model.snap_ref m stop ~forward:false = stop then stop
+      else step move stop
+    in
+    let prev = step (Edit_model.prev_off m.units src) in
+    let next = step (Edit_model.next_off m.units src) in
+    let caret = if m.caret = 0 then 0 else next (prev m.caret) in
+    match Lui_text_editing.transpose_edit src ~caret ~prev ~next with
+    | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
+    | None -> m
+
+let kill_to_paragraph_end (m : Edit_model.t) =
+  match Edit_model.selection_range m with
+  | Some (lo, hi) ->
+      kill_ring := String.sub m.Edit_model.source lo (hi - lo);
+      Edit_model.splice m lo hi ""
+  | None ->
+      (match Lui_text_editing.delete_to_paragraph_end_range m.Edit_model.source m.Edit_model.caret with
+       | Some (lo, hi) ->
+           let updated = Edit_model.delete_span m lo hi in
+           if updated.version <> m.version then
+             kill_ring := String.sub m.Edit_model.source lo (hi - lo);
+           updated
+       | None -> m)
+
+(* macOS Cocoa editing commands inside the rich editor. Unlike app
+   shortcuts, these are interpreted only when Command is absent; Shift
+   extends movement selection through the shared command contract. *)
+let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
+    (m : Edit_model.t) =
+  if not (Ui_services.env_is_mac ()) then None
+  else
+    match
+      Lui_text_editing.cocoa_command ~shift:kev.shift
+        ~key:(Shortcut_key.normalize kev.key)
+        ~ctrl:kev.ctrl ~alt:kev.alt ~meta:kev.meta
+    with
+    | None -> None
+    | Some command ->
+        let select_to off =
+          if kev.shift then
+            Edit_model.select m
+              ~anchor:(Option.value m.Edit_model.anchor ~default:m.Edit_model.caret)
+              ~focus:off
+          else
+            let moved = Edit_model.select m ~anchor:off ~focus:off in
+            { moved with Edit_model.anchor = None }
+        in
+        let vertical_steps dir m =
+          let rec loop remaining cur =
+            if remaining = 0 then cur
+            else
+              let next = Edit_input.vertical ~conduit ~extend:kev.shift cur dir in
+              if next.Edit_model.caret = cur.Edit_model.caret
+                 && next.Edit_model.anchor = cur.Edit_model.anchor
+              then cur
+              else loop (remaining - 1) next
+          in
+          loop 10 m
+        in
+        let result =
+          match command with
+          | Lui_text_editing.Move movement -> (
+              match movement with
+              | Lui_text_editing.Paragraph_start ->
+                  select_to (fst (Lui_text_editing.paragraph_bounds m.Edit_model.source m.Edit_model.caret))
+              | Lui_text_editing.Paragraph_end ->
+                  select_to (snd (Lui_text_editing.paragraph_bounds m.Edit_model.source m.Edit_model.caret))
+              | Lui_text_editing.Backward ->
+                  Edit_model.move m Edit_model.Left ~extend:kev.shift
+              | Lui_text_editing.Forward ->
+                  Edit_model.move m Edit_model.Right ~extend:kev.shift
+              | Lui_text_editing.Up ->
+                  Edit_input.vertical ~conduit ~extend:kev.shift m Edit_model.Up
+              | Lui_text_editing.Down ->
+                  Edit_input.vertical ~conduit ~extend:kev.shift m Edit_model.Down
+              | Lui_text_editing.Line_start ->
+                  Edit_model.move m Edit_model.Home ~extend:kev.shift
+              | Lui_text_editing.Line_end ->
+                  Edit_model.move ~keep_end_row:true m Edit_model.End ~extend:kev.shift
+              | Lui_text_editing.Word_backward ->
+                  Edit_model.move m Edit_model.Word_left ~extend:kev.shift
+              | Lui_text_editing.Word_forward ->
+                  Edit_model.move m Edit_model.Word_right ~extend:kev.shift
+              | Lui_text_editing.Page_down -> vertical_steps Edit_model.Down m
+              | Lui_text_editing.Page_up -> vertical_steps Edit_model.Up m)
+          | Lui_text_editing.Delete deletion -> (
+              match deletion with
+              | Lui_text_editing.Delete_backward
+              | Lui_text_editing.Delete_backward_decomposing ->
+                  Edit_model.delete_backward m
+              | Lui_text_editing.Delete_forward -> Edit_model.delete_forward m
+              | Lui_text_editing.Delete_word_backward -> Edit_model.delete_word_backward m
+              | Lui_text_editing.Delete_to_paragraph_end -> kill_to_paragraph_end m)
+          | Lui_text_editing.Transpose -> transpose_chars m
+          | Lui_text_editing.Insert_line_break -> Edit_model.insert_text m "\n"
+          | Lui_text_editing.Insert_newline_after_caret ->
+              let inserted = Edit_model.insert_text m "\n" in
+              Edit_model.move inserted Edit_model.Left ~extend:false
+          | Lui_text_editing.Yank ->
+              if !kill_ring = "" then m else Edit_model.insert_text m !kill_ring
+          | Lui_text_editing.Center_selection -> m
+        in
+        Some result
 
 (* cljs editor/clear-block *)
 let clear_block (m : Edit_model.t) =
@@ -272,18 +358,18 @@ let autopairs =
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
-  if m.pending_ref_closers > 0 && text = "]" then
-    { m with pending_ref_closers = m.pending_ref_closers - 1 }
-  else if
+  match m.pending_closer, text with
+  | `Ref n, "]" ->
+      { m with pending_closer = if n = 1 then `None else `Ref (n - 1) }
+  | _ when
     text <> "`" && List.exists (fun (_, closer) -> closer = text) autopairs
     && pos < String.length m.Edit_model.source
     && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
          pos
-       = Char.code text.[0]
-  then
-    let c = pos + 1 in
-    Edit_model.select m ~anchor:c ~focus:c
-  else m
+       = Char.code text.[0] ->
+      let c = pos + 1 in
+      Edit_model.select m ~anchor:c ~focus:c
+  | _ -> m
 
 let delete_pair (m : Edit_model.t) =
   let pos = m.Edit_model.caret and src = m.Edit_model.source in
@@ -350,7 +436,7 @@ let insert_autopair (m : Edit_model.t) text =
     let updated = Edit_model.insert_text m text in
     let stop = lo + String.length text in
     if updated.caret = stop + 2 && Str_util.starts_at updated.source stop "]]" then
-      { updated with pending_ref_closers = 2 }
+      { updated with pending_closer = `Ref 2 }
     else updated in
   let selected = String.sub m.source lo (hi - lo) in
   let selected_nonblank = String.trim selected <> "" in
@@ -366,7 +452,10 @@ let insert_autopair (m : Edit_model.t) text =
        && (not (Str_util.starts_at m.source (lo - 1) "$")
            || closing_display_math_dollar m.source lo)
     then overtype m text
-    else pair "$"
+    else
+      let paired = pair "$" in
+      if lo = 0 && hi = 0 then { paired with pending_closer = `Leading_dollar }
+      else paired
   else
     let skipped = overtype m text in
     if skipped != m then skipped
@@ -418,6 +507,9 @@ let nav r =
     | Model.Bug_report -> "#/bug-report"
     | Model.Bug_report_clipboard -> "#/bug-report-tool/clipboard-data-inspector"
     | Model.Page t -> "#/page/" ^ encode_uri_component t
+    | Model.Page_block (page, block_route_name) ->
+        "#/page/" ^ encode_uri_component page
+        ^ "/block/" ^ encode_uri_component block_route_name
     | Model.Block_zoom u -> "#/page/" ^ u
     | Model.File p -> "#/file/" ^ encode_uri_component p
     | Model.Plugin_page id -> "#/plugin/" ^ encode_uri_component id
@@ -473,19 +565,25 @@ let link_at_caret buf pos =
         else None)
   in
   match between "[[" "]]" with
-  | Some t when t <> "" -> Some (`Page t)
+  | Some t when t <> "" ->
+      (match String.index_opt t ']' with
+       | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
+           let target = String.sub t 0 close in
+           if Str_util.starts_with_ci target "http://"
+              || Str_util.starts_with_ci target "https://"
+           then Some (`Url target)
+           else Some (`Page t)
+       | _ -> Some (`Page t))
   | _ -> (
       let md =
         match rindex "[" pos with
         | o when o < 0 -> None
         | o -> (
             let p_open = index_from "](" o in
-            if p_open >= 0 && pos <= index_from ")" p_open + 1 then
-              let c = index_from ")" (p_open + 2) in
-              if c >= 0 then
-                Some (String.sub buf (p_open + 2) (c - p_open - 2))
-              else None
-            else None)
+            if p_open < 0 then None else
+            match Str_util.markdown_destination buf (p_open + 2) with
+            | Some (url, stop) when pos <= stop + 1 -> Some url
+            | _ -> None)
       in
       match md with
       | Some u when u <> "" -> Some (`Url u)
@@ -504,19 +602,17 @@ let link_at_caret buf pos =
             && (String.sub tok 0 7 = "http://"
                || String.sub tok 0 8 = "https://")
           then Some (`Url tok)
+          else if String.length tok > 1 && tok.[0] = '#' then
+            let tag = String.sub tok 1 (String.length tok - 1) in
+            if Str_util.starts_with_ci tag "[[" && Str_util.ends_with tag "]]"
+            then Some (`Page (String.sub tag 2 (String.length tag - 4)))
+            else Some (`Page tag)
           else None))
 
-let follow_link (m : Edit_model.t) ~sidebar =
+let follow_link (m : Edit_model.t) =
   match link_at_caret m.Edit_model.source m.Edit_model.caret with
   | Some (`Page t) ->
-      (* cljs open-link-in-sidebar! resolves [[title]] / [[uuid]] via
-         thread-api/pull then sidebar-add-block!; open_ref covers both
-         page-name and uuid page refs. *)
-      if sidebar then (
-        match !Sidebar_state.st_ref with
-        | Some sst -> Sidebar_state.open_ref sst t
-        | None -> ())
-      else ignore (nav (Model.Page t))
+      ignore (nav (Model.Page t))
   | Some (`Url u) -> Ui_services.env_open_url u
   | None -> ()
 
@@ -560,7 +656,7 @@ let insert_link_model (m : Edit_model.t) =
   let selected = String.sub m.source lo (hi - lo) in
   let content, forward =
     if selected = "" then "[]()", 1
-    else if A.is_url selected then "[](" ^ selected ^ ")", 1
+    else if A.is_url selected then Str_util.markdown_link ~label:"" selected, 1
     else "[" ^ selected ^ "]()", String.length selected + 3
   in
   let updated = Edit_model.splice m lo hi content in
@@ -611,20 +707,18 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
       else
         Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
         Vertical_inside
-    else if up && first then (
-      let target = A.arrow_nav uuid true in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
-    else if (not up) && last then (
-      let target = A.arrow_nav uuid false in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
+    else if (if up then first else last) then (
+      let m = Edit_model.clear_vertical_goal m in
+      match A.arrow_nav ~model:m uuid up with
+      | Some (A.Arrow_nav_block target) -> m, Vertical_navigate target
+      | Some (A.Arrow_nav_title target) -> m, Vertical_title target
+      | None when Option.exists (fun e -> e.S.uuid = uuid) (S.editing ()) ->
+          (* At the outer edge, stay in the editor and move to the buffer
+             boundary. A property control or footer takes focus instead. *)
+          let caret = if up then 0 else String.length m.source in
+          if m.caret = caret then m, Vertical_noop
+          else Edit_model.select m ~anchor:caret ~focus:caret, Vertical_inside
+      | None -> m, Vertical_noop)
     else
       Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
       Vertical_inside
@@ -676,14 +770,70 @@ let between_code_fences (m : Edit_model.t) =
   let header = String.trim (String.sub m.source start (m.caret - start)) in
   Str_util.starts_with header "```" && not (String.contains_from header 3 '`')
 
+let with_menu_anchor popup ~current ~element targets open_menu =
+  let epoch = !(popup.Popups_state.cm_epoch) in
+  let rec find = function
+    | [] -> ()
+    | target :: rest ->
+        match element target with
+        | None -> find rest
+        | Some row ->
+            let bounds = Ui_task.bind (Ui_services.dom_measure_element row)
+              (fun rect -> Ui_task.resolve (Some rect)) in
+            let bounds = Ui_task.catch bounds (fun _ -> Ui_task.resolve None) in
+            ignore (Ui_task.bind bounds (fun bounds ->
+              if current () && !(popup.cm_epoch) = epoch
+                 && Option.exists (fun active -> active == popup) !Popups_state.active then
+                (match bounds with
+                 | Some (x, y, w, h) when w > 0. && h > 0. && row.connected () ->
+                     open_menu target ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)
+                 | _ -> find rest);
+              Ui_task.resolve ()))
+  in
+  find targets
+
+let menu_row ~scope ~host uuid =
+  let original = if host = uuid then None else Some host in
+  Ui_services.dom_query_all ("#ls-block-" ^ uuid)
+  |> List.find_opt (fun row ->
+    row.Ui_services.attr "data-originalblockid" = original
+    && S.selection_owner_scope (A.scope_of_el row) = S.selection_owner_scope scope)
+
+let open_edit_context_menu uuid =
+  match S.editing (), !Popups_state.active with
+  | Some e, Some popup when e.S.uuid = uuid ->
+      let current () = Option.exists (fun live -> live.S.epoch == e.S.epoch) (S.editing ()) in
+      let editor = "editor-edit-block-" ^ uuid in
+      let element = function
+        | `Row ->
+            let host, scope = S.original_owner_in_scope ~scope:e.S.scope uuid in
+            menu_row ~scope ~host uuid
+        | `Editor -> Ui_services.dom_by_id editor
+      in
+      let targets = if S.is_draft e then [`Editor] else [`Row; `Editor] in
+      with_menu_anchor popup ~current ~element targets
+        (fun _ -> Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope ~block_id:uuid)
+  | _ -> ()
+
+let edit_context_menu_key (key : Edit_model.key_event) =
+  Shortcut_key.context_menu ~key:key.key ~alt:key.alt ~shift:key.shift
+    ~meta:key.meta ~ctrl:key.ctrl
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
   let shift = kev.shift and meta = kev.meta and ctrl = kev.ctrl in
+  let primary =
+    if Ui_services.env_is_mac () then meta && not ctrl else meta || ctrl
+  in
   let defer () =
     Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, repeat))
   in
+  let cocoa_editing = lazy (apply_cocoa_editing_key ~conduit kev m) in
   if Edit_model.composing m then m
+  else if edit_context_menu_key kev then (
+    if not repeat then open_edit_context_menu uuid;
+    m)
   else if ac_popup_open () && ac_owned_key key then m
   else if visual_line_key kev then
     let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
@@ -716,32 +866,34 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
       else Edit_input.Del_word_forward
     in
     Edit_input.handle ~route ~conduit m (Edit_input.Delete intent)
+  else if Lazy.force cocoa_editing <> None then
+    Option.get (Lazy.force cocoa_editing)
   else if (match S.editing () with Some e -> e.S.uuid = uuid && S.is_draft e | None -> false) then
     (match key with
      | "Enter" when shift -> Edit_model.insert_text m "\n"
      | "Enter" -> A.submit_draft uuid; m
      | "Escape" -> route.Edit_input.cancel (); m
-     | "Backspace" when not (meta || ctrl || kev.alt) ->
+     | "Backspace" when not (primary || kev.alt) ->
          let paired = delete_pair m in if paired != m then paired else defer ()
      | _ -> match shortcut_key_str key with
-       | "b" when (meta || ctrl) && not shift -> wrap_model m "**"
-       | "i" when (meta || ctrl) && not shift -> wrap_model m "*"
-       | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
-       | "h" when (meta || ctrl) && shift -> wrap_model m "=="
-       | "l" when (meta || ctrl) && not shift -> insert_link_model m
-       | "v" when (meta || ctrl) && shift -> paste_text_at_caret uuid; m
-       | "z" | "y" when meta || ctrl -> m
+       | "b" when primary && not shift -> wrap_model m "**"
+       | "i" when primary && not shift -> wrap_model m "*"
+       | "s" when primary && shift -> wrap_model m "~~"
+       | "h" when primary && shift -> wrap_model m "=="
+       | "l" when primary && not shift -> insert_link_model m
+       | "v" when primary && shift -> paste_text_at_caret uuid; m
+       | "z" | "y" when primary -> m
        | _ -> defer ())
   else
     match key with
-    | "Enter" when (meta || ctrl) && not shift ->
+    | "Enter" when primary && not shift ->
         (* cljs editor/cycle-todo — mod+enter never splits *)
         Editor_commands.cycle_todo uuid;
         m
-    | "Enter" when (meta || ctrl) && shift -> m
+    | "Enter" when primary && shift -> m
     | "Enter" when not kev.alt && between_code_fences m ->
         let inserted = Edit_model.insert_text m "\n\n" in
-        { inserted with caret = m.caret + 1 }
+        Edit_model.select inserted ~anchor:(m.caret + 1) ~focus:(m.caret + 1)
     | "Enter" when shift ->
         if Settings_state.doc_mode_newline () then
           Edit_input.handle ~route ~conduit m (Edit_input.Key ({kev with shift = false}, repeat))
@@ -751,7 +903,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         (if Lazy.force perf_keys then
            Printf.eprintf "PERF kdown-split uuid=%s\n%!" uuid);
         defer () (* keymap -> SplitBlock -> route.split_block *)
-    | "Backspace" when not (meta || ctrl || kev.alt) ->
+    | "Backspace" when not (primary || kev.alt) ->
         let paired = delete_pair m in
         if paired != m then paired else defer ()
     | "Tab" | "Escape" | "Backspace" -> defer ()
@@ -782,58 +934,47 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         (* cljs shortcut tables key on the unshifted key plus modifier
            flags — same normalization the DOM path used *)
         match shortcut_key_str key with
-        (* macOS readline edit commands precede the generic mod bindings.
-           Movement aliases are normalized before visual-line measurement. *)
-        | "k" when ctrl && not meta && Ui_services.env_is_mac () ->
-            kill_line_after m
-        | "d" when ctrl && not meta && Ui_services.env_is_mac () ->
-            Edit_model.delete_forward m
-        | "h" when ctrl && not meta && Ui_services.env_is_mac () ->
-            Edit_model.delete_backward m
-        | "t" when ctrl && not meta && Ui_services.env_is_mac () ->
-            transpose_chars m
-        (* ctrl edit keys — before the mod cases: mods ⊃ ctrl *)
-        | "l" when ctrl && not meta -> clear_block m
+        (* Non-mac ctrl edit keys — before the mod cases: mods ⊃ ctrl.
+           On macOS the shared Cocoa mapper owns the standard control
+           editing chords above. *)
+        | "l" when ctrl && not meta && not (Ui_services.env_is_mac ()) -> clear_block m
         | "u" when ctrl && not meta -> kill_line_before m
         | "w" when ctrl && not meta -> kill_word_forward m
-        | "b" when ctrl && shift ->
+        | "b" when ctrl && shift && not (Ui_services.env_is_mac ()) ->
             move_shortcut_word ~backward:true m
-        | "f" when ctrl && shift ->
+        | "f" when ctrl && shift && not (Ui_services.env_is_mac ()) ->
             move_shortcut_word ~backward:false m
-        | "n" when ctrl && not meta ->
+        | "n" when ctrl && not meta && not (Ui_services.env_is_mac ()) ->
             ignore (A.arrow_nav uuid false);
             m
-        | "p" when ctrl && not meta ->
+        | "p" when ctrl && not meta && not (Ui_services.env_is_mac ()) ->
             ignore (A.arrow_nav uuid true);
             m
-        | "z" when meta || ctrl ->
+        | "z" when primary ->
             (if shift then A.redo () else A.undo ());
             m
-        | "y" when meta || ctrl ->
+        | "y" when primary ->
             A.redo ();
             m
-        | "a" when (meta || ctrl) && not shift ->
+        | "a" when primary && not shift ->
             (* cljs editor/select-parent — only when the whole buffer is
                selected does mod+a leave editing for the block *)
             if whole_selected m then (
               A.exit_edit ~select:true;
               m)
             else defer () (* keymap mod+a -> Select_all *)
-        | "b" when (meta || ctrl) && not shift -> wrap_model m "**"
-        | "i" when (meta || ctrl) && not shift -> wrap_model m "*"
-        | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
-        | "h" when (meta || ctrl) && shift -> wrap_model m "=="
-        | ";" when (meta || ctrl) && not shift ->
+        | "b" when primary && not shift -> wrap_model m "**"
+        | "i" when primary && not shift -> wrap_model m "*"
+        | "s" when primary && shift -> wrap_model m "~~"
+        | "h" when primary && shift -> wrap_model m "=="
+        | ";" when primary && not shift ->
             A.toggle_children_collapse ();
-            m
-        | "," when (meta || ctrl) && not shift ->
-            A.zoom_out ();
             m
         | "e" when meta && shift ->
             (* editor/copy-embed *)
             A.copy_embed uuid;
             m
-        | "." when (meta || ctrl) && zoom_in_binding_live () ->
+        | "." when primary && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
                non-mac ctrl is the primary modifier and does not fold
                into meta inside the editing keymap. The case is a
@@ -848,16 +989,16 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "a" when meta ->
             A.select_parent ();
             m
-        | "o" when meta || ctrl ->
-            follow_link m ~sidebar:shift;
+        | "o" when primary && not shift ->
+            follow_link m;
             m
         | "l" when meta && not shift ->
             insert_link_model m
-        | "c" when (meta || ctrl) && shift ->
+        | "c" when primary && shift ->
             (* cljs editor/copy-text — the block's text to clipboard *)
             Ui_services.clipboard_copy m.Edit_model.source;
             m
-        | "v" when (meta || ctrl) && shift ->
+        | "v" when primary && shift ->
             (* cljs editor/paste-text-in-one-block-at-point *)
             paste_text_at_caret uuid;
             m
@@ -870,7 +1011,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    the bound command id. Commands fall into cljs categories:
 
    - editor-global / global-prevent-default: fire in editing AND
-     non-editing contexts (search, undo, sidebar/clear, ...)
+     non-editing contexts (search, undo, ...)
    - global-non-editing-only: fire only when the target is not an
      editable element (the g/t/p/c letter chords live here)
 
@@ -924,6 +1065,16 @@ let rec is_prefix xs ys =
   | [], _ -> true
   | x :: xt, y :: yt -> x = y && is_prefix xt yt
   | _ -> false
+
+let modified_tab_chord ~shift =
+  let mods = if shift then ["ctrl"; "shift"] else ["ctrl"] in
+  let stroke = Shortcut_key.canonical_stroke mods "tab" in
+  let table, changed = current_chords () in
+  if changed then cancel_pending_chord ();
+  let pending = !chord_seq <> [] && Ui_services.time_now () -. !chord_ms <= chord_window_ms in
+  let candidate = !chord_seq @ [stroke] in
+  List.exists (fun (sequence, _) ->
+      is_prefix [stroke] sequence || (pending && is_prefix candidate sequence)) table
 
 let binding_has_stroke stroke binding =
   List.mem stroke (binding_strokes binding)
@@ -1167,18 +1318,41 @@ let typing_text ev =
       || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
       || (Option.is_some (S.editing ()) && not (palette_open ())))
 
+(* Cocoa editing owns unmodified Control chords inside editable text.
+   Keep the document-level shortcut table from consuming them before the
+   input/editor handler sees the key. *)
+let cocoa_editing_key ev =
+  Ui_services.env_is_mac ()
+  && (match Lui_text_editing.cocoa_command ~shift:ev.Ui_services.shift
+        ~key:(Shortcut_key.normalize (Option.value ev.Ui_services.key ~default:""))
+        ~ctrl:ev.Ui_services.ctrl ~alt:ev.Ui_services.alt ~meta:ev.Ui_services.meta with
+      | Some _ -> true
+      | None -> false)
+
+(* Overlay listeners and the active pane get navigation first. Do not
+   interpret the same key again against the last document selection. *)
+let local_navigation ev =
+  match ev_key ev with
+  | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+  | "Home" | "End" | "PageUp" | "PageDown" ->
+      Popups_state.any_open ()
+      || closest "[role='dialog'], [role='menu'], dialog, popover, context-menu" ev.target <> None
+      || (not (mods ev || ev.alt) && S.editing () = None &&
+          Option.exists (fun scope -> Option.is_none (S.outliner_blocks_in_scope scope))
+            (!S.focused_pane_scope ()))
+  | _ -> false
+
 let on_global_key ev =
   if page_menu_key ev then ()
-  else if not ev.Ui_services.default_prevented
-     && (Runtime.model ()).Model.help_open && ev_key ev = "Escape"
-     && (closest "#help-menu" ev.Ui_services.target <> None
-         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then (
-    ev.Ui_services.prevent_default ();
-    ev.Ui_services.stop_immediate ())
-  else if ev.Ui_services.default_prevented || input_composing ev
+  else if ev.Ui_services.default_prevented || input_composing ev || local_navigation ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
-     || ac_popup_open () || typing_text ev
+     || typing_text ev
+  then cancel_pending_chord ()
+  else if cocoa_editing_key ev
+     && (is_editable_target ev.Ui_services.target
+         || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+         || S.editing () <> None)
   then cancel_pending_chord ()
   else
     match stroke_of ev with
@@ -1203,10 +1377,20 @@ let on_global_key ev =
             (is_prefix cand binding || is_prefix single binding)
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
-          let tbl = if palette_open () then
-              List.filter (fun (_, cid) -> cid = "go/search" || cid = "command-palette/toggle") tbl
+          let autocomplete = ac_popup_open () and palette = palette_open () in
+          let tbl = if autocomplete || palette then
+              List.filter (function
+                | _, ("tabs/close" | "window/close") -> true
+                | _, ("go/search" | "command-palette/toggle") -> palette && not autocomplete
+                | _ -> false) tbl
             else tbl in
           let dispatch cid =
+            if (cid = "editor/up" || cid = "editor/down")
+               && S.ready () && not editing && not (S.selection_active ()) then
+              Option.iter (fun el ->
+                let scope = A.scope_of_el el in
+                Option.iter (A.select_footer ~scope) (el.Ui_services.attr "data-parentblockid"))
+                (closest ".block-add-button" ev.target);
             let yield_to_editor =
               match cid, S.editing () with
               | "editor/select-parent", Some e -> not (whole_selected e.S.model)
@@ -1215,7 +1399,8 @@ let on_global_key ev =
             if not yield_to_editor then begin
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_immediate ();
-              if cid = "go/search" && palette_open () then
+              if ev.Ui_services.repeat && (cid = "tabs/close" || cid = "window/close") then ()
+              else if cid = "go/search" && palette_open () then
                 ()
               else if cid = "editor/select-parent" then
                 (match S.editing () with
@@ -1281,7 +1466,7 @@ let on_global_key ev =
                                || String.ends_with ~suffix:"+right" stroke
                                || String.ends_with ~suffix:"+up" stroke
                                || String.ends_with ~suffix:"+down" stroke))
-                      && not (palette_open ())
+                      && not (autocomplete || palette)
                       && Plugin_host.fire_shortcut_chord stroke then begin
                       (* a plugin shortcut claimed the dead stroke —
                          host bindings always win because this only runs
@@ -1321,6 +1506,24 @@ let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
   (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
    Dialogs_state.ready () && Dialogs_state.is_top "quick-add")
 
+let open_selection_context_menu () =
+  Option.iter (fun popup ->
+    let selection = S.selection_state () in
+    let scope = selection.S.selection_scope in
+    let uuids = A.selected_uuids () in
+    let current () =
+      let live = S.selection_state () in
+      live.selected == selection.selected && live.selected_hosts == selection.selected_hosts
+      && live.selection_scope = scope && live.editing = None
+    in
+    let element uuid =
+      let host, owner = S.selected_owner_in_scope ~scope uuid in
+      menu_row ~scope:owner ~host uuid
+    in
+    with_menu_anchor popup ~current ~element uuids (fun block_id ->
+      Popups_state.open_cm ~keyboard:true popup ~scope ~block_id ~multi:(List.length uuids >= 2)))
+    !Popups_state.active
+
 let on_normal_key ev =
   let key = ev_key ev in
   let shift = shift_held ev
@@ -1329,6 +1532,12 @@ let on_normal_key ev =
   let selected () = S.selection_active () in
   let move = move_block_chord ~key ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
   match key with
+  | _ when not (S.String_set.is_empty (S.selected ()))
+           && (Shortcut_key.context_menu ~key ~alt ~shift ~meta ~ctrl:ev.Ui_services.ctrl
+               || (key = "m" && not (mods ev || alt || shift))) ->
+      ev.Ui_services.prevent_default ();
+      ev.Ui_services.stop_immediate ();
+      if not ev.Ui_services.repeat then open_selection_context_menu ()
   | "Backspace" | "Delete" when selected () ->
       ev.Ui_services.prevent_default ();
       A.delete_selection ()
@@ -1381,14 +1590,6 @@ let on_normal_key ev =
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
       Editor_cmds.cycle_todos (A.selected_uuids ())
-  | "Enter" when shift && selected () ->
-      (* cljs shift+enter = open-selected-blocks-in-sidebar *)
-      ev.Ui_services.prevent_default ();
-      List.iter
-        (fun u ->
-          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-            (Json.Object [ "uuid", Json.String u ]))
-        (A.selected_uuids ())
   | "Enter" when not shift -> (
       match closest ".block-add-button" (ev.Ui_services.target) with
       | Some _ -> ()
@@ -1397,11 +1598,10 @@ let on_normal_key ev =
               ev.Ui_services.prevent_default ();
               A.open_selected_block ~at_end:true ())))
   | "Escape" when not (mods ev) && not alt && not shift ->
-      (* cljs: first Escape closes the action-bar popover, the next one
-         clears the selection. Modified Escape is a distinct chord (or a
-         corrupted host report for one), not the unmodified binding. *)
-      if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
-      else A.clear_selection ()
+      (* One Escape clears the selection together with its action bar.
+         Modified Escape is a distinct chord (or a corrupted host report
+         for one), not the unmodified binding. *)
+      A.clear_selection ()
   | "?" | "/" when shift ->
       (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
          the help menu popup. Native hosts keep `key` unshifted and
@@ -1417,7 +1617,7 @@ let on_normal_key ev =
       in
       if default_enabled then begin
         ev.Ui_services.prevent_default ();
-        Runtime.send Action.Help_toggle
+        Handbook.open_help ()
       end
   | _ -> (
       match shortcut_key ev with
@@ -1432,15 +1632,6 @@ let on_normal_key ev =
       | ";" when mods ev && not shift ->
           ev.Ui_services.prevent_default ();
           A.toggle_children_collapse ()
-      | "," when mods ev && not shift ->
-          (* the keymap gives mod+, to ui/toggle-settings outside editing
-             (editor/zoom-out's mod+, is block-editing-only) — toggles the
-             settings dialog like the cmdk dispatch *)
-          ev.Ui_services.prevent_default ();
-          if not (Settings_state.consume_menu_open_shortcut ()) then
-            if Dialogs_state.is_open "settings" then
-              Dialogs_state.close_named "settings"
-            else Dialogs_state.open_ "settings"
       | "z" when mods ev ->
           ev.Ui_services.prevent_default ();
           if shift then A.redo () else A.undo ()
@@ -1485,23 +1676,37 @@ let is_other_block_editor uuid target =
       | None -> false)
   | _ -> false
 
+(* Recognize typed prefixes before autopairing. The first dollar already
+   inserted its closer, so the second keystroke consumes the empty pair. *)
+let block_prefix uuid (model : Edit_model.t) inserted =
+  let lo, hi = A.sel_span_of model in
+  let number = "1. " in
+  let size = String.length number in
+  let display kind stop =
+    match S.find uuid with
+    | Some { Model.block_display_type = None; _ } ->
+        Some (stop, "", kind)
+    | _ -> None in
+  if Edit_model.composing model then None
+  else match inserted with
+    | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
+    | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
+    | "$$" when lo = 0 && hi = 0 -> display `Math 0
+    | "$" when lo = 1 && hi = 1 && model.pending_closer = `Leading_dollar ->
+        display `Math 2
+    | _ when lo < size && String.length inserted >= size - lo
+             && not (String.starts_with ~prefix:number model.source)
+             && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number ->
+        (match S.find uuid with
+         | Some block when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
+             let consumed = size - lo in
+             Some (hi, String.sub inserted consumed (String.length inserted - consumed), `Number)
+         | _ -> None)
+    | _ -> None
+
 (* Keep editing the mounted buffer during an optimistic splice. Only
    structural operations that join the same commit queue can bypass its
    ordered replay path. *)
-let number_prefix = "1. "
-
-let starts_numbered_list uuid (model : Edit_model.t) inserted =
-  let lo, _ = A.sel_span_of model in
-  let size = String.length number_prefix in
-  lo < size && String.length inserted >= size - lo
-  && not (String.starts_with ~prefix:number_prefix model.source)
-  && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number_prefix
-  && match S.editing (), S.find uuid with
-     | Some editing, Some block ->
-         not (S.is_draft editing || Edit_model.composing model
-              || A.ordered_block block || Outliner_ops.is_source_block block)
-     | _ -> false
-
 let local_input_during_split uuid ev =
   match S.editing () with
   | Some e when e.S.uuid = uuid ->
@@ -1509,8 +1714,7 @@ let local_input_during_split uuid ev =
       let lo, hi = A.sel_span_of m in
       let len = String.length m.Edit_model.source in
       (match ev with
-       | Edit_input.Insert text -> not (starts_numbered_list uuid m text)
-       | Edit_input.Delete _ | Edit_input.Composition _
+       | Edit_input.Insert _ | Edit_input.Delete _ | Edit_input.Composition _
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
@@ -1760,6 +1964,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        stroke submits Quick Add from its dialog. *)
     A.quick_add ()
   else
+  let physical_input = ev in
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
@@ -1767,18 +1972,6 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         let normalized = normalize_nonmac_key key in
         if normalized == key then ev
         else Edit_input.Key (normalized, repeat)
-    | Edit_input.Key (key, repeat)
-      when key.Edit_model.ctrl && not (key.meta || key.alt)
-           && Ui_services.env_is_mac () ->
-        let navigation = match String.lowercase_ascii key.key with
-          | "a" -> Some "Home" | "e" -> Some "End"
-          | "b" when not key.shift -> Some "ArrowLeft"
-          | "f" when not key.shift -> Some "ArrowRight"
-          | "p" -> Some "ArrowUp" | "n" -> Some "ArrowDown"
-          | _ -> None in
-        (match navigation with
-         | Some navigation -> Edit_input.Key ({key with key = navigation; ctrl = false}, repeat)
-         | None -> ev)
     | _ -> ev
   in
   let queued_vertical, settle_vertical =
@@ -1787,23 +1980,17 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> (
     match !pending_vertical, vertical_retry with
     | Some p, false when p.vr_active ->
-        (* A retry timer is only a fallback for asynchronous focus and
-           measurement. When the target is already ready by the time the
-           next physical input arrives, drain the transaction inline so
-           ordinary editing is not serialized behind a timer tick. *)
-        if vertical_ready_now p then complete_vertical p;
-        if p.vr_active then
-          if queue_vertical_input p ev then true, None
-          else begin
-            false, Some p
-          end
-        else false, None
+        (* Replaying the queue can start another measurement. Route the
+           incoming key through that new transaction after draining. *)
+        if vertical_ready_now p && p.vr_text_expected = 0 then false, Some p
+        else if queue_vertical_input p ev then true, None
+        else false, Some p
     | _ -> false, None)
   in
   if queued_vertical then ()
   else if settle_vertical <> None then begin
     Option.iter finish_vertical settle_vertical;
-    apply_input ?frame uuid ev
+    apply_input ?frame uuid physical_input
   end else
   (* Popup-owned keys must yield before the structure queue. Replaying
      Enter after autocomplete has closed would split the block even
@@ -1834,9 +2021,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   | Edit_input.Key ({ Edit_model.key = "Escape"; _ }, _), Some editing
     when not (S.is_draft editing)
          && A.initial_click_pending uuid && !S.pending_focus_actions = [] ->
-      A.flush_edit ();
-      if not editing.S.submit_on_enter then A.select_single_in ~scope:editing.S.scope uuid;
-      S.notify_edit_exit uuid
+      A.with_escape_edit_exit (fun () ->
+        A.flush_edit ();
+        if not editing.S.submit_on_enter then A.select_single_in ~scope:editing.S.scope uuid;
+        S.notify_edit_exit ~scope:editing.scope uuid)
   | _ ->
   let real_input = match ev with
     | Edit_input.Insert _ | Edit_input.Composition _ | Edit_input.Delete _
@@ -1849,12 +2037,13 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     let context = Runtime.repo (), Runtime.route () in
     let before = S.editing () in
     S.pending_focus_actions :=
-      (fun () ->
-        match S.editing () with
-        | Some current when context = (Runtime.repo (), Runtime.route ())
-                            && S.replay_current before (Some current) ->
-            apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
-        | _ -> Ui_services.log_error "queued editor input cancelled after its editing context ended")
+      S.make_focus_action S.Focus_action_input (fun () ->
+        (match S.editing () with
+         | Some current when context = (Runtime.repo (), Runtime.route ())
+                             && S.replay_current before (Some current) ->
+             apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
+         | _ -> Ui_services.log_error "queued editor input cancelled after its editing context ended");
+        S.Focus_replay_consumed)
       :: !S.pending_focus_actions;
     Runtime.flush ()
   end else begin
@@ -1868,22 +2057,32 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
    | Edit_input.Blur when A.initial_click_pending uuid && !S.pending_focus_actions <> [] ->
        let before = S.editing () in
        S.pending_focus_actions :=
-         (fun () -> match S.editing () with
-          | Some current when S.replay_current before (Some current) ->
-              A.update_model current.S.uuid Edit_model.composition_cancel
-          | Some _ -> ()
-          | None -> ())
+         S.make_focus_action S.Focus_action_control (fun () ->
+           (match S.editing () with
+            | Some current when S.replay_current before (Some current) ->
+                A.update_model current.S.uuid Edit_model.composition_cancel
+            | Some _ -> ()
+            | None -> ());
+           S.Focus_replay_consumed)
          :: !S.pending_focus_actions
    | _ -> ());
   let caret_frame = match frame with Some _ -> frame | None -> !S.active_frame in
   Option.iter
     (fun frame -> Edit_view.notify_caret_input uuid (Signal.value frame) ev)
     caret_frame;
-  let local = S.structure_pending () && A.optimistic_split_input_ready ()
+  let before = S.editing () in
+  let prefix = match ev, before with
+    | Edit_input.Insert text, Some e when e.S.uuid = uuid && not (S.is_draft e) ->
+        block_prefix uuid e.S.model text
+    | (Edit_input.Key ({key="Backspace"; ctrl=false; meta=false; alt=false; shift=false; _}, _)
+       | Edit_input.Delete Edit_input.Del_backward), Some e
+      when e.S.uuid = uuid && e.S.model.pending_closer = `Quote_space ->
+        Some (0, ">", `Undo_quote)
+    | _ -> None in
+  let local = S.structure_pending () && Option.is_none prefix && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
               && local_input_during_split uuid ev in
   let context = Runtime.repo (), Runtime.route () in
-  let before = S.editing () in
   let enqueue ~real f =
     let queued_at = Ui_services.time_now () in
     let kind = match ev with
@@ -1930,8 +2129,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     if local then false else
     match ev with
     | Edit_input.Focus | Edit_input.Blur -> false
-    | Edit_input.Insert text when Option.fold ~none:false
-        ~some:(fun e -> starts_numbered_list uuid e.S.model text) before -> true
+    | Edit_input.Insert _ when Option.is_some prefix -> true
     | (Edit_input.Insert _ | Edit_input.Composition _
       | Edit_input.Pointer _ | Edit_input.Dblclick _) as ev' -> (
         match S.editing () with
@@ -2039,6 +2237,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
+        | _ when prefix = Some (0, ">", `Undo_quote) -> Edit_model.insert_text m0 ">"
         | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
             (* A measured line edge can resolve without moving the caret. *)
@@ -2046,14 +2245,21 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
-          when (text = {js|【|js} || text = {js|（|js})
+          when m0.Edit_model.markup && (text = {js|【|js} || text = {js|（|js})
                && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
             let lo, hi = A.sel_span_of m0 in
             if String.trim (String.sub m0.source lo (hi - lo)) = "" then
               Edit_input.handle ~route ~conduit m0 ev
             else insert_autopair (Edit_model.composition_cancel m0)
               (if text = {js|【|js} then "[" else "(")
-        | Edit_input.Insert text -> insert_autopair m0 text
+        | Edit_input.Insert text ->
+            (match prefix with
+             | Some (0, "", `Quote) when text = ">" ->
+                 { m0 with pending_closer = `Quote_space }
+             | Some (stop, replacement, _) -> Edit_model.splice m0 0 stop replacement
+             | None when m0.pending_closer = `Quote_space && text = " " ->
+                 { m0 with pending_closer = `None }
+             | None -> insert_autopair m0 text)
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
             let paired = delete_pair m0 in
@@ -2065,20 +2271,21 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let m' = match ev with
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
           when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
-               && Popups_state.accepts_fullwidth_ref () ->
+               && Popups_state.accepts_fullwidth_ref ()
+               && m0.Edit_model.markup ->
             let insert_end = fst (A.sel_span_of m0) + String.length text in
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
-      let numbered = match ev with
-        | Edit_input.Insert text -> starts_numbered_list uuid m0 text
-        | _ -> false in
+      let typed_code_fence =
+        not (S.is_draft e)
+        && (match ev with
+            | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
+            | _ -> false)
+        && (m'.Edit_model.source = "```" || m'.Edit_model.source = "``````")
+      in
       let m' =
-        if not numbered then m'
-        else
-          let width = String.length number_prefix in
-          let source = String.sub m'.source width (String.length m'.source - width) in
-          let caret = max 0 (m'.caret - width) in
-          Edit_model.select ~anchor:caret ~focus:caret (Edit_model.set_source m' source) in
+        if typed_code_fence then Edit_model.set_source m' "" else m'
+      in
       (match !vertical_outcome, vertical_retry, !pending_vertical with
        | Vertical_noop, true, Some p when p.vr_active ->
            p.vr_phase <- Vnoop
@@ -2115,13 +2322,15 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          model — republishing m' here would push the stale buffer back
          over the committed merge *)
       A.update_model uuid (fun m_cur -> if m_cur == e.S.model then m' else m_cur);
-      if numbered then begin
-        Option.iter Outliner_ops.release_save (Outliner_ops.take_pending_save_for uuid);
-        A.with_focus_after ~restore:(Some e) uuid m'.caret
-          (Outliner_ops.apply_parsed_and_refresh
-             ~rest:[Outliner_ops.set_block_property uuid "logseq.property/order-list-type" (Wire.String "number")]
-             [uuid, m'.source])
-      end;
+      (match S.editing () with
+       | Some live when typed_code_fence && live.S.epoch == e.S.epoch && live.S.model == m' ->
+           Editor_commands.upsert_type_block ~exit:true ~caret:0 uuid "code"
+       | _ -> ());
+      Option.iter (fun (_, _, kind) ->
+        (* Queue focus first so subsequent input uses the new block type. *)
+        enqueue ~real:true (fun live -> A.request_focus live.S.uuid live.S.model.caret);
+        A.run_structure ~restore:(Some e)
+          (Outliner_ops.apply_block_prefix uuid kind m'.source) (fun () -> ())) prefix;
       (match ev, S.editing () with
        (* A pointer establishes a new editing position just like plain
           arrow motion. Replace any pre-navigation undo cursor. *)
@@ -2154,7 +2363,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
       if m'.Edit_model.source <> m0.source then begin
-        if not (numbered || S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
+        if Option.is_none prefix && not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
         Popups_state.on_model_input ~before:m0 ~deleted:
           (match ev with
            | Edit_input.Delete _
@@ -2220,7 +2429,8 @@ let () =
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
     key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ());
-  Editor_sink.key_prevent_default := quick_add_key_event
+  Editor_sink.key_prevent_default := (fun key ->
+    edit_context_menu_key key || quick_add_key_event key)
 
 (* translate a DOM keydown into the Edit_input event the conduit would
    have emitted for it *)
@@ -2244,33 +2454,6 @@ let dispatch_command cid =
   match S.editing (), cid with
   | _, "editor/copy-page-url" ->
       Page_ops.copy_url (Option.bind !Runtime.current_page (fun page -> page.Model.page_uuid))
-  | editing, "editor/jump" ->
-      let selected = A.selected_uuids () in
-      let target = match selected with
-        | uuid :: _ -> Some uuid
-        | [] -> Option.map (fun editing -> editing.S.uuid) editing in
-      let target_owner = match selected with
-        | uuid :: _ -> Some (Jump_state.owner
-            ~scope:(S.selection_scope ()) ~container:uuid)
-        | [] -> Option.map (fun editing -> Jump_state.owner
-            ~scope:editing.S.scope ~container:editing.S.uuid) editing in
-      let expand = match editing with
-        | Some editing -> Some (editing.S.uuid, editing.S.scope)
-        | None -> Option.map (fun uuid -> uuid, "main") target in
-      let start () =
-        let positions = Hashtbl.create 64 in
-        List.iteri (fun index block -> Option.iter
-            (fun uuid -> Hashtbl.replace positions uuid index) block.Model.block_uuid)
-          (S.flat_visible ());
-        Jump_state.start ~owner:target_owner
-          ~rank:(fun uuid -> Option.value (Hashtbl.find_opt positions uuid) ~default:max_int)
-          ~clear_selection:(fun () -> A.clear_selection ()) () in
-      (match expand with
-       | Some (uuid, scope) when Option.fold ~none:false
-           ~some:(S.effective_collapsed ~scope) (S.find_in (S.blocks_in_scope scope) uuid) ->
-           A.set_collapsed ~scope uuid false;
-           Ui_services.timers_later ~ms:100 start
-       | _ -> start ())
   | Some editing, ("editor/move-block-up" | "editor/move-block-down")
     when S.is_draft editing -> ()
   | editing, ("editor/move-block-up" | "editor/move-block-down") ->
@@ -2309,8 +2492,8 @@ let dispatch_command cid =
       if Ui_services.env_edit_units () = `U16 then Runtime.publish_together move
       else move ()
   | Some _, "editor/insert-link" -> update insert_link_model
-  | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
-      follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")
+  | Some editing, "editor/follow-link" ->
+      follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
   | _, "editor/zoom-out" ->
       if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
@@ -2351,7 +2534,8 @@ let dispatch_command cid =
       update (fun model -> Edit_model.move model Edit_model.Doc_end ~extend:false)
   | None, ("editor/up" | "editor/down") ->
       A.move_selection_focus (cid = "editor/up")
-  | None, ("editor/left" | "editor/right") ->
+  | None, ("editor/left" | "editor/right")
+      when not (S.String_set.is_empty (S.selection_state ()).selected) ->
       A.open_selected_block ~at_end:(cid = "editor/right") ()
   | _ -> ()
 
@@ -2401,20 +2585,55 @@ let on_pending_focus_key ev e =
    replay into the landed block instead. *)
 let last_block_mousedown : (string * float * string) ref = ref ("", 0.0, "")
 
+(* A key can physically arrive while the mouse is still down, before the
+   click event that starts enter_edit. At that point none of the editor-entry
+   markers exist yet, so the race is keyed by whether the click half of the
+   press has arrived as well as by asynchronous entry progress. *)
+let last_block_click_seen = ref false
+
+(* Successful entries close permanently when their edit session exits. This
+   latch is also armed below the first time a post-click race is observed
+   with no entry serialization left; later unrelated structure work must not
+   resurrect a race whose entry is already over. *)
+let last_block_race_closed = ref false
+
+let () =
+  S.on_edit_exit (fun ~scope:_ uuid ->
+      let (u, _, stale) = !last_block_mousedown in
+      if u = uuid || (u = "*" && uuid <> stale) then
+        last_block_race_closed := true)
+
 let racing_edit_uuid () =
   let (u, t, stale) = !last_block_mousedown in
-  (* the gap stays open only until the mousedown's own enter_edit
-     resolves: while the replaced record (or no record) is still the
-     editing one, keys belong to the incoming block. Once editing
-     lands on a third uuid — e.g. Enter split the clicked block — the
-     mousedown's intent is spent and queueing for it drops keys. *)
+  (* The gap stays open while the press has not produced its click yet,
+     and after that only while the mousedown's own enter_edit is still
+     making progress: while the replaced record (or no record) is still
+     the editing one, keys belong to the incoming block. Once the entry
+     finishes, is superseded, or is cancelled — including Escape after a
+     landed edit — later keys are normal-mode input again, not text
+     racing toward a dead click. *)
   let e = S.editing_uuid () in
   let gap_open =
     (stale <> "" && e = Some stale)
     || (stale = "" && e = None)
     || e = Some u
   in
-  if u <> "" && gap_open && Ui_services.time_now () -. t < 5000.0
+  let entry_markers =
+    Option.is_some !S.pending_focus
+    || Option.is_some !S.structure_owner
+    || not (Queue.is_empty S.pending_edit_actions)
+    || (u = "*" && !S.add_block_entry_in_flight)
+    || List.exists
+         (fun action -> action.S.focus_action_kind = S.Focus_action_entry)
+         !S.pending_focus_actions
+  in
+  let press_pending = not !last_block_click_seen in
+  let entry_in_flight = press_pending || entry_markers in
+  if !last_block_click_seen && not entry_markers then
+    last_block_race_closed := true;
+  if u <> "" && not !last_block_race_closed
+     && (press_pending || gap_open) && entry_in_flight
+     && Ui_services.time_now () -. t < 5000.0
   then Some u
   else None
 
@@ -2427,9 +2646,9 @@ let racing_edit_uuid () =
    base=buffer="" while the model holds a title — replaying into it
    would commit the bare key over the block's real text, so drop the
    key instead. The queued action re-queues itself while the click is
-   still racing so an unrelated drain can't drop it; a click that
-   never enters edit lets the window expire and the key is dropped
-   like a normal-mode shortcut miss. *)
+   still racing so an unrelated drain can't drop it; once the click's
+   entry is over — or immediately if it never started — the key is
+   dropped like a normal-mode shortcut miss. *)
 let queue_racing_key ev uuid =
   ev.Ui_services.stop_propagation ();
   let (_, _, stale) = !last_block_mousedown in
@@ -2442,13 +2661,27 @@ let queue_racing_key ev uuid =
   in
   let rec action () =
     match S.editing () with
-    | Some e when e.S.uuid = uuid -> replay e
-    | Some e when uuid = "*" && e.S.uuid <> stale -> replay e
+    | Some e when e.S.uuid = uuid ->
+        replay e;
+        S.Focus_replay_consumed
+    | Some e when uuid = "*" && e.S.uuid <> stale ->
+        replay e;
+        S.Focus_replay_consumed
     | _ ->
-        if Option.is_some (racing_edit_uuid ()) then
-          S.pending_focus_actions := action :: !S.pending_focus_actions
+        (match racing_edit_uuid () with
+         | Some current when current = uuid ->
+             (* Only the current click's entry may keep this key waiting.
+                A later mousedown supersedes the race; without that identity
+                check every refresh of the five-second window kept dead
+                actions alive indefinitely. *)
+             S.enqueue_focus_action_first
+               (S.make_focus_action S.Focus_action_racing_key action);
+             S.Focus_replay_waiting
+         | _ -> S.Focus_replay_consumed)
   in
-  S.pending_focus_actions := action :: !S.pending_focus_actions
+  S.pending_focus_actions :=
+    S.make_focus_action S.Focus_action_racing_key action
+    :: !S.pending_focus_actions
 
 let pending_drag_move : Ui_services.ev option ref = ref None
 
@@ -2563,7 +2796,7 @@ let on_keydown ev =
     then
       (if Lazy.force perf_keys then
          Printf.eprintf "PERF kdown-ate popup_key key=%s\n%!" (ev_key ev))
-    else if control then ()
+    else if control || local_navigation ev then ()
     else
       let target = ev.Ui_services.target in
       (* CodeMirror surfaces (fenced-code editor, query source editor)
@@ -2578,7 +2811,7 @@ let on_keydown ev =
              (properties_value.ml) — the block-editor dispatch below must
              leave their keys alone *)
           match closest ".property-value-container" target with
-          | Some _ when closest ".ed-input" target = None -> ()
+          | Some _ when closest ".ed-input" target = None && not (selected_property_target target) -> ()
           | _ -> (
           match (S.editing (), !S.pending_focus) with
           | Some e, Some request
@@ -2694,6 +2927,12 @@ let editing_block_target target =
   | Some el -> Option.is_some (closest ".block-editor" (Some el))
   | None -> false
 
+(* Clipboard events in block-selection mode target the selected rows or
+   the document body rather than an editing conduit. Text inputs keep their
+   native paste behavior. *)
+let selection_clipboard_target target =
+  S.editing () = None && S.selection_active () && not (is_editable_target target)
+
 (* Match copy/cut: a non-collapsed model selection materializes a DOM
    Range on the rendered .ed-r runs, so the paste event targets
    .block-editor rather than the conduit .ed-input. Without this,
@@ -2709,11 +2948,12 @@ let on_paste ev =
           || editing_block_target (ev.Ui_services.target)
       | None -> false
     in
+    let selection_target = selection_clipboard_target ev.Ui_services.target in
     if editor_target && ev.Ui_services.has_files then begin
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
       !(A.upload_file_snapshots) ev.Ui_services.files
-    end else if editor_target then
+    end else if editor_target || selection_target then
       let cached = !(S.clipboard) in
       let text = ev.Ui_services.clipboard_get "text/plain"
       and html = ev.Ui_services.clipboard_get "text/html"
@@ -2725,10 +2965,14 @@ let on_paste ev =
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in
-        let before = S.editing () in
+        let current =
+          if selection_target then A.paste_session_current ()
+          else
+            let before = S.editing () in
+            fun () -> S.replay_current before (S.editing ())
+        in
         A.enqueue_after_structure (fun () ->
-            if context = (Runtime.repo (), Runtime.route ())
-               && S.replay_current before (S.editing ()) then
+            if context = (Runtime.repo (), Runtime.route ()) && current () then
               A.paste_from_clipboard ~cached saved))
       else A.paste_from_clipboard ~cached saved
 
@@ -2778,6 +3022,7 @@ let on_cut ev =
   end
 
 let on_click ev =
+  last_block_click_seen := true;
   if consume_drag_click () then begin
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ()
@@ -2791,6 +3036,15 @@ let on_click ev =
     if Block_selection.consume_suppress () then ev.Ui_services.stop_immediate ()
     else begin
       let target = ev.Ui_services.target in
+      let enter_row_edit ~scope uuid caret =
+        (* Comments areas render as panel chrome plus composer/comment controls.
+           Their backing block has no editable row title, so generic row clicks
+           must never turn it into an edit session. *)
+        match S.find uuid with
+        | Some block when Comments_ops.is_comments_area block
+                          || S.title_too_long uuid block -> ()
+        | _ -> A.enter_edit ~scope uuid caret
+      in
       match closest ".block-add-button" target with
   | Some _ -> ()
   | None ->
@@ -2819,11 +3073,9 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if ev.Ui_services.shift then
-                          (* cljs bullet-on-click shiftKey: opens the
-                             block in the right sidebar *)
-                          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                            (Json.Object [ "uuid", Json.String u ])
+                        if Page_navigation.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Page_navigation.open_ref_in_tab u
+                        else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())
                 | None -> (
@@ -2842,12 +3094,10 @@ let on_click ev =
                     | None when readonly_block_target target -> ()
                     | None -> (
                         match closest ".ls-comments-label" target with
-                        | Some el -> (
-                            match el.Ui_services.attr "data-area-uuid" with
-                            | Some u ->
-                                (* edit-comments-area-title! *)
-                                A.enter_edit u (-1)
-                            | None -> ())
+                        | Some _ ->
+                            (* The localized Comments header is static UI chrome,
+                               not a click-to-edit rendering of the area title. *)
+                            ()
                         | None -> (
                             match closest ".ls-comment-submit" target with
                             | Some el -> (
@@ -2878,12 +3128,12 @@ let on_click ev =
                                           closest ".block-content"
                                             target
                                         with
-                                        | Some _
-                                          when closest
-                                                 ".ls-page-title" target
-                                               <> None ->
-                                            (* the page title's own click
-                                               handler starts Title_edit *)
+                                        | Some el
+                                          when Block_selection.shift_page_title_uuid ev <> None
+                                               || el.Ui_services.attr "data-edit-scope" = None
+                                               && closest ".ls-page-title" target <> None ->
+                                            (* The title owns its clicks, but nested property
+                                               blocks have their own editing scope. *)
                                             ()
                                         | Some el -> (
                                             match
@@ -2903,9 +3153,9 @@ let on_click ev =
                                                   (* Blank space after the read title belongs to its
                                                      end even when the edit surface is wider. *)
                                                   S.click_point := None;
-                                                  A.enter_edit ~scope u (-1)
+                                                  enter_row_edit ~scope u (-1)
                                                 end
-                                                else A.enter_edit ~scope u (String.length title)
+                                                else enter_row_edit ~scope u (String.length title)
                                             | None -> ())
                                         | None -> (
                                             (* web parity: .block-content
@@ -2940,7 +3190,7 @@ let on_click ev =
                                                     with
                                                     | Some u ->
                                                         let scope = A.scope_of_el el in
-                                                        A.enter_edit ~scope
+                                                        enter_row_edit ~scope
                                                           u
                                                           (String.length
                                                              (A.model_title
@@ -3051,7 +3301,12 @@ let on_mousedown (ev : Ui_services.ev) =
                            ~default:""
                        , now, stale )
                    | None -> ("", now, stale)))));
+    last_block_click_seen := false;
+    last_block_race_closed := false;
     (match !last_block_mousedown with
+     (* Zoom can reopen the same UUID. The bullet is outside its text runs. *)
+     | _ when closest ".bullet-container" ev.Ui_services.target <> None ->
+         S.click_point := None
      | u, _, stale when u <> "" && u <> "*"
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
          let read_hit =
@@ -3106,8 +3361,11 @@ let on_mousedown (ev : Ui_services.ev) =
                     closest ".block-add-button" ev.Ui_services.target <> None
                     || (matches ".block-content" "data-blockid" e.S.uuid
                         && matches ".block-content" "data-edit-scope" e.S.scope)
-                    || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
-                    || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
+                    || (match closest "[data-field-editor-scope]" ev.Ui_services.target with
+                        | Some field ->
+                            field.Ui_services.attr "data-field-editor-scope" = Some e.S.scope
+                            && Option.for_all ((=) e.S.uuid) (field.attr "data-field-editor-uuid")
+                        | None -> false)
               in
               if not activating_editor then A.schedule_blur_commit ()
             end)

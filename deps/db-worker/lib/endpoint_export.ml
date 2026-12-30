@@ -153,24 +153,33 @@ let register_export_blocks_as_format () =
 
 let repo_arg0 = repo_of
 
-(* cljs checkpoint-db! — WAL checkpoint, errors are only logged. *)
-let checkpoint_quietly (db : Sqlite.db) =
-  try Sqlite.checkpoint db
-  with e ->
-    Worker_log.warn "db-worker/wal-checkpoint-failed"
-      [ "error", Printexc.to_string e ]
+(* A snapshot taken before a successful checkpoint can silently omit the
+   newest WAL commits. Export must fail rather than produce that partial
+   snapshot. *)
+let checkpoint_before_export (db : Sqlite.db) = Sqlite.checkpoint db
 
-(* :thread-api/export-db-binary [repo] *)
-let export_db_binary args =
+let export_db_binary ~zip args =
   let repo = repo_arg0 args in
+  let open Db_worker_effect.Infix in
+  Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
   (match Worker_state.sqlite_conn repo with
-   | Some db -> checkpoint_quietly db
+   | Some db -> checkpoint_before_export db
    | None -> ());
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
     (fun () ->
+      let snapshot =
+        if zip then Some (Asset_backup.current repo)
+        else None
+      in
       Db_worker_effect.map
-        (fun data -> Wire.Binary data)
+        (fun data ->
+          match snapshot with
+          | None -> Wire.Binary data
+          | Some ((_, confirmed) as db) ->
+              Wire.Map [ Wire.Keyword "database", Wire.Binary data
+                       ; Asset_backup.exclusions repo db
+                       ; Asset_backup.required confirmed ])
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
 
@@ -178,8 +187,10 @@ let export_db_binary args =
    paths until one exports (cljs <export-db-file-with-paths). *)
 let export_client_ops_db_binary args =
   let repo = repo_arg0 args in
+  let open Db_worker_effect.Infix in
+  Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
   (match Sync_state.client_ops_conn_opt repo with
-   | Some db -> checkpoint_quietly db
+   | Some db -> checkpoint_before_export db
    | None -> ());
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
@@ -193,7 +204,18 @@ let export_client_ops_db_binary args =
         match Sync_state.client_ops_conn_opt repo with
         | Some db ->
             let f = Sqlite.filename db in
-            if Sqlite.pooled_runtime () then f else Filename.basename f
+            if Sqlite.pooled_runtime () || Filename.is_relative f then f
+            else begin
+              let prefix =
+                if String.length dir > 0 && dir.[String.length dir - 1] = '/'
+                then dir
+                else dir ^ "/"
+              in
+              let prefix_len = String.length prefix in
+              if String.length f > prefix_len && String.sub f 0 prefix_len = prefix
+              then String.sub f prefix_len (String.length f - prefix_len)
+              else ""
+            end
         | None -> ""
       in
       let candidates =
@@ -231,21 +253,125 @@ let importing_pools = Hashtbl.create 4
 
 let import_into_fresh_pool ~repo ~name import =
   let open Db_worker_effect.Infix in
+  (* Reject impossible storage names before prepare_pool creates the
+     browser OPFS directory that import rollback cannot remove. *)
+  Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
   let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
   if Hashtbl.mem importing_pools name then busy ()
   else begin
     Hashtbl.add importing_pools name ();
     Db_worker_effect.finally
-      (Sqlite.db_exists ~repo >>= fun exists ->
-       if exists then busy ()
-       else
+      (Endpoint_lifecycle.prepare_fresh_storage repo >>= fun preserve ->
          Sqlite.prepare_pool ~name >>= fun () ->
          Db_worker_effect.catch (import ()) (fun exn ->
-             Sqlite.remove_vfs ~repo >>= fun () -> Db_worker_effect.error exn))
+             Endpoint_lifecycle.close_db_aux repo;
+             Endpoint_lifecycle.remove_created_graph_storage ~preserve repo
+             >>= fun () -> Db_worker_effect.error exn))
       (fun () ->
          Hashtbl.remove importing_pools name;
          Db_worker_effect.pure ())
   end
+
+let remove_if_exists path =
+  let open Db_worker_effect.Infix in
+  File_sys.exists path >>= function
+  | true -> File_sys.remove path
+  | false -> Db_worker_effect.pure ()
+
+let reset_detached_import_side_stores repo =
+  (match Worker_state.sqlite_conn_of repo Worker_state.Search with
+   | Some db -> Search_index.truncate_table db
+   | None -> ());
+  Search_index.truncate_vector_index (Worker_state.vector_index repo);
+  Sync_client_op.reset_detached_graph_state repo
+
+let sqlite_import_open_options ~close_other_db preserved_uuid =
+  [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
+  ; Wire.Keyword "close-other-db?", Wire.Bool close_other_db ]
+  @
+  match preserved_uuid with
+  | Some uuid -> [ Wire.Keyword "import-preserved-local-uuid", Wire.String uuid ]
+  | None -> []
+
+let validate_sqlite_import_file ~name ~path =
+  let db = Sqlite.open_db_pool ~name ~path in
+  Fun.protect
+    ~finally:(fun () -> try Sqlite.close db with _ -> ())
+    (fun () ->
+       let rows = Sqlite.query db ~sql:"pragma quick_check" ~bind:[||] in
+       let integrity_ok =
+         match rows with
+         | [ row ] when Array.length row = 1 -> row.(0) = Sqlite.Text "ok"
+         | _ -> false
+       in
+       if not integrity_ok then failwith "SQLite import failed its integrity check";
+       match Common_sqlite.restore_storage_conn (Graph_store.storage db) with
+       | Some _ -> ()
+       | None -> failwith "SQLite import is missing its DataScript root")
+
+(* Validate the replacement before touching the live graph, then move it
+   into place only after the old database has checkpointed and closed. The
+   backup copy lets a failed reopen roll back to the old database. *)
+let import_existing_sqlite_db_with ~repo ~name stage_temp =
+  let open Db_worker_effect.Infix in
+  let dir = Endpoint_lifecycle.db_dir repo in
+  let target = Endpoint_lifecycle.db_path repo in
+  let preserved_uuid =
+    match Worker_state.datascript_conn repo with
+    | Some conn -> Graph_import_identity.local_uuid_string (Datascript.db conn)
+    | None -> None
+  in
+  let suffix = Uuid_gen.uuid () in
+  let temp = target ^ ".import-" ^ suffix in
+  let backup = target ^ ".backup-" ^ suffix in
+  let cleanup_temp () =
+    Db_worker_effect.all
+      (List.map remove_if_exists
+         [ temp; temp ^ "-wal"; temp ^ "-shm"; temp ^ "-journal" ])
+    >>= fun _ -> Db_worker_effect.pure ()
+  in
+  let install =
+    Endpoint_lifecycle.check_storage ~create:false repo >>= fun () ->
+    File_sys.mkdir_p dir >>= fun () ->
+    Endpoint_lifecycle.check_storage ~create:true repo >>= fun () ->
+    stage_temp temp >>= fun () ->
+    validate_sqlite_import_file ~name ~path:temp;
+    Db_worker_effect.all
+      (List.map remove_if_exists [ temp ^ "-wal"; temp ^ "-shm"; temp ^ "-journal" ])
+    >>= fun _ ->
+    Endpoint_lifecycle.close_db_aux repo;
+    (File_sys.exists target >>= function
+     | true -> File_sys.copy_file target backup >>= fun () -> Db_worker_effect.pure true
+     | false -> Db_worker_effect.pure false)
+    >>= fun has_backup ->
+    Db_worker_effect.all
+      (List.map remove_if_exists
+         [ target ^ "-wal"; target ^ "-shm"; target ^ "-journal" ])
+    >>= fun _ ->
+    File_sys.rename temp target >>= fun () ->
+    Db_worker_effect.catch
+      (Endpoint_lifecycle.create_or_open_db
+         [ Wire.String repo
+         ; Wire.Map (sqlite_import_open_options ~close_other_db:true preserved_uuid) ]
+       >>= fun _ ->
+       reset_detached_import_side_stores repo;
+       Db_worker_effect.pure Wire.Nil)
+      (fun exn ->
+         (try Endpoint_lifecycle.close_db_aux repo with _ -> ());
+         remove_if_exists target >>= fun () ->
+         (if has_backup then
+            File_sys.copy_file backup target >>= fun () -> remove_if_exists backup
+          else Db_worker_effect.pure ())
+         >>= fun () -> Db_worker_effect.error exn)
+    >>= fun result ->
+    Db_worker_effect.catch (remove_if_exists backup) (fun _ -> Db_worker_effect.pure ())
+    >>= fun () -> Db_worker_effect.pure result
+  in
+  Db_worker_effect.finally install cleanup_temp
+
+let import_existing_sqlite_db ~repo ~name data =
+  import_existing_sqlite_db_with ~repo ~name (fun temp ->
+      File_sys.write_binary temp data)
 
 (* :thread-api/import-db-binary [repo data] *)
 let import_db_binary args =
@@ -260,24 +386,55 @@ let import_db_binary args =
   in
   let open Db_worker_effect.Infix in
   let name = Graph_dir.pool_name repo in
-  let pooled = Sqlite.pooled_runtime () in
+  let fresh = Sqlite.pooled_runtime () || Option.bind (arg args 2) (Wire.get "fresh?") = Some (Wire.Bool true) in
   let import () =
+    (if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
+     else File_sys.mkdir_p (Endpoint_lifecycle.db_dir repo)) >>= fun () ->
+    Endpoint_lifecycle.check_storage ~create:true repo >>= fun () ->
     Sqlite.import_db ~name ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite" data
     >>= fun () ->
     Endpoint_lifecycle.create_or_open_db
       [ Wire.String repo
-      ; Wire.Map
-          [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
-          ; Wire.Keyword "close-other-db?", Wire.Bool (not pooled) ] ]
-    >>= fun _ -> Db_worker_effect.pure Wire.Nil
+      ; Wire.Map (sqlite_import_open_options ~close_other_db:(not fresh) None) ]
+    >>= fun _ ->
+    reset_detached_import_side_stores repo;
+    Db_worker_effect.pure Wire.Nil
   in
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
   (* In the browser, keep the current graph editable until navigation. *)
-  else if pooled then import_into_fresh_pool ~repo ~name import
+  else if fresh then import_into_fresh_pool ~repo ~name import
   else begin
-    Endpoint_lifecycle.close_db_aux repo;
-    Sqlite.prepare_pool ~name >>= import
+    Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
+    Sqlite.prepare_pool ~name >>= fun () -> import_existing_sqlite_db ~repo ~name data
   end
+
+let valid_import_id id =
+  String.length id = 32 &&
+  String.for_all (function
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true
+      | _ -> false) id
+
+(* The CLI stages a private copy under the destination graph. The worker
+   consumes it by rename without accepting a caller-supplied host path. *)
+let import_db_file args =
+  let open Db_worker_effect.Infix in
+  let repo = repo_arg0 args in
+  match arg args 1 with
+  | Some (Wire.String id) when valid_import_id id && Unicode.trim repo <> "" ->
+      let name = Graph_dir.pool_name repo in
+      let dir = Filename.concat (Endpoint_lifecycle.db_dir repo) (".sqlite-import-" ^ id) in
+      let source = Filename.concat dir "db.sqlite" in
+      Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
+      File_sys.is_symbolic_link dir >>= fun linked_dir ->
+      if linked_dir then Db_worker_effect.error (Failure "Invalid SQLite staging directory")
+      else
+        File_sys.is_symbolic_link source >>= fun linked_file ->
+        File_sys.is_file source >>= fun regular ->
+        if linked_file || not regular then Db_worker_effect.error (Failure "Invalid SQLite staging file")
+        else
+          Sqlite.prepare_pool ~name >>= fun () ->
+          import_existing_sqlite_db_with ~repo ~name (File_sys.rename source)
+  | _ -> Db_worker_effect.error (Invalid_argument "import-db-file: invalid staging id")
 
 (* cljs :export/error-unexpected notification posted via
    platform/post-message!; OCaml posts to all clients like the other
@@ -295,7 +452,9 @@ let post_export_error_notification () : unit =
 (* :thread-api/export-edn [repo options] *)
 let export_edn_endpoint args =
   let repo = repo_of args in
-  let options_v = value_arg args 1 in
+  let opts = Option.value (arg args 1) ~default:Wire.Nil in
+  let notify = Cljs_map.get opts "notify-clients?" <> Some (Wire.Bool false) in
+  let options_v = Ds_wire.value_of_transit (Cljs_map.dissoc opts "notify-clients?") in
   try
     match Worker_state.datascript_conn repo with
     | None -> failwith "graph not opened"
@@ -305,7 +464,7 @@ let export_edn_endpoint args =
         in
         Db_worker_effect.pure (Ds_wire.transit_of_value v)
   with e ->
-    post_export_error_notification ();
+    if notify then post_export_error_notification ();
     Db_worker_effect.pure
       (Wire.Map
          [ Wire.keyword "export-edn-error", Wire.String (Printexc.to_string e) ])
@@ -324,7 +483,9 @@ let import_edn_endpoint args =
   | None -> invalid_arg "graph not opened"
   | Some conn -> (
       let db = Datascript.db conn in
+      let preserved_uuid = Graph_import_identity.local_uuid_string db in
       let export_edn_v = value_arg args 1 in
+      let whole_graph = Sqlite_export.datom_export export_edn_v in
       match Sqlite_export.build_import export_edn_v db None with
       | Error e ->
           Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])
@@ -339,18 +500,62 @@ let import_edn_endpoint args =
           | Some e ->
               Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])
           | None ->
-              let tx_ops =
-                Sqlite_build.tx_ops_of_values db validation.valid_tx_data
-              in
-              ignore
-                (Db_tx.transact
-                   ~tx_meta:
-                     [ ("logseq.db.sqlite.export/imported-data?", Bool true) ]
-                   conn tx_ops);
-              Db_worker_effect.pure
-                (Wire.Map
-                   [ ( Wire.keyword "tx-count"
-                     , Wire.Int (List.length validation.valid_tx_data) ) ])))
+              if whole_graph && Sync_client.graph_remote db then
+                Db_worker_effect.pure
+                  (Wire.Map
+                     [ Wire.keyword "error"
+                     , Wire.String "Cannot replace a synced graph with a whole-graph EDN import" ])
+              else begin
+                let tx_ops =
+                  Sqlite_build.tx_ops_of_values db validation.valid_tx_data
+                  @
+                  if whole_graph then Graph_import_identity.tx_ops db ~preserved_uuid
+                  else []
+                in
+                ignore
+                  (Db_tx.transact
+                     ~tx_meta:
+                       (("logseq.db.sqlite.export/imported-data?", Bool true)
+                        :: if whole_graph then [ "persist-op?", Bool false ] else [])
+                     conn tx_ops);
+                if whole_graph then reset_detached_import_side_stores repo;
+                Db_worker_effect.pure
+                  (Wire.Map
+                     [ ( Wire.keyword "tx-count"
+                       , Wire.Int (List.length validation.valid_tx_data) ) ])
+              end))
+
+(* File imports stage a fresh graph without switching the active graph.
+   Existing-graph EDN paste continues to use the outliner operation. *)
+let import_graph args =
+  let open Db_worker_effect.Infix in
+  let repo = repo_arg0 args in
+  let options, edn =
+    match arg args 1 with
+    | Some (Wire.Map _ as opts) ->
+        (match Wire.get "debug-transit-raw" opts, Wire.get "edn" opts, Wire.get "config" opts with
+         | Some (Wire.String _ as raw), None, None ->
+             [ Wire.keyword "import-type", Wire.keyword "debug-transit"
+             ; Wire.keyword "debug-transit-raw", raw ], None
+         | None, Some (Wire.Map _ as data), Some config ->
+             [ Wire.keyword "config", config ], Some data
+         | _ -> invalid_arg "Expected a graph export")
+    | _ -> invalid_arg "Missing graph import options"
+  in
+  let import () =
+    Endpoint_lifecycle.create_or_open_db
+      [ Wire.String repo; Wire.Map ((Wire.keyword "close-other-db?", Wire.Bool false) :: options) ]
+    >>= fun _ ->
+    match edn with
+    | None -> Db_worker_effect.pure (Wire.Bool true)
+    | Some data ->
+        import_edn_endpoint [Wire.String repo; data] >>= fun result ->
+        (match Wire.get "error" result with
+         | Some (Wire.String error) -> Db_worker_effect.error (Failure error)
+         | _ -> Db_worker_effect.pure (Wire.Bool true))
+  in
+  if Unicode.trim repo = "" then invalid_arg "Missing graph import target";
+  import_into_fresh_pool ~repo ~name:(Graph_dir.pool_name repo) import
 
 (* outliner-op import-edn-data — installed as Sync_deps.batch_import_edn_fn
    so "batch-import-edn" ops work through the same code path. *)
@@ -449,11 +654,14 @@ let init () =
   register_export_get_all_markdown_files ();
   register_export_get_blocks_data ();
   register_export_blocks_as_format ();
-  Dispatcher.register "thread-api/export-db-binary" export_db_binary;
+  Dispatcher.register "thread-api/export-db-binary" (export_db_binary ~zip:false);
+  Dispatcher.register "thread-api/export-zip-snapshot" (export_db_binary ~zip:true);
   register_export_client_ops_db_binary ();
   Dispatcher.register "thread-api/import-db-binary" import_db_binary;
+  Dispatcher.register "thread-api/import-db-file" import_db_file;
   Dispatcher.register "thread-api/export-edn" export_edn_endpoint;
   register_validate_export ();
+  Dispatcher.register "thread-api/import-graph" import_graph;
   Dispatcher.register "thread-api/import-edn" import_edn_endpoint;
   Sync_deps.batch_import_edn_fn := Some import_edn_data;
   register_build_publishing_html ()

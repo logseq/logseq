@@ -1,5 +1,6 @@
 module W = Wire
 module D = Web_dom
+val inline_asset_name : string -> string
 val open_pdf_file :
   original_path:string -> href:string -> b:Model.block -> unit
 val open_pdf_link : original_path:string -> href:string -> unit
@@ -24,6 +25,7 @@ val copy_hl_ref : Model.hl -> unit
 val goto_block_ref : Model.hl -> unit
 val goto_annotations_page : ?id:string -> Model.pdf_asset -> unit
 val open_block_ref : Model.block -> unit
+val open_block_ref_in_new_window : (Model.block -> unit) option
 val hl_image_block : Model.block -> (string option * int option) Js.Promise.t
 val persist_hl_area_image :
   viewer:Pdf_state.viewer ->

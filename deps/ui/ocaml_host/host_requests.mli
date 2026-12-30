@@ -22,6 +22,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 val install : ?test_dir:string -> env -> unit
@@ -70,10 +71,11 @@ val handle_editor_pointer :
 val mark_autofocus_claimed : int -> unit
 val claim_autofocus :
   Host_interaction.Node_ids.t -> Lui_protocol.patch_batch -> unit
-val flush_pending_focus : unit -> unit
+val flush_pending_focus : restore_editor:bool -> unit
 val windows_clipboard_paths : unit -> string list
 val linux_clipboard_paths : unit -> string list
 val clipboard_image : unit -> Js.Json.t option
+val open_confirmed_path : string -> In_channel.t option
 val prepare_confirmed_clipboard_file :
   repo:string -> string -> Asset_dom.prepared_asset option Js.Promise.t
 val open_linux_picked_file : string -> Unix.file_descr option
@@ -81,7 +83,7 @@ type credential_operation = Get | Set of string | Delete | Add of string
 val start_accessory :
   (unit -> Lui_protocol.patch_batch list) ->
   unit -> Lui_protocol.patch_batch list
-val drain : unit -> unit
+val drain : Lui_sdl3.window -> unit
 val drain_dom_focus : ?keyboard_focus:bool -> unit -> unit
 val debug_log_path : unit -> string option
 val env : env option ref
@@ -100,9 +102,12 @@ val ed_ctx : env -> string -> ed_ctx option
 val pending_focus : (string * bool) list ref
 val try_set_input_focus : env -> string -> bool -> bool
 val handle : ?keyboard_focus:bool -> string -> unit
+val scroll_into_view :
+  rect_of:(int -> Lui_scene.rect) -> Lui_window.Ui.t -> Lui_store.t ->
+  int * [ `Start | `End ] option -> Lui_window.action list
 val dom_op : ?keyboard_focus:bool -> env -> string -> string -> unit
 val laid_out_editor_caret : ?ime:Lui_ime.state -> env -> Lui_scene.rect option
-val reveal_editor : env -> int -> unit
+val reveal_focused_editor : env -> int -> Lui_window.action list
 val model_caret_rect : env -> ed_ctx -> int -> float * float * float
 val scroll_height : env -> ed_ctx -> float
 val flow_atomic_boundary :

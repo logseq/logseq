@@ -7,13 +7,14 @@
    O(len s) per position — quadratic on buffer-scale scans. *)
 
 (* byte-wise equality of [pat] against s[i, i+len pat) — no allocation *)
+let rec byte_eq_from s i pat k n =
+  k = n
+  || (String.unsafe_get s (i + k) = String.unsafe_get pat k
+      && byte_eq_from s i pat (k + 1) n)
+
 let starts_at s i pat =
   let n = String.length pat in
-  i >= 0
-  && i + n <= String.length s
-  &&
-  let rec go k = k = n || (String.unsafe_get s (i + k) = String.unsafe_get pat k && go (k + 1)) in
-  go 0
+  i >= 0 && i + n <= String.length s && byte_eq_from s i pat 0 n
 
 (* index of needle from position i *)
 let index_from s i sub =
@@ -162,6 +163,69 @@ let source_fence_at s i =
               if inline_span then None
               else Some { marker_end; body_start; body_end = n; stop = n; markdown }
 
+(* #+BEGIN_SRC lang\n...\n#+END_SRC or a markdown ```lang\n...\n``` fence —
+   code block; plain pre.CodeMirror-line fallback (real CodeMirror mount
+   is a separate editor concern). *)
+let src_block_with_save s =
+  let sub s off len = Js.String.slice ~start:off ~end_:(off + len) s in
+  let finish markdown_fence prefix_end body s =
+    let prefix = String.sub s 0 prefix_end in
+    let suffix_start = prefix_end + String.length body in
+    let suffix =
+      String.sub s suffix_start (String.length s - suffix_start)
+    in
+    let drop_prefix n = String.sub suffix n (String.length suffix - n) in
+    let line_separator, suffix =
+      if markdown_fence && String.starts_with ~prefix:"\r\n" suffix then
+        "\r\n", drop_prefix 2
+      else if String.starts_with ~prefix:"\n" suffix then
+        "\n", drop_prefix 1
+      else if markdown_fence && String.ends_with ~suffix:"\r\n" prefix then
+        "\r\n", suffix
+      else "\n", suffix
+    in
+    let save_source value =
+      let value =
+        (* A one-line source has no separator of its own. Use the
+           enclosing Markdown fence's separator for newly added lines. *)
+        if line_separator = "\r\n" && not (String.contains body '\n')
+           && String.contains value '\n' then begin
+          let buffer = Buffer.create (String.length value) in
+          String.iteri (fun i c ->
+            if c = '\n' && (i = 0 || value.[i - 1] <> '\r') then
+              Buffer.add_char buffer '\r';
+            Buffer.add_char buffer c) value;
+          Buffer.contents buffer
+        end else value
+      in
+      let separator =
+        if value = "" then ""
+        else if suffix <> "" && markdown_fence then line_separator
+        else if suffix = ""
+             || (String.length value > 0 && value.[String.length value - 1] = '\n')
+        then ""
+        else "\n"
+      in
+      prefix ^ value ^ separator ^ suffix
+    in
+    save_source
+  in
+  match source_fence_at s 0 with
+  | None -> None
+  | Some fence ->
+      let { marker_end; body_start; body_end; stop; markdown } = fence in
+      let lang = String.trim (sub s marker_end (body_start - marker_end - 1)) in
+      let n = String.length s in
+      let source_end =
+        if markdown && body_end < n && body_end > body_start && s.[body_end - 1] = '\n' then
+          if body_end - 1 > body_start && s.[body_end - 2] = '\r'
+          then body_end - 2 else body_end - 1
+        else body_end
+      in
+      let body = sub s body_start (source_end - body_start) in
+      let trailing = sub s stop (n - stop) in
+      Some (lang, body, finish markdown body_start body s, trailing)
+
 type footnote_definition =
   { name : string
   ; body : string
@@ -223,6 +287,46 @@ let replace_all s ~pat ~rep =
     go 0;
     Buffer.contents buf
 
+(* The closing delimiter belongs to the Markdown link, while balanced
+   parentheses belong to its destination. Keep the original source end
+   separate from the unescaped URL used for navigation. *)
+let markdown_destination s start =
+  let sub s off len = Js.String.slice ~start:off ~end_:(off + len) s in
+  let n = String.length s in
+  let escaped = Buffer.create 16 in
+  let rec scan segment i depth =
+    if i >= n then None else
+    match s.[i] with
+    | '\\' when i + 1 < n && List.mem s.[i + 1] ['('; ')'; '\\'] ->
+        Buffer.add_string escaped (sub s segment (i - segment));
+        Buffer.add_char escaped s.[i + 1];
+        scan (i + 2) (i + 2) depth
+    | '\n' | '\r' -> None
+    | '[' when i = start && starts_at s start "[[" ->
+        (match index_from s (start + 2) "]]" with
+         | Some close -> scan segment (close + 2) depth
+         | None -> None)
+    | '(' -> scan segment (i + 1) (depth + 1)
+    | ')' when depth > 0 -> scan segment (i + 1) (depth - 1)
+    | ')' ->
+        let tail = sub s segment (i - segment) in
+        let url = if segment = start then tail else Buffer.contents escaped ^ tail in
+        Some (url, i)
+    | _ -> scan segment (i + 1) depth in
+  scan start start 0
+
+let escape_markdown_destination url =
+    if not (String.contains url '(' || String.contains url ')' || String.contains url '\\') then url
+    else match markdown_destination (url ^ ")") 0 with
+    | Some (parsed, _) when parsed = url -> url
+    | _ ->
+        let escape c text =
+          String.split_on_char c text |> String.concat ("\\" ^ String.make 1 c) in
+        url |> escape '\\' |> escape '(' |> escape ')'
+
+let markdown_link ~label url =
+  "[" ^ label ^ "](" ^ escape_markdown_destination url ^ ")"
+
 (* "\"en\"" -> "en" — storage values are edn-ish strings *)
 (* "ws://host///" -> "ws://host" *)
 let strip_trailing_slashes s =
@@ -241,3 +345,10 @@ let binary_to_u8 (s : string) : Js.Typed_array.Uint8Array.t =
     (fun i c -> Js.Typed_array.Uint8Array.unsafe_set u8 i (Char.code c))
     s;
   u8
+
+(* Relative to a selected directory or the assets root of a backup. *)
+let valid_relative_path path =
+  not (String.exists (function '\\' | '\000' -> true | _ -> false) path)
+  && not (String.length path > 1 && path.[1] = ':')
+  && List.for_all (fun part -> part <> "" && part <> "." && part <> "..")
+       (String.split_on_char '/' path)

@@ -7,4 +7,8 @@ type session = {
   return_scope : string;
   return_cell : string option;
 }
-val show : anchor:string -> column_width:int -> Model.block -> unit
+val show :
+  ?caret:int ->
+  ?inherited_return_cell:string option ->
+  ?inherited_return_scope:string ->
+  anchor:string -> column_width:int -> Model.block -> unit

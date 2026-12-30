@@ -21,7 +21,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - Graph Inspect and Edit:
 - `list node`, `list page`, `list tag`, `list property`, `list task`, `list asset`
 - `upsert block`, `upsert page`, `upsert tag`, `upsert property`, `upsert task`, `upsert asset`
-- `remove block`, `remove page`, `remove tag`, `remove property`
+- `remove block`, `remove asset`, `remove page`, `remove tag`, `remove property`
 - `query`, `query list`, `show`, `search block|page|property|tag`
 - Graph Management:
 - `graph list|create|switch|remove|validate|info|export|import|backup list|backup create|backup restore|backup remove`
@@ -51,7 +51,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - Use `list task`, `upsert task`, and other `... task` commands before block/page-level alternatives.
 - Only fall back to `upsert block`/`list page` style workflows when task commands cannot satisfy the requested operation.
 - For any task state, create/update the task with `upsert task --status <status>` and keep status markers out of `--content`.
-- If the same task block also needs additional tags, use explicit tag association separately, for example `upsert block --id <task-block-id> --update-tags '["AI-GENERATED" "CLI"]'`.
+- Add or remove extra tags and properties directly with `upsert task` using `--update-tags`, `--remove-tags`, `--update-properties`, and `--remove-properties`. The Task tag is required. Use only one option to change each built-in task property.
 
 ## Examples policy
 
@@ -115,6 +115,8 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - `bot listen --bot <name>` registers a `#bot` page and creates its `memory` and `schedule` child pages. The listener uses Codex and accepts `--agent codex`. Each top-level Journal request that references the bot page has a persistent session.
 - To schedule work, ask the bot in a Journal request or use `bot scheduled create --bot <name> --content <instructions> --scheduled <RFC3339-or-epoch-ms> [--repeat ++1d]`. The listener runs due top-level tasks, including overdue tasks at startup. In the Journal for the local start date, each result has a first child labeled `[View scheduled task]([[<task-uuid>]])`. To follow up with a bot, add a non-empty TODO under any top-level block it authored in today's Journal.
 - Use `bot scheduled list --bot <name> --output json` to find a UUID. Use `bot scheduled update --bot <name> --uuid <uuid>` with `--content`, `--scheduled`, `--repeat` or `--no-repeat`. Use `bot scheduled cancel --bot <name> --uuid <uuid>` to clear the schedule and keep the source block.
+- `remove asset` accepts one asset block via `--id` or `--uuid`. It removes the block from the graph and leaves the file for undo and graph cleanup.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
+- To embed block 194 in an existing block 195, run `logseq upsert block --graph my-graph --id 195 --update-properties '{:block/link 194}'`. Use the placeholder block's ID for `--id` and the source block's ID for `:block/link`. Both IDs must belong to the same graph.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.

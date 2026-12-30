@@ -2,68 +2,68 @@ import assert from 'node:assert/strict';
 
 export function measureImportView(root) {
   const box = element => {
-    if (!element) throw new Error('Import content is missing from the mounted view');
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     return {
       x: rect.x, y: rect.y, width: rect.width, height: rect.height,
       size: Number.parseFloat(style.fontSize), weight: style.fontWeight,
       line: Number.parseFloat(style.lineHeight), color: style.color,
-      alignment: style.textAlign,
-      background: style.backgroundColor, opacity: style.opacity,
-      radius: Number.parseFloat(style.borderRadius),
-      padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map(Number.parseFloat),
+      alignment: style.textAlign, radius: Number.parseFloat(style.borderRadius),
+      fits: element.scrollWidth <= element.clientWidth,
     };
   };
-  const choices = Array.from(root.querySelectorAll('#import-choices > button, label.action-input'));
   return {
-    headings: Array.from(root.querySelectorAll('h1,h2')).map(box),
-    card: box(root.querySelector('#import-options, .importer')),
-    choices: choices.map(element => ({
-      ...box(element), title: box(element.querySelector('strong')),
+    headings: Array.from(root.querySelectorAll('h1,h2'), box),
+    card: box(root.querySelector('#import-options')),
+    choices: Array.from(root.querySelectorAll('#import-choices button'), element => ({
+      ...box(element), id: element.id, title: box(element.querySelector('strong')),
       description: box(element.querySelector('small')),
+      logos: Array.from(element.querySelectorAll('img'), img => ({
+        ...box(img), path: new URL(img.src).pathname, loaded: img.complete && img.naturalWidth > 0,
+      })),
     })),
   };
 }
 
-export function assertImportView(measurement, colors, {viewportWidth = 1280} = {}) {
-  const {headings, card, choices} = measurement;
-  const desktop = viewportWidth >= 1024;
-  const compact = viewportWidth < 768;
-  assert.equal(headings.length, 4);
-  const expected = desktop
-    ? [[36, 50.4, '400'], [20, 30, '400'], [28, 42, '500'], [19, 57, '400']]
-    : [[30, 42, '400'], [14, 21, '400'], [26, 39, '500'], [14, 21, '400']];
-  for (let i = 0; i < headings.length; i++) {
-    assert.equal(headings[i].size, expected[i][0]);
-    assert.ok(Math.abs(headings[i].line - expected[i][1]) < 0.1);
-    assert.equal(headings[i].weight, expected[i][2]);
-    assert.equal(headings[i].color, colors.text);
+export function assertImportView({headings, card, choices}, colors) {
+  assert.equal(headings.length, 3);
+  assert.equal(headings[0].size, 26);
+  assert.equal(headings[0].weight, '600');
+  assert.equal(headings[0].color, colors.text);
+  for (const heading of headings.slice(1)) {
+    assert.equal(heading.size, 13);
+    assert.equal(heading.color, colors.muted);
   }
-  assert.equal(card.background, colors.card);
-  assert.equal(card.radius, 20);
-  [64, 32, 64, 32].forEach((value, index) => assert.equal(card.padding[index], value));
-  assert.equal(headings[1].padding[1], desktop ? 0 : 30);
-  assert.equal(headings[3].padding[0], desktop ? 0 : 15);
-  assert.equal(headings[3].padding[2], desktop ? 0 : 15);
-  assert.ok(Math.abs(headings[2].x - card.x - (desktop ? 32 : 62)) < 0.6);
-  assert.equal(choices.length, 5);
-  for (let i = 0; i < choices.length; i++) {
-    const choice = choices[i];
-    assert.equal(choice.height, compact ? 80 : 62);
-    assert.equal(choice.radius, 12);
-    assert.equal(choice.opacity, '0.8');
-    assert.equal(choice.background, colors.choice);
-    assert.ok(Math.abs(choice.width - card.width + 80) < 0.6);
-    assert.equal(choice.title.size, 18);
-    assert.equal(choice.title.line, 27);
-    assert.equal(choice.title.weight, '700');
-    assert.equal(choice.title.alignment, 'start');
-    assert.equal(choice.description.size, 11);
-    assert.equal(choice.description.line, 16.5);
-    assert.equal(choice.description.color, colors.text);
+  assert.ok(card.width <= 600 && card.fits);
+  assert.deepEqual(choices.map(choice => choice.id), [
+    'import-file-graph', 'import-notion', 'import-roam', 'import-workflowy',
+    'import-sqlite-zip', 'import-sqlite-db', 'import-db-edn', 'import-debug-transit',
+  ]);
+  assert.ok(headings[1].y < choices[0].y);
+  assert.ok(headings[2].y >= choices[3].y + choices[3].height && headings[2].y < choices[4].y);
+  const logos = new Map([
+    ['import-notion', '/img/import/notion.png'],
+    ['import-roam', '/img/import/roam.png'],
+    ['import-workflowy', '/img/import/workflowy.png'],
+    ['import-sqlite-zip', '/img/logo.png'],
+  ]);
+  for (const [i, choice] of choices.entries()) {
+    assert.ok(choice.height >= 44 && choice.fits);
+    assert.equal(choice.x, choices[0].x);
+    assert.equal(choice.width, choices[0].width);
+    if (i > 0) assert.ok(choice.y >= choices[i - 1].y + choices[i - 1].height);
+    if (logos.has(choice.id)) {
+      assert.equal(choice.logos.length, 1);
+      const [logo] = choice.logos;
+      assert.equal(logo.path, logos.get(choice.id));
+      assert.ok(logo.loaded && logo.width >= 24 && logo.width === logo.height);
+    }
+    assert.equal(choice.title.size, 14);
+    assert.equal(choice.title.weight, '500');
+    assert.equal(choice.title.color, colors.text);
+    assert.equal(choice.description.size, 13);
+    assert.equal(choice.description.line, 18);
+    assert.equal(choice.description.color, colors.muted);
     assert.equal(choice.description.alignment, 'start');
-    assert.ok(Math.abs(choice.title.x - choice.x - 62) < 0.6);
-    if (i) assert.ok(Math.abs(choice.y - choices[i - 1].y - (compact ? 90 : 80)) < 0.6);
   }
 }

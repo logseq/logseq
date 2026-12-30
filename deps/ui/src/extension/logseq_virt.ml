@@ -417,12 +417,23 @@ let sync () =
          "[data-virtuoso-scroller] [data-index]")
 
 (* measure every mounted [data-index] row, then prune dropped nodes *)
-let measure_rows list_el (v : V.t) =
-  let items = nl_to_array (query_selector_all list_el "[data-index]") in
+let measure_rows ~journals ~measure list_el (v : V.t) =
+  (* Nested table windows own their own row indices. *)
+  let selector = if journals then ":scope > * > [data-index]" else "[data-index]" in
+  let items = nl_to_array (query_selector_all list_el selector) in
   Array.iter
     (fun el -> V.measure_element v (Js.Nullable.return el))
     items;
   V.measure_element v Js.Nullable.null;
+  (* During user scrolling measureElement only registers the observer.
+     Batch geometry reads before resizeItem can republish the window. *)
+  if journals && V.is_scrolling v then begin
+    let sizes = Array.map (fun el ->
+      let index = int_of_string (Option.get (get_attr el "data-index")) in
+      index, measure el) items in
+    Array.iter (fun (index, size) ->
+      if size > 0. then V.resize_item v index size) sizes
+  end;
   (* freshly mounted rows need IntersectionObserver registration for
      pointer-down range selection (cljs virtuoso items-rendered) *)
   sync ()
@@ -447,9 +458,9 @@ let measure_projection_row on_measure element height =
              else "block"
            in
            let spacer_height =
-             match query_selector element "[data-projection-spacer]" with
-             | Some spacer -> rect_height (bounding_rect spacer)
-             | None -> 0.
+             if kind <> "footer" then 0. else
+             Array.fold_left (fun total spacer -> total +. rect_height (bounding_rect spacer)) 0.
+               (nl_to_array (query_selector_all row "[data-projection-spacer]"))
            in
            on_measure key section kind (Float.max 0. (height -. spacer_height))
        | _ -> ())
@@ -675,18 +686,21 @@ let attach_table_header ctx list_el scroll_el =
 
 (* Attach after the host commits the list element, before the browser paints
    the first window. The list scope owns cleanup. *)
+(* Resolve the scroll owner from the mounted list. The active pane's ID
+   moves on focus, but an existing virtualizer stays with its own pane. *)
+let list_with_scroll list_id parent_id =
+  Option.bind (get_by_id list_id) (fun list ->
+    let local =
+      if parent_id = "main-content-container" then D.el_closest list ".ls-pane-scroll"
+      else None in
+    let parent = match local with Some _ -> local | None -> get_by_id parent_id in
+    Option.map (fun scroll -> list, scroll) parent)
+
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
-    ?(previews = false) ?on_projection_measure ?on_projection_width same_item on_end =
-  match get_by_id list_id, get_by_id scroll_parent_id with
-  | Some list_el, Some scroll_el ->
-      (* The sidebar's inner list owns vertical scrolling. Measure rows,
-         position the header and reveal keyboard focus in the same pane. *)
-      let scroll_el =
-        if scroll_parent_id = "main-content-container"
-           && Option.is_some (D.el_closest list_el ".ls-table-rows") then
-          Option.value (D.el_closest list_el ".sidebar-item-list") ~default:scroll_el
-        else scroll_el in
+    ?can_preview ?on_projection_measure ?on_projection_width same_item on_end =
+  match list_with_scroll list_id scroll_parent_id with
+  | Some (list_el, scroll_el) ->
       attach_table_header ctx list_el scroll_el;
       let scrollbar_label = get_attr list_el "data-scrollbar-label" in
       let fixed_rows = Option.is_some scrollbar_label in
@@ -724,13 +738,19 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                  on_width width;
                  if Option.is_some previous then `Changed else `Initial)
       in
+      let measure el =
+        let height = rect_height (bounding_rect el) in
+        Option.iter (fun on_measure -> measure_projection_row on_measure el height)
+          on_projection_measure;
+        height in
+      let measure_mounted = measure_rows ~journals:(Option.is_some can_preview) ~measure list_el in
       let notify_list_width v =
         match sample_list_width () with
         | `Changed when !width_measure_timer < 0 ->
             width_measure_timer := set_timeout_id
               (fun () ->
                 width_measure_timer := -1;
-                if !phase = `Active then measure_rows list_el v)
+                if !phase = `Active then measure_mounted v)
               0
         | _ -> ()
       in
@@ -769,7 +789,9 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           | _ -> rows
         in
         let rows =
-          if not previews then rows else begin
+          match can_preview with
+          | None -> rows
+          | Some eligible -> begin
             let open Outline_motion in
             let offset = scroll_top scroll_el in
             if Block_selection.is_down () then motion := Steady
@@ -795,7 +817,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
               let budget = ref (if !frame_pending then 0 else mount_limit !motion) in
               let pending = ref false in
               let rows = List.map (fun row ->
-                let fresh = not (Hashtbl.mem mounted row.v_key) in
+                let fresh = not (Hashtbl.mem mounted row.v_key)
+                  && eligible !data.(row.v_index) in
                 if defer_row !motion budget ~fresh then begin
                   pending := true;
                   let height = V.item_size (V.measurements_cache v).(row.v_index) in
@@ -814,6 +837,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             end
           end
         in
+        if Option.is_some can_preview then
+          Outline_viewport_state.set_fling ctx (!motion = Outline_motion.Fling);
         Signal.set st { v_rows = rows; v_total = V.get_total_size v };
         (* scroll-driven republishes must commit inside this task — the
            deferred flush leaves the freshly scrolled viewport empty for
@@ -863,7 +888,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
          Retain estimates only while their source rows are unchanged. *)
       let estimates = ref [||] in
       let update_estimates old items =
-        if previews then
+        if Option.is_some can_preview then
           estimates := Array.mapi (fun i item ->
             if i < Array.length old && item == old.(i) then !estimates.(i)
             else estimate_size i) items
@@ -872,7 +897,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       let estimate_adaptive i =
         (* Re-estimating skipped days from the last measured row moves the
            entire viewport when a preview becomes an interactive row. *)
-        if previews then !estimates.(i)
+        if Option.is_some can_preview then !estimates.(i)
         else if !measured_avg = 0. then estimate_size i else !measured_avg
       in
       let note_measurement height =
@@ -889,18 +914,15 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           ~observeElementOffset:V.observe_element_offset
           ~onChange:(fun inst sync_scroll -> publish ~sync_scroll inst)
           ~getItemKey:(fun i -> key_of !data.(i))
-          ~overscan ~scrollMargin:!margin
+          ~overscan ~scrollMargin:!margin ~initialOffset:(scroll_top scroll_el)
           ~useAnimationFrameWithResizeObserver:true
           (* the default measurement is offsetHeight (integer) —
              fractional row heights (headings, code blocks) get
              truncated and the next row then overlaps the remainder; a
              border-box rect keeps sub-pixel heights *)
           ~measureElement:(fun el _entry _inst ->
-            let height = rect_height (bounding_rect el) in
+            let height = measure el in
             note_measurement height;
-            Option.iter
-              (fun on_measure -> measure_projection_row on_measure el height)
-              on_projection_measure;
             height)
           ()
       in
@@ -1005,16 +1027,17 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                 (fun r -> Array.length (nl_to_array (rec_added r)) > 0)
                 recs
             in
-            if has_add then measure_rows list_el v
+            if has_add then measure_mounted v
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=
-                set_timeout_id (fun () -> measure_rows list_el v) 50)) in
+                set_timeout_id (fun () -> measure_mounted v) 50)) in
           observe obs list_el (observe_opts ~childList:true ~subtree:true);
           Some obs
       in
       Signal.on_dispose ctx.ui_scope (fun () ->
           phase:=`Disposed;
+          if Option.is_some can_preview then Outline_viewport_state.set_fling ctx false;
           if !width_measure_timer >= 0 then clear_timeout !width_measure_timer;
           if !measure_timer >= 0 then clear_timeout !measure_timer;
           Hashtbl.remove instances list_id;
@@ -1028,7 +1051,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* Initial observer notifications are synchronous. Complete ownership
          before publication can flush and dispose this list reentrantly. *)
       V.will_update v;
-      if not fixed_rows then measure_rows list_el v;
+      if not fixed_rows then measure_mounted v;
       phase:=`Active;
       publish v
   | _ -> ()
@@ -1036,8 +1059,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
 (* Only publish a physical scroll position after its rows are mounted.
    The thumb tracks the requested position while the worker loads it. *)
 let attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport =
-  match get_by_id list_id, get_by_id "main-content-container" with
-  | Some list_el, Some scroll_el ->
+  match list_with_scroll list_id "main-content-container" with
+  | Some (list_el, scroll_el) ->
       attach_table_header ctx list_el scroll_el;
       let marker = "data-windowed-scroll" in
       D.el_set_attr scroll_el marker "";

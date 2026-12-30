@@ -49,7 +49,7 @@ let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
 let failed_index_sql =
-  "create index if not exists idx_client_ops_failed on client_ops(id) where kind = 'tx' and failed = 1"
+  "create index if not exists idx_client_ops_failed_tx on client_ops(kind, failed) where kind = 'tx' and failed = 1"
 
 let asset_index_sql =
   "create index if not exists idx_client_ops_asset_uuid on client_ops(kind, asset_uuid)"
@@ -73,6 +73,15 @@ let sync_conflicts_index_sql =
    its filename across dbs, so keying by filename would wrongly mark a
    fresh repo's db as already initialized. *)
 let schema_ready_dbs : Sqlite.db list ref = ref []
+let conflicts_cache : (Sqlite.db * (int * string * string * string * int option * Time.epoch_ms) list) list ref = ref []
+
+let drop_conflicts_cache db =
+  conflicts_cache := List.filter (fun (d, _) -> d != db) !conflicts_cache
+
+let () =
+  Sync_state.register_client_ops_close_hook (fun db ->
+      drop_conflicts_cache db;
+      schema_ready_dbs := List.filter (fun d -> d != db) !schema_ready_dbs)
 
 let ensure_schema (db : Sqlite.db) =
   if not (List.exists (fun d -> d == db) !schema_ready_dbs) then begin
@@ -120,6 +129,7 @@ let ensure_schema (db : Sqlite.db) =
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:"drop index if exists idx_client_ops_failed" ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
         Sqlite.exec db ~sql:asset_index_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_index_sql ~bind:[||]);
@@ -394,6 +404,7 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from history_receipts" [];
                  run db "delete from sync_upload_fragments" [];
                  run db "delete from sync_conflicts" [];
+                drop_conflicts_cache db;
                  run db "delete from sync_meta" []
              | Some receipts ->
                  if get_meta db "graph-uuid" <> Some graph_id then failwith "Snapshot repair graph changed";
@@ -429,6 +440,20 @@ let reset_local_tx_state db generation =
 let reset_local_tx repo =
   let db = store repo in
   Sqlite.transaction db (fun () -> reset_local_tx_state db (Uuid_gen.uuid ()))
+
+(* A whole-graph import deliberately detaches the imported content from
+   both its source sync identity and the target graph being replaced. Rows
+   or metadata left in the per-repo sync store would otherwise be replayed
+   or uploaded against the replacement content. *)
+let reset_detached_graph_state repo =
+  let db = store repo in
+  Sqlite.transaction db (fun () ->
+      List.iter
+        (fun table -> run db ("delete from " ^ table) [])
+        [ "client_ops"; "history_dependencies"; "history_receipts"
+        ; "sync_upload_fragments"; "sync_conflicts"; "sync_meta" ]);
+  drop_conflicts_cache db;
+  Worker_state.drop_pending_local_tx_count repo
 
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
@@ -619,6 +644,15 @@ let reserve_graph_creation repo ~graph_id { creation_id; base; owner; e2ee; mode
           in
           set_meta db snapshot_publication_key
             (write_transit (Wire.Array fields))))
+
+let discard_retired_creation repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Creating _ } when target = graph_id ->
+              run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          | _ -> ()))
 
 let finish_empty_graph_creation repo ~graph_id =
   let db = store repo in
@@ -968,13 +1002,13 @@ let row_to_pending_tx_row (r : Sqlite.row) : pending_tx_row =
 let pending_tx_row_select =
   "select tx_id, outliner_op, normalized_tx_data, coalesce(rebase_outliner_ops, forward_outliner_ops) from client_ops where kind = 'tx'"
 
-let get_pending_tx_rows repo ?(limit : int option) () : pending_tx_row list =
+let get_pending_tx_rows repo ?(limit : int option) ?(offset = 0) () : pending_tx_row list =
   let sql =
     pending_tx_row_select
     ^ " and pending = 1 order by created_at asc, id asc"
-    ^ (match limit with Some _ -> " limit ?" | None -> "")
+    ^ (match limit with Some _ -> " limit ? offset ?" | None -> "")
   in
-  let params = match limit with Some n -> [ int n ] | None -> [] in
+  let params = match limit with Some n -> [ int n; int offset ] | None -> [] in
   rows (store repo) sql params
   |> List.map row_to_pending_tx_row
 
@@ -1032,7 +1066,8 @@ let add_sync_conflicts repo (conflicts : (string * string * string * int) list) 
               ^ "remote_t = excluded.remote_t, created_at = excluded.created_at")
              [ text block_uuid; text attr; text value; int remote_t; Sqlite.Integer now ]
        end)
-    conflicts
+    conflicts;
+  drop_conflicts_cache st
 
 let conflict_row r =
   { id = col_int r 0
@@ -1044,23 +1079,47 @@ let conflict_row r =
   }
 
 let get_all_sync_conflicts repo : sync_conflict list =
-  rows (store repo)
-    "select id, block_uuid, attr, value, remote_t, created_at from sync_conflicts order by created_at desc, id desc"
-    []
-  |> List.map conflict_row
+  let st = store repo in
+  match List.assq_opt st !conflicts_cache with
+  | Some cached ->
+      List.map
+        (fun (id, block_uuid, attr, value, remote_t, created_at) ->
+           { id; block_uuid; attr; value; remote_t; created_at })
+        cached
+  | None ->
+      let found =
+        rows st
+          "select id, block_uuid, attr, value, remote_t, created_at from sync_conflicts order by created_at desc, id desc"
+          []
+        |> List.map conflict_row
+      in
+      let cached =
+        List.map
+          (fun c -> (c.id, c.block_uuid, c.attr, c.value, c.remote_t, c.created_at))
+          found
+      in
+      conflicts_cache := (st, cached) :: List.filter (fun (d, _) -> d != st) !conflicts_cache;
+      found
 
 let get_sync_conflicts repo (block_uuid : string) : sync_conflict list =
   if not (Sync_state.uuid_string block_uuid) then []
   else
-    rows (store repo)
-      "select id, block_uuid, attr, value, remote_t, created_at from sync_conflicts where block_uuid = ? order by created_at desc, id desc"
-      [ text block_uuid ]
-    |> List.map conflict_row
+    let st = store repo in
+    match List.assq_opt st !conflicts_cache with
+    | Some [] -> []
+    | _ ->
+        rows st
+          "select id, block_uuid, attr, value, remote_t, created_at from sync_conflicts where block_uuid = ? order by created_at desc, id desc"
+          [ text block_uuid ]
+        |> List.map conflict_row
 
 let clear_sync_conflicts repo (block_uuid : string) =
-  if Sync_state.uuid_string block_uuid then
-    run (store repo) "delete from sync_conflicts where block_uuid = ?"
-      [ text block_uuid ]
+  if Sync_state.uuid_string block_uuid then begin
+    let st = store repo in
+    run st "delete from sync_conflicts where block_uuid = ?"
+      [ text block_uuid ];
+    drop_conflicts_cache st
+  end
 
 let pending_tx_id st tx_id =
   match

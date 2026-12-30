@@ -58,6 +58,7 @@ type frag =
   ; display : string (* pill label *)
   ; shown : bool (* delim: caret/selection inside the construct *)
   ; opening : bool (* delim: opens the construct *)
+  ; code_padding : (int * int) option
   }
 
 (* order tag — also the kind marker in the `runs` prop *)
@@ -67,9 +68,13 @@ let frag_tag = function
   | Frag_pill -> "a"
   | Frag_raw -> "r"
 
+let inline_math f =
+  f.kind = Frag_pill && List.mem "ed-latex" (String.split_on_char ' ' f.cls)
+  && String.starts_with ~prefix:"$" f.text && not (String.starts_with ~prefix:"$$" f.text)
+
 let frag_key f =
   let identity =
-    if Edit_model.is_uuid_tag f.cls
+    if inline_math f || Edit_model.is_uuid_tag f.cls
        || List.mem "ed-block-ref" (String.split_on_char ' ' f.cls)
     then f.display
     else ""
@@ -97,7 +102,7 @@ let src_bytes s =
 let sub_of sb a n = Bytes.unsafe_to_string (Bytes.sub sb a n)
 
 (* clip one run to the line range; kind resolves against reveal state *)
-let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
+let frag_of_run m sb (r : Edit_runs.run) lo hi idx prev next : frag option =
   let a = max r.start_off lo and b = min r.end_off hi in
   if a >= b then None
   else
@@ -108,6 +113,20 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       | Edit_runs.Atomic ->
           if Edit_model.atomic_expanded m r then Frag_raw else Frag_pill
     in
+    let opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal in
+    let classes = if r.cls = "" then [] else String.split_on_char ' ' r.cls in
+    let code_padding =
+      if not (List.mem "ed-code" classes) then None
+      else if kind = Frag_delim then Some (if opening then 5, 0 else 0, 5)
+      else
+        let left = match prev with
+          | { opening = true; shown = true; _ } :: _ -> 0
+          | _ -> 5 in
+        let right = match next with
+          | d :: _ when d.Edit_runs.start_off < hi && Edit_model.delim_shown m d -> 0
+          | _ -> 5 in
+        Some (left, right)
+    in
     Some
       { idx
       ; start_off = a
@@ -115,10 +134,11 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       ; kind
       ; cls = r.cls
       ; text = sub_of sb a (b - a)
-      ; display = if List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
+      ; display = if List.mem "ed-page-ref" classes
                   then "[[" ^ r.display ^ "]]" else r.display
       ; shown = Edit_model.delim_shown m r
-      ; opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal
+      ; opening
+      ; code_padding
       }
 
 type line =
@@ -145,7 +165,7 @@ let line_frags m sb idx0 rs lo hi : frag list =
   let rec go idx rs acc =
     match rs with
     | (r : Edit_runs.run) :: tl when r.start_off < hi -> (
-        match frag_of_run m sb r lo hi idx with
+        match frag_of_run m sb r lo hi idx acc tl with
         | Some f -> go (idx + 1) tl (f :: acc)
         | None -> go (idx + 1) tl acc)
     | _ -> List.rev acc
@@ -397,8 +417,7 @@ let frag_binds cls =
           ; ( Ui_components.Prop.foreground
                 "var(--lx-gray-11, var(--ls-page-inline-code-color))" )
           ; Ui_components.Prop.line_height "1.45"
-          ; Ui_components.Prop.padding_vertical 3
-          ; Ui_components.Prop.padding_horizontal 5 ]
+          ; Ui_components.Prop.padding_vertical 3 ]
       | "ed-hl" ->
           [ ( Ui_components.Prop.background "var(--ls-page-mark-bg-color, #fef3ac)" )
           ; ( Ui_components.Prop.foreground "var(--ls-page-mark-color, #262626)" )
@@ -415,14 +434,24 @@ let frag_binds cls =
 (* kinds take only a static ~style_class at this LUI rev — reactive
    class toggles go through Ui_parts.class_signal (binds StyleClass on
    the mounted node) *)
-let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
+let frag_view ~asset_reference ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
   let initial = Signal.sample frag_s in
+  let pad_code element =
+    match initial.code_padding with
+    | None -> element
+    | Some _ ->
+        Ui_parts.int_prop PaddingLeft
+          ~value:(reactive (fun f -> fst (Option.get f.code_padding)) frag_s)
+          (Ui_parts.int_prop PaddingRight
+             ~value:(reactive (fun f -> snd (Option.get f.code_padding)) frag_s) element)
+  in
   match initial.kind with
   | Frag_plain ->
       Ui_components.with_props
         (frag_binds initial.cls)
         (text ~value:(reactive (fun f -> f.text) frag_s)
            ~style_class:("ed-r" ^ cls_suffix initial) [])
+      |> pad_code
   | Frag_delim ->
       Ui_parts.string_prop DisplayValue
         ~value:(reactive (fun f -> if f.shown then "inline" else "none") frag_s)
@@ -439,6 +468,7 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
                 ])
            (text ~value:(reactive (fun f -> f.text) frag_s)
               ~style_class:"ed-r ed-delim" [])))
+      |> pad_code
   | Frag_raw ->
       Ui_parts.class_signal frag_s
         (fun f -> "ed-r ed-raw" ^ cls_suffix f)
@@ -452,13 +482,20 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
                 ])
            (text ~value:(reactive (fun f -> f.text) frag_s)
               ~style_class:"ed-r ed-raw" []))
+  | Frag_pill when inline_math initial ->
+      Ui_parts.pressable ~on_press:(fun _ ->
+        on_input (Edit_input.Pointer
+          { offset = start_off_of initial.idx + 1; extend = false; upstream = false }))
+        (Ui_components.with_props (frag_binds initial.cls)
+           (row ~style_class:("ed-r ed-pill" ^ cls_suffix initial)
+              [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()]))
   | Frag_pill when List.mem "ed-block-ref" (String.split_on_char ' ' (Signal.sample frag_s).cls) ->
       let f = Signal.sample frag_s in
       Ui_components.with_props
         [ ( Ui_components.Prop.foreground accent_fg )
         ; Ui_components.Prop.cursor `pointer ]
         (row ~style_class:("ed-r ed-pill" ^ cls_suffix f)
-           [ Render_inline.page_ref ~refs:[] ~self:"" f.display ])
+           [ Render_inline.page_ref ~asset_reference ~refs:[] ~self:"" f.display ])
   | Frag_pill when Edit_model.is_uuid_tag (Signal.sample frag_s).cls ->
       Lui_elements.scoped (fun context ->
         let f = Signal.sample frag_s in
@@ -507,6 +544,7 @@ let same_rendered_frags before after =
     | f :: fs, g :: gs ->
         f.idx = g.idx && f.kind = g.kind && f.cls = g.cls
         && f.text = g.text && f.display = g.display && f.shown = g.shown
+        && f.code_padding = g.code_padding
         && equal fs gs
     | _ -> false
   in
@@ -516,7 +554,7 @@ let keyed_nodes context parent ~source ~key ~cmp ~mount =
   ignore (Lui_dynamic.keyed context parent source key cmp
     (fun context item -> Lui_elements.mount context (mount item)))
 
-let line_view ~on_input (line_s : line Signal.signal) : t =
+let line_view ~asset_reference ~on_input (line_s : line Signal.signal) : t =
  Lui_elements.custom (fun context parent ->
   (* Offset shifts update the sink's source spans, but unchanged text
      must not reconcile every following line's fragment subtree. *)
@@ -535,7 +573,7 @@ let line_view ~on_input (line_s : line Signal.signal) : t =
      ; Ui_components.Prop.user_select `text ]
      (text ~white_space:`pre_wrap ~style_class:"ed-line" [])) in
   keyed_nodes context line ~source:frags_s ~key:frag_key ~cmp:Stdlib.compare
-    ~mount:(frag_view ~on_input ~start_off_of);
+    ~mount:(frag_view ~asset_reference ~on_input ~start_off_of);
   ignore (Lui_elements.mount context ~parent:line (text ~value:pad_text ~style_class:"ed-r ed-pad" []));
   line)
 
@@ -865,15 +903,17 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography
   let comp_s = own context (Signal.map composition_prop model) in
   let surface = column ~style_class:("block-editor" ^ cls) ~grow:1. [] in
   let editor = Lui_elements.mount context ?parent
-    (match typography with
-     | [] -> surface
-     | _ -> Ui_components.with_props typography surface) in
+    (Ui_components.with_props (Ui_components.Prop.cursor `text :: typography) surface) in
+  let asset_reference =
+    if Option.is_some scope && Ui_services.env_native_block_controls ()
+    then Render_inline.Editor_reference else Render_inline.Preview in
+  let mount_line = line_view ~asset_reference ~on_input in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
-  ignore (Lui_elements.mount context ~parent:editor (line_view ~on_input first_line));
+  ignore (Lui_elements.mount context ~parent:editor (mount_line first_line));
   keyed_nodes context editor ~source:following_lines ~key:(fun l -> l.lidx) ~cmp:Int.compare
-    ~mount:(line_view ~on_input);
+    ~mount:mount_line;
   let selection =
     if host_paints_caret then
       if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)

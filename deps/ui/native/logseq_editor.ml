@@ -379,13 +379,13 @@ let request block_id name fields =
 
 let jnum_v n = Js.Json.JNumber (Float.of_int n)
 
+let edit_model_for_block block_id =
+  match Edit_view.standalone_for_block block_id with
+  | Some editor -> Some (editor.read_model ())
+  | None -> Editor_actions.edit_model block_id
+
 let request_geometry block_id name arg fields =
-  let model =
-    match Edit_view.standalone_for_block block_id with
-    | Some editor -> Some (editor.read_model ())
-    | None -> Editor_actions.edit_model block_id
-  in
-  match model with
+  match edit_model_for_block block_id with
   | Some model ->
       let model = Edit_model.display_model model in
       (* An identical request already in flight measures host state no
@@ -477,14 +477,14 @@ let scroll_height block_id : int option =
   | _ -> None
 
 let caret_geometry block_id off =
-  match Editor_state.editing () with
-  | Some e when e.Editor_state.uuid = block_id ->
-      let model = Edit_model.display_model e.Editor_state.model in
+  match edit_model_for_block block_id with
+  | Some model ->
+      let model = Edit_model.display_model model in
       let upstream = off = model.caret && model.caret_upstream in
       Option.map (fun r ->
         (float_of_int (r.cx + r.ox), float_of_int (r.cy + r.oy), float_of_int r.ch))
         (query_caret_rect block_id ~upstream off)
-  | _ -> None
+  | None -> None
 
 (* bounding rect of the .block-editor container — popup clamp anchor.
    Same (left, top, right, bottom) contract as the web twin; the

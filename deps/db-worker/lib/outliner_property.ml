@@ -903,7 +903,7 @@ let update_property conn (db_ident : string) (property : entity)
     let attrs =
       List.filter_map
         (fun (k, v) ->
-           if k = "db/cardinality" then None
+           if k = "db/cardinality" || k = "logseq.property/classes" then None
            else if ent_get property k <> v then Some (k, v)
            else None)
         (match schema with
@@ -925,17 +925,68 @@ let update_property conn (db_ident : string) (property : entity)
     in
     attrs
   in
+  let classes_tx_data =
+    match Cljs_map.get schema "logseq.property/classes" with
+    | None -> []
+    | Some raw_classes ->
+        let class_ref_id (v : Wire.t) : int option =
+          match v with
+          | Wire.Int id -> Some id
+          | Wire.Int64 n ->
+              Some (Datascript.Util.int64_to_int_exn "property class ref" n)
+          | _ -> Option.map (fun (e : entity) -> e.id) (entity_of_wire db v)
+        in
+        let new_class_ids =
+          match raw_classes with
+          | Wire.Set vs | Wire.Array vs | Wire.List vs ->
+              List.filter_map class_ref_id vs |> List.sort_uniq Int.compare
+          | Wire.Nil -> []
+          | other -> Option.to_list (class_ref_id other)
+        in
+        let old_class_ids =
+          List.filter_map (function Ref id -> Some id | _ -> None)
+            (Ldb.values property "logseq.property/classes")
+        in
+        let retracts =
+          List.filter_map
+            (fun id ->
+               if List.mem id new_class_ids then None
+               else
+                 Some
+                   (Wire.Array
+                      [ Wire.keyword "db/retract"
+                      ; Wire.Int property.id
+                      ; Wire.keyword "logseq.property/classes"
+                      ; Wire.Int id ]))
+            old_class_ids
+        in
+        let adds =
+          List.filter_map
+            (fun id ->
+               if List.mem id old_class_ids then None
+               else
+                 Some
+                   (Wire.Array
+                      [ Wire.keyword "db/add"
+                      ; Wire.Int property.id
+                      ; Wire.keyword "logseq.property/classes"
+                      ; Wire.Int id ]))
+            new_class_ids
+        in
+        retracts @ adds
+  in
   let property_tx_data =
-    (match changed_property_attrs with
-     | [] -> []
-     | attrs ->
+    (match changed_property_attrs, classes_tx_data with
+     | [], [] -> []
+     | attrs, classes_ops ->
          [ Cljs_map.merge
              (Wire.Map
                 [ (Wire.keyword "db/ident", Wire.keyword db_ident)
                 ; (Wire.keyword "block/updated-at",
                    Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ])
              (Wire.Map
-                (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ])
+                (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ]
+         @ classes_ops)
     @
     (* A metadata-only patch must leave the stored DataScript schema
        intact, including the cardinality of existing multi-value fields. *)
@@ -991,6 +1042,7 @@ let update_property conn (db_ident : string) (property : entity)
                     Wire.String
                       "This property's type can't be changed because it has \
                        existing data.")
+                 ; (Wire.keyword "i18n-key", Wire.keyword "property.validation/type-change-with-data")
                  ; (Wire.keyword "type", Wire.keyword "error") ]) ]));
   if tx_data <> [] then
     Db_transact.transact conn tx_data
@@ -1091,6 +1143,11 @@ let ref_attrs_for_cleanup db : attr list =
   in
   List.sort_uniq String.compare (Db_schema.ref_type_attributes @ dynamic)
 
+let is_node_wrapper value =
+  match Ldb.ref_ent value "logseq.property/created-from-property" with
+  | Some property -> ent_property_type property = Some "node"
+  | None -> false
+
 (* retract-value-blocks-tx — only retract leaf value blocks with no
    incoming references outside the nodes releasing them. Child blocks,
    node-property wrappers, history records and cross-property links all
@@ -1116,10 +1173,7 @@ let retract_value_blocks_tx db (values : entity list) ~(releasing_attr : attr)
              List.exists
                (fun (d : datom) ->
                   match Ldb.ent_of_id db d.e with
-                  | Some wrapper -> (
-                      match Ldb.ref_ent wrapper "logseq.property/created-from-property" with
-                      | Some property -> ent_property_type property = Some "node"
-                      | None -> false)
+                  | Some wrapper -> is_node_wrapper wrapper
                   | None -> false)
                (List.of_seq (datoms db Avet ~a:"block/title" ~v:(String uuid) ()))
          | _ -> false
@@ -1609,6 +1663,10 @@ let convert_ref_property_values conn (property_id : string) (value : Wire.t)
                  ; (Wire.keyword "property-type", Wire.Keyword property_type)
                  ; (Wire.keyword "value", value)
                  ; (Wire.keyword "many?", Wire.Bool many)
+                 ; (Wire.keyword "payload", Wire.Map
+                     [ Wire.keyword "type", Wire.keyword "error"
+                     ; Wire.keyword "i18n-key", Wire.keyword "property.validation/convert-many"
+                     ; Wire.keyword "message", Wire.String "Failed to convert multiple property values." ])
                  ; (Wire.keyword "message",
                     Wire.String
                       ("Failed to convert many property values: "
@@ -2525,8 +2583,8 @@ let delete_property_value conn (block_eid : Wire.t) (property_id : string)
   batch_delete_property_value conn [ block_eid ] property_id property_value
 
 (* build-closed-value-tx *)
-let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
-    ~(id : string option) ~(icon : Wire.t) ~(scoped_class_id : Wire.t) :
+let build_closed_value_tx db ~icon (property : entity) (resolved_value : Wire.t)
+    ~(id : string option) ~(scoped_class_id : Wire.t) :
     Wire.t list =
   let block =
     match id with
@@ -2535,11 +2593,6 @@ let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
   in
   let block_id =
     match id with Some u -> u | None -> Uuid_gen.uuid ()
-  in
-  let icon' =
-    match icon with
-    | Wire.String s when Unicode.trim s = "" -> Wire.Nil
-    | _ -> icon
   in
   let prop_type =
     match block with
@@ -2569,10 +2622,6 @@ let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
                Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ]
         in
         let m = Cljs_map.assoc m value_key resolved_value in
-        let m =
-          if icon' <> Wire.Nil then Cljs_map.assoc m "logseq.property/icon" icon'
-          else m
-        in
         [ m ]
     | None ->
         let max_order =
@@ -2610,10 +2659,6 @@ let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
                   | None -> Wire.Int property.id)) ]
           in
           let m = Cljs_map.assoc m value_key resolved_value in
-          let m =
-            if icon' <> Wire.Nil then Cljs_map.assoc m "logseq.property/icon" icon'
-            else m
-          in
           let m = Sqlite_util.block_with_timestamps m in
           Cljs_map.assoc m "block/order"
             (Wire.String (Db_order.gen_key max_order None))
@@ -2624,18 +2669,19 @@ let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
             ; (Wire.keyword "block/updated-at",
                Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ] ]
   in
-  let tx_data' =
-    match block with
-    | Some b when icon' = Wire.Nil ->
-        tx_data
-        @ [ Wire.Array
-              [ Wire.keyword "db/retract"; Wire.Int b.id; Wire.keyword "logseq.property/icon" ] ]
-    | _ -> tx_data
+  let target = Wire.Array [ Wire.keyword "block/uuid"; Wire.Uuid block_id ] in
+  let icon_tx =
+    match icon with
+    | None -> []
+    | Some Wire.Nil ->
+        [Wire.Array [Wire.keyword "db/retract"; target; Wire.keyword "logseq.property/icon"]]
+    | Some image ->
+        [Wire.Array [Wire.keyword "db/add"; target; Wire.keyword "logseq.property/icon"; image]]
   in
-  tx_data'
+  tx_data @ icon_tx
   @ (if scoped_class_id <> Wire.Nil then
        [ Wire.Array
-           [ Wire.keyword "db/add"; Wire.Array [ Wire.keyword "block/uuid"; Wire.Uuid block_id ]
+           [ Wire.keyword "db/add"; target
            ; Wire.keyword "logseq.property/choice-classes"; scoped_class_id ] ]
      else [])
 
@@ -2700,15 +2746,6 @@ let promote_values_to_choices conn (property : entity) ~(held : entity list)
     notification_warning
       ~message:"Include all current property values when converting them to choices."
       ~i18n_key:"property.choice/incomplete-values";
-  if
-    List.exists
-      (fun value ->
-         Seq.uncons (datoms db Avet ~a:"block/parent" ~v:(Ref value.id) ()) <> None)
-      (values @ held)
-  then
-    notification_warning
-      ~message:"Move child blocks out of property values before converting them to choices."
-      ~i18n_key:"property.choice/has-children";
   let copies =
     List.filter_map
       (fun value ->
@@ -2716,6 +2753,20 @@ let promote_values_to_choices conn (property : entity) ~(held : entity list)
          else Option.map (fun choice -> (value, choice)) (choice_of value))
       held
   in
+  let default = Ldb.value property "logseq.property/default-value" in
+  let obsolete =
+    List.filter_map (fun (value, _) ->
+      if default = Some (Ref value.id) then None else Some value) copies
+  in
+  if
+    List.exists
+      (fun value ->
+         Seq.uncons (datoms db Avet ~a:"block/parent" ~v:(Ref value.id) ()) <> None)
+      (values @ obsolete)
+  then
+    notification_warning
+      ~message:"Move child blocks out of property values before converting them to choices."
+      ~i18n_key:"property.choice/has-children";
   if values <> [] || copies <> [] then begin
     let property_tx =
       Wire.Map
@@ -2763,11 +2814,10 @@ let promote_values_to_choices conn (property : entity) ~(held : entity list)
     Db_transact.transact conn ((property_tx :: value_tx) @ repoint_tx)
       [ ("outliner-op", Keyword "add-existing-values-to-closed-values") ]
     |> ignore;
-    if copies <> [] then
+    if obsolete <> [] then
       let db_after = Datascript.db conn in
-      let copy_entities = List.map fst copies in
       Db_transact.transact conn
-        (retract_value_blocks_tx db_after copy_entities
+        (retract_value_blocks_tx db_after obsolete
            ~releasing_attr:(Option.value (Ldb.ident_of property) ~default:"")
            ~releasing_ids:[])
         [ ("outliner-op", Keyword "add-existing-values-to-closed-values") ]
@@ -2784,7 +2834,7 @@ let non_choice_values_to_choices conn (property_id : string) : unit =
   | None -> ()
 
 (* upsert-closed-value! *)
-let upsert_closed_value conn (property_id : string)
+let upsert_closed_value ?icon conn (property_id : string)
     ~(id : string option) ~(value : Wire.t) ~(description : string option)
     ~(scoped_class_id : Wire.t) : unit =
   let db = Datascript.db conn in
@@ -2871,8 +2921,7 @@ let upsert_closed_value conn (property_id : string)
         | Wire.Nil -> ()
         | _ ->
             let tx_data =
-              build_closed_value_tx db property resolved_value ~id
-                ~icon:Wire.Nil ~scoped_class_id
+              build_closed_value_tx db ~icon property resolved_value ~id ~scoped_class_id
             in
             ignore
               (Db_transact.batch_transact_with_temp_conn conn

@@ -192,6 +192,13 @@ let clear_stale_ws_loop_timer (client : Sync_state.client) : unit =
       client.stale_kill_timer := None
   | None -> ()
 
+let clear_repair_retry_timer (client : Sync_state.client) : unit =
+  match !(client.repair_retry_timer) with
+  | Some timer ->
+      Timers.clear timer;
+      client.repair_retry_timer := None
+  | None -> ()
+
 let touch_last_ws_message (client : Sync_state.client) : unit =
   client.last_ws_message_ts := Time.monotonic_now ()
 
@@ -207,6 +214,7 @@ let send (ws : Sync_state.ws_endpoint) (message : Wire.t)
 
 let next_connection_generation (client : Sync_state.client) =
   incr client.conn_gen;
+  clear_repair_retry_timer client;
   Sync_apply.finish_upload_request client;
   (* A new socket starts with its own message queues. *)
   client.send_queue <- ref (Db_worker_effect.pure ());
@@ -360,6 +368,7 @@ and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
   Sync_state.clear_journal_request client;
   clear_reconnect_timer client.reconnect;
+  clear_repair_retry_timer client;
   (* cljs detach-ws-handlers! — invalidate this ws's handlers so the close
      event (which still fires, no detach on the OCaml ws surface) can't
      schedule a reconnect that tears down a later client *)
@@ -390,7 +399,7 @@ and connect repo (client : Sync_state.client) (url : string)
   Worker_log.info "db-sync/connect!"
     [ "repo", repo
     ; "token-exists?", string_of_bool (Option.is_some token) ];
-  let token' = token in
+  client.ws_target <- Some (url, token);
   next_connection_generation client;
       let gen = !(client.conn_gen) in
       let is_current () = !(client.conn_gen) = gen in
@@ -402,19 +411,13 @@ and connect repo (client : Sync_state.client) (url : string)
                  set_ws_state client Sync_state.Ws_open;
                  Sync_util.clear_last_sync_error client;
                  Db_worker_effect.async (fun () ->
-                      (match client.ws with
-                       | Some ws ->
-                           send ws
-                             (Wire.Map
-                                [ Wire.keyword "type", Wire.String "hello"
-                                ; Wire.keyword "client", Wire.String repo ])
-                       | None -> Db_worker_effect.pure ())
-                      >>= fun () ->
-                      if is_current () then
-                        Sync_assets.enqueue_asset_sync repo client
-                          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
-                          ~current_client ~broadcast_rtc_state:broadcast_rtc_state_client;
-                      Db_worker_effect.pure ())
+                      match client.ws with
+                      | Some ws ->
+                          send ws
+                            (Wire.Map
+                               [ Wire.keyword "type", Wire.String "hello"
+                               ; Wire.keyword "client", Wire.String repo ])
+                      | None -> Db_worker_effect.pure ())
              | Web_socket.Message data ->
                  touch_last_ws_message client;
                  enqueue_receive_message client (fun () ->
@@ -457,7 +460,7 @@ and connect repo (client : Sync_state.client) (url : string)
             Sync_state.note_journal_request client Hello;
             Db_worker_effect.catch
               (Db_worker_effect.pure () >>= fun () ->
-               !websocket_connect_fn ~url:(Sync_transport.append_token url token') ~on_event
+               !websocket_connect_fn ~url:(Sync_transport.append_token url token) ~on_event
                >>= fun ws ->
                let endpoint = Sync_state.Real_ws ws in
                Sync_state.with_graph_access (fun () ->
@@ -478,11 +481,17 @@ and connect repo (client : Sync_state.client) (url : string)
           end)
 
 let stop_current () =
-  match !Sync_state.db_sync_client with
-  | Some client ->
-      Sync_state.db_sync_client := None;
-      stop_client client
-  | None -> ()
+  let client =
+    Sync_state.with_graph_access (fun () ->
+        match !Sync_state.db_sync_client with
+        | Some client ->
+            Sync_state.db_sync_client := None;
+            Sync_assets.stop_download_retries client.repo;
+            Sync_assets.clear_upload_retry_timers client.repo;
+            Some client
+        | None -> None)
+  in
+  Option.iter stop_client client
 
 let stop_for_repo repo =
   (match !start_inflight_target with
@@ -551,6 +560,14 @@ let start repo : unit Db_worker_effect.t =
       (match !start_inflight_target with
        | Some inflight when same_start_target inflight target ->
            Db_worker_effect.pure ()
+       | _ when (match current with
+           | Some client ->
+               client.repo = repo && client.graph_id = graph_id'
+               && Option.is_some (!(client.reconnect)).timer
+               && client.ws_target =
+                  Some (Sync_transport.format_ws_url base (Option.get graph_id'), Sync_util.auth_token ())
+           | None -> false) ->
+           Db_worker_effect.pure ()
        | _ ->
            if active_client_for current repo graph_id' then (
              broadcast_rtc_state current;
@@ -597,7 +614,24 @@ let start repo : unit Db_worker_effect.t =
         ; "base", Option.value base ~default:"" ];
       Db_worker_effect.pure ()
 
-let repair_confirmed_base ?through repo (client : Sync_state.client) =
+let repair_retry_delay_ms attempt =
+  min 5000 (250 * (1 lsl min attempt 4))
+
+let recover_repair_failure (client : Sync_state.client) generation error =
+  Sync_state.with_graph_access (fun () ->
+      if client_is_active client && !(client.conn_gen) = generation then begin
+        Sync_util.set_last_sync_error client error;
+        match Wire.get "code" (Sync_util.ex_data error), client.ws with
+        | Some (Wire.Keyword "snapshot-journal-mismatch"), _ ->
+            (* Leave the socket open for a newer journal position. *)
+            broadcast_rtc_state_client client;
+            Db_worker_effect.pure ()
+        | _, Some ws -> Sync_state.ws_endpoint_close ws
+        | _, None -> Db_worker_effect.pure ()
+      end else Db_worker_effect.pure ())
+
+let rec repair_confirmed_base_with_retry ?through ?(retry_attempt = 0) repo
+    (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
   let is_current () = client_is_active client && !(client.conn_gen) = generation in
   if not (is_current ()) then Db_worker_effect.pure ()
@@ -609,27 +643,79 @@ let repair_confirmed_base ?through repo (client : Sync_state.client) =
       | None -> Sync_apply.latest_remote_checksum repo
       | Some _ -> None
     in
-    Sync_download.repair_graph ?through ?expected_checksum ~is_current repo >>= fun _ ->
-    Sync_state.with_graph_access (fun () ->
-        (* Installing the replacement closes the previous client.
-           Preserve a session started while the graph was reopening. *)
-        if !Sync_state.db_sync_client = None then start repo
-        else Db_worker_effect.pure ())
+    Db_worker_effect.catch
+      (Sync_download.repair_graph ?through ?expected_checksum ~is_current repo
+       >>= fun _ ->
+       Sync_state.with_graph_access (fun () ->
+           clear_repair_retry_timer client;
+           (* Installing the replacement closes the previous client.
+              Preserve a session started while the graph was reopening. *)
+           if !Sync_state.db_sync_client = None then start repo
+           else Db_worker_effect.pure ()))
+      (fun error ->
+         let transient_change =
+           Wire.get "code" (Sync_util.ex_data error)
+           = Some (Wire.Keyword "snapshot-repair-concurrent-change")
+         in
+         if transient_change && is_current () then begin
+           (match !(client.repair_retry_timer) with
+            | Some _ -> ()
+            | None ->
+                let delay = repair_retry_delay_ms retry_attempt in
+                let timer =
+                  Timers.set_timeout delay (fun () ->
+                       client.repair_retry_timer := None;
+                       Sync_state.with_graph_access (fun () ->
+                           if client_is_active client && !(client.conn_gen) = generation then
+                             Db_worker_effect.async (fun () ->
+                                  Db_worker_effect.catch
+                                    (repair_confirmed_base_with_retry ?through
+                                       ~retry_attempt:(retry_attempt + 1) repo client)
+                                    (fun error ->
+                                       recover_repair_failure client generation error
+                                       >>= fun () -> Db_worker_effect.error error))))
+                in
+                client.repair_retry_timer := Some timer;
+                Worker_log.warn "db-sync/repair-retry-scheduled"
+                  [ "repo", repo
+                  ; "delay", string_of_int delay
+                  ; "attempt", string_of_int retry_attempt ]);
+           Db_worker_effect.pure ()
+         end else Db_worker_effect.error error)
+
+let repair_confirmed_base ?through repo client =
+  repair_confirmed_base_with_retry ?through ~retry_attempt:0 repo client
+
+(* The confirmed base was recomputed by confirmed_base_mismatch. If the
+   server corrects its digest, continue the queued upload without a download. *)
+let verify_upload_base repo (client : Sync_state.client) =
+  match Sync_download.http_base (), client.graph_id, Sync_client_op.get_local_tx repo,
+        Sync_apply.latest_remote_checksum repo, Sync_client_op.get_local_checksum repo with
+  | Some base, Some graph_id, Some t, Some expected, Some actual
+    when Sync_apply.latest_remote_tx repo = Some t && expected <> actual ->
+      let generation = !(client.conn_gen) in
+      Sync_download.verify_server_checksum ~base ~graph_id ~t ~expected ~actual
+      >>= fun verified ->
+      Sync_state.with_graph_access (fun () ->
+          if not (client_is_active client) || !(client.conn_gen) <> generation
+             || client.graph_id <> Some graph_id
+             || Sync_client_op.get_local_tx repo <> Some t
+             || Sync_apply.latest_remote_tx repo <> Some t
+             || Sync_apply.latest_remote_checksum repo <> Some expected
+          then Db_worker_effect.pure ()
+          else begin
+            Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo verified;
+            if verified = actual then begin
+              Sync_apply.enqueue_flush_pending repo client;
+              Db_worker_effect.pure ()
+            end else repair_confirmed_base repo client
+          end)
+  | _ -> repair_confirmed_base repo client
 
 let repair_upload_base repo (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
-  Db_worker_effect.catch (repair_confirmed_base repo client) (fun error ->
-      Sync_state.with_graph_access (fun () ->
-          if client_is_active client && !(client.conn_gen) = generation then begin
-            Sync_util.set_last_sync_error client error;
-            match Wire.get "code" (Sync_util.ex_data error), client.ws with
-            | Some (Wire.Keyword "snapshot-journal-mismatch"), _ ->
-                (* Leave the socket open for a newer journal position. *)
-                broadcast_rtc_state_client client;
-                Db_worker_effect.pure ()
-            | _, Some ws -> Sync_state.ws_endpoint_close ws
-            | _, None -> Db_worker_effect.pure ()
-          end else Db_worker_effect.pure ())
+  Db_worker_effect.catch (verify_upload_base repo client) (fun error ->
+      recover_repair_failure client generation error
       >>= fun () -> Db_worker_effect.error error)
 
 let wire_sync_repair () =
@@ -650,6 +736,7 @@ let download_missing_assets repo graph_id =
   end else Sync_assets.download_missing_remote_assets repo graph_id
 
 let retry_asset_upload repo : unit Db_worker_effect.t =
+  Sync_assets.clear_upload_retries repo;
   (match current_client repo with
    | Some client ->
        Sync_assets.enqueue_asset_sync repo client

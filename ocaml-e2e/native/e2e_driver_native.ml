@@ -104,10 +104,15 @@ let key_chord chord =
       key, modifiers
   | _ -> invalid_arg ("Invalid native key chord: " ^ chord)
 
-let click_send fixture target_fields =
-  let* _ = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
-  let* _ = Native_fixture.request fixture "wait" (obj []) in
+let wait_input_frame fixture result =
+  let frame = int result "frame" in
+  let* _ = Native_fixture.request fixture "wait"
+    (obj ["afterFrame", Json.number (float_of_int frame)]) in
   Js.Promise.resolve ()
+
+let click_send fixture target_fields =
+  let* result = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
+  wait_input_frame fixture result
 
 (* A click needs a visible retained layout rect at the instant the host
    processes it. Layout can lag behind model readiness at boot, and
@@ -191,8 +196,8 @@ let of_fixture fixture =
     Js.Promise.resolve ()
   in
   let send op fields =
-    let* _ = request op fields in
-    wait ()
+    let* result = request op fields in
+    wait_input_frame fixture result
   in
   let tree ?(visible = true) target =
     let* result = request "tree" ["target", obj target; "visible", Json.boolean visible] in
@@ -333,9 +338,9 @@ let of_fixture fixture =
     press_key "Enter"
   in
   let wait_for_text_property ~value =
-    until ("text property value " ^ value) (fun () ->
-      let* nodes = tree ["kind", Json.string "button"; "label", Json.string value] in
-      Js.Promise.resolve (if nodes = [] then None else Some ()))
+    let* _ = find_scoped_node ("text property value " ^ value)
+      (has_text value) (identifier_starts_with "property-nav-") in
+    Js.Promise.resolve ()
   in
   let wait_for_tagged_object ~block_text =
     until ("tagged object " ^ block_text) (fun () ->
@@ -351,11 +356,8 @@ let of_fixture fixture =
       Js.Promise.resolve (if List.exists matches nodes then Some () else None))
   in
   let add_query_text_filter text =
-    let* () = click_node "query builder Filter button" (fun () ->
-      let* nodes = tree ["kind", Json.string "button"; "label", Json.string "Filter"] in
-      Js.Promise.resolve (List.find_opt (identifier_starts_with "qba-") nodes))
-    in
-    let* () = click_text "Full text search" in
+    let* () = click_unique "full text search shortcut"
+      ["kind", Json.string "button"; "label", Json.string "Full text search"] in
     let* () = click_unique "query text filter input"
       ["identifier", Json.string "query-builder-search"] in
     let* () = type_text text in
@@ -389,6 +391,7 @@ let of_fixture fixture =
         let in_table = Option.is_some (ancestor is_table_body node) in
         match view with
         | E2e_driver.Table -> in_table
+        | E2e_driver.Gallery -> Option.is_some (ancestor (identifier_starts_with "gallery-card-") node)
         | E2e_driver.List ->
             Option.is_some (ancestor (identifier_starts_with "block-content-") node)
             && not in_table
@@ -407,11 +410,7 @@ let of_fixture fixture =
     click_unique "link Submit button" ["kind", Json.string "button"; "text", Json.string "Submit"]
   in
   let search title =
-    let button = ["identifier", Json.string "search-button"] in
-    let* () = until "visible search button" (fun () ->
-      let* nodes = tree button in
-      Js.Promise.resolve (match nodes with [] -> None | _ -> Some ())) in
-    let* () = click_send fixture button in
+    let* () = press_key "ControlOrMeta+k" in
     let* () = await_focused_input ~kind:"input" "search input focus" in
     let* _ = request "type" ["text", Json.string title] in
     let* _ = request "wait" ["cmdkQuery", Json.string title] in
@@ -444,16 +443,6 @@ let of_fixture fixture =
     let* () = press_key "Ctrl+V" in
     let* () = click_target ["kind", Json.string "button"; "text", Json.string "Import"] in
     wait_for_text "Import successful!"
-  in
-  let search_open_in_right_sidebar title =
-    let* () = search title in
-    let* _ = find_search_result ~nodes_only:true title in
-    press_key "Alt+Enter"
-  in
-  let wait_for_right_sidebar_block ~block_text =
-    let* _ = find_scoped_node ("right sidebar block " ^ block_text)
-      (has_text block_text) (identifier_starts_with "sidebar-panel-content-") in
-    Js.Promise.resolve ()
   in
   let new_page () =
     let* () =
@@ -598,6 +587,8 @@ let of_fixture fixture =
   ; new_blocks
   ; input_text
   ; press_key
+  ; indent = (fun () -> press_key "Tab")
+  ; outdent = (fun () -> press_key "Shift+Tab")
   ; exit_edit
   ; editing_text = (fun () ->
       let* snapshot = state () in
@@ -611,13 +602,6 @@ let of_fixture fixture =
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
   ; search_open
-  ; toggle_right_sidebar =
-      (fun () -> click "identifier" (Json.string "rs-toggle"))
-  ; search_open_in_right_sidebar
-  ; wait_for_right_sidebar_block
-  ; right_sidebar_open = (fun () ->
-      let* snapshot = state () in
-      Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
   ; clipboard_write = Native_fixture.write_clipboard fixture
   ; clipboard_write_png = (fun ~base64 -> Native_fixture.write_clipboard_png fixture base64)
   ; wait_for_image_asset

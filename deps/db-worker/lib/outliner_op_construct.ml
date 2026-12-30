@@ -171,19 +171,16 @@ let ref_attr (db : db) (a : attr) : bool =
 let rec stable_entity_ref (db : db) (x : Wire.t) : Wire.t =
   match x with
   | Wire.Map _ | Wire.Tagged ("datascript/Entity", _) ->
-      (match
-         (match mget "db/id" x with
-          | Some v -> Some v
-          | None ->
-              (match mget "block/uuid" x with
-               | Some u ->
-                   (match entity db (Lookup_ref ("block/uuid", Ds_wire.value_of_transit u)) with
-                    | Some e -> Some (Wire.Int e.id)
-                    | None -> None)
-               | None -> None))
-       with
-       | Some eid -> stable_entity_ref db eid
-       | None -> Wire.Nil)
+      (match mget "db/id" x, mget "block/uuid" x with
+       | Some id, Some (Wire.Uuid uuid | Wire.String uuid)
+         when Option.fold ~none:false ~some:(fun n -> n > 0) (Wire.as_int id) ->
+           stable_entity_ref db (Wire.Uuid uuid)
+       | Some id, _ -> stable_entity_ref db id
+       | None, Some u ->
+           (match entity db (Lookup_ref ("block/uuid", Ds_wire.value_of_transit u)) with
+            | Some e -> stable_entity_ref db (Wire.Int e.id)
+            | None -> Wire.Nil)
+       | None, None -> Wire.Nil)
   | Wire.Uuid _ -> Wire.Array [ Wire.keyword "block/uuid"; x ]
   | Wire.Int n when n >= 0 ->
       (match entity db (Entity_id n) with

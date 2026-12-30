@@ -8,6 +8,24 @@ module T = I18n
 (* The reducer owns local graph membership for views and operations. *)
 let repos () = (Runtime.model ()).Model.repos
 
+let snapshot graph =
+  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
+  match w with
+  | Wire.Binary data -> Js.Promise.resolve data
+  | _ -> Js.Promise.reject (Failure "Could not export the database snapshot")
+
+let zip_options = Wire.Map [Wire.kw "asset-exclusions?", Wire.Bool true]
+
+let zip_asset_filter result =
+  let excluded = Hashtbl.create 16 in
+  (match Wire.get result "excluded-assets" with
+   | Some (Wire.Array files) ->
+       List.iter (function
+         | Wire.String file -> Hashtbl.replace excluded ("assets/" ^ file) ()
+         | _ -> failwith "Invalid ZIP asset exclusion") files
+   | _ -> failwith "Missing ZIP asset exclusions");
+  fun name -> not (Hashtbl.mem excluded name)
+
 type transfer = Downloading of string | Uploading of string
 
 let active_transfer = ref None
@@ -26,7 +44,8 @@ let set_transfer value =
   Option.iter (fun state -> Runtime.signal_set state value) !transfer_state
 
 let with_transfer transfer ~on_error run =
-  if Option.is_some !active_transfer then Js.Promise.resolve ()
+  if Option.is_some !active_transfer then
+    Js.Promise.reject (Failure "db-sync/graph-operation-in-progress")
   else begin
     set_transfer (Some transfer);
     (let* () = Js.Promise.resolve () in
@@ -63,18 +82,24 @@ let invalid_chars name =
   List.rev !out
 
 let invalid_name name =
-  invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
+  invalid_chars name <> [] || Option.is_some (Platform.validate_graph_name name)
 
 let warn_invalid_name name =
-  if not (Platform.discoverable_graph_name name) then
-    Toast.error (T.t "graph.validation/name-reserved-error")
-  else
-    let lines =
-      List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
-        (reserved_characters ())
-    in
-    Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
-      (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
+  match Platform.validate_graph_name name with
+  | Some Platform.Name_too_long ->
+      Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
+        (T.t "graph.validation/name-too-long-error")
+  | Some Platform.Db_version_prefix ->
+      Toast.error (T.t "graph.validation/name-db-prefix-browser-error")
+  | Some Platform.Reserved_name ->
+      Toast.error (T.t "graph.validation/name-reserved-error")
+  | None ->
+      let lines =
+        List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
+          (reserved_characters ())
+      in
+      Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
+        (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
 
 let is_demo repo =
   let suffixed = "Demo" in
@@ -82,12 +107,27 @@ let is_demo repo =
   || let lr = String.length repo and ls = String.length suffixed in
      lr > ls && String.sub repo (lr - ls) ls = suffixed
 
-let short_name repo =
-  let p = "logseq_db_" in
-  let lp = String.length p in
-  if String.length repo > lp && String.sub repo 0 lp = p then
-    String.sub repo lp (String.length repo - lp)
-  else repo
+let short_name = Runtime.short_graph_name
+
+let resolve_link ~uuid_of repos target =
+  let normalize s = Js.String.toLowerCase (String.trim s) in
+  let name = normalize target in
+  let by_id = if Wire.is_canonical_uuid_string name then
+      List.find_opt (fun repo -> uuid_of repo = Some name) repos
+    else None in
+  let rec canonical name =
+    let stripped = String.trim (short_name name) in
+    if stripped = name then name else canonical stripped in
+  let by_name target = List.find_opt (fun repo -> normalize repo = target) repos in
+  match by_id with
+  | Some _ -> by_id
+  | None ->
+      match by_name name with
+      | Some _ as exact -> exact
+      | None ->
+          match by_name (Graph.full_graph_name name) with
+          | Some _ as short -> short
+          | None -> by_name (Graph.full_graph_name (canonical name))
 
 let importing_file_graphs : (string, unit) Hashtbl.t = Hashtbl.create 4
 
@@ -253,6 +293,19 @@ let list_remote_graphs () =
        let entries =
          match w with
          | Wire.Array xs | Wire.List xs -> xs
+         | _ when Rtc_error.is_error w ->
+             let messages =
+               Rtc_error.fold_maps w ~f:(fun m ->
+                   match Wire.get m "message" with
+                   | Some (Wire.String message) -> [ message ]
+                   | _ -> [])
+             in
+             let message =
+               match messages with
+               | message :: _ -> message
+               | [] -> "Cloud graph list request failed"
+             in
+             failwith message
          | _ -> failwith "Invalid cloud graph list response"
        in
        let graphs =
@@ -346,11 +399,14 @@ let navigate_journal ?(drain = true) repo =
       let* () = Boot.ensure_today_journal repo in
       let commit () =
         if !nav_req = seq then begin
+          let switching = Runtime.repo () <> repo in
           Worker_events.reset_rtc ();
           Runtime.send (Action.Boot_graph_ready (repo,config));
           Graph.build_search_index repo;
-          Ui_services.nav_set_hash (Runtime.nav_hash "/");
-          Router.resolve ()
+          (* Selecting the current graph on All graphs opens its home. *)
+          let saved = if switching then Router.saved_destination () else None in
+          Ui_services.nav_replace_hash (Option.value saved ~default:(Runtime.nav_hash "#/"));
+          Router.resolve ~boot_config:config ~record_history:false ()
         end;
         Js.Promise.resolve ()
       in
@@ -367,6 +423,14 @@ let navigate_journal ?(drain = true) repo =
          intact instead of letting those callers continue as if the graph
          had opened. *)
       Js.Promise.reject (Failure "Graph open failed"))
+
+let on_cloud_graph = ref (fun ~repo:(_ : string) ~uuid:(_ : string) -> ())
+
+let remember_graph_uuid repo uuid =
+  Ui_services.session_set "ls-tab-graph-id" uuid;
+  Runtime.current_graph_uuid := Some uuid;
+  Graphs_meta.remember_uuid repo uuid;
+  Runtime.sync_hash_graph_id ()
 
 (* -- create -- *)
 
@@ -393,6 +457,9 @@ let create_remote name e2ee =
     Js.Promise.resolve r
   end
   else begin
+    (match Wire.map_get_string w "graph-id" with
+     | Some uuid when uuid <> "" && Runtime.repo () = r -> !on_cloud_graph ~repo:r ~uuid
+     | _ -> ());
     let* _ = list_remote_graphs () in
     Rtc_ops.start r;
     Js.Promise.resolve r
@@ -433,6 +500,27 @@ let remember_open repo =
   Graphs_meta.touch repo;
   refresh () |> ignore
 
+(* Delayed import opens are keyed by repository and generation so deleting
+   then re-importing the same name cannot let an older timer open the new
+   graph early. *)
+let pending_auto_open_req = ref 0
+let pending_auto_opens : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let register_pending_auto_open repo =
+  incr pending_auto_open_req;
+  Hashtbl.replace pending_auto_opens repo !pending_auto_open_req;
+  !pending_auto_open_req
+
+let cancel_pending_auto_open repo = Hashtbl.remove pending_auto_opens repo
+
+let finish_pending_auto_open repo req =
+  match Hashtbl.find_opt pending_auto_opens repo with
+  | Some current when current = req -> Hashtbl.remove pending_auto_opens repo
+  | _ -> ()
+
+let is_pending_auto_open repo req =
+  Hashtbl.find_opt pending_auto_opens repo = Some req
+
 (* -- delete (remove-repo!) -- *)
 
 (* cljs <rtc-delete-graph!: renew the account token before the HTTP DELETE. *)
@@ -466,6 +554,7 @@ let finish_deleted_graph repo =
            Js.Promise.resolve ())
   in
   let* () = drained in
+  Asset_store.clear_repo_urls ~repo;
   Graphs_meta.drop repo;
   Runtime.send
     (Action.Repos_loaded (List.filter (fun r -> r <> repo) (repos ())));
@@ -473,7 +562,10 @@ let finish_deleted_graph repo =
   match (Runtime.model ()).Model.repo = Some repo, (repos ()) with
   | true, next :: _ ->
       Toast.success (T.removed_redirecting (short_name repo) (short_name next));
+      (* navigate_journal already reports the open failure; deletion itself
+         succeeded before the redirect started. *)
       navigate_journal ~drain:false next
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
   | true, [] ->
       Toast.success (T.removed (short_name repo));
       Custom_css.remove ();
@@ -495,17 +587,22 @@ let handle_local_graph_gone repo =
 let () = Runtime.local_graph_gone := handle_local_graph_gone
 
 let delete_graph repo =
+  cancel_pending_auto_open repo;
   Hashtbl.replace locally_deleting repo ();
   let unlink () =
     let* ok =
       (let* w = Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
         (Wire.Map [ (Wire.kw "broadcast?", Wire.Bool true) ]) in
        if Rtc_error.is_error w then begin
-         Rtc_error.report_outcome "unlink-db" w;
+         if not (Rtc_error.report w) then begin
+           Ui_services.log_error ("unlink-db failed", Transit.to_string w);
+           Toast.error (T.t "graph/delete-local-error")
+         end;
          Js.Promise.resolve false
        end else Js.Promise.resolve true)
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("unlink-db failed " ^ repo, e);
+             Toast.error (T.t "graph/delete-local-error");
              Js.Promise.resolve false)
     in
     if not ok then Js.Promise.resolve ()
@@ -526,12 +623,15 @@ let delete_graph repo =
   |> Js.Promise.catch (fun error ->
          Hashtbl.remove locally_deleting repo;
          Ui_services.log_error ("delete graph failed", error);
+         Toast.error (T.t "graph/delete-local-error");
          Js.Promise.resolve ())
 
 let ask_delete repo =
   Dialogs_state.ask
     ~title:(T.delete_local_confirm (short_name repo))
     ~desc:(T.t "graph/delete-warning")
+    ~destructive:true
+    ~confirm_label:(T.t "graph/delete-local-action")
     ~on_confirm:(fun () -> ignore (delete_graph repo))
     ()
 
@@ -539,6 +639,8 @@ let ask_delete_remote ~name ~uuid ~refresh =
   Dialogs_state.ask
     ~title:(T.delete_remote_confirm name)
     ~desc:(T.t "graph/delete-warning")
+    ~destructive:true
+    ~confirm_label:(T.t "graph/delete-server-action")
     ~on_confirm:(fun () ->
       ignore (run_remote_removal
         ~remove:(fun () -> delete_remote_http uuid)
@@ -555,6 +657,29 @@ let ask_delete_remote ~name ~uuid ~refresh =
    db-sync-upload-graph -> <get-remote-graphs -> <rtc-start!. Worker
    failures resolve as error transits — toast the known ones and skip
    list/start like the cljs rejected chain *)
+
+(* RTC startup is owned by Rtc_ops, but remote graph membership and transfer
+   state live here. Install the predicate through its hook to avoid a module
+   cycle. *)
+let () =
+  Rtc_ops.should_start_hook := (fun repo ->
+    (match !active_transfer with
+     | Some (Uploading _) -> false
+     | _ ->
+         match
+           List.find_opt
+             (fun graph -> "logseq_db_" ^ graph.name = repo)
+             (remote_graphs ())
+         with
+         | Some graph ->
+             graph.ready
+             || Graphs_meta.uuid_of repo = Some graph.uuid
+         (* The remote list can still be loading during startup. Do not
+            treat absence from that incomplete cache as proof that the
+            graph is local; otherwise a reload can stop an already-synced
+            graph before the list arrives. *)
+         | None -> true))
+
 let upload ~graph_e2ee repo =
   with_transfer (Uploading repo)
     ~on_error:(fun error ->
@@ -585,9 +710,14 @@ let upload ~graph_e2ee repo =
            && Option.equal ( == ) session (Rtc_flows.graph_session ())
         then
           (match Wire.map_get_string w "graph-id" with
-           | Some uuid when uuid <> "" -> Rtc_flows.remember_uploaded_graph ~repo ~uuid
+           | Some uuid when uuid <> "" ->
+               Rtc_flows.remember_uploaded_graph ~repo ~uuid;
+               !on_cloud_graph ~repo ~uuid
            | _ -> ());
         let* _ = list_remote_graphs () in
+        (* The upload itself is complete here; keeping the mutex marked active
+           would make the RTC readiness gate reject its own restart. *)
+        set_transfer None;
         Rtc_ops.start repo;
         !on_repos_changed ();
         Js.Promise.resolve ()
@@ -601,6 +731,7 @@ let ask_upload ?(initial_e2ee = true) ?(after_upload = fun () -> ()) repo =
   Dialogs_state.ask
     ~title:""
     ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (short_name repo))
+    ~destructive:false
     ~checkbox:
       { Dialogs_state.cc_id = "rtc-upload-graph-e2ee"
       ; cc_label = I18n.t "graph/encrypt-data-label"
@@ -630,12 +761,8 @@ let () =
       Ui_services.session_set "ls-tab-repo" repo;
       (* Persistent (cross-restart) counterpart of the tab-scoped key:
          boot prefers the last opened graph over the alphabetical first. *)
-      Ui_services.storage_set "ls-last-repo" repo;
+      if not !Quick_add_state.standalone then Ui_services.storage_set "ls-last-repo" repo;
       (match Wire.as_uuid w with
-       | Some uuid ->
-           Ui_services.session_set "ls-tab-graph-id" uuid;
-           Runtime.current_graph_uuid := Some uuid;
-           Graphs_meta.remember_uuid repo uuid;
-           Runtime.sync_hash_graph_id ()
+       | Some uuid -> remember_graph_uuid repo uuid
        | None -> ());
       Js.Promise.resolve ())

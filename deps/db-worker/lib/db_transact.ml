@@ -328,7 +328,7 @@ let referrer_title db (eid : entity_id) : value option =
       | None -> None)
 
 (* delete-blocks/build-retracted-tx *)
-let build_retracted_tx ?(extra_retract_ids : int list = [])
+let build_retracted_tx ~title_db ?(extra_retract_ids : int list = [])
     (retracted_blocks : entity list) : Wire.t list =
   let refs =
     retracted_blocks
@@ -351,18 +351,12 @@ let build_retracted_tx ?(extra_retract_ids : int list = [])
       (List.map (fun b -> b.id) retracted_blocks @ extra_retract_ids)
   in
   List.concat_map
-    (fun (db, id) ->
+    (fun (_, id) ->
        let replaced_title =
          if Int_set.mem id retract_ids then None
          else
-           match referrer_title db id with
-           | Some (String rt) ->
-               Some
-                 (List.fold_left
-                    (fun rt block ->
-                       Delete_blocks.replace_ref_with_deleted_block_title ~block rt)
-                    rt retracted_blocks)
-           | _ -> None
+           referrer_title (Lazy.force title_db) id
+           |> Delete_blocks.rewritten_title retracted_blocks
        in
        let tx =
          List.concat_map
@@ -385,7 +379,7 @@ let reverse_refs (db : db) (attr : string) (target : entity_id) : entity list =
   |> List.filter_map (fun id -> Ldb.ent_of_id db id)
 
 (* delete-blocks/direct-cleanup-tx *)
-let direct_cleanup_tx db (entities : entity list) : Wire.t list =
+let direct_cleanup_tx ~title_db db (entities : entity list) : Wire.t list =
   let retracted_blocks = List.filter block_entity entities in
   let history_self = List.filter property_history_entity_e entities in
   let history_self_tx =
@@ -432,7 +426,7 @@ let direct_cleanup_tx db (entities : entity list) : Wire.t list =
     |> List.map (fun e -> e.id)
   in
   let retracted_tx =
-    build_retracted_tx ~extra_retract_ids:cleanup_retract_ids retracted_blocks
+    build_retracted_tx ~title_db ~extra_retract_ids:cleanup_retract_ids retracted_blocks
   in
   let delete_views =
     List.map
@@ -443,7 +437,7 @@ let direct_cleanup_tx db (entities : entity list) : Wire.t list =
   @ retract_reactions_tx
 
 (* delete-blocks/build-cleanup-tx *)
-let build_cleanup_tx db (txs : Wire.t list) : Wire.t list =
+let build_cleanup_tx ~title_db db (txs : Wire.t list) : Wire.t list =
   let initial_entities =
     retracted_entities db txs
     @ property_history_ref_retracted_entities db txs
@@ -461,17 +455,13 @@ let build_cleanup_tx db (txs : Wire.t list) : Wire.t list =
         let seen' =
           List.fold_left (fun s e -> Int_set.add e.id s) seen entities
         in
-        let next_tx = direct_cleanup_tx db entities in
+        let next_tx = direct_cleanup_tx ~title_db db entities in
         loop (retracted_entities db next_tx) seen' (cleanup_tx @ next_tx)
   in
   loop initial_entities Int_set.empty
     (new_property_history_retract_tx db txs initial_ids)
   (* cljs (distinct cleanup-tx) *)
   |> Common_util.distinct_by (fun x -> x)
-
-(* delete-blocks/update-refs-history *)
-let update_refs_history db (txs : Wire.t list) : Wire.t list =
-  build_cleanup_tx db txs
 
 (* ---------- transact! ---------- *)
 
@@ -672,6 +662,10 @@ let tx_ops_of_tx_data (db : db) (tx_data : Wire.t list) : tx_op list =
            | None -> Datascript.parse_tx_data_string (tx_edn [ item ]))
        | _ -> Datascript.parse_tx_data_string (tx_edn [ item ]))
     tx_data
+
+let update_refs_history db txs =
+  let title_db = lazy (Datascript.db_with (tx_ops_of_tx_data db txs) db) in
+  build_cleanup_tx ~title_db db txs
 
 let detached_ids db txs candidate_ids =
   let parent_op = function

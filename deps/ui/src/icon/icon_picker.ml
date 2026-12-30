@@ -24,18 +24,7 @@ module S = Properties_state
 type choice = Emoji of string | Tabler of (string * string option) | Remove
 type tab = Tab_all | Tab_emoji | Tab_icon
 
-let icon_el ?key ?(size = 18.) ?(cls = "") (value : Node_icon.t) : t =
-  let element = match value.icon_kind with
-    | "emoji" ->
-        Ui_components.with_props
-          [Ui_components.Prop.font_size (Printf.sprintf "%gpx" size);Ui_components.Prop.line_height "1"]
-          (row ?key ~width:(int_of_float size) ~height:(int_of_float size)
-             ~cross:`center ~main:`center ~style_class:cls [Logseq_emoji.el ~name:value.icon_id ()])
-    | "tabler-icon" -> Icons.icon ?key ~size ~cls value.icon_id
-    | kind -> invalid_arg ("Unsupported icon type: " ^ kind) in
-  match value.icon_color with
-  | None -> element
-  | Some color -> Ui_components.with_props [Ui_components.Prop.foreground color] element
+let icon_el = Node_icon_view.el
 
 let page_icon_el ?(size = 16.) page =
   let value = Option.value (Model.page_node_icon page) ~default:(Node_icon.tabler "file") in
@@ -184,8 +173,18 @@ let rec chunks n xs =
 let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) entries
 let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries
 
-let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Lazy.force emoji_names)))
-let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list (Icon_picker_names.items ()))))
+let cell_size = 36
+let cell_gap = 4
+let row_extent = cell_size + 2 * cell_gap
+let row_padding = 8
+let picker_width = 380
+let header_height = 40
+
+let columns_for_width width =
+  max 1 ((width - 2 * row_padding + cell_gap) / (cell_size + cell_gap))
+
+let emoji_inventory = lazy (emoji_items (Lazy.force emoji_names))
+let tabler_inventory = lazy (tabler_items (Array.to_list (Icon_picker_names.items ())))
 
 let tab_name = function
   | Tab_all -> "all"
@@ -217,6 +216,15 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     ~(on_chosen : choice -> unit) ~(close : unit -> unit) : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
+  let columns = Signal.state sched (columns_for_width picker_width) in
+  let measure_header (frame : frame) =
+    (* Web reports transformed bounds during the opening zoom. The fixed
+       header height gives the same scale as its width. *)
+    if frame.height > 0. && frame.width > 0. then
+      let width = frame.width *. float header_height /. frame.height in
+      let count = columns_for_width (int_of_float width) in
+      if count <> Signal.get_state columns then Runtime.signal_set columns count
+  in
   let st =
     Signal.state sched
       { q = ""
@@ -258,23 +266,30 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     on_chosen c)
   in
 
-  let item_btn (it : item) : t =
+  let search_id = "icon-search-" ^ Properties_popup.next_key () in
+  let cell_id (row, col) = Printf.sprintf "%s-%d-%d" search_id row col in
+  let pick = function
+    | Emoji_item (id, _) -> choose (Emoji id)
+    | Tabler_item (display, _) -> choose (Tabler (icon_id display, (get ()).preset))
+  in
+  let item_btn cursor row col (it : item) : t =
     (* ls-emoji-cell is the regression test's icon-button locator; the
        .its/.icons-row button chrome moved to the typed props *)
-    let cell ?font_size ?ff ~cls ~key ~label ~tooltip ~on_press child : t =
+    let cell ?font_size ?ff ~cls ~key ~label ~tooltip child : t =
       Ui_components.with_props
-        ([ ( Ui_components.Prop.hover_background
-               "var(--lx-gray-03, var(--ls-menu-hover-color, \
-                  hsl(var(--muted))))" )
-         ]
+        ([ Ui_components.Prop.hover_background Ui_components.row_hover ]
          @ (match ff with
             | Some f -> [ Ui_components.Prop.font_family f ]
             | None -> [])
          @ (match font_size with
             | Some fz -> [ Ui_components.Prop.font_size fz ]
             | None -> []))
-        (Ui_components.button ~text:"" ~key ~style_class:cls ~variant:`ghost ~width:36 ~height:36
-           ~padding:0 ~corner_radius:9999 ~label ~tooltip ~on_press
+        (Ui_components.button ~text:"" ~key ~style_class:cls ~variant:`ghost ~width:cell_size ~height:cell_size
+           ~accessibility_identifier:(cell_id (row, col))
+           ~main:`center ~cross:`center ~text_alignment:`center ~gap:0
+           ~background:(reactive (fun pos ->
+             if pos = (row, col) then Ui_components.control_hover else "transparent") cursor)
+           ~padding:0 ~corner_radius:9999 ~label ~tooltip ~on_press:(fun _ -> pick it)
            ~transition:"opacity 150ms"
            [ child ])
     in
@@ -286,13 +301,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              tints tabler icons, and the platform color-emoji font keeps
              them from rasterizing as tinted monochrome shapes *)
           ~ff:"Segoe UI Emoji, Apple Color Emoji, Noto Color Emoji"
-          ~on_press:(fun _ -> choose (Emoji id))
           (Logseq_emoji.el ~name:id ())
     | Tabler_item (display, kebab) ->
         cell ~cls:"ls-emoji-cell" ~key:("t-" ^ icon_id display) ~label:display
           ~tooltip:(icon_id display)
-          ~on_press:(fun _ ->
-            choose (Tabler (icon_id display, (get ()).preset)))
           (* cljs ui/icon called with the display name: the ls-icon class
              keeps the spaces verbatim, the svg uses the kebab name *)
           (icon ~name:(Icons.name_ref kebab) ~point_size:24
@@ -301,9 +313,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
 
   (* Keep item data in the source, and construct cells only for the live
      viewport. Leaving rows release their scopes, tooltips and DOM nodes. *)
-  let section label items =
-    [label, chunks 9 items]
-  in
   let used_item_data () =
     used_items ()
     |> List.map (fun (typ, id, name) ->
@@ -312,23 +321,21 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       | Some (display, name) -> Tabler_item (display, name)
       | None -> Tabler_item (name, Icons.kebab name))
   in
-  let used_section items =
-    if items = [] then [] else section (I.t "ui/frequently-used") items
-  in
-  let render_row = function
-    | `Heading label ->
-      Ui_components.with_props
-        [Ui_components.Prop.line_height "16px"; Ui_components.Prop.padding_bottom 4]
-      (box ~height:22 ~min_height:22 ~shrink:0. ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
+  let render_row cursor = function
+    | `Heading (first, label) ->
+      box ~height:24 ~min_height:24 ~shrink:0. ~margin_left:8
+        ~margin_top:(if first then 2 else 8) ~padding_horizontal:4 ~style_class:"hd"
         [text ~as_:`Strong ~style_class:"ls-ep-section-title" ~value:label
-          ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
-          ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
-    | `Cells items ->
-      row ~gap:4 ~height:36 ~min_height:36 ~min_width:0 ~shrink:0.
-        ~padding_horizontal:8 (List.map item_btn items)
+          ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:600 ~letter_spacing:0.3
+          ~foreground:"hsl(var(--muted-foreground))" []]
+    | `Cells (index, items) ->
+      row ~gap:cell_gap ~height:cell_size ~min_height:cell_size ~min_width:0 ~shrink:0.
+        ~padding_horizontal:row_padding (List.mapi (item_btn cursor index) items)
   in
 
+  let pending_query = ref "" in
   let set_tab t =
+    pending_query := "";
     gen := !gen + 1;
     update (fun s ->
         { s with tab = t; q = ""; emoji_results = []; reset = s.reset + 1
@@ -336,24 +343,23 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
   in
 
   let search_debounce = Ui_services.timers_debounce 200 in
-  let pending_query = ref "" in
   let pending_gen = ref 0 in
   let run_search () =
     let g = !pending_gen in
     if !alive && g = !gen then begin
       let v = !pending_query in
-      update (fun s -> { s with q = v });
       if (get ()).tab = Tab_icon then
-        update (fun s -> { s with emoji_results = [] })
+        update (fun s -> { s with q = v; emoji_results = [] })
       else
         Emoji_mart.search v (fun entries ->
             if !alive && g = !gen then
-              update (fun s -> { s with emoji_results = entries }))
+              update (fun s -> { s with q = v; emoji_results = entries }))
     end
   in
 
   let on_input v =
     let v = String.trim v in
+    pending_query := v;
     gen := !gen + 1;
     if v = "" then begin
       update (fun s -> { s with q = v; emoji_results = [] })
@@ -361,7 +367,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       (* cljs debounces the search state by 200ms. The input keeps its
          typed text locally; applying the query on every keystroke makes
          the native picker reconcile the whole result window while typing. *)
-      pending_query := v;
       pending_gen := !gen;
       search_debounce run_search
     end
@@ -375,23 +380,33 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
   in
 
   let preset_btn c =
-    Ui_components.color_swatch ~key:(match c with
-                                     | Some c -> "p-" ^ c
-                                     | None -> "p-none")
-      ~size:18 ~style_class:"as-outline it"
-      ~background:(match c with Some c -> c | None -> "transparent")
-      ~label:(match c with
-        | Some color -> I.tf "icon/color-value" [ color ]
-        | None -> I.t "icon/reset-color")
-      ~border_color:
-        "var(--lx-gray-06, var(--ls-border-color, hsl(var(--border))))"
-      ~on_press:(fun _ -> set_preset c)
-      (match c with
-       | Some _ -> []
-       | None -> [ icon_el ~cls:"ls-icon-mini" (Node_icon.tabler "minus") ])
+    let selected s = s.preset = c in
+    Ui_parts.string_prop Lui_protocol.BorderColorValue
+      ~value:(reactive (fun s ->
+        if selected s then Ui_theme.Semantic.text_primary else "transparent") sv) (
+    Ui_components.with_props [Ui_components.Prop.hover_background Ui_components.control_hover]
+      (Ui_components.button ~key:(match c with Some color -> "p-" ^ color | None -> "p-none")
+         ~variant:`ghost ~style_class:"it" ~text:"" ~selected:(reactive selected sv)
+         ~width:26 ~height:26 ~padding:0 ~corner_radius:13 ~main:`center ~cross:`center
+         ~border_width:1
+         ~label:(match c with
+           | Some color -> I.tf "icon/color-value" [color]
+           | None -> I.t "icon/reset-color")
+         ~on_press:(fun _ -> set_preset c)
+         [ row ~width:20 ~height:20 ~corner_radius:10 ~main:`center ~cross:`center
+             ~background:(Option.value c ~default:Ui_theme.Semantic.surface_raised)
+             (match c with
+              | Some _ -> []
+              | None -> [icon ~name:(`app "minus") ~point_size:14
+                           ~foreground:Ui_theme.Semantic.text_primary []]) ]))
   in
 
-  let content_view (s : pstate) : t =
+  let content_view (s : pstate) count : t =
+   Lui_elements.scoped (fun body ->
+    let section label items = [label, chunks count items] in
+    let used_section items =
+      if items = [] then [] else section (I.t "ui/frequently-used") items
+    in
     let rows =
       if String.trim s.q = "" then
         match s.tab with
@@ -405,50 +420,102 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           (if emoji_only then
              used_section (emoji_items (recent_emojis ()))
            else [])
-          @ [ (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())], Lazy.force emoji_inventory_rows) ]
+          @ section (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())])
+              (Lazy.force emoji_inventory)
         | Tab_icon ->
-          [ (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count], Lazy.force tabler_inventory_rows) ]
+          section (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count])
+            (Lazy.force tabler_inventory)
       else
         let icons = if s.tab = Tab_emoji then [] else tabler_items (search_icons s.q) in
         let items = emoji_items s.emoji_results @ icons in
         if items = [] then []
         else section (I.tf "icon/matched-count" [string_of_int (List.length items)]) items
     in
-    let static_section (label, rows) =
+    let grid = Array.of_list (List.concat_map snd rows) in
+    let cursor = Signal.state sched (0, 0) in
+    let render_row = render_row (Signal.value cursor) in
+    let _, rows = List.fold_left_map (fun start (label, lines) ->
+      start + List.length lines, (label, List.mapi (fun i items -> start + i, items) lines))
+      0 rows in
+    let viewport_id = search_id ^ "-results" in
+    let virtual_start = match List.rev rows with
+      | (_, (index, _) :: _) :: _ -> index
+      | _ -> 0 in
+    (* A wheel scroll can unmount the keyboard cursor. Bring its row back
+       into the virtual window before allowing Enter to commit it. *)
+    let reveal ((row, _) as pos) =
+      match Ui_services.dom_by_id (cell_id pos), Ui_services.dom_by_id viewport_id with
+      | None, Some view ->
+          view.set_scroll_top (float (max 0 (row - virtual_start) * row_extent));
+          false
+      | Some cell, Some view ->
+          let _, y, _, h = cell.rect () and _, top, _, height = view.rect () in
+          let visible = not (view.contains cell) || (y +. h > top && y < top +. height) in
+          cell.scroll_into_view_nearest ();
+          visible
+      | _ -> false
+    in
+    let navigate key =
+      let row, col = Signal.get_state cursor in
+      let last r = List.length grid.(r) - 1 in
+      let move r c =
+        let pos = r, min c (last r) in
+        Runtime.signal_set cursor pos;
+        ignore (reveal pos);
+        true
+      in
+      match key with
+      | "ArrowRight" when col < last row -> move row (col + 1)
+      | "ArrowRight" when row + 1 < Array.length grid -> move (row + 1) 0
+      | "ArrowLeft" when col > 0 -> move row (col - 1)
+      | "ArrowLeft" when row > 0 -> move (row - 1) (last (row - 1))
+      | "ArrowDown" when row + 1 < Array.length grid -> move (row + 1) col
+      | "ArrowUp" when row > 0 -> move (row - 1) col
+      | "Enter" ->
+          if reveal (row, col) then pick (List.nth grid.(row) col);
+          true
+      | _ -> false
+    in
+    Ui_services.dom_subscribe_field_key ~scope:body.ui_scope ~identifier:search_id
+      ~unmodified:true (fun key ->
+        s.q = !pending_query && Array.length grid > 0 && navigate key);
+    let static_section ~first (label, rows) =
       let row_count = List.length rows in
-      let body_height = 8 + (row_count * 36) + (Int.max 0 (row_count - 1) * 4) in
-      [render_row (`Heading label);
-       column ~gap:4 ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
+      let body_height = 8 + (row_count * cell_size) + (Int.max 0 (row_count - 1) * cell_gap) in
+      [render_row (`Heading (first, label));
+       column ~gap:cell_gap ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
          (List.map (fun items -> render_row (`Cells items)) rows)]
     in
     let content =
       if s.tab = Tab_all && String.trim s.q = "" then
-        scroll ~grow:1. ~min_height:0 ~padding:0
+        scroll ~accessibility_identifier:viewport_id ~grow:1. ~min_height:0 ~padding:0
           ~foreground_signal:(reactive (fun s ->
             Option.value s.preset ~default:"inherit") sv)
-          [column ~gap:0 (List.concat_map static_section rows)]
+          [column ~gap:0 (List.concat (List.mapi (fun i sec -> static_section ~first:(i = 0) sec) rows))]
       else
         match List.rev rows with
         | [] -> column ~grow:1. []
         | (label, items) :: prefix ->
+            let prefix = List.rev prefix in
             let sections =
-              List.concat_map (fun section -> static_section section @ [box ~height:4 ~min_height:4 ~shrink:0. []]) (List.rev prefix)
-              @ [render_row (`Heading label)]
+              List.concat (List.mapi (fun i sec ->
+                static_section ~first:(i = 0) sec @ [box ~height:4 ~min_height:4 ~shrink:0. []]) prefix)
+              @ [render_row (`Heading (prefix = [], label))]
             in
             if Lui_ui.host context = Lui_protocol.GenericHost then
               let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 4 items)) in
-              scroll ~grow:1. ~min_height:0 ~padding:0
+              scroll ~accessibility_identifier:viewport_id ~grow:1. ~min_height:0 ~padding:0
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 [ column ~gap:0
                     (sections
                      @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
-                           ~estimate_size:(fun _ -> 176.) ~initial_rows:2 ~overscan:2
+                           ~estimate_size:(fun _ -> float (4 * row_extent)) ~initial_rows:2 ~overscan:2
                            ~render:(fun (_, rows) ->
                              column ~gap:0
                                (List.map
                                   (fun items ->
-                                    box ~height:44 ~padding_vertical:4
+                                    box ~height:row_extent ~padding_vertical:cell_gap
                                       [render_row (`Cells items)])
                                   rows))
                            groups ]) ]
@@ -458,10 +525,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 (sections
-                 @ [virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
-                      ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
+                 @ [virtual_list ~accessibility_identifier:viewport_id ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
+                      ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:(float row_extent) ~overscan:2
                       [virtual_rows ~source ~key:fst ~cmp:Int.compare
-                        ~mount:(fun row -> box ~height:44 ~padding_vertical:4
+                        ~mount:(fun row -> box ~height:row_extent ~padding_vertical:cell_gap
                           [reactive (fun (_, items) -> render_row (`Cells items)) row]) ()]])
     in
     (* Master parity: tab footer band (40px) on top, search band below
@@ -472,7 +539,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       (column ~key:("bd-" ^ tab_name s.tab ^ "-" ^ s.q)
          ~style_class:("bd " ^ tab_name s.tab) ~grow:1. ~min_height:0
          ~background:"transparent"
-         [content])
+         [content]))
   in
 
   (* cljs a.x: link-colored anchor filling the input height, 50% opacity *)
@@ -524,6 +591,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                 Ui_components.search_row
                   ~key:
                     ("sr-" ^ tab_name s.tab ^ "-" ^ string_of_int s.reset)
+                  ~input_identifier:search_id ~input_data_attrs:["data-search-keys", "grid"]
                   ~height:32 ~font_size:"14px" ~line_height:"1" ~pad_left:32 ~borderless:true ~autofocus:true
                   ~on_appear:(fun _ ->
                     (* Popup activation can steal the initial autofocus;
@@ -559,6 +627,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              sv ])
   in
 
+  let tab_spacing prop compact normal element =
+    Ui_parts.int_prop prop ~value:(reactive (fun n ->
+      if not emoji_only && n < 6 then compact else normal) (Signal.value columns)) element
+  in
   let ft =
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
@@ -566,7 +638,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       ; Ui_components.Prop.inset_top 0.
       ; Ui_components.Prop.inset_left 0.
       ; Ui_components.Prop.inset_right 0. ]
-      (row ~key:"ft" ~cross:`center ~padding:12 ~height:40
+      (row ~key:"ft" ~cross:`center ~padding_horizontal:12 ~padding_vertical:6 ~height:header_height ~on_frame:measure_header
          ~background:
            "var(--lx-gray-02, var(--ls-secondary-background-color, \
              var(--rx-gray-02)))"
@@ -575,9 +647,11 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              , "box-sizing: border-box; border-top: 1px solid \
                 var(--lx-gray-05, var(--ls-border-color, \
                 hsl(var(--border))))" ) ]
-         ([ row ~key:"tabs" ~grow:1. ~cross:`center ~gap:8
+         ([ tab_spacing P.Gap 0 8 @@
+           row ~key:"tabs" ~grow:1. ~cross:`center
              (List.map
                 (fun (t, label) ->
+                  tab_spacing P.PaddingHorizontal 3 12 @@
                   Ui_parts.class_signal sv (fun s ->
                     if s.tab = t then "active tab-item" else "tab-item")
                     (Ui_components.with_props
@@ -607,11 +681,16 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                           update (fun s -> { s with pal_open = not s.pal_open }))
                         [])
                  ; if_ ~test:(reactive (fun s -> s.pal_open) sv)
-                     (popover ~transition:Ui_components.popover_transition ~key:"pal-pop" ~target:(Anchor { side = `below; source = Parent;
-                                                                                            align = `start; offset = 4.; align_offset = 0. })
+                     (Ui_components.menu_surface @@
+                      popover ~transition:Ui_components.popover_transition ~key:"pal-pop"
+                        ~padding:8 ~corner_radius:12 ~border_width:1
+                        ~border_color:Ui_theme.Semantic.border_default
+                        ~background:Ui_theme.Semantic.surface_elevated
+                        ~target:(Anchor {side = `below; source = Parent;
+                                         align = `end_; offset = 6.; align_offset = 0.})
                         ~on_dismiss:(fun _ ->
                           update (fun s -> { s with pal_open = false }))
-                        [ row ~style_class:"color-picker-presets" ~gap:2
+                        [ row ~style_class:"color-picker-presets" ~gap:4
                             (List.map preset_btn preset_colors) ])
                  ]) ]
           @
@@ -634,14 +713,14 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
      ; Ui_components.Prop.max_height_viewport 1.
      ; Ui_components.Prop.overflow `hidden ]
     (column ~style_class:"cp__emoji-icon-picker"
-        ~width:380
+        ~width:picker_width ~min_width:0 ~shrink:1.
         ~data_attrs:[ ("data-keep-selection", "true") ]
         [ hd
         ; reactive
-            ~equal:(fun (a : pstate) b ->
-              a.q = b.q && a.tab = b.tab
+            ~equal:(fun (a, n) (b, m) ->
+              n = m && a.q = b.q && a.tab = b.tab
               && a.emoji_results = b.emoji_results)
-            content_view sv
+            content_view sv (Signal.value columns)
         ; ft ]))))
 ;;
 

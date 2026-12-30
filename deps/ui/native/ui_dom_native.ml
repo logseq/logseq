@@ -172,6 +172,8 @@ let inspect_clipboard data () =
    clipboard_files=List.map (fun file -> field "name" file,
      Option.value (jstr "type" file) ~default:"",jnum "size" file) (entries "files")}
 
+let node_has_layout_box : (int -> bool) ref = ref (fun _ -> false)
+
 let rec el_of (e : Js.Json.t) : Ui_services.el =
   let result = { Ui_services.token = next_token ()
   ; closest = (fun sel -> Option.map el_of (Dom_ext.closest e sel))
@@ -183,6 +185,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
         , Dom_ext.rect_top r
         , Dom_ext.rect_width r
         , Dom_ext.rect_height r ))
+  ; has_layout_box = (fun () -> Option.exists !node_has_layout_box (Dom_ext.node_id_of e))
   ; rect_pending = (fun () -> Dom_ext.rect_pending e)
   ; set_style = (fun name v -> Dom_ext.style_set_property e name v)
   ; add_class = (fun c -> Dom_ext.el_class_add e c)
@@ -205,7 +208,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
   ; scroll_into_view_nearest = (fun () -> Dom_ext.el_scroll_into_view e)
   ; scroll_by = (fun dx dy -> Dom_ext.el_scroll_by e dx dy)
   ; scroll_top = (fun () -> Dom_ext.el_scroll_top e)
-  ; set_scroll_top = (fun v -> Dom_ext.el_set_scroll_top e v)
+  ; set_scroll_top = (fun ?clamp v -> Dom_ext.el_set_scroll_top ?clamp e v)
   ; scroll_height = (fun () -> Dom_ext.el_scroll_height e)
   ; client_height = (fun () -> Dom_ext.el_client_height e)
   ; scroll_width = (fun () -> Dom_ext.el_scroll_width e)
@@ -402,8 +405,25 @@ let next_interval_id () =
   decr interval_next;
   !interval_next
 
+(* Return to the app mailbox after the scene has been painted. A zero
+   timeout can run in the same mailbox turn as the edit. *)
+let pending_paint = Queue.create ()
+let has_pending_paint () = not (Queue.is_empty pending_paint)
+let waiting_for_layout = ref false
+let frame_painted ~layout_current =
+  (* Viewport feedback can require a follow-up layout. Yield once, so
+     continuous scrolling cannot starve pending work. *)
+  if not layout_current && has_pending_paint () && not !waiting_for_layout then
+    waiting_for_layout := true
+  else begin
+    waiting_for_layout := false;
+    Queue.iter Host.enqueue pending_paint;
+    Queue.clear pending_paint
+  end
+
 let timers : Ui_services.timers =
-  { Ui_services.timeout = (fun f ms -> Host.set_timeout f ms)
+  { Ui_services.after_paint = (fun f -> Queue.add f pending_paint)
+  ; timeout = (fun f ms -> Host.set_timeout f ms)
   ; clear_timeout = (fun id -> Host.clear_timeout id)
   ; interval =
       (fun f ms ->

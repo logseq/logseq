@@ -63,14 +63,16 @@ type mutation =
 type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
-type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
+type surface_kind = Popup_surface | Pane_surface | Sidebar_surface | Sidebar_widget | Review_widget
 type surface_descriptor
 type network_capability =
   { network_domains : string list
   ; network_private : bool
   }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type channel_target = Command of string * string list | Socket of string | Interval of int
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
 type network_request =
   { network_url : string
@@ -90,7 +92,7 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -100,6 +102,8 @@ type bullet_threading_config =
   ; threading_width : float option
   ; threading_color : string option
   }
+
+type workspace_slot = [ `Column_layout | `Layout | `Sidebar | `Tab | `Answer_footer ]
 
 type request =
   | Get_editing_context
@@ -123,6 +127,8 @@ type request =
   | Get_block_children of identity
   | Schema_read of schema_read
   | Mutate of mutation
+  | Query_window of int * int * int * query
+  | Release_window of int
   | Datascript_query of query
   | Simple_query of query
   | Log of log_level * string
@@ -138,10 +144,11 @@ type request =
   | Get_settings
   | Update_setting of string * Json.t
   | Navigate of navigation_target
-  | Open_sidebar of navigation_target
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Workspace_request of string * string * string
+  | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -151,6 +158,10 @@ type request =
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
+  | Channel_open of channel_target
+  | Channel_exec of string * string list
+  | Channel_write of int * bool * string
+  | Channel_close of int
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
@@ -178,6 +189,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Workspace_registered
   | Event_subscribed
   | Properties of Json.t
   | Mutation_applied
@@ -234,6 +246,10 @@ val max_network_stream_chunk_bytes : int
 val max_network_stream_bytes : int
 val network_fetch_timeout_ms : int
 val network_stream_timeout_ms : int
+val text_bytes : string -> (int, error) result
+val fits_bytes : int -> string -> bool
+val valid_socket_url : string -> bool
+val valid_command : string -> bool
 val valid_utf8 : string -> bool
 val utf8_byte_length : string -> int
 val network_url_host : string -> string option
@@ -250,6 +266,7 @@ val plugin_id_value : plugin_id -> string
 val callback_id : owner:int -> callback_id
 val command_callback_id : owner:int -> slot:int -> (callback_id, error) result
 val callback_slot : callback_id -> int
+val layout_token : callback_id -> string
 val command_descriptor : Json.t -> (command_descriptor, error) result
 val chrome_descriptor : Json.t -> (chrome_descriptor, error) result
 val chrome_key : chrome_descriptor -> string
@@ -271,8 +288,15 @@ val valid_asset_path : string -> bool
 val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
+val surface_instance_slot : surface_descriptor -> int option
+val surface_event : surface_descriptor -> slot:int -> args:Json.t -> int * Json.t
+val surface_pane_dispatcher : surface_descriptor -> int option
+val surface_observes_frame : surface_descriptor -> bool
+val surface_opening : surface_descriptor -> (string * int) option
+val surface_agent_open : surface_descriptor -> bool
+val open_pane : surface_descriptor -> leaf:int -> token:int -> surface_descriptor
+val surface_kind : surface_descriptor -> surface_kind
 val surface_key : surface_descriptor -> string
-val surface_kind_of : surface_descriptor -> surface_kind
 val surface_chrome_of : surface_descriptor -> surface_chrome
 val surface_width_of : surface_descriptor -> float option
 val surface_height_of : surface_descriptor -> float option

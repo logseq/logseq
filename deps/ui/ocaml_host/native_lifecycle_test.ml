@@ -6,6 +6,13 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let single = math_layout "\\text{👩}" in
+  let joined = math_layout "\\text{👩‍💻}" in
+  check "Native math should reserve one visible cell per fallback grapheme"
+    (joined.width > 0. && joined.height > 0. && joined.width = single.width
+     && (math_layout "\\text{👩‍💻𠮷}").width > joined.width)
+
+let () =
   let hit ?x_in_glyph tex glyph =
     let layout = math_layout tex in
     let item = List.find_map (function
@@ -221,7 +228,32 @@ let () = Native_embed.with_entry_lock (fun () ->
           (Lui_store.preorder store) in
         check "Native math did not produce a typeset image resource"
           (List.exists (fun url -> String.length url > 12 && String.sub url 0 12 = "logseq-math:")
-            urls))) [true,true; false,false]);
+            urls))) [true,true; false,false];
+    let invalid_tex = "\\frac{x}{" in
+    (match Native_katex.layout ~tex:invalid_tex ~display:true with
+     | Error message ->
+         check "Native KaTeX should report invalid input as a parse error"
+           (Str_util.contains message "KaTeX parse error:")
+     | Ok _ -> failwith "Invalid native math unexpectedly typeset");
+    let check_fallback ~block tex expected =
+      let store = Lui_store.create () in
+      let backend = Lui_protocol.{backend_profile=generic_profile ();
+        apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+      let app = Lui_app.create backend Model.initial (fun model _ -> model)
+        (fun _ _ _ -> Logseq_katex.el ~block ~display:block ~tex ()) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        ignore (Lui_app.start app); ignore (Lui_app.flush app);
+        let nodes = Lui_store.preorder store in
+        let fallback = List.find (fun id ->
+          Lui_store.string_prop store id "style-class" = Some (if block then "latex" else "latex-inline")) nodes in
+        check "Only a syntax error should mark math as invalid"
+          (Lui_store.string_prop store fallback "foreground" = expected);
+        check "Math fallback should keep its source visible without an image"
+          (List.exists (fun id -> Lui_store.string_prop store id "text" = Some tex) nodes
+           && not (List.exists (fun id -> Option.is_some (Lui_store.string_prop store id "url")) nodes))) in
+    List.iter (fun block ->
+      check_fallback ~block invalid_tex (Some Ui_theme.Semantic.danger_text);
+      check_fallback ~block (String.make 2049 'x') None) [true; false]);
   print_endline "native math typesets without a browser renderer: OK")
 
 let () =
@@ -302,6 +334,47 @@ let () =
   Native_embed.wakeup ();
   Atomic.set Bridge.pending_wakeup false;
   print_endline "native mailbox blocking wake: OK"
+
+let () =
+  let delivered = ref 0 in
+  let schedule () = Ui_dom_native.timers.after_paint (fun () -> incr delivered) in
+  schedule ();
+  Host.drain ();
+  check "A mailbox turn must not run work scheduled after paint" (!delivered = 0);
+  Ui_dom_native.frame_painted ~layout_current:true;
+  check "Frame work must run outside the paint traversal" (!delivered = 0);
+  Host.drain ();
+  check "A stable frame releases pending work" (!delivered = 1);
+  schedule ();
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Viewport changes leave the next frame for the editor"
+    (!delivered = 1 && Ui_dom_native.has_pending_paint ());
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Continuous layout changes cannot starve pending work"
+    (!delivered = 2 && not (Ui_dom_native.has_pending_paint ()));
+  print_endline "native post-paint delivery: OK"
+
+let () =
+  let timers = Ui_dom_native.timers in
+  let ticks = ref 0 and interval = ref 0 in
+  let cutoff = 1000 in
+  interval := timers.interval (fun () ->
+    incr ticks;
+    (* Stop a runaway drain so the regression fails instead of hanging CI. *)
+    if !ticks = cutoff then timers.clear_interval !interval) 0;
+  Atomic.set Bridge.pending_wakeup false;
+  ignore (Native_embed.keyboard_event 0 {|{"key":"Escape"}|} "{}");
+  check "Recurring timer starved keyboard input" (!ticks > 0 && !ticks < cutoff);
+  check "Pending timer did not wake the next frame" (Atomic.exchange Bridge.pending_wakeup false);
+  let before = !ticks in
+  ignore (Native_embed.pump ());
+  check "Recurring timer starved the frame pump or lost its next tick"
+    (!ticks > before && !ticks < cutoff);
+  timers.clear_interval !interval;
+  ignore (Native_embed.pump ());
+  print_endline "native keyboard and pump during recurring timer: OK"
 
 let () =
   let failures = ref [] in
@@ -393,10 +466,10 @@ let () = Native_embed.with_entry_lock (fun () ->
     {(Ui_dom_native.ev_of (Js.Json.JObject ["key", Js.Json.JString key]))
      with Ui_services.target=Some target} in
   let cm : Popups_state.cm =
-    {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
+    {epoch=0;cx=0.;cy=0.;atop=0.;abot=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
      multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
-     ref_target=None;math_tex=None} in
+     ref_target=None;link_target=None;math_tex=None} in
   Signal.set context.vs {ac=None;cm=Some cm;pv=None};
   Signal.stabilize scheduler;
   List.iter (fun key ->
@@ -485,13 +558,7 @@ let () =
       Native_embed.platform_event
         (Printf.sprintf "window-size\n{\"width\":%g,\"height\":%g}" width height) in
     let pump () = ignore (Native_embed.pump ()) in
-    List.iter (fun right_open ->
-      let app = Option.get !mounted in
-      Native_embed.with_entry_lock (fun () ->
-        if (Lui_app.model app).Model.right_sidebar_open <> right_open then
-          ignore (Lui_app.send app Action.Toggle_right_sidebar);
-        Runtime.signal_set st.right_fraction 0.3;
-        Runtime.signal_set st.left_width 288.);
+    Native_embed.with_entry_lock (fun () -> Runtime.signal_set st.left_width 288.);
       let initial = Signal.get (Signal.value st.left_width) in
       List.iter (fun (width,height) ->
         let count = List.length !observed in
@@ -505,8 +572,7 @@ let () =
           (Signal.get (Signal.value st.viewport_w) = width);
         expect "Native window resizing changed the left sidebar pixel width"
           (abs_float (Signal.get (Signal.value st.left_width) -. initial) < 0.0001))
-        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.])
-      [false;true];
+        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.];
     observed := [];
     List.iter (fun (w,h) -> resize w h) [1200.,800.; 1000.,700.; 1440.,900.];
     pump ();
@@ -578,6 +644,54 @@ let () =
     check "Disposal must reject pending writes rather than deliver late success"
       (match !seen with ("disposed",Error Ui_task.Cancelled)::_ -> List.length !seen=4 | _ -> false));
   print_endline "native clipboard identity and terminal lifecycle: OK"
+
+let () =
+  let previous = !Host.host_op and revision = Version.revision () in
+  let writes = Queue.create () and links = Queue.create () in
+  let run rev expected =
+    let store = Lui_store.create () in
+    let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    Version.set_revision rev;
+    let app = Lui_app.create backend () (fun () _ -> ())
+      (fun _ _ _ -> Help_view.resources ~shortcuts:true ()) in
+    let entry = Native_embed.with_entry_lock in
+    let icon name = List.exists (fun id ->
+      Lui_store.string_prop store id "name" = Some ("app:" ^ name)) (Lui_store.preorder store) in
+    Fun.protect ~finally:(fun () -> entry (fun () -> ignore (Lui_app.dispose app))) (fun () ->
+      entry (fun () ->
+        ignore (Lui_app.start app); ignore (Lui_app.flush app);
+        let id = match Lui_store.find_identifier store "hm-copy-version" with
+          | Some id -> id | None -> failwith "Missing Help version copy control" in
+        (match Lui_store.find_identifier store "hm-revision" with
+         | None -> check "Only builds without a revision omit the link" (rev = "")
+         | Some link ->
+             check "Activate the revision separately" (Lui_app.dispatch_event app (Press link));
+             ignore (Lui_app.flush app);
+             Host.drain ();
+             check "Open the matching commit without copying"
+               (rev <> "" && Queue.take links = "https://github.com/logseq/logseq/commit/" ^ rev
+                && Queue.is_empty writes));
+        check "Activate the Help copy button" (Lui_app.dispatch_event app (Press id));
+        ignore (Lui_app.flush app);
+        Host.drain ());
+      check "Keep the copy icon until the clipboard confirms" (icon "copy" && not (icon "check"));
+      check "Copy sends one clipboard request without navigating" (Queue.length writes = 1 && Queue.is_empty links);
+      let payload = Queue.take writes in
+      let field key = Yojson.Safe.Util.(payload |> member key |> to_string) in
+      check "Copy only the displayed build details" (field "text" = expected);
+      Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
+        (`Assoc ["request-id",`String (field "request-id"); "ok",`Bool true]));
+      entry (fun () -> Host.drain (); ignore (Lui_app.flush app));
+      check "Show the checkmark only after confirmation" (icon "check" && not (icon "copy"))) in
+  Fun.protect ~finally:(fun () -> Host.host_op := previous; Version.set_revision revision) (fun () ->
+    Host.set_host_op (fun name payload ->
+      if name = "clipboard-write" then Queue.add (Yojson.Safe.from_string payload) writes
+      else if name = "open-url" then Queue.add payload links);
+    let version = "Logseq " ^ Version.app in
+    run "123abc456" (version ^ "\nRevision: 123abc456");
+    run "" version);
+  print_endline "native Help copies version and optional revision: OK"
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
@@ -705,6 +819,239 @@ let () = Native_embed.with_entry_lock (fun () ->
 
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_codemirror.register registry;
+  Logseq_katex.register registry;
+  Logseq_editor.register registry;
+  let previous_host = !Host.host_op and previous_model = !Runtime.read_model in
+  let previous_worker = !Runtime.worker in
+  let opened = ref [] and downloads = ref [] in
+  let repo = "logseq_db_File assets" in
+  let uuid = "00000000-0000-4000-8000-000000000001" in
+  let remote = "https://example.invalid/notes.md" in
+  let block = {(Model.empty_block ~uuid ~title:"notes" ~is_page:false) with
+    block_asset_type=Some "md"; block_asset_url=Some remote} in
+  let local = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid uuid;
+    Wire.kw "block/title", Wire.String "Settings";
+    Wire.kw "logseq.property.asset/type", Wire.String "json"] in
+  Fun.protect ~finally:(fun () ->
+    Host.host_op := previous_host;
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_model) (fun () ->
+    Runtime.read_model := (fun () -> {Model.initial with repo=Some repo});
+    Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
+        if name = "thread-api/db-sync-request-asset-download" then downloads := args :: !downloads;
+        Js.Promise.resolve Wire.Nil);
+      on_message=(fun _ _ -> ());
+      dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Host.set_host_op (fun kind payload -> if kind = "open-url" then opened := payload :: !opened);
+    let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+      (fun _ _ _ -> Lui_elements.column [
+        Asset_dom.content_view uuid block;
+        Asset_dom.content_view uuid {block with block_asset_type=Some "txt";
+          block_asset_url=Some "custom:notes"};
+        Asset_dom.gallery_cover ~width:220 ~height:120 local]) in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app); ignore (Lui_app.flush app);
+      let module W = Lui_window in
+      let ui = W.Ui.create () and rects = W.Rects.create () in
+      let input event =
+        List.iter (function
+          | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+          | _ -> ()) (W.Ui.handle ui store rects event);
+        ignore (Lui_app.flush app)
+      in
+      let key code = input (W.Input.Key_down (code, W.Input.mods_none, false)) in
+      let click suffix button =
+        let id = List.find (fun id ->
+          Option.exists (String.ends_with ~suffix) (Lui_store.string_prop store id "text"))
+            (Lui_store.preorder store) in
+        Hashtbl.reset rects;
+        let rec place id =
+          Hashtbl.replace rects id Lui_scene.{x=0.; y=0.; w=200.; h=24.};
+          Option.iter place (Lui_store.parent store id)
+        in
+        place id;
+        let x = 100. and y = 12. in
+        input (W.Input.Move (x,y));
+        input (W.Input.Button_down (x,y,button,1,W.Input.mods_none));
+        input (W.Input.Button_up (x,y,button,W.Input.mods_none))
+      in
+      click ".txt" W.Input.Left;
+      check "An unsupported external scheme stays inert" (!opened = []);
+      click ".md" W.Input.Right;
+      check "Secondary click leaves file attachments closed" (!opened = []);
+      click "notes.md" W.Input.Left;
+      check "A file block opens its external URL exactly once" (!opened = [remote]);
+      click ".json" W.Input.Left;
+      check "A missing gallery attachment requests a download before it can open"
+        (!downloads = [[Wire.String repo; Wire.String uuid]] && !opened = [remote]);
+      Asset_dom.on_asset_write_finish ~repo':repo ~asset_id:uuid;
+      ignore (Lui_app.flush app);
+      click ".json" W.Input.Left;
+      let file = Platform.resource_url (Asset_store.asset_path repo (uuid ^ ".json")) in
+      check "A gallery file opens the stored graph asset, independent of its title"
+        (!opened = [file; remote]);
+      opened := [];
+      let activate_next () = key W.Input.Tab; key W.Input.Return in
+      activate_next ();
+      activate_next ();
+      check "Tab and Return activate each available file exactly once"
+        (!opened = [file; remote]))))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measurements = ref 0 in
+  let text_width ~font_family:_ ~font_size:_ labels =
+    incr measurements;
+    match labels with
+    | ["short"] -> Some 48.5
+    | ["long"] -> Some 396.
+    | ["A B"] -> Some 24.
+    | ["unmeasured"] -> None
+    | _ -> Some 5000. in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Drag_drop.Preview.view ~flush:(fun () -> ())
+      ~font_family:Settings_state.application_font_family ~text_width) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let preview = Option.get (Lui_store.find_identifier store "drag-preview") in
+    let show label x =
+      Drag_drop.Preview.show ~label ~x ~y:80.;
+      ignore (Lui_app.flush app);
+      Option.get (Lui_store.int_prop store preview "width") in
+    check "Short drag labels fit without excess space" (show "short" 50. = 71);
+    check "Motion reuses the label measurement" (show "short" 70. = 71 && !measurements = 1);
+    check "Long labels expand the preview" (show "long" 70. = 418);
+    let viewport = Ui_services.dom_viewport_width () in
+    let left () = Lui_store.float_prop store preview "inset-left" in
+    check "Long labels stay inside the right edge"
+      (show "long" viewport = 418 && left () = Some (viewport -. 430.));
+    check "Oversized labels stay within the window"
+      (show "oversized" viewport = int_of_float viewport - 12 && left () = Some 0.);
+    check "Measure a single visible line" (show "A  \n\t B" 50. = 46);
+    check "Without measurement the preview stays near the pointer"
+      (show "unmeasured" 50. = 200 && left () = Some 64.);
+    Drag_drop.Preview.hide ()))
+
+let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_codemirror.register registry;
+  Logseq_katex.register registry;
+  Logseq_editor.register registry;
+  let uuid = "00000000-0000-4000-8000-000000000092" in
+  let block = {(Model.empty_block ~uuid ~title:"Photo" ~is_page:false) with
+    block_asset_type=Some "png"; block_asset_url=Some "https://example.invalid/photo.png";
+    block_asset_width=Some 800; block_asset_height=Some 400; block_asset_resize=Some start_width;
+    block_asset_align=align} in
+  let writes = ref [] in
+  let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Asset_dom.block_view uuid block) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_model;
+    Runtime.worker := previous_worker) (fun () ->
+    Runtime.read_model := (fun () -> {Model.initial with repo=Some "resize"});
+    Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
+        if name = "thread-api/apply-outliner-ops" then writes := args :: !writes;
+        Js.Promise.resolve (if name = "thread-api/get-latest-journals" then Wire.Array [] else Wire.Nil));
+      on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let size w h = Lui_store.int_prop store image "width" = Some w
+      && Lui_store.int_prop store image "height" = Some h in
+    check "Images reopen at the saved width" (size start_width (start_width / 2));
+    let handle side =
+      let found = List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some ("asset-resize-" ^ side ^ "-" ^ uuid)) nodes in
+      check ("Missing " ^ side ^ " image resize handle") (Option.is_some found);
+      Option.get found in
+    let left = handle "left" and right = handle "right" in
+    let dispatch event = ignore (Lui_app.dispatch_event app event); ignore (Lui_app.flush app) in
+    let point x = Lui_query.detail_of store image x 50. Lui_input.mods_none 0 in
+    let layout = Lui_layout.create () in
+    let position id =
+      Lui_layout.sync ~width:800. ~height:600. layout store;
+      (Option.get (Lui_layout.rect layout id)).Lui_scene.x in
+    let resizing () = Lui_query.data_attr store image "data-asset-resizing" = Some "true" in
+    let module W = Lui_window in
+    let ui = W.Ui.create () and rects = W.Rects.create () in
+    ignore (W.Ui.store_changed ui store);
+    Lui_layout.sync ~width:800. ~height:600. layout store;
+    List.iter (fun id -> Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id)) nodes;
+    W.Ui.set_content_rect ui (W.Rects.get rects);
+    let hover x y =
+      W.Ui.handle ui store rects (W.Input.Move (x, y))
+      |> List.iter (function W.Dispatch event -> dispatch event | _ -> ()) in
+    let preview = W.Rects.get rects image in
+    let visible id = Lui_store.float_prop store id "opacity" = Some 1. in
+    check "Handles are hidden until hover" (not (visible left || visible right));
+    hover (preview.x +. preview.w /. 2.) (preview.y +. preview.h /. 2.);
+    check "Hover reveals both handles" (visible left && visible right);
+    let left_x = position left and right_x = position right in
+    dispatch (PointerDown (left, point left_x));
+    List.iter (fun dx ->
+      dispatch (PointerMove (left, point (left_x +. dx)));
+      check "Left grip tracks the captured pointer" (position left = left_x +. dx);
+      if align <> Some "center" then
+        check "The opposite grip stays in place" (position right = right_x);
+      check "The mounted image stays in live resize mode" (resizing () && !writes = []))
+      [-4.; -20.; -8.; 0.];
+    hover (-1.) (-1.);
+    check "Handles remain visible during capture" (visible left && visible right);
+    dispatch (PointerMove (left, point (left_x +. 180.)));
+    check "Left drag previews the minimum width without saving" (size minimum (minimum / 2) && !writes = []);
+    dispatch (PointerCancel (left, point (left_x +. 180.)));
+    check "Cancel restores the original size" (size start_width (start_width / 2) && !writes = [] && not (visible left));
+    check "Cancel restores the grip and releases the preview" (position left = left_x && not (resizing ()));
+    if start_width = minimum then begin
+      dispatch (PointerDown (right, point right_x));
+      dispatch (PointerUp (right, point (right_x -. 5.)));
+      check "Inward drag on a small image does not enlarge or save it"
+        (size start_width (start_width / 2) && !writes = [])
+    end;
+    dispatch (PointerDown (right, point right_x));
+    dispatch (PointerUp (right, point right_x));
+    check "Click without dragging does not save" (!writes = []);
+    dispatch (PointerDown (right, point right_x));
+    let growth, final_growth = if align = Some "center" then 140, 160 else 70, 80 in
+    let move_width = start_width + growth and final_width = start_width + final_growth in
+    let move_x = right_x +. 70. in
+    dispatch (PointerMove (right, point move_x));
+    check "Right grip tracks the captured pointer"
+      (position right = move_x && resizing ());
+    check "Right drag preserves aspect ratio" (size move_width (move_width / 2) && !writes = []);
+    dispatch (PointerUp (right, point (right_x +. 80.)));
+    check "Release saves the final width once on the asset" (size final_width (final_width / 2) && not (resizing ()) &&
+      match !writes with
+      | [[Wire.String "resize"; Wire.Array [op]; _]] ->
+          op = Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
+            (Wire.Map [Wire.Keyword "width", Wire.Int final_width])
+      | _ -> false)))
+
+let () =
+  List.iter (fun align -> test_image_resize ~align ~start_width:200 ~minimum:60)
+    [None; Some "center"; Some "right"];
+  test_image_resize ~align:None ~start_width:40 ~minimum:40;
+  List.iter (fun align -> test_image_resize ~align ~start_width:16 ~minimum:16)
+    [None; Some "center"; Some "right"];
+  print_endline "native image resize: OK"
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let asset ext = Wire.Map [
@@ -727,6 +1074,134 @@ let () = Native_embed.with_entry_lock (fun () ->
     let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text") nodes in
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let refresh = ref (fun () -> ()) in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KTagPage "network")
+          ~feature:"class-objects" ~owner:Wire.Nil in
+      let column = Views_table.builtin_column "block/title" "Tailscale名称" "string" () in
+      let data rows = Views_wire.VGrouped
+        [{gv=Wire.String "a"; grows=rows}; {gv=Wire.String "b"; grows=[]}] in
+      Signal.set inst.st {(V.get inst) with view_uuid="network"; columns=[column]; loading=false; data=data []};
+      refresh := (fun () -> Signal.set inst.st {(V.get inst) with data=data ["laptop"]});
+      Views_view.body_el inst) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    let handles () = List.filter (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let header id = Option.get (Lui_store.parent store (Option.get (Lui_store.parent store id))) in
+    ignore (Lui_app.start app); flush ();
+    let initial = handles () in
+    List.iter2 (fun id width ->
+      ignore (Lui_app.dispatch_event app (FrameChanged (header id,0.,0.,width,32.))))
+      initial [139.; 186.];
+    !refresh (); flush ();
+    check "Loading rows retains the header nodes" (handles () = initial);
+    let handle = List.hd (handles ()) in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 135.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 155.)));
+    flush ();
+    check "Refreshed flexible headers resize from their own group's measured width"
+      (Lui_store.int_prop store (header handle) "width" = Some 159)))
+
+let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measure = !Platform.text_width_hook in
+  let cell_id = ref "" in
+  let column = Views_table.builtin_column (if file then "file" else "block/title") "Value" "string" () in
+  let full = Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]} in
+  let saved_ops = !V.ops_ref in
+  if windowed then begin
+    Views_view.install_ops ();
+    V.install_ops { (V.ops ()) with o_full_action_rows = (fun _ done_ -> done_ (Ok full)) }
+  end;
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+          ~feature:(if windowed then "class-objects" else "query") ~owner:Wire.Nil in
+      let state = V.get inst in
+      List.iter (fun (id, value) -> Hashtbl.add state.blocks id
+        (Wire.Map [Wire.kw "block/title", Wire.String value;
+                   Wire.kw "logseq.property.asset/type", Wire.String "zip"]))
+        ["a", "narrow"; "b", (if file then "wide" else "[wide](https://example.org/a-long-hidden-destination)");
+         "unrelated", "ignored"];
+      cell_id := Views_table.cell_id inst ~group_key:None "a" column.c_id;
+      Signal.set inst.st {state with view_uuid="fit"; columns=[column]; sized=V.Smap.singleton column.c_id 180;
+        data=(if windowed then Views_wire.VFlat {rows=["a"];count=2;previews=Hashtbl.create 0;qprops=[]}
+              else full)};
+      Views_table.table_el inst (V.get inst)) in
+  Fun.protect ~finally:(fun () ->
+    V.ops_ref := saved_ops;
+    Platform.text_width_hook := measure;
+    ignore (Lui_app.dispose app)) (fun () ->
+    let wide = ref 204.5 in
+    Platform.text_width_hook := (fun ~font_family:_ ~font_size:_ labels ->
+      Some (List.fold_left (fun w label -> max w (match label with
+        | "wide" | "wide.zip" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let handle = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let cell = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier" =
+      Some !cell_id) (Lui_store.preorder store) in
+    let width () = Lui_store.int_prop store cell "width" in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    let click x =
+      ignore (Lui_app.dispatch_event app (PointerDown (handle,pointer 180.)));
+      ignore (Lui_app.dispatch_event app (PointerUp (handle,pointer x)));
+      ignore (Lui_app.flush app) in
+    let parent id = Option.get (Lui_store.parent store id) in
+    let header_width () = Lui_store.int_prop store (parent (parent handle)) "width" in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 180.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "The header and cells resize together before release"
+      (header_width () = Some 220 && width () = Some 220);
+    ignore (Lui_app.dispatch_event app (PointerCancel (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "Cancelling restores the previous header and cell widths"
+      (header_width () = Some 180 && width () = Some 180);
+    click 180.;
+    check "A single separator click leaves the query column alone" (width () = Some 180);
+    click 181.;
+    check "Double-click fits the widest query cell plus padding and divider" (width () = Some 222);
+    click 160.;
+    check "Dragging after fitting still resizes the query column" (width () = Some 202);
+    click 180.; click 182.;
+    check "A two-pixel drag after a click commits the manual width" (width () = Some 204);
+    wide := 10.;
+    click 180.; click 180.;
+    check "A shorter column shrinks only as far as its header" (width () = Some 68);
+    wide := 700.;
+    click 180.; click 180.;
+    check "Double-click respects the manual width limit" (width () = Some 500);
+    wide := 10.;
+    click 220.; click 180.;
+    check "A drag against the width limit cannot start a double-click" (width () = Some 500)))
+
+let () = test_table_column_fit ~file:true (Views_state.KTagPage "assets")
+let () = test_table_column_fit ~windowed:true (Views_state.KTagPage "tag")
+let () = List.iter (fun kind -> test_table_column_fit kind)
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let defaults lang =
+    Code_mirror_options.effective_options ~line_wrap_override:None
+      ~lang:(Code_mirror_options.normalize_lang lang)
+      ~surface_read_only:false ~ignore_user_read_only:false in
+  List.iter (fun name ->
+    check "Canonical Lisp names keep default bracket matching"
+      (defaults name).match_brackets) ["Clojure"; "ClojureScript"; "Scheme"];
+  check "Calculator output stays aligned with input" (not (defaults "calc").line_wrapping))
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
@@ -819,3 +1294,40 @@ let () = Native_embed.with_entry_lock (fun () ->
     Ui_services.dom_dispatch_json "ls:toast" (Json.Object ["key", Json.String "unrelated"]);
     pick ["files", Js.Json.JArray [|Js.Json.JObject ["name", Js.Json.JString "note.md"]|]];
     check "A directory retry clears only the import error" (!accepted && !errors = [Some "unrelated"])))
+
+let () =
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{ backend_profile = profile MacOS GenericHost;
+    apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let app = Lui_app.create backend () (fun () _ -> ())
+    (fun _ _ _ -> Lui_elements.column ~width:400 [
+      Lui_elements.column ~height:20 []; Lui_elements.column ~height:20 [] ]) in
+  let callback = Result.get_ok (Plugin_protocol.command_callback_id ~owner:923 ~slot:1) in
+  let calls = ref 0 and clock = ref 0. in
+  let project ~seconds:_ request =
+    incr calls;
+    if !calls = 1 then clock := 0.006;
+    let frame x = Json.Object ["x", Number x; "y", Number 0.; "width", Number 200.; "height", Number 20.] in
+    match Json.get "method" request with
+    | Some (String "widths") -> Some (Json.Array [| Number 200.; Number 200. |])
+    | _ -> Some (Json.Object ["height", Number 20.; "frames", Array [|frame 0.; frame 200.|]]) in
+  let uninstall = Plugin_layout.install callback ~project in
+  Fun.protect ~finally:(fun () -> uninstall (); ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let layout = Lui_layout.create () in
+    let budget = Plugin_layout.create ~now:(fun () -> !clock) in
+    let parent = List.find (fun id -> List.length (Lui_store.child_ids store id) = 2)
+        (Lui_store.preorder store) in
+    let right = List.nth (Lui_store.child_ids store parent) 1 in
+    Lui_layout.set_custom_layout_provider layout (Some (fun id ->
+      if id <> parent then None else Some {
+        Lui_layout.sizing = (fun _ -> Lui.Custom_layout.Constrained);
+        algorithm = (fun _ -> Plugin_layout.algorithm budget (Plugin_protocol.layout_token callback)) }));
+    let invalidations = ref 0 in
+    let frame () =
+      Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations; Lui_layout.invalidate layout) budget;
+      Lui_layout.sync ~width:400. ~height:200. layout store;
+      (Option.get (Lui_layout.rect layout right)).x in
+    check "budget fallback stacks children" (frame () = 0.);
+    check "same-width frame retries skipped placement" (frame () = 200.);
+    check "retry reuses completed widths and settles" (frame () = 200. && !calls = 2 && !invalidations = 1))

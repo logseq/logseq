@@ -226,7 +226,15 @@ let page_icon_picker (page : Model.page) (anchor : string) =
 let scope_of_route (r : Model.route) =
   match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
-let title_editor (page : Model.page) : t =
+let same_page_route (a : Model.t) (b : Model.t) =
+  a.route = b.route
+  || match a.route, b.route, a.route_page, b.route_page with
+     | Model.Page old_title, Model.Page new_title, Some old_page, Some new_page
+       when old_title <> "Recycle" && new_title <> "Recycle" ->
+         old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
+     | _ -> false
+
+let title_editor ~page_scope (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
@@ -349,13 +357,13 @@ let title_editor (page : Model.page) : t =
     end;
     refresh_frame ()
   in
-  let owner = Jump_state.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let owner = Property_navigation.owner ~scope:page_scope ~container:uuid in
   let leaves_title key =
     let m = read_model () in
     not (Edit_model.composing m || Edit_model.has_selection m)
     && (if key = "ArrowDown" then Edit_model.last_line m
         else key = "ArrowRight" && m.caret = String.length m.source)
-    && Option.is_some (Property_navigation.edge owner ~up:false)
+    && Option.is_some (Editor_actions.title_target ~horizontal:(key = "ArrowRight") owner)
   in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
@@ -363,12 +371,13 @@ let title_editor (page : Model.page) : t =
     | Edit_input.Blur -> ignore (commit ())
     | Edit_input.Key ({key; shift=false; ctrl=false; meta=false; alt=false; _}, _)
         when leaves_title key ->
-        let caret = (read_model ()).caret in
-        let origin = Runtime.repo (), Runtime.route () in
+        let model = read_model () in
+        let repo = Runtime.repo () and origin = Runtime.model () in
         ignore (let* result = commit () in
-          if result = `Saved && origin = (Runtime.repo (), Runtime.route ()) then
-            ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
-                      ~up:false ~caret (`Page owner));
+          let current = Runtime.model () in
+          if result = `Saved && repo = Runtime.repo () && same_page_route origin current
+             && not current.editing_title && S.editing () = None then
+            ignore (Editor_actions.move_from_title ~horizontal:(key = "ArrowRight") owner model);
           Js.Promise.resolve ())
     | _ ->
         let before = read_model () in
@@ -430,9 +439,8 @@ let title_editor (page : Model.page) : t =
 (* cljs title-tag chip: .block-tag > .flex.items-center > a.hash-symbol +
    a.tag[draggable][data-ref] > span. The .ls-block-right/.hover wrappers
    render even when the page has no tags (empty container). *)
-(* cljs tags-cp drops internal/private/hide-from-node class idents —
-   journal pages never show a #Journal chip *)
-let title_tag_chips ~hover ~focused (page : Model.page) : t =
+(* Page titles can show Tag and Property, but still honor Hide from node. *)
+let title_tag_chips (page : Model.page) : t =
   let opt_at l i =
     match List.nth_opt l i with
     | Some x -> x
@@ -442,8 +450,11 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t =
     List.filter_map
       (fun (i, tag) ->
         let ident = opt_at page.Model.page_tag_idents i in
-        if Tree.hidden_tag_ident ident
-           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property" then
+        let hidden = Option.fold ~none:false
+            ~some:(fun id -> List.mem id page.page_hidden_tag_ids)
+            (List.nth_opt page.page_tag_db_ids i) in
+        if hidden || (Outliner_ops.internal_tag_ident ident
+           && ident <> "logseq.class/Tag" && ident <> "logseq.class/Property") then
           None
         else Some (i, tag))
       (List.mapi (fun i tag -> (i, tag)) page.Model.page_tags)
@@ -457,9 +468,6 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t =
            | [] -> []
            | _ ->
                [ row ~key:"pt-tags" ~gap:4 ~style_class:"block-tags" ~margin_top:17
-                   ~opacity:(reactive (fun h f -> if h || f then 1. else 0.)
-                     (Signal.value hover) (Signal.value focused))
-                   ~transition:"opacity 150ms ease-in"
                    (List.map
                       (fun (i, tag) ->
                         Tree.tag_chip
@@ -516,14 +524,10 @@ let title_content (page : Model.page) : t =
         ( [ "click" ]
         , Some
             (fun _name payload ->
-              let shift, interactive =
-                ( Json_payload.bool payload "shiftKey"
-                , click_interactive payload )
-              in
-              (* shift+click opens the page in the right sidebar (handled by
-                 the document-level listener); starting title edit would
-                 replace the clicked node mid-dispatch *)
-              if page.page_uuid <> None && not shift && not interactive then (
+              (* The document handles a Shift-click. Editing the title here
+                 would replace the clicked node first. *)
+              if page.page_uuid <> None && not (Json_payload.bool payload "shiftKey")
+                 && not (click_interactive payload) then (
                 (* cljs edit entry clears any block selection *)
                 if S.ready () then Editor_actions.clear_selection ();
                 Runtime.send (Action.Title_edit_start_at
@@ -589,14 +593,16 @@ let page_plugin_slots ctx (page : Model.page) : t list =
        (Plugin_host.ui_items_of_type "pagebar")
 
 let title_tags (p : Model.page) =
-  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids
+  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids, p.page_hidden_tag_ids
 
-let page_title_el (m : Model.t) (page : Model.page) : t =
+let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
+ let scope = Option.value pane_scope ~default:(scope_of_route m.route) in
+ let scoped_id id = match pane_scope with None -> id | Some name -> name ^ "-" ^ id in
  Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
     Lui_elements.mount ctx ?parent (column ~style_class:"ls-page-title title"
       [ heading ~level:`h1 ~value:page.page_title []
-      ; Properties_area.page_area ~scope:(scope_of_route m.route) page ])
+      ; Properties_area.page_area ~scope page ])
   else
   (* title rows also render in the journals list before any block row
      mounts the editor state — the .ls-block class signal needs it *)
@@ -615,6 +621,8 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
           | _ -> Logseq_el.nothing)
         (Runtime.model_signal ())
   in
+  (* The first line is 36pt at 1.5 line spacing, even when the title wraps. *)
+  let first_line_height = 54 in
   let page_icon = Model.page_node_icon page in
   let icon_el = Option.map (Icon_picker.icon_el ~size:38.) page_icon in
   let emoji_page_icon =
@@ -660,7 +668,6 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
   (* cljs *control-show? atom: the fold caret appears only while the
      pointer is over the title row, and only for collapsable titles *)
   let caret_hover = Signal.state (Signal.signal_owner collapse) false in
-  let title_focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   (* cljs shows .ls-page-title-actions on .block-content-wrapper:hover
      with delay-300 (opacity 0 at rest); no stylesheet on native
      backends, so pointer enter/leave feeds a 300ms reveal timer that
@@ -695,11 +702,11 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
        flex-col wrappers > .ls-page-title-container > .block-row >
        .block-content-wrapper(.ls-page-title-actions + content|editor) +
        .ls-block-right(.block-tags). Tags render while editing too. *)
-    [ (* flex-1: cljs .ls-block was the flex child directly; the wrapper
-         must fill .ls-page-title's row axis or the title collapses *)
+    [ (* Match flex-1's zero basis so the title and its properties are
+         measured at the allocated pane width, even when the title wraps. *)
       Ui_components.with_props
         [ Ui_components.Prop.position `relative ]
-        (box ~key:"pt-inner" ~grow:1.
+        (box ~key:"pt-inner" ~width:0 ~grow:1.
         [ (* TODO(component): .ls-block title row keeps the imperative
              block attr contract (blockid/containerid/data-… attrs) and
              a dynamic selected class — migrates with the block
@@ -710,7 +717,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
               else "ls-block")
             (column ~key:"pt-block" ~padding_vertical:2 ~corner_radius:4
                ~transition:Ui_components.block_transition
-               ~accessibility_identifier:("ls-block-" ^ uuid)
+               ~accessibility_identifier:(scoped_id ("ls-block-" ^ uuid))
                ~data_attrs:
               [ ("data-blockid", uuid); ("data-containerid", uuid)
               ; ("data-block-title", page.page_title)
@@ -724,8 +731,6 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
             [ (* The negative leading margin exposes the disclosure control
                  while stretch preserves the content's trailing edge. *)
               row ~key:"pt-row"
-                ?on_focus_within:(if Ui_services.env_native_block_controls () then None
-                  else Some (fun focused -> Runtime.signal_set title_focused focused))
                 ~gap:8 ~min_height:24 ~grow:1. ~min_width:0
                 ~style_class:
                   ("block-main-container is-page-title-row"
@@ -747,12 +752,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                         ^ (if title_collapsed state then " bullet-closed" else "")
                         ^ " bullet-hidden block-control-wrap") collapse)
                     (row ~key:"pt-ctrl" ~cross:`center ~width:24 ~height:24
-                      ~margin_top:(if Ui_services.env_native_block_controls () then 10 else 0)
-                      ~data_attrs:
-                        [ ( "style"
-                          , "position:relative;top:calc((\
-                             var(--ls-page-title-size, 32px) * 1.38 - 24px)\
-                             / 2)" ) ]
+                      ~margin_top:((first_line_height - 24) / 2)
                       [ Ui_parts.pressable
                           ~on_press:(fun _ ->
                             if collapsable || (not (S.is_expanded uuid) && S.is_collapsed uuid)
@@ -764,7 +764,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                 (fun hover -> if hover && collapsable then "pointer" else "default")
                                 (Signal.value caret_hover))
                               (box ~key:"pt-ca" ~style_class:"block-control"
-                                ~accessibility_identifier:("control-" ^ uuid)
+                                ~accessibility_identifier:(scoped_id ("control-" ^ uuid))
                                 ~min_width:22 ~min_height:22 ~padding:2 ~margin_top:1
                                 ~opacity:0.4 ~foreground:"var(--ls-primary-text-color)"
                                 [ Ui_parts.string_prop Lui_protocol.StyleClass
@@ -800,10 +800,9 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                               | None -> []
                               | Some ic ->
                                   [ Ui_components.with_props
-                                      [ Ui_components.Prop.padding_top 8
-                                      ; Ui_components.Prop.line_height "1" ]
-                                      (row ~key:"pt-icon"
-                                      ~style_class:"ls-page-icon" ~height:46
+                                      [ Ui_components.Prop.line_height "1" ]
+                                      (row ~key:"pt-icon" ~cross:`center
+                                      ~style_class:"ls-page-icon" ~height:first_line_height
                                       [ Ui_components.button ~text:"" ~key:"pt-icbtn"
                                           ~variant:`ghost
                                           ~label:(I18n.t "context-menu/set-icon")
@@ -812,7 +811,9 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                           ~foreground:"hsl(var(--muted-foreground))"
                                           ~on_press:(fun _ ->
                                             page_icon_picker page
-                                              ".ls-page-title .ls-page-icon")
+                                              (match pane_scope with
+                                               | None -> ".ls-page-title .ls-page-icon"
+                                               | Some _ -> "#" ^ scoped_id ("ls-block-" ^ uuid) ^ " .ls-page-icon"))
                                           [ row ~key:"pt-cw" ~cross:`center
                                               ~style_class:"ls-icon-color-wrap"
                                               [ if emoji_page_icon then
@@ -829,6 +830,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                 [ Ui_components.with_props
                                     [ Ui_components.Prop.font_size
                                         "var(--ls-page-title-size, 32px)"
+                                    ; Ui_components.Prop.line_height "1.5"
                                     ; Ui_components.Prop.font_weight 500 ]
                                     (row ~key:"pt-wrap" ~grow:1. ~gap:4 ~cross:`start
                                        ~foreground:
@@ -839,7 +841,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                     [ with_tags (fun page ->
                                        if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
-                                           ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
+                                           ~page_title:true ~first_line:None ~scope ~uuid
                                        else Logseq_el.nothing)
                                     ; box ~key:"pt-inner2" ~grow:1.
                                         ~style_class:"block-content-or-editor-inner"
@@ -872,18 +874,18 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                                          there they stay
                                                          out of the wrapper
                                                          column's gap *)
-                                                      Properties_area.title_actions
+                                                      Properties_area.title_actions ?pane_scope
                                                         ~hover:actions_hover
                                                         ~slots:(page_plugin_slots
                                                                   ctx page)
                                                         page ])
                                                 @ [ (if m.editing_title then
-                                                       title_editor page
+                                                       title_editor ~page_scope:scope page
                                                      else
                                                        title_content page)
                                                   ]))
                                              ]
-                                            @ [ with_tags (title_tag_chips ~hover:caret_hover ~focused:title_focused) ])
+                                            @ [ with_tags title_tag_chips ])
                                         ]
                                     ])
                                 ]
@@ -894,7 +896,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
             ]
         ; (* cljs db-properties-cp: the page properties area sits
              inside the title's .ls-block, after .block-main-container *)
-          Properties_area.page_area ~scope:(scope_of_route m.route) page
+          Properties_area.page_area ~scope page
         ])
       ])
     ; (* cljs plugin slot extension point after the title block *)
@@ -991,18 +993,18 @@ let () =
       | Some uuid when not page.page_recycled ->
           let owner = Wire.Uuid uuid in
           let refs = if linked_references then
-              [Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
+              [Views_view.prepare ~route ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
           (match route with
            | Model.Home | Model.Journals -> refs
            | _ when page.page_is_tag ->
-               Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
+               Views_view.prepare ~route ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
            | _ when page.page_is_property ->
-               Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
+               Views_view.prepare ~route ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
            | _ -> refs)
       | Some _ -> [] in
     let views = match route with
       | Model.All_pages ->
-          [Views_view.prepare ~current ~owner:(Wire.String "$$$views") ~kind:Views_state.KAllPages]
+          [Views_view.prepare ~route ~current ~owner:(Wire.String "$$$views") ~kind:Views_state.KAllPages]
       | Model.Page "Recycle" -> []
       | _ -> List.concat_map prepare pages in
     match views with
@@ -1065,7 +1067,7 @@ let unlinked_references_view (m : Model.t) : t =
                      model.Model.route_page
               in
               let open Promise_ext in
-              ignore (let* prepared = Views_view.prepare ~current ~kind ~owner in
+              ignore (let* prepared = Views_view.prepare ~route ~current ~kind ~owner in
                 if current () then begin
                   Views_view.publish_prepared ~repo ~route [{prepared with create_on_mount = create}];
                   Runtime.send Action.Unlinked_toggle_open
@@ -1147,14 +1149,19 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
  Lui_elements.scoped (fun ctx ->
   let section = Signal.get source in
   let p0 = section.Outliner_projection.page in
+  (* The body minimum already contributes to the section minimum. Allocate
+     both gaps together so the next date never moves by the body padding. *)
+  let spacing = match spacing, body_spacing with
+    | Some total, Some body ->
+        Some (Logseq_el.own ctx (Signal.map2 (fun gap used -> Float.max 0. (gap -. used)) total body))
+    | _ -> spacing in
   let ps = Signal.own_signal ctx.Lui_ui.ui_scope
       (Signal.map (fun section -> section.Outliner_projection.page) source) in
   let title_eq ((a : Model.page), ea) ((b : Model.page), eb) =
     ea = eb
     && a.page_title = b.page_title && a.page_icon = b.page_icon
     && Model.page_node_icon a = Model.page_node_icon b
-    && a.page_tags = b.page_tags && a.page_tag_idents = b.page_tag_idents
-    && a.page_tag_uuids = b.page_tag_uuids && a.page_tag_db_ids = b.page_tag_db_ids
+    && title_tags a = title_tags b
     && a.page_is_tag = b.page_is_tag && a.page_is_property = b.page_is_property
     && a.page_db_collapsable = b.page_db_collapsable && a.page_uuid = b.page_uuid
   in
@@ -1195,7 +1202,8 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
                         | Some body_spacing ->
                             Ui_parts.int_prop Lui_protocol.HeightValue
                               ~value:(reactive (fun value -> int_of_float (Float.ceil value)) body_spacing)
-                              (box ~key:"journal-blocks-minimum-spacer" ~min_height:0 [])) ])
+                              (box ~key:"journal-blocks-minimum-spacer" ~min_height:0
+                          ~data_attrs:["data-projection-spacer", ""] [])) ])
                ; column ~key:"journal-references" ~gap:32 ~margin_left:4
                    [ reactive
                        ~equal:(fun (a : Model.page) (b : Model.page) ->
@@ -1216,7 +1224,9 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
                        (box ~key:"journal-min-height-spacer" ~min_height:0
                           ~data_attrs:["data-projection-spacer", ""] [])) ])
          @ [ if_ ~test:(reactive (fun section -> not section.Outliner_projection.is_last) source)
-               (box ~key:"journal-separator" ~height:1
+               (let action_clearance = if Platform.desktop then 32 else 0 in
+                box ~key:"journal-separator" ~height:1
+                  ~margin_top:(-action_clearance) ~margin_bottom:action_clearance
                   ~background:"hsl(var(--border))" []) ])
   in
   (Ui_parts.class_signal ps (fun page -> page_wrap_cls (Signal.get ms) page)
@@ -1246,9 +1256,11 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
         Flat_outliner.journal_preview ~library:false (Outliner_projection.Footer section)
           (Outline_motion.journal_footer_height section))) source
 
-let journals_view_ms (ms : Model.t Signal.signal) : t =
+let journals_view_ms ?outline (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let outline = Outline_viewport_state.ensure ctx ms in
+  let outline = match outline with
+    | Some state -> state
+    | None -> Outline_viewport_state.ensure ctx ms in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
     [ if_ ~test:(reactive (fun count model ->
@@ -1343,14 +1355,7 @@ let library_page_picker ~repo ~library_uuid ~anchor ~close =
         Js.Promise.resolve (List.filter_map (fun result ->
           match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
           | Some uuid, Some title ->
-              let path = Option.map (fun path ->
-                match Wire.get result "block.temp/breadcrumb-ref-titles" with
-                | Some (Wire.Map entries) ->
-                    let refs = List.filter_map (function
-                      | Wire.Uuid id, Wire.String name -> Some (id, name)
-                      | _ -> None) entries in
-                    Title_refs.rewrite_page_refs path refs
-                | _ -> path) (Cmdk_state.breadcrumb_of result) in
+              let path = Cmdk_state.breadcrumb_of result in
               let label = match path with None -> title | Some parent -> parent ^ " / " ^ title in
               Some (Properties_select.item ~key:uuid ?detail:path title (toggle uuid label))
           | _ -> None) (Wire.elems results)) in
@@ -1474,7 +1479,7 @@ let top_view (m : Model.t) : t =
              (title_row m page :: library_add_pages page)
        | _ ->
            if is_block_route page then
-             (* cljs (when (and block? (not sidebar?)) breadcrumb) — a
+             (* cljs (when block? breadcrumb) — a
                 block page skips db-page-title, bidirectional properties
                 and the tag chips entirely *)
              box ~key:"ptm" ~display:`contents
@@ -1501,14 +1506,6 @@ let top_key ~editing (p : Model.page option) =
         , p.page_journal_day, p.page_internal, p.page_built_in, p.page_add_object
         , (if editing then None else Some (title_tags p)) )
   | None -> None
-
-let same_page_route (a : Model.t) (b : Model.t) =
-  a.route = b.route
-  || match a.route, b.route, a.route_page, b.route_page with
-     | Model.Page old_title, Model.Page new_title, Some old_page, Some new_page
-       when old_title <> "Recycle" && new_title <> "Recycle" ->
-         old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
-     | _ -> false
 
 let top_eq (a : Model.t) (b : Model.t) =
   same_page_route a b
@@ -1537,9 +1534,10 @@ let unlinked_refs_eq (a : Model.t) (b : Model.t) =
   && linked_refs_eq a b
 
 let linked_refs_el (m : Model.t) : t =
-  match m.route_page with
-  | None -> Logseq_el.nothing
-  | Some page -> (
+  match m.route, m.route_page with
+  (* The zoom root owns this view and its reference count toggles it. *)
+  | Model.Block_zoom _, _ | _, None -> Logseq_el.nothing
+  | _, Some page -> (
       match page.Model.page_uuid with
       | None -> Logseq_el.nothing
       | Some uuid ->
@@ -1584,13 +1582,33 @@ let page_tabs_el (m : Model.t) : t =
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
    replaces the outliner with :page/moved-to-recycle *)
-let recycled_page_view () =
+let recycled_page_view (page : Model.page) =
+  let restore_button =
+    match page.Model.page_uuid with
+    | Some uuid when page.Model.page_can_restore ->
+        Ui_components.button ~key:"recycled-restore"
+          ~accessibility_identifier:"recycled-restore"
+          ~variant:`primary ~size:`sm
+          ~text:(I18n.t "storage.recycle/restore")
+          ~on_press:(fun _ ->
+            ignore (Page_ops.restore_recycled uuid page.Model.page_title))
+          []
+    | Some _ | None -> Logseq_el.nothing
+  in
   column ~key:"page-recycled" ~style_class:"page cp__page-inner-wrap" ~grow:1.
     ~padding_horizontal:8
-    [ column ~key:"page-inner" ~gap:32 ~margin_bottom:64
+    [ column ~key:"page-inner" ~gap:16 ~margin_bottom:64
         [ box ~key:"moved" ~opacity:0.75
             [ paragraph ~key:"moved-t" ~margin:0
-                ~value:(I18n.t "page/moved-to-recycle") [] ] ] ]
+                ~value:(I18n.t "page/moved-to-recycle") [] ]
+        ; row ~key:"recycled-actions" ~gap:8
+            [ restore_button
+            ; Ui_components.button ~key:"recycled-open-recycle"
+                ~accessibility_identifier:"recycled-open-recycle"
+                ~variant:`outline ~size:`sm
+                ~text:(I18n.t "storage.recycle/open")
+                ~on_press:(fun _ -> Page_ops.open_recycle ())
+                [] ] ] ]
 
 let page_view_live (ms : Model.t Signal.signal) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1656,14 +1674,14 @@ let page_view_ms (ms : Model.t Signal.signal) : t =
   reactive
     ~equal:(fun (a : Model.t) (b : Model.t) ->
       let recycled = function
-        | Some (p : Model.page) -> p.page_recycled
-        | None -> false
+        | Some (p : Model.page) when p.page_recycled -> Some p.page_can_restore
+        | _ -> None
       in
       recycled a.route_page = recycled b.route_page
       && page_key a.route_page = page_key b.route_page)
     (fun (m : Model.t) ->
       match m.route_page with
-      | Some p when p.page_recycled -> recycled_page_view ()
+      | Some p when p.page_recycled -> recycled_page_view p
       | _ -> page_view_live ms)
     ms
 

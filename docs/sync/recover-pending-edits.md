@@ -14,9 +14,9 @@ pending until the server acknowledges it. Check the complete text, links and
 descendants after syncing and reopening the graph.
 
 When replay fails, the worker keeps the original transaction in the local
-operations database and marks it failed. The sync indicator shows a warning and
-`logseq sync status --output json` reports the count in `failed-local`. Keep the
-operations database for recovery. On a backup copy, the following read-only
+operations database and marks it failed. `logseq sync status --output json`
+reports the count in `failed-local`. Keep the operations database for recovery.
+On a backup copy, the following read-only
 query lists failed rows with their saved forward operations and normalized
 transaction data:
 

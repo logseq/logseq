@@ -119,6 +119,21 @@ let fix_invalid_blocks (conn : conn)
                    [ retract id "logseq.property/parent" ]
                  else if Ldb.is_class e && Ldb.value e "block/order" <> None
                  then [ retract id "block/order" ]
+                 else if Ldb.asset e && Ldb.internal_page e then
+                   (* Demotion needs a destination page and rewrites descendant
+                      ownership. Leave ambiguous assets for manual repair. *)
+                   let parent_page =
+                     Ldb.some_parent e (fun p ->
+                         if Ldb.is_page p then Some p.id else None)
+                   in
+                   (match parent_page with
+                    | Some pid when pid <> id ->
+                        let _, pages = Ldb.get_block_content_children_ids db id in
+                        if pages <> [] then []
+                        else
+                          [ retract id "block/name"
+                          ; retract_v id "block/tags" (Keyword "logseq.class/Page") ]
+                    | _ -> [])
                  else if
                    (not (Ldb.is_page e))
                    && Ldb.string_value e "block/name" <> None
@@ -222,6 +237,10 @@ let fix_invalid_blocks (conn : conn)
                    [ add id "block/parent"
                        (Ref
                           (Option.get (Ldb.ref_ent e "block/page")).id) ]
+                 else if
+                   Ldb.value e "file/path" <> None
+                   && Ldb.value e "logseq.property/created-by-ref" <> None
+                 then [ retract id "logseq.property/created-by-ref" ]
                  else if
                    (match Ldb.value e "logseq.property/created-by-ref" with
                     | Some (Ref _) -> false
@@ -570,13 +589,16 @@ let fix_extends_cardinality (conn : conn) : unit =
 type db_result =
   { dr_errors : Db_validate.grouped_error list
   ; dr_datom_count : int
-  ; dr_entities : Db_malli_schema.ent_map list
+  ; dr_entity_count : int
+  ; dr_page_count : int
+  ; dr_block_count : int
+  ; dr_property_pair_count : int
   ; dr_invalid_entity_ids : entity_id list }
 
 let validate_db_result (db : db) : db_result =
-  let r = Db_validate.validate_db db in
+  let r = Db_validate.validate_db_streaming db in
   let ids =
-    r.errors
+    r.sv_errors
     |> List.filter_map (fun (ge : Db_validate.grouped_error) ->
         match Malli.map_get "db/id" ge.ge_entity with
         | Some (Ref id) -> Some id
@@ -584,10 +606,51 @@ let validate_db_result (db : db) : db_result =
         | _ -> None)
     |> Common_util.distinct_by Fun.id
   in
-  { dr_errors = r.errors
-  ; dr_datom_count = r.datom_count
-  ; dr_entities = r.entities
+  { dr_errors = r.sv_errors
+  ; dr_datom_count = r.sv_datom_count
+  ; dr_entity_count = r.sv_entity_count
+  ; dr_page_count = r.sv_page_count
+  ; dr_block_count = r.sv_block_count
+  ; dr_property_pair_count = r.sv_property_pair_count
   ; dr_invalid_entity_ids = ids }
+
+let log_text_max_bytes = 256
+
+let truncate_native_utf8 max_bytes payload =
+  if String.length payload <= max_bytes then payload
+  else begin
+    let stop = ref max_bytes in
+    while !stop > 0 && (Char.code payload.[!stop] land 0xc0) = 0x80 do
+      decr stop
+    done;
+    String.sub payload 0 !stop
+  end
+
+let truncate_log_text payload =
+  if Sys.backend_type = Other "Melange" then
+    Worker_text.truncate_utf8 ~max_bytes:log_text_max_bytes payload
+  else truncate_native_utf8 log_text_max_bytes payload
+
+(* Validation entities can contain hostile multi-megabyte titles. Preserve the
+   diagnostic shape, but bound every string before EDN serialization so one
+   invalid entity cannot amplify the worker log or allocation profile. *)
+let rec bounded_log_value (value : value) : value =
+  match value with
+  | String payload -> String (truncate_log_text payload)
+  | Symbol payload -> Symbol (truncate_log_text payload)
+  | Regex payload -> Regex (truncate_log_text payload)
+  | List values -> List (List.map bounded_log_value values)
+  | Vector values -> Vector (List.map bounded_log_value values)
+  | Set values -> Set (List.map bounded_log_value values)
+  | Tuple values -> Tuple (List.map (Option.map bounded_log_value) values)
+  | Map entries ->
+      Map
+        (List.map
+           (fun (key, item) -> bounded_log_value key, bounded_log_value item)
+           entries)
+  | Keyword payload -> Keyword (truncate_log_text payload)
+  | Nil | Int64 _ | Float _ | Bool _ | Uuid _ | Instant _
+  | Ref _ | TxRef | Ref_to _ -> value
 
 let prop_value_titles (db : db) (entity : value) : string =
   match Malli.map_get "block/properties" entity with
@@ -619,10 +682,11 @@ let prop_value_titles (db : db) (entity : value) : string =
                       | Some e ->
                           Some
                             (match Ldb.string_value e "block/title" with
-                             | Some t -> Printf.sprintf "%s:%d=%S" prop_ident id t
-                             | None -> Printf.sprintf "%s:%d=<no-title>" prop_ident id)
-                      | None -> Some (Printf.sprintf "%s:%d=<missing>" prop_ident id))
-                 | None -> Some (Printf.sprintf "%s:<%s>" prop_ident "non-ref"))
+                             | Some t -> Printf.sprintf "%s:%d=%S"
+                               (truncate_log_text prop_ident) id (truncate_log_text t)
+                             | None -> Printf.sprintf "%s:%d=<no-title>" (truncate_log_text prop_ident) id)
+                      | None -> Some (Printf.sprintf "%s:%d=<missing>" (truncate_log_text prop_ident) id))
+                 | None -> Some (Printf.sprintf "%s:<%s>" (truncate_log_text prop_ident) "non-ref"))
              | _ -> None)
            pairs)
   | _ -> ""
@@ -642,11 +706,11 @@ let log_validation_errors (db : db) (errors : Db_validate.grouped_error list)
              | _ -> "?")
         ; "dispatch-key", ge.ge_dispatch_key
         ; "entity"
-        , Ds_wire.edn_of_transit (Ds_wire.transit_of_value ge.ge_entity)
+        , Ds_wire.edn_of_transit (Ds_wire.transit_of_value (bounded_log_value ge.ge_entity))
         ; "prop-value-titles", prop_value_titles db ge.ge_entity
         ; "errors"
         , Ds_wire.edn_of_transit
-            (Ds_wire.transit_of_value (Malli.humanize ge.ge_errors)) ])
+            (Ds_wire.transit_of_value (bounded_log_value (Malli.humanize ge.ge_errors))) ])
     errors
 
 let humanize_grouped (ge : Db_validate.grouped_error) : Wire.t =
@@ -682,7 +746,7 @@ let fix_missing_internal_page_parent_orders (conn : conn) : unit =
       tx_data
   end
 
-let validate_db ?(fix = true) (conn : conn) : Wire.t =
+let validate_db ?(notify = true) ?(fix = true) (conn : conn) : Wire.t =
   if fix then begin
     fix_extends_cardinality conn;
     fix_icon_wrong_type conn;
@@ -699,8 +763,13 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
       r
   in
   let db = Conn.db conn in
+  let base_counts = Db_validate.graph_counts db [] result.dr_datom_count in
   let counts =
-    Db_validate.graph_counts db result.dr_entities result.dr_datom_count
+    { base_counts with
+      entities = result.dr_entity_count
+    ; pages = result.dr_page_count
+    ; blocks = result.dr_block_count
+    ; property_pairs = result.dr_property_pair_count }
   in
   let errors_wire =
     Wire.Array (List.map humanize_grouped result.dr_errors)
@@ -708,6 +777,14 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
   (* cljs validate-db leaves :errors nil when the graph is valid *)
   let errors_result =
     match result.dr_errors with [] -> Wire.nil | _ -> errors_wire
+  in
+  let report kind key arg message =
+    Broadcast.to_clients ~kind:"notification"
+      ~transit_payload:(Transit_codec.to_string (Wire.Array
+        [ Wire.keyword "notification"
+        ; Wire.Array [Wire.String message; Wire.keyword kind; Wire.Bool false;
+            Wire.Nil; Wire.Nil; Wire.Map [Wire.keyword "i18n-key", Wire.keyword key;
+              Wire.keyword "i18n-args", Wire.Array [Wire.String arg]]] ]))
   in
   if result.dr_errors <> [] then begin
     Broadcast.to_clients ~kind:"log"
@@ -720,37 +797,23 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
                   ; Wire.Map
                       [ Wire.keyword "msg", Wire.String "Validation errors"
                       ; Wire.keyword "errors", errors_wire ] ] ]));
-    Broadcast.to_clients ~kind:"notification"
-      ~transit_payload:
-        (Transit_codec.to_string
-           (Wire.Array
-              [ Wire.keyword "notification"
-              ; Wire.Array
-                  [ Wire.String
-                      (Printf.sprintf
-                         "Validation detected %d invalid block(s). These \
-                          blocks may be buggy.%s"
-                         (List.length result.dr_errors)
-                         (if fix then
-                            " Attempting to fix invalid blocks. Run \
-                             validation again to see if they were fixed."
-                          else ""))
-                  ; Wire.keyword "warning"; Wire.Bool false ] ]))
+    if notify then begin
+      let count = string_of_int (List.length result.dr_errors) in
+      let key = if fix then "graph.validation/invalid-blocks-detected"
+        else "graph.validation/invalid-blocks" in
+      report "warning" key count
+        (Printf.sprintf "Validation detected %s invalid block(s). These blocks may be buggy.%s"
+           count (if fix then " Attempting to fix invalid blocks. Run validation again to see if they were fixed."
+                  else ""))
+    end
   end
-  else
-    Broadcast.to_clients ~kind:"notification"
-      ~transit_payload:
-        (Transit_codec.to_string
-           (Wire.Array
-              [ Wire.keyword "notification"
-              ; Wire.Array
-                  [ Wire.String
-                      (Printf.sprintf
-                         "Your graph is valid! {:entities %d, :pages %d,                           :blocks %d, :classes %d, :properties %d,                           :objects %d, :property-pairs %d, :datoms %d}"
-                         counts.entities counts.pages counts.blocks
-                         counts.classes counts.properties counts.objects
-                         counts.property_pairs counts.datoms)
-                  ; Wire.keyword "success"; Wire.Bool false ] ]));
+  else if notify then begin
+    let summary = Printf.sprintf
+        "{:entities %d, :pages %d, :blocks %d, :classes %d, :properties %d, :objects %d, :property-pairs %d, :datoms %d}"
+        counts.entities counts.pages counts.blocks counts.classes counts.properties counts.objects
+        counts.property_pairs counts.datoms in
+    report "success" "graph.validation/valid" summary ("Your graph is valid! " ^ summary)
+  end;
   Wire.Map
     [ Wire.keyword "errors", errors_result
     ; ( Wire.keyword "invalid-entity-ids"

@@ -48,7 +48,8 @@ let normalize_lang = function
   | "edn" | "clj" | "cljc" | "cljs" | "clojurescript" -> "clojure"
   | l -> l
 
-let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
+let lisp_like lang =
+  List.mem (normalize_lang (String.lowercase_ascii lang)) [ "scheme"; "lisp"; "clojure" ]
 
 let configured_line_wrapping_entries entries ~lang =
   let lang = normalize_lang lang in

@@ -1,0 +1,9 @@
+(copy_files ../*.ml)
+(copy_files ../*.mli)
+
+(library
+ (name logseq_ui_shared_web)
+ (wrapped false)
+ (modes melange)
+ (libraries moji-melange (re_export logseq_ui_contracts_web))
+ (preprocess (pps lui.ppx)))

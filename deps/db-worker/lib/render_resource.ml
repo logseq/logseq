@@ -72,10 +72,15 @@ let entity_by_uuid db (label : string) (uuid : string) : entity =
   | Some e -> e
   | None -> fail "Missing renderer resource entity" [ (Wire.keyword label, Wire.Uuid uuid) ]
 
-let entity_uuid db (eid : entity_id) : string =
+let entity_uuid_opt db (eid : entity_id) : string option =
   match Render_snapshot.eavt_scalar db eid "block/uuid" with
-  | Some (Uuid u) -> u
-  | _ -> fail "Renderer resource row has no UUID" [ (Wire.keyword "db-id", Wire.Int eid) ]
+  | Some (Uuid u) -> Some u
+  | _ -> None
+
+let entity_uuid db (eid : entity_id) : string =
+  match entity_uuid_opt db eid with
+  | Some u -> u
+  | None -> fail "Renderer resource row has no UUID" [ (Wire.keyword "db-id", Wire.Int eid) ]
 
 let basis_rev db = Render_snapshot.render_basis_rev db
 
@@ -178,6 +183,19 @@ let favorite_targets db : entity list =
              | Some id -> Ldb.ent_of_id db id
              | None -> None)
          | _ -> None)
+  (* A page can be linked by more than one favorite block, e.g. after
+     importing an OG config.edn that listed it as both `foo` and `Foo`
+     (master #8596). Keep the first ordered link. *)
+  |> List.fold_left
+       (fun (seen, rev_targets) (e : entity) ->
+         if Hashtbl.mem seen e.id then (seen, rev_targets)
+         else begin
+           Hashtbl.replace seen e.id ();
+           (seen, e :: rev_targets)
+         end)
+       (Hashtbl.create 7, [])
+  |> snd
+  |> List.rev
   |> List.filter (fun (e : entity) -> not (Ldb.recycled e))
 
 let render_favorites db _key _runtime =
@@ -391,16 +409,14 @@ let render_recycle_roots db _key _runtime =
   in
   ( Watch_keys [ wkey [ Wire.keyword "recycle-roots" ] ]
   , Wire.Array
-      (List.map
-         (fun u ->
-           match
-             List.find_opt
-               (fun (k, _) -> k = Wire.Uuid u)
-               blocks
-           with
-           | Some (_, b) -> b
-           | None -> Wire.Nil)
-         root_uuids) )
+      (List.map2
+         (fun root u ->
+           match List.assoc_opt (Wire.Uuid u) blocks with
+           | Some (Wire.Map fields) ->
+               let can_restore = not (Ldb.is_page root) || Outliner_recycle.can_restore_page root in
+               Wire.Map ((Wire.keyword "can-restore?", Wire.Bool can_restore) :: fields)
+           | _ -> Wire.Nil)
+         roots root_uuids) )
 
 let render_property_choices db key _runtime =
   let property_uuid = require_uuid "property-uuid" (List.nth key 1) in
@@ -561,19 +577,27 @@ let render_block_ref_counts db key _runtime =
       [ (Wire.keyword "count", Wire.Int (List.length uuid_values))
       ; (Wire.keyword "limit", Wire.Int block_ref_counts_batch_limit) ];
   let block_uuids = List.map (require_uuid "block-uuid") uuid_values in
-  let counts =
-    List.map
-      (fun block_uuid ->
-        let block = entity_by_uuid db "block-uuid" block_uuid in
-        let count =
-          if Ldb.is_property block then 0
-          else Db_view.get_block_refs_count db block.id
-        in
-        (Wire.Uuid block_uuid, Wire.Int count))
-      block_uuids
+  let counts, watch_keys =
+    List.split
+      (List.map
+         (fun block_uuid ->
+           match entity db (Lookup_ref ("block/uuid", Uuid block_uuid)) with
+           | Some block ->
+               let count =
+                 if Ldb.is_property block then 0
+                 else Db_view.get_block_refs_count db block.id
+               in
+               ( (Wire.Uuid block_uuid, Wire.Int count)
+               , wk1 "refs" (Wire.Uuid block_uuid) )
+           | None ->
+               (* Snapshot requests can outlive a row while rebase rebinds or
+                  deletes its entity. A missing row has no countable references;
+                  watch the entity key so the value reloads if it materializes. *)
+               ( (Wire.Uuid block_uuid, Wire.Int 0)
+               , watch_entity block_uuid ))
+         block_uuids)
   in
-  ( Watch_keys (List.map (fun uuid -> wk1 "refs" (Wire.Uuid uuid)) block_uuids)
-  , Wire.Map counts )
+  (Watch_keys watch_keys, Wire.Map counts)
 
 (* Linked-reference membership and reference-count labels share one
    conservative dependency declaration. The owner entity covers alias, filter
@@ -616,51 +640,28 @@ let render_linked_ref_pages_count db key _runtime =
 
 (* unlinked-reference-exists? — needs full-text search (Render_deps hook). *)
 let unlinked_reference_exists db repo (id : entity_id) : bool =
-  match Ldb.ent_of_id db id with
-  | None -> false
-  | Some block ->
-      let page_ids =
-        Db_reference.IdSet.of_list (id :: Db_view.get_block_alias_ids db id)
-      in
-      let title =
-        Unicode.lowercase
-          (Option.value (Ldb.string_value block "block/title") ~default:"")
-      in
-      let result = Render_deps.search_blocks ~repo ~db title 100 in
-      List.exists
-        (fun (cand : entity) ->
-          let cand =
-            match Ldb.ent_of_id db cand.id with
-            | Some c -> c
-            | None -> cand
-          in
-          not (Db_reference.IdSet.mem cand.id page_ids)
-          && not
-               (List.exists
-                  (fun pid -> Db_reference.IdSet.mem pid page_ids)
-                  (Ldb.ref_ids cand "block/page"))
-          && not (List.mem id (Ldb.ref_ids cand "block/refs"))
-          && (match Ldb.string_value cand "block/title" with
-              | Some t ->
-                  let t' = Unicode.lowercase t in
-                  if String.length title = 0 then String.length t' = 0
-                  else
-                    (* string/includes? *)
-                    (match
-                       let lt = String.length t' and ls = String.length title in
-                       if ls > lt then None
-                       else
-                         let rec find i =
-                           if i + ls > lt then None
-                           else if String.sub t' i ls = title then Some i
-                           else find (i + 1)
-                         in
-                         find 0
-                     with
-                     | Some _ -> true
-                     | None -> false)
-              | None -> false))
-        result
+  let titles, matches, eligible = Db_view.unlinked_reference_query db id in
+  let candidate_matches ~uuid =
+    match find_datom db Avet ~a:"block/uuid" ~v:(Uuid uuid) () with
+    | Some uuid_datom -> (
+        match Seq.uncons (datoms db Eavt ~e:uuid_datom.e ~a:"block/title" ()) with
+        | Some (title_datom, _) -> (
+            match title_datom.v with
+            | String title -> matches uuid_datom.e title && eligible uuid_datom.e
+            | _ -> false)
+        | None -> false)
+    | None -> false
+  in
+  let entity_matches (cand : entity) =
+    match Ldb.string_value cand "block/title" with
+    | Some title -> matches cand.id title && eligible cand.id
+    | None -> false
+  in
+  List.exists (fun title ->
+    match Render_deps.search_substring_blocks ~repo ~db title 100 ~matches:candidate_matches with
+    | Some found -> found
+    | None -> List.exists entity_matches (Render_deps.search_blocks ~repo ~db title 100))
+    titles
 
 let render_block_unlinked_ref_exists db key runtime =
   let block_uuid = require_uuid "block-uuid" (List.nth key 1) in
@@ -967,28 +968,21 @@ let render_page_membership db key _runtime =
 (* ==================== property.cljs ==================== *)
 
 let display_context_keys =
-  [ "gallery-view?"; "page-title?"; "sidebar-properties?"; "tag-dialog?"
+  [ "gallery-view?"; "page-title?"; "tag-dialog?"
   ; "publishing?"; "state-hide-empty-properties?"; "show-empty-and-hidden-properties?" ]
 
 let require_display_context (context : Wire.t) : (string * bool) list =
+  let invalid () =
+    fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  in
   match context with
-  | Wire.Map kvs
-    when List.length kvs = 7
-         && List.for_all
-              (fun (k, v) ->
-                match k, v with
-                | Wire.Keyword k', Wire.Bool _ when List.mem k' display_context_keys ->
-                    true
-                | _ -> false)
-              kvs ->
-      List.map
-        (fun (k, v) ->
-          match k, v with
-          | Wire.Keyword k', Wire.Bool b -> (k', b)
-          | _ -> assert false)
-        kvs
-  | _ ->
-      fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  | Wire.Map kvs when List.length kvs = List.length display_context_keys ->
+      List.map (fun key ->
+          match List.assoc_opt (Wire.Keyword key) kvs with
+          | Some (Wire.Bool value) -> key, value
+          | _ -> invalid ())
+        display_context_keys
+  | _ -> invalid ()
 
 (* normalize-entity-value — returns (normalized wire, uuid list) *)
 let rec normalize_entity_value (v : Wire.t) : Wire.t * string list =
@@ -1105,7 +1099,6 @@ let render_block_display_properties db key _runtime =
     Display_properties.display_properties db block
       ~gallery_view:(cget "gallery-view?")
       ~page_title:(cget "page-title?")
-      ~sidebar_properties:(cget "sidebar-properties?")
       ~tag_dialog:(cget "tag-dialog?")
       ~publishing:(cget "publishing?")
       ~state_hide_empty_properties:(cget "state-hide-empty-properties?")
@@ -1285,6 +1278,15 @@ let query_current_page_title (db : db) (ctx : (Wire.t * Wire.t) list) : string o
                 | None -> None)
             | None -> None))
 
+let journal_day_of_wire (w : Wire.t) : Time.local_date option =
+  match w with
+  | Wire.Int n -> Time.local_date_of_journal_day (Time.local_tz ()) n
+  | Wire.Int64 n -> (
+      match Datascript.Util.int64_to_int n with
+      | Some n -> Time.local_date_of_journal_day (Time.local_tz ()) n
+      | None -> None)
+  | _ -> None
+
 let resolve_custom_query_input (db : db) (input : Wire.t)
     (ctx : (Wire.t * Wire.t) list) : value =
   let get k = List.assoc_opt (Wire.Keyword k) ctx in
@@ -1296,9 +1298,8 @@ let resolve_custom_query_input (db : db) (input : Wire.t)
   in
   let today_day =
     match get "today-day" with
-    | Some (Wire.Int n) ->
-        Time.local_date_of_journal_day (Time.local_tz ()) n
-    | _ -> None
+    | Some w -> journal_day_of_wire w
+    | None -> None
   in
   let require_today_day =
     match get "require-today-day?" with
@@ -1511,9 +1512,8 @@ let query_watch_keys db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
         | _ -> None
       and day =
         match List.assoc_opt (Wire.keyword "today-day") spec_kvs with
-        | Some (Wire.Int n) ->
-            Time.local_date_of_journal_day (Time.local_tz ()) n
-        | _ -> None
+        | Some w -> journal_day_of_wire w
+        | None -> None
       in
       let attrs, task_attrs, tasks, opaque =
         dsl_query_watch_dependencies db
@@ -1659,7 +1659,7 @@ let with_block_pull_identity (query_forms : query_form list) : query_form list =
   | _ -> query_forms
 
 (* normalize-query-cell on wire: entities are Tagged. *)
-let rec normalize_query_cell (w : Wire.t) db : Wire.t =
+let rec normalize_query_cell ?(named_row = false) (w : Wire.t) db : Wire.t =
   match w with
   | Wire.Tagged ("datascript/Entity", Wire.Int eid) -> (
       match Ldb.ent_of_id db eid with
@@ -1675,7 +1675,7 @@ let rec normalize_query_cell (w : Wire.t) db : Wire.t =
       | None -> Wire.Map [ (Wire.keyword "db/id", Wire.Int eid) ])
   | Wire.Map kvs -> (
       match Plain_value.map_get "block/uuid" kvs with
-      | Some (Wire.Uuid u) -> Wire.Uuid u
+      | Some (Wire.Uuid u) when not named_row -> Wire.Uuid u
       | _ ->
           Wire.Map
             (List.map (fun (k, v) -> (k, normalize_query_cell v db)) kvs))
@@ -1684,7 +1684,7 @@ let rec normalize_query_cell (w : Wire.t) db : Wire.t =
   | Wire.List xs -> Wire.Array (List.map (fun c -> normalize_query_cell c db) xs)
   | _ -> w
 
-(* cell wire encoding for the result-transform hook: Result_entity keeps
+(* cell wire encoding for SCI: Result_entity keeps
    its identity via the datascript/Entity tag. *)
 let wire_cell_of_query_result (r : query_result) : Wire.t =
   match r with
@@ -1756,15 +1756,32 @@ let block_query_result db (rows : query_result list list) : bool =
 let filter_block_query_result db (cells : query_result list)
     (current_block_uuid : string option) (remove_block_children : bool option) :
     query_result list =
+  let query_property_id =
+    match entity db (Ident "logseq.property/query") with
+    | Some property -> Some property.id
+    | None -> None
+  in
   let cells =
     List.filter
       (fun cell ->
-        match query_result_cell_entity_uuid db cell with
-        | Some u -> (
-            match entity db (Lookup_ref ("block/uuid", Uuid u)) with
-            | Some e -> not (Ldb.hidden e)
-            | None -> true)
-        | None -> true)
+        let found =
+          match query_result_cell_id cell with
+          | Some id -> Ldb.ent_of_id db id
+          | None ->
+              Option.bind (query_result_cell_uuid cell) (fun uuid ->
+                  entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+        in
+        (match found with
+         | Some e ->
+             let query_source_value =
+               match query_property_id with
+               | Some query_id ->
+                   Ldb.value e "logseq.property/created-from-property"
+                   = Some (Ref query_id)
+               | None -> false
+             in
+             not (Ldb.hidden e || query_source_value)
+         | None -> true))
       cells
   in
   let cells =
@@ -1779,7 +1796,13 @@ let filter_block_query_result db (cells : query_result list)
      || not (List.for_all (fun c -> Option.is_some (query_result_cell_id c)) cells)
   then cells
   else
-    let ids = List.filter_map query_result_cell_id cells in
+    let id_set = Hashtbl.create (List.length cells + 4) in
+    List.iter
+      (fun c ->
+        match query_result_cell_id c with
+        | Some id -> Hashtbl.replace id_set id ()
+        | None -> ())
+      cells;
     List.filter
       (fun cell ->
         match query_result_cell_id cell with
@@ -1798,7 +1821,7 @@ let filter_block_query_result db (cells : query_result list)
                     Wire.as_int
             in
             not (Option.fold ~none:false
-                   ~some:(fun id -> List.mem id ids) parent_id))
+                   ~some:(fun id -> Hashtbl.mem id_set id) parent_id))
         | None -> true)
       cells
 
@@ -1831,36 +1854,35 @@ let query_exn_message_data = function
       (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
-  | Edn_eval.Eval_error msg -> (msg, None)
-  | Edn_eval.Throw_value v -> (Edn_util.pr_str v, None)
   | e -> (Printexc.to_string e, None)
 
 (* execute-query-spec — returns typed rows *)
 let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
     (query_forms : query_form list) (rules_forms : query_form list)
-    (query_string : string option) (runtime : runtime) : query_result list list =
+    (query_string : string option) (runtime : runtime) : query_result list list * int option =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
   match kind with
   | "dsl" -> (
       let qs = Option.value query_string ~default:"" in
-      if Unicode.trim qs = "" then []
+      if Unicode.trim qs = "" then ([], None)
       else
         match quoted_query_text qs with
         | Some query_text ->
             (match runtime.repo with
              | None -> fail "Full-text query resource requires repository" []
              | Some repo ->
-                 Render_deps.search_blocks ~repo ~db query_text 30
-                 |> List.map (fun (e : entity) ->
-                        let attrs =
-                          List.filter_map (fun attr ->
-                              Option.map (fun v -> Keyword attr, v)
-                                (Ldb.value e attr))
-                            [ "block/uuid"; "block/title"; "block/parent" ]
-                        in
-                        [ Result_value
-                            (Map ((Keyword "db/id", Int64 (Int64.of_int e.id))
-                                  :: attrs)) ]))
+                 ( Render_deps.search_blocks ~repo ~db query_text 30
+                   |> List.map (fun (e : entity) ->
+                          let attrs =
+                            List.filter_map (fun attr ->
+                                Option.map (fun v -> Keyword attr, v)
+                                  (Ldb.value e attr))
+                              [ "block/uuid"; "block/title"; "block/parent" ]
+                          in
+                          [ Result_value
+                              (Map ((Keyword "db/id", Int64 (Int64.of_int e.id))
+                                    :: attrs)) ])
+                 , None ))
         | None ->
             let opts =
               { Db_query_dsl.opt_cards =
@@ -1875,14 +1897,13 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
                    | _ -> None)
               ; opt_today_day =
                   (match get "today-day" with
-                   | Some (Wire.Int n) ->
-                     Time.local_date_of_journal_day (Time.local_tz ()) n
-                   | _ -> None)
+                   | Some w -> journal_day_of_wire w
+                   | None -> None)
               }
             in
-            (match Db_query_dsl.execute_query db qs opts with
-             | Some rows -> rows
-             | None -> []))
+            (match Db_query_dsl.execute_query_unsampled db qs opts with
+             | Some { Db_query_dsl.ue_rows = rows; ue_sample = sample } -> (rows, sample)
+             | None -> ([], None)))
   | "datalog" ->
       let inputs =
         match get "inputs" with
@@ -1890,8 +1911,8 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
         | _ -> []
       in
       let ctx = spec_kvs @ [ (Wire.keyword "require-today-day?", Wire.Bool true) ] in
-      execute_custom_query_typed db query_forms inputs rules_forms ctx
-  | _ -> []
+      (execute_custom_query_typed db query_forms inputs rules_forms ctx, None)
+  | _ -> ([], None)
 
 let query_macro_ref_content db id =
   let attr_value attr =
@@ -1948,9 +1969,37 @@ let query_macro_property_title db =
         Hashtbl.add titles ident title;
         title
 
-let query_result_rows db ~kind (rows : query_result list list)
+(* q_string returns positional rows. Restore named columns for EDN functions
+   without changing the renderer's row format or relabeling transformed rows. *)
+let query_edn_labels query_forms =
+  let labels make forms =
+    List.map (function
+      | QueryFormSymbol name -> make name
+      | _ -> invalid_arg "Expected a query return-map label") forms
+  in
+  Db_query_dsl.query_map_sections query_forms
+  |> List.find_map (function
+       | Some "keys", forms -> Some (labels Wire.keyword forms)
+       | Some "strs", forms -> Some (labels (fun s -> Wire.String s) forms)
+       | Some "syms", forms -> Some (labels (fun s -> Wire.Symbol s) forms)
+       | _ -> None)
+
+let query_result_rows db ~kind ~query_forms ~(sample : int option) (rows : query_result list list)
     (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
+  let labels = lazy (query_edn_labels query_forms) in
+  let edn_rows ~normalized rows =
+    match Lazy.force labels with
+    | None -> rows
+    | Some labels ->
+        let single = normalized && List.length labels = 1 in
+        List.map (fun row ->
+          let cells = match row with
+            | Wire.Array xs when not single -> xs
+            | _ -> [ row ]
+          in
+          Wire.Map (List.combine labels cells)) rows
+  in
   let rows' =
     if block_query_result db rows then
       filter_block_query_result db (List.map (fun r -> List.hd r) rows)
@@ -1963,18 +2012,28 @@ let query_result_rows db ~kind (rows : query_result list list)
       |> List.map (fun c -> [ c ])
     else rows
   in
-  (* apply-result-transform — wire hook; rows encoded as arrays of cells
+  let rows' = Db_query_dsl.sample_results rows' sample in
+  (* apply-result-transform — rows encoded as arrays of cells
      with entities tagged datascript/Entity. cljs hands the transform the
      flat cell list for block results, tuples otherwise. *)
   let entity_attr eid attr =
     match Ldb.ent_of_id db eid with
-    | Some e -> (match Ldb.value e attr with Some v -> v | None -> Nil)
+    | Some e ->
+        (* Only tagged query cells are entities. Attribute refs are scalar IDs. *)
+        (match Ldb.value e attr with
+         | Some (Ref id) -> Int64 (Int64.of_int id)
+         | Some v -> v
+         | None -> Nil)
     | None -> Nil
   in
   let is_block_result = block_query_result db rows' in
+  let transform = match get "result-transform-edn" with
+    | Some (Wire.String edn) when Unicode.trim edn <> "" -> Some edn
+    | _ -> None
+  in
   let rows_wire =
-    match get "result-transform-edn" with
-    | Some (Wire.String edn) when Unicode.trim edn <> "" ->
+    match transform with
+    | Some edn ->
         let encoded =
           if is_block_result then
             List.map
@@ -1983,17 +2042,23 @@ let query_result_rows db ~kind (rows : query_result list list)
           else
             List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
         in
-        let out = Render_deps.apply_result_transform ~entity_attr edn encoded in
+        let out = Edn_eval.apply_edn ~entity_attr edn
+            (edn_rows ~normalized:false encoded) in
         (match out with
          | Wire.Array rs | Wire.List rs | Wire.Set rs -> rs
          | _ -> fail "Query result transform must return rows" [ (Wire.keyword "result", out) ])
     | _ -> List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
   in
+  let named_row =
+    Option.is_some transform
+    && Option.fold ~none:false ~some:(List.mem (Wire.keyword "block/uuid"))
+         (Lazy.force labels)
+  in
   let normalized_rows =
     List.map
       (function
         | Wire.Array cells -> normalize_query_row db cells
-        | cell -> normalize_query_cell cell db)
+        | cell -> normalize_query_cell ~named_row cell db)
       rows_wire
   in
   (* Master calls :view only when the final normalized result has rows. *)
@@ -2001,7 +2066,11 @@ let query_result_rows db ~kind (rows : query_result list list)
     match normalized_rows, get "view-edn" with
     | (_ :: _), Some (Wire.String edn) when Unicode.trim edn <> "" ->
         (try
-           let view = Render_deps.apply_result_transform ~entity_attr edn normalized_rows in
+           let input = match transform with
+             | None -> edn_rows ~normalized:true normalized_rows
+             | Some _ -> normalized_rows
+           in
+           let view = Edn_eval.apply_edn ~entity_attr edn input in
            [ Wire.keyword "view", normalize_query_cell view db ]
          with e ->
            let message, _ = query_exn_message_data e in
@@ -2013,8 +2082,8 @@ let query_result_rows db ~kind (rows : query_result list list)
     match get "function-macros" with
     | Some (Wire.Array (_ :: _ as expressions)) ->
         let macro_rows =
-          match get "result-transform-edn" with
-          | Some (Wire.String source) when Unicode.trim source <> "" -> rows_wire
+          match transform with
+          | Some _ -> rows_wire
           | _ when is_block_result ->
               let properties = if kind = "dsl" then query_macro_property_row db else Fun.id in
               List.map (function Wire.Array [ row ] -> properties row | row -> row) rows_wire
@@ -2083,12 +2152,12 @@ let render_query db key runtime =
       | _ ->
           query_watch_keys db spec_kvs kind_str query_forms rules_forms query_string
     in
-    let rows =
+    let rows, sample =
       execute_query_spec db spec_kvs kind_str query_forms rules_forms
         query_string runtime
     in
     let rows_wire, view_fields, functions =
-      query_result_rows db ~kind:kind_str rows spec_kvs in
+      query_result_rows db ~kind:kind_str ~query_forms ~sample rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]
@@ -2128,19 +2197,24 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    Ds_timed.q_string ~caller:__FUNCTION__ db
-      ~inputs:
-        [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
-        ; Arg_scalar (Result_value (Keyword feature_type)) ]
-      "[:find [?view ...] \
-        :in $ ?owner ?feature-type \
-        :where \
-        [?view :logseq.property/view-for ?owner] \
-        [?view :logseq.property.view/feature-type ?feature-type]]"
-    |> List.filter_map (function
-           | [ Result_entity id ] -> Ldb.ent_of_id db id
-           | _ -> None)
-    |> Ldb.sort_by_order
+    let seen = Hashtbl.create 4 in
+    let matched = ref [] in
+    Seq.iter
+      (fun (d : datom) ->
+        if not (Hashtbl.mem seen d.e) then begin
+          Hashtbl.add seen d.e ();
+          let has_feature =
+            Seq.exists
+              (fun (fd : datom) -> fd.v = Keyword feature_type)
+              (datoms db Eavt ~e:d.e ~a:"logseq.property.view/feature-type" ())
+          in
+          if has_feature then
+            Option.iter
+              (fun e -> matched := e :: !matched)
+              (Ldb.ent_of_id db d.e)
+        end)
+      (datoms db Avet ~a:"logseq.property/view-for" ~v:(Ref owner.id) ());
+    Ldb.sort_by_order (List.rev !matched)
   in
   ( Watch_keys [ wkey [ Wire.keyword "views"; Wire.Uuid owner_uuid; Wire.keyword feature_type ] ]
   , Wire.Array (List.map (fun (v : entity) -> Wire.Uuid (entity_uuid db v.id)) views_eids) )
@@ -2216,7 +2290,7 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
                   | Some (Wire.Keyword f) -> f
                   | _ -> ""
                 in
-                List.mem ft [ "all-pages"; "class-objects"; "linked-references" ]
+                List.mem ft [ "all-pages"; "class-objects"; "property-objects"; "linked-references" ]
                 && n > 0 && n <= 1000
             | None -> true
             | _ -> false)
@@ -2444,21 +2518,31 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
         | None -> Watch_keys base)
     | _ -> Watch_keys base
 
-let normalize_view_row db (row : Wire.t) : Wire.t =
+let skip_row_without_uuid (eid : entity_id) : Wire.t option =
+  Worker_log.warn "renderer-resource/row-missing-uuid"
+    [ ("db-id", string_of_int eid) ];
+  None
+
+let row_uuid_or_skip db (eid : entity_id) : Wire.t option =
+  match entity_uuid_opt db eid with
+  | Some u -> Some (Wire.Uuid u)
+  | None -> skip_row_without_uuid eid
+
+let normalize_view_row db (row : Wire.t) : Wire.t option =
   match row with
-  | Wire.Int id -> Wire.Uuid (entity_uuid db id)
+  | Wire.Int id -> row_uuid_or_skip db id
   | Wire.Map kvs -> (
       match Plain_value.map_get "block/uuid" kvs with
-      | Some (Wire.Uuid u) -> Wire.Uuid u
+      | Some (Wire.Uuid u) -> Some (Wire.Uuid u)
       | _ -> (
           match Plain_value.map_get "db/id" kvs with
-          | Some (Wire.Int id) -> Wire.Uuid (entity_uuid db id)
+          | Some (Wire.Int id) -> row_uuid_or_skip db id
           | _ -> fail "Unsupported view resource row" [ (Wire.keyword "row", row) ]))
-  | Wire.Tagged ("datascript/Entity", Wire.Int id) -> Wire.Uuid (entity_uuid db id)
+  | Wire.Tagged ("datascript/Entity", Wire.Int id) -> row_uuid_or_skip db id
   | _ -> fail "Unsupported view resource row" [ (Wire.keyword "row", row) ]
 
 let normalize_view_rows db (rows : Wire.t list) : Wire.t =
-  Wire.Array (List.map (normalize_view_row db) rows)
+  Wire.Array (List.filter_map (normalize_view_row db) rows)
 
 let normalize_group_value (v : Wire.t) : Wire.t =
   match v with
@@ -2608,7 +2692,7 @@ let all_pages_table_rows db rows =
           | "block/updated-at", v -> updated := Ds_wire.transit_of_value v
           | _ -> ()) () db Eavt ~e:id ();
         let title =
-          match Render_snapshot.renderer_display_title db !title id with
+          match Render_snapshot.renderer_display_title ~cache db !title id with
           | Some text -> Wire.String text
           | None -> Wire.Nil
         in
@@ -2649,11 +2733,12 @@ let normalize_view_data ?(all_pages_table = false) db (result : Wire.t) (grouped
               , match Plain_value.map_get "ref-matched-children-ids" kvs with
                 | Some (Wire.Set ids) | Some (Wire.Array ids) | Some (Wire.List ids) ->
                     Wire.Set
-                      (List.map
+                      (List.filter_map
                          (fun i ->
                            match i with
-                           | Wire.Int id -> Wire.Uuid (entity_uuid db id)
-                           | other -> other)
+                           | Wire.Int id ->
+                               Option.map (fun u -> Wire.Uuid u) (entity_uuid_opt db id)
+                           | other -> Some other)
                          ids)
                 | _ -> Wire.Nil ) ]
         else base
@@ -2763,14 +2848,9 @@ let render_view_data db key _runtime =
       let query_entity_ids =
         match query_row_uuids with
         | Some (Wire.Array us) ->
-            List.map
+            List.filter_map
               (fun u ->
-                match u with
-                | Wire.Uuid uuid -> (entity_by_uuid db "query-row-uuid" uuid).id
-                | _ ->
-                    (entity_by_uuid db "query-row-uuid"
-                       (require_uuid "query-row-uuid" u))
-                      .id)
+                entid db "block/uuid" (Uuid (require_uuid "query-row-uuid" u)))
               us
         | _ -> []
       in
@@ -2784,7 +2864,8 @@ let render_view_data db key _runtime =
                           | "row-offset" | "all-pages-table?") -> false
             | _ -> true)
           ctx
-        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type) ]
+        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type)
+          ; (Wire.keyword "require-uuid?", Wire.Bool true) ]
         @ (match owner with Some o -> [ (Wire.keyword "view-for-id", Wire.Int o.id) ] | None -> [])
         @ (if feature_type = "query-result" then
              [ ( Wire.keyword "query-entity-ids"

@@ -20,7 +20,7 @@ This is the DOM/behavior contract the LUI rewrite must satisfy. The test *logic*
 | commands_basic_test | 30 | reference_basic_test | 5 |
 | outliner_basic_test | 26 | property_config_basic_test | 5 |
 | plugins_basic_test | 15 | rtc_extra_part2_test | 5 |
-| block_property_basic_test | 14 | right_sidebar_basic_test | 4 |
+| block_property_basic_test | 14 | test_split_panes | 4 |
 | query_results_basic_test | 8 | plugins_marketplace_test | 4 |
 | graph_navigation_basic_test | 8 | query_builder_basic_test | 4 |
 | rtc_extra_test | 7 | property_basic_test | 3 |
@@ -50,7 +50,7 @@ Per-area grouping of test *files*: editor/outliner 4 (editor, outliner, undo_red
 
 ### fixtures.clj
 - **`open-page`** (once fixture): creates Playwright browser/page headless (config-driven), grants `clipboard-read`/`clipboard-write`, adds init script `localStorage.setItem('preferred-language','"en"'); localStorage.setItem('developer-mode','"true"')`, navigates to `?rtc-test=true`, runs `developer-mode` setup and `refresh-test-env!` (refresh + `assert-graph-loaded?` + polls `document.documentElement.lang === "en"` and localStorage values), attaches console-message listener (log buffer consumed by tests for `:db-worker/outliner-op-perf` entries).
-- **`new-logseq-page`** (each): closes `.cp__right-sidebar.open` via `.toggle-right-sidebar` if open; strips `virtualized` URL param via `history.replaceState`; `create-page` → `page/new-page` (cmdk → "Create page called 'x'").
+- **`new-logseq-page`** (each): closes all but one `.ls-pane`; strips `virtualized` URL param via `history.replaceState`; `create-page` → `page/new-page` (cmdk → "Create page called 'x'").
 - **`validate-graph`** (each): cmdk "(Dev) Validate current graph" → waits `.ui__toast:has-text('Your graph is valid')`, dismisses `.ui__toast.success button`.
 - **`open-2-pages`** / **`open-new-context`**: two/three Playwright pages (`*page1`/`*page2`, `*pw-ctx*`) sharing a browser context — multi-tab/multi-client tests.
 - **`prepare-rtc-graph-fixture`**: `login-test-account` on both pages, `new-graph` with sync on p1, `wait-for-remote-graph` + `switch-graph` on p2, cleanup `remove-remote-graph`.
@@ -82,7 +82,7 @@ Per-area grouping of test *files*: editor/outliner 4 (editor, outliner, undo_red
 ## 2. JS / environment hooks the app must expose
 
 - **`window.logseq.api.*` / `logseq.sdk.*`** (plugin API, via `ls-api-call!` → snake_case):
-  `editor.getBlock`, `getPage`, `getCurrentPage`, `createPage`, `deletePage`, `createJournalPage`, `getPageBlocksTree`, `getPageProperties`, `insertBlock`, `insertBatchBlock`, `appendBlockInPage`, `updateBlock`, `removeBlock`, `getBlockProperty`, `getBlockProperties`, `upsertBlockProperty`, `removeBlockProperty`, `upsertProperty`, `getProperty`, `removeProperty`, `exitEditingMode`, `openInRightSidebar`, `createTag`, `getTag`, `getTagsByName`, `get_all_tags`, `get_all_properties`, `get_tag_objects`, `addTagExtends`, `setPropertyNodeTags`;
+  `editor.getBlock`, `getPage`, `getCurrentPage`, `createPage`, `deletePage`, `createJournalPage`, `getPageBlocksTree`, `getPageProperties`, `insertBlock`, `insertBatchBlock`, `appendBlockInPage`, `updateBlock`, `removeBlock`, `getBlockProperty`, `getBlockProperties`, `upsertBlockProperty`, `removeBlockProperty`, `upsertProperty`, `getProperty`, `removeProperty`, `exitEditingMode`, `createTag`, `getTag`, `getTagsByName`, `get_all_tags`, `get_all_properties`, `get_tag_objects`, `addTagExtends`, `setPropertyNodeTags`;
   `app.pushState`, `app.setCurrentGraphConfigs`, `app.getCurrentGraphConfigs`, `app.getCurrentGraph`, `app.get_selected_blocks`, `app.set_theme_mode`, `app.set_state_from_store` (e.g. `['ui/system-theme?']`, `['ui/radix-color']`);
   `ui.showMsg`, `ui.close_msg`/`closeMsg`.
 - **localStorage**: `preferred-language` (`"en"`), `developer-mode` (`"true"`), `login-enabled`.
@@ -90,7 +90,7 @@ Per-area grouping of test *files*: editor/outliner 4 (editor, outliner, undo_red
 - **URL contract**: `?rtc-test=true`, `?virtualized=true`, `?graph-id=`, hash routes `#/page/<uuid>`, `#/block/<uuid>` (direct deep links must resolve; "Page not found" text on miss); `window.location.hash` contains block uuid when zoomed into a block.
 - **Other window/DOM hooks**: `window.pswp?.opener?.isOpen` (PhotoSwipe); `window.__e2eEditExitFrames` (test-injected probe); `navigator.clipboard` (Playwright clipboard perms); native `DragEvent`/`DataTransfer`/`ClipboardEvent`/`PointerEvent` dispatch; file `onFileChooser` for asset upload; `page.waitForDownload` for exports.
 - **Console-log contract** (tests read console): lines containing `:db-worker/outliner-op-perf` with `:op-names` such as `[:insert-blocks]`, `[:save-block :insert-blocks]`, `[:delete-blocks]`; must NOT emit "DB worker API failed", "Missing renderer resource entity", "Unsupported view resource row", "Invalid renderer resource UUID", `db-sync/checksum-mismatch`, `db-sync/tx-rejected`, `db-sync/apply-remote-txs-failed`.
-- **Computed-style contract** (asserted via `getComputedStyle`): `cursor:pointer` on context-menu controls; ring `box-shadow` on color hover; `scrollbar-color` on `#main-content-container` = `--ls-primary-background-color`; equal backgrounds on `.cp__right-sidebar-topbar`/`.cp__right-sidebar-inner`; `overflow-y:visible`/`auto` on `.cp__right-sidebar-scrollable`/`.sidebar-item-list`; measured margins on `.journal-item`; `.block-title-wrap` x-offsets for indent checks.
+- **Computed-style contract** (asserted via `getComputedStyle`): `cursor:pointer` on context-menu controls; ring `box-shadow` on color hover; `scrollbar-color` on `#main-content-container` = `--ls-primary-background-color`; measured margins on `.journal-item`; `.block-title-wrap` x-offsets for indent checks.
 
 ### Keyboard contract (Playwright key strings)
 `ControlOrMeta+k` cmdk, `ControlOrMeta+Shift+f` favorite, `ControlOrMeta+p` / `Control+Alt+p` mod-p property dialog, `ControlOrMeta+Shift+m` move blocks, `Meta+e`/`Control+Alt+e` quick add, `Meta+Shift+.`/`Alt+ArrowRight` zoom in, `Meta/Alt+Shift+ArrowUp/Down` move block, `Shift+ArrowUp/Down` select, `ControlOrMeta+a/c/v/x/z/y`, `ControlOrMeta+Shift+c` plain copy, `ControlOrMeta+b/i` bold/italic, `ControlOrMeta+Shift+h` highlight, `Tab`/`Shift+Tab` indent/outdent, `Enter`/`Shift+Enter`, `Home`, `ArrowUp/Down`, `Escape`, `Backspace`, `Delete`, `Control+e` (open block editor on selected), `ControlOrMeta+ArrowDown` (expand cmdk group).
@@ -104,10 +104,10 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 ### 3.1 Editor / outliner
 - Structure: `.ls-page-blocks`, `.page-blocks-inner`, `.ls-block` (+ `.selected`, `.is-comments-area`, `[data-block-title='<title>']`, `[blockid='<uuid>']` attr), `.block-content`, `.block-content-wrapper`, `.block-title-wrap` (+ `h1..h6`/`.as-heading` variants, `span.block-title-wrap`), `.block-main-container`, `.block-control`, `.block-add-button` (+ `:disabled` while restoring), `.bullet-container`, `.bullet-closed`, `.editor-wrapper textarea`.
 - Per-block ids: `#ls-block-<uuid>`, `#block-content-<uuid>`, `#control-<uuid>`, `#dot-<uuid>` (dot click zooms: location.hash gains uuid).
-- Selection/editing: `.selection-action-bar`, `.editor-wrapper textarea:focus`, `.ls-block.selected`, `.property-block-container` (+ `.jtrigger`), `.embed-block`.
+- Selection/editing: `.selection-action-bar`, `.editor-wrapper textarea:focus`, `.ls-block.selected`, `.property-block-container`, `.embed-block`.
 - Rich content: `.extensions__code`, `.CodeMirror` / `.cm-editor`, `pre.CodeMirror-line`, `.katex`, `div[data-node-type='quote']`, `span.typed-list`, `span.cloze` / `.cloze-revealed`, `div.extensions__code-calc-output-line`, `.ls-datetime a.page-ref`, `a.page-ref`, `.page-reference .page-ref`, `a.tag`, `#embed-test` iframe.
 - Context menus: `.ls-context-menu-content`, `button[title='Auto heading']`, `[role='menuitem']` texts `Add comment`, `Add reaction`, `Delete image`, `convert to tag`, `Convert Tag to Page`, `Delete page`, `Recycle`, `Unfavorite page`, `Add to Favorites`, `Available choices`, `Add choice`, `Set as default choice`, `Default value`, `Delete property from node`, `Hide for #<tag>`, `Open as page`, `Add tag property`, `Rename`, `Delete`, `Sort ascending`, `Sort descending`, `Is Not Empty`, `Import`, `Export graph`, `Login`; `div[role='menuitem'].del`; `[role='menuitemcheckbox']` + `[aria-checked]` for "Tasks"/"Assets"/"Columns visibility"/"Group by"/"Sort groups by"/"Sort groups order"/"Status"/"Page name"/"Descending"; `a.menu-link`, `a.menu-link.chosen`, `#ac-0`, `#ui__ac-inner`; `.ui__popover-content`, `.ui__dropdown-menu-content`, `.ui__dropdown-menu-item`, `.ui__context-menu-content`.
-- Comments: `.ls-comments-area`, `.ls-comment-add textarea`, `.ls-comment-submit`, `.ls-comment-row` (+ `button[aria-label='Click to edit']`, `button[title='Delete']`, `button[title='Add reaction']`), `.ls-comment-actions`, `.ls-comment-reply-placeholder`, `.ls-comments-list`, `.ls-comments-label`, `.ls-comments-title-editor textarea`, `.block-tags`.
+- Comments: `.ls-comments-area`, `.ls-comment-add textarea`, `.ls-comment-submit`, `.ls-comment-row` (+ `button[aria-label='Click to edit']`, `button[title='Delete']`, `button[title='Add reaction']`), `.ls-comment-actions`, `.ls-comment-reply-placeholder`, `.ls-comments-list`, `.ls-comments-label` (static localized panel chrome, not a title editor), `.block-tags`.
 - Reactions/icons: `.ls-block-reactions`, `em-emoji[id='+1'|'heart'|'books']`, `.ls-icon-picker` (+ `input`), `.cp__emoji-icon-picker input`/`button:has(em-emoji)`/`button[data-action='del']`, `button:text('Add icon')`, `.ls-icon-file`, `.ls-icon-*` (`.ls-icon-Todo`, `InProgress50`, `InReview`, `Cancelled`, `Backlog`, `Done`, `priorityLvl<Low|Medium|High|Urgent>`, `line-dashed`, `list`, `table`, `layout-grid`, `trash`, `x`, `search`), `.ui__icon`.
 - Assets: `.asset-container` (+ `img[src]` with nonzero `naturalWidth`), `.asset-action-bar button`, `.ls-resize-image`, `.image-resize.handle-right`, `.pswp.pswp--open`, `[getByLabel="Close"]`, `window.pswp`.
 - Scroll containers: `#app-container-wrapper`, `#main-content-container`, `[data-virtuoso-scroller]`, `[data-index]`, `.ls-view-body`, `.cp__page-inner-wrap`.
@@ -116,14 +116,14 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 ### 3.2 Left sidebar
 `#left-menu` (toggle), `#left-sidebar.is-open`, `.sidebar-header-container`, `.sidebar-content-group .hd`, `.as-edit` (edit nav filter), `.sidebar-navigations .tasks` / `.assets` (nav links to Task/Asset pages), `.favorites .favorite-item`, `.recent .recent-item`, `.flashcards-nav` (+ `.flashcards-nav a`), `.toolbar-plugins-manager-trigger`, `.toolbar-dots-btn`.
 
-### 3.3 Right sidebar
-`.toggle-right-sidebar` (opens/closes), `.cp__right-sidebar.open`, `.cp__right-sidebar-topbar`, `.cp__right-sidebar-inner`, `.cp__right-sidebar-scrollable`, `.sidebar-item` (+ `.item-type-contents`), `.sidebar-item-list`, `.sidebar-item-header .breadcrumb`, `[data-testid='sidebar-item-more']`, `.cp__right-sidebar .page-title em-emoji`; blocks mount by uuid in sidebar (`#ls-block-<uuid>` count = 2 across main+sidebar).
+### 3.3 Split panes
+`#split-add` (opens the picker), `.ls-pane` (`id="leaf-<n>"`, `data-active`), `.ls-pane-content`, `.ls-pane-scroll`, `button[aria-label='Close pane']`; blocks mount by uuid in every pane that shows them (`#ls-block-<uuid>` count = 2 across two panes).
 
 ### 3.4 Command palette (cmdk) & search
 `#search-button`, `.cp__cmdk`, `.cp__cmdk-search-input`, `.cp__cmdk .overflow-y-auto` (scroller), `.search-results > div`, `[data-kb-highlighted]` (exactly 1, kept in viewport while scrolling), `.transition-colors.cursor-pointer` (highlighted row classes), result items keyed by `data-testid` = label text and `data-testid^='<page-name>'` prefix matches; named actions: `Create page called '<t>'`, `Go to journals`, `Add a DB graph`, `(Dev) Validate current graph`, `(Dev) RTC Start`, `(Dev) RTC Stop`, `Move blocks`, `Go to all graphs`, `Search`; lazy results expose `data-item-index`; `input[placeholder="Move blocks to"]` (move-blocks dialog); block results render `.breadcrumb`.
 
 ### 3.5 Properties
-`.ls-property-dialog` (+ ` .cp__select-input`, ` .cp__select-results`, ` :text('Empty')` absent), `#ac-0.menu-link`, `.cp__select-results a.menu-link.chosen strong`, `input[placeholder='Set <name>']`, `input[placeholder='Set Alias']`, `input[placeholder='title']`, `input[placeholder='Add or change property']`, `button:text('Set property')`, `button:has-text('Add tag property')`, `button:has-text('Save')`, `button[title='More settings']`, `.property-pair` (+ `:has-text(name) > .ls-block`), `.property-k` (click opens `[role='menuitem']` config menu), `.property-value` (+ `.property-value-inner`, `.property-value-container .jtrigger`), `.property-select` `:text-is()`, `.ls-page-properties`, `.multi-values.jtrigger`, `.bottom-property-pill`, `.bottom-property-content`, `.positioned-properties.block-left`, `.ls-property-dropdown` ("Multiple values"/"Property type"), `.ls-property-choices-sub-pane .choices-list` (scrollable), `.ls-property-default-value-pane` ("Set default value"), `.ls-bidirectional-properties`, `.ls-new-property` ("Add property"), `button[role='checkbox'][data-checked]`; texts "Select a property type", "New option:", "Skip choosing tag"; toasts `.ui__toast.error` for invalid name; hidden `#` column on property table.
+`.ls-property-dialog` (+ ` .cp__select-input`, ` .cp__select-results`, ` :text('Empty')` absent), `#ac-0.menu-link`, `.cp__select-results a.menu-link.chosen strong`, `input[placeholder='Set <name>']`, `input[placeholder='Set Alias']`, `input[placeholder='title']`, `input[placeholder='Add or change property']`, `button:text('Set property')`, `button:has-text('Add tag property')`, `button:has-text('Save')`, `button[title='More settings']`, `.property-pair` (+ `:has-text(name) > .ls-block`), `.property-k` (click opens `[role='menuitem']` config menu), `.property-value` (+ `.property-value-inner`, `.property-value-container .block-content`), `.property-select` `:text-is()`, `.ls-page-properties`, `.multi-values`, `.bottom-property-pill`, `.bottom-property-content`, `.positioned-properties.block-left`, `.ls-property-dropdown` ("Multiple values"/"Property type"), `.ls-property-choices-sub-pane .choices-list` (scrollable), `.ls-property-default-value-pane` ("Set default value"), `.ls-bidirectional-properties`, `.ls-new-property` ("Add property"), `button[role='checkbox'][data-checked]`; texts "Select a property type", "New option:", "Skip choosing tag"; toasts `.ui__toast.error` for invalid name; hidden `#` column on property table.
 
 #### Properties — reverse-engineered behaviors (LUI implementation notes)
 - Worker `entity-of-arg` rejects a bare `Uuid` wire arg — every endpoint arg that is an entity ref must be a `[:block/uuid <uuid>]` lookup-ref (`Wire.List [Keyword "block/uuid"; Uuid ...]`), or the endpoint returns `Nil` (silent empty rows).
@@ -132,7 +132,7 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 - Overlay/popup mounting must target `document.body`; `.cp__overlays` is owned by LUI and its children are wiped on each render.
 - `.page-inner` children are replaced wholesale on page re-render — the MutationObserver in `properties_view` must re-mount `.ls-properties-area`/`.ls-bidirectional-properties` whenever they go missing.
 - The type-select step renders "Select a property type" as visible placeholder text (asserted via `get-by-text`), not only as an input placeholder attr.
-- `.multi-values.jtrigger` is the multi-cardinality node/ref cell and must be focusable (`tabindex=0`) and open its value select on `Enter` (editor_basic_test presses Enter on it).
+- `.multi-values` is the multi-cardinality node/ref cell and must be focusable (`tabindex=0`) and open its value select on `Enter` (editor_basic_test presses Enter on it).
 - `ui-position` rows split three ways: `block-left` chips (`.positioned-properties.block-left > .property-value-inner` inside `.block-main-content`), `block-below` pills (`.bottom-property-pill` in `.positioned-properties.block-below` inside `.ls-block-content-indent`), and panel rows.
 - `get-property-values` only reads `property-ident`/`view-id`/`query-entity-ids` from args — the block arg is ignored.
 
@@ -195,7 +195,7 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 - `move-blocks-mod+shift+m` — move-blocks via hotkey.
 - `move-blocks-cmdk` — move blocks via cmdk.
 - `move-editing-block-cmdk` — move the block under edit.
-- `shift-open-page-in-sidebar` — Shift+click opens right sidebar.
+- `shift-click-page-reference-opens-beside` — Shift+click opens a split pane.
 - `shift-click-page-title-opens-in-sidebar` — same on page title.
 - `cmdk-block-results-render-breadcrumbs-test` — cmdk block breadcrumbs.
 - `comments-update-and-title-edit` — block comments lifecycle.
@@ -339,7 +339,7 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 - `table-row-selection-shows-action-bar-test` — row select + action bar.
 - `all-pages-delete-confirm-stays-open-on-pointer-release-test` — delete confirm dialog.
 - `view-lifecycle-and-display-type-persistence-test` — list/table/gallery views.
-- `table-view-search-filter-and-new-record-actions-test` — filter + new record (right sidebar).
+- `table-view-search-filter-and-new-record-actions-test` — filter + new record (split pane).
 - `table-view-column-visibility-action-test` — column visibility menu.
 - `table-view-group-and-export-actions-test` — group + Export EDN.
 - `table-view-column-sort-does-not-crash-test` — sort actions.
@@ -379,11 +379,10 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 ### left_sidebar_basic_test.clj (1)
 - `selected-class-navigations-survive-graph-lifecycle-test` — Tasks/Assets nav items persist across reload/graph switch.
 
-### right_sidebar_basic_test.clj (4)
-- `right-sidebar-topbar-uses-dark-neutral-background` — computed bg match.
-- `right-sidebar-uses-only-content-scrollbar` — overflow contract.
-- `same-block-updates-in-main-and-right-sidebar` — dual-mounted uuid sync.
-- `contents-open-as-page-navigates-to-contents` — Contents → Open as page.
+### test_split_panes.ml
+- `same-block-updates-in-both-panes` — dual-mounted uuid sync.
+- `journal-and-pane-share-live-outline-edits`, `linked-reference-edits-reach-the-page-in-another-pane` — edits appear in the other pane at once.
+- `pane-block-reference-count-and-disclosure` — references open only in their own pane.
 
 ### library_basic_test.clj (2)
 - `library-hides-normal-blocks-and-collapses-child-pages` — Library page listing.
@@ -462,7 +461,7 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 ## 6. Cross-cutting requirements summary
 
 1. **Stable id/testid hooks**: `data-testid` for `page title`, `block editor`, `rtc-tx`, `logseq_db_<name>`, `sidebar-item-more`, plus cmdk result items keyed by label text.
-2. **uuid-keyed DOM**: `#ls-block-<uuid>`, `#block-content-<uuid>`, `#control-<uuid>`, `#dot-<uuid>`, `blockid` attr — the same uuid element id may appear twice (main + right sidebar).
+2. **uuid-keyed DOM**: `#ls-block-<uuid>`, `#block-content-<uuid>`, `#control-<uuid>`, `#dot-<uuid>`, `blockid` attr — the same uuid element id may appear twice (one per pane).
 3. **Class vocabulary**: `.ls-*`, `.cp__*`, `.ui__*` namespaces are load-bearing, as are `[role=...]` ARIA attrs and `data-*` state flags (`data-kb-highlighted`, `data-checked`, `data-index`, `data-item-index`, `aria-hidden`, `aria-checked`, `aria-selected`, `aria-label`).
 4. **Text-content contract**: toasts ("Your graph is valid", "Copied view nodes", "Graph name can't contain", "already exists"), menu labels, placeholders, dialog titles, "New option:", "No matched result", "Page not found", "Last opened at:", "Add to today", counter text `1/1`.
 5. **Plugin API surface** on `window.logseq.api` (+ `logseq.sdk`) must keep snake_case names — heavily used for seeding, not just plugin tests.

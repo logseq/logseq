@@ -305,7 +305,7 @@
               (-> (p/let [_ (index/<create-graph! (aget env "DB") graph-id "Test" "owner" nil false true)
                           {:keys [sql]} (node-storage/open-graph-db dir graph-id)
                           _ (storage/init-schema! sql)
-                          _ (storage/set-checksum! sql "0000000000000001")
+                          _ (storage/set-t! sql 1)
                           _ (.close sql)
                           client (new ws/WebSocket (str "ws://127.0.0.1:" port "/sync/" graph-id)
                                                    #js {:handshakeTimeout 5000})

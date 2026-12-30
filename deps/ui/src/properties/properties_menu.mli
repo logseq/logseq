@@ -53,4 +53,4 @@ val open_menu :
   ?has_owner:bool ->
   ?anchor_alignment:Lui_elements.anchor_alignment -> W.t -> unit
 val positions : (string * string) list
-val text_form_view : ?disabled:bool -> ?icon_field:(submenu_hover * string * Node_icon.t option) -> title_v:string -> desc_v:string -> title_placeholder:string -> desc_placeholder:string -> (string -> string -> Node_icon.t option -> unit Js.Promise.t) -> Lui_elements.t
+val text_form_view : ?disabled:bool -> ?icon_field:(submenu_hover * string * Node_icon.t option) -> ?extra_fields:Lui_elements.t list -> title_v:string -> desc_v:string -> title_placeholder:string -> desc_placeholder:string -> (string -> string -> Node_icon.t option -> unit Js.Promise.t) -> Lui_elements.t

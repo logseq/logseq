@@ -23,10 +23,6 @@ let path_to_file_body (path : string) : string =
     | None -> file_name
   else file_name
 
-let safe_url_decode (s : string) : string =
-  if Common_util.str_includes s "%" then Common_util.safe_decode_uri_component s
-  else s
-
 (* extract/decode-namespace-underlines *)
 let decode_namespace_underlines (s : string) : string =
   Common_util.str_replace_all s "___" "/"
@@ -38,11 +34,12 @@ let make_valid_namespaces (title : string) : string =
   |> List.filter (fun s -> s <> "")
   |> String.concat "/"
 
+let safe_url_decode = Common_util.decode_url_escapes
+
 let tri_lb_title_parsing (file_name : string) : string =
   file_name
   |> decode_namespace_underlines
-  |> Regexp.replace_all Common_util.url_encoded_pattern
-       ~f:(fun ~match_ ~groups:_ ~offset:_ ~input:_ -> safe_url_decode match_)
+  |> safe_url_decode
   |> make_valid_namespaces
 
 let legacy_title_parsing (file_name_body : string) : string =
@@ -207,16 +204,6 @@ let extract_page_alias_and_tags (page_m : Block_map.t) (page_name : string)
       (Clj_value.map_dissoc m Gp_property.editable_linkable_built_in_properties)
   | None -> page_m
 
-(* cljs (into {} pairs) — assoc semantics: first-inserted key position,
-   last-written value. *)
-let dedup_assoc_last (pairs : (attr * value) list) : (attr * value) list =
-  List.fold_left
-    (fun acc (k, v) ->
-      if List.mem_assoc k acc then
-        List.map (fun (k', v') -> if k' = k then (k', v) else (k', v')) acc
-      else acc @ [ (k, v) ])
-    [] pairs
-
 (* extract/build-page-map *)
 let build_page_map ~(properties : (attr * value) list)
     ~(invalid_properties : string list) ~(properties_text_values : (attr * value) list)
@@ -225,8 +212,8 @@ let build_page_map ~(properties : (attr * value) list)
     ~(skip_journal : bool) : Block_map.t * string list =
   (* cljs properties / properties-text-values arrive as maps (into {}),
      i.e. duplicate keys keep their first position but last value. *)
-  let properties = dedup_assoc_last properties in
-  let properties_text_values = dedup_assoc_last properties_text_values in
+  let properties = Gp_block.dedup_last_by fst properties in
+  let properties_text_values = Gp_block.dedup_last_by fst properties_text_values in
   let valid, invalid =
     List.partition
       (fun (k, _v) -> Gp_property.valid_property_name (":" ^ k))
@@ -462,12 +449,34 @@ let extract_pages_and_blocks (format : string) (ast : value list)
     Worker_log.error "exception" [ "e", Printexc.to_string e ];
     None
 
+let extract_blank_page ~(file_path : string) (opts : Gp_block.extract_options)
+    : Block_map.t list * Block_map.t list * value list =
+  let format = Common_util.get_format file_path in
+  let page =
+    get_page_name ~file_path ~ast:[] ~uri_encoded:false
+      ~filename_format:(Option.value ~default:"legacy" opts.filename_format)
+  in
+  let page', page_name, _journal_day =
+    if opts.skip_journal then (page, Ldb.page_name_sanity_lc page, None)
+    else
+      Gp_block.convert_page_if_journal ~export_to_db_graph:false page
+        opts.date_formatter
+  in
+  let page_map, _ =
+    build_page_map ~properties:[] ~invalid_properties:[]
+      ~properties_text_values:[] ~file:file_path ~page:page' ~page_name
+      ~date_formatter:opts.date_formatter ~db:opts.db ~from_page:page'
+      ~skip_journal:opts.skip_journal
+  in
+  (build_pages_aux opts.db page_map [] opts.date_formatter format, [], [])
+
 (* extract/extract *)
 let extract ~(file_path : string) ~(content : string)
     ~(user_config : (attr * value) list) ?(verbose = false)
     ?(parse_outline_only = false) (opts : Gp_block.extract_options) :
     Block_map.t list * Block_map.t list * value list =
-  if Unicode.trim content = "" then ([], [], [])
+  let content = Gp_utf8.strip_bom content in
+  if Unicode.trim content = "" then extract_blank_page ~file_path opts
   else
     let format = Common_util.get_format file_path in
     if verbose then

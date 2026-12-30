@@ -18,6 +18,7 @@ val row_prop : W.t -> W.t
 val row_value : W.t -> W.t
 val row_title : W.t -> string
 val row_type : W.t -> string
+val value_type_icon : string -> string option
 val property_type_icon : string -> string -> string option
 val row_many : W.t -> bool
 val row_supports_many : W.t -> bool
@@ -42,14 +43,14 @@ val value_elems : W.t -> W.t list
 val number_of_text : string -> float option
 val ref_title : W.t -> string
 val value_display : W.t -> string
+val choice_label : W.t -> string
 val property_value_options : W.t list -> (int * string) list
 val empty_placeholder_p : W.t -> bool
 val value_empty_p : W.t -> bool
 val text_value_blocks : W.t -> (string * W.t) list
 val display_props :
   ?page_title:bool ->
-  ?tag_dialog:bool ->
-  ?sidebar:bool -> show_hidden:bool -> W.t -> Wire.t Js.Promise.t
+  ?tag_dialog:bool -> show_hidden:bool -> W.t -> Wire.t Js.Promise.t
 val positioned_rows : W.t -> string -> W.t list
 val split_display : W.t -> W.t list * W.t list
 val bidirectional : int -> Wire.t Js.Promise.t
@@ -72,6 +73,10 @@ val all_classes : unit -> Wire.t Js.Promise.t
 val uuid_ref : string -> W.t
 val entity : W.t -> Wire.t Js.Promise.t
 val entity_by_uuid : string -> Wire.t Js.Promise.t
+val displays_checkbox : Wire.t -> int -> bool
+val choice_checkbox_scope : string -> int -> (int list * int list) option Js.Promise.t
+val hide_empty_properties : Model.t -> bool
+val show_task_history : unit -> bool
 val unpack_property_areas : W.t -> (string * W.t) list
 val render_data_batch :
   show_hidden_for:(String.t -> bool) ->
@@ -113,6 +118,7 @@ val upsert_closed_value :
   ident:string ->
   ?choice_id:string ->
   value:string ->
+  ?icon:W.t ->
   ?description:string -> ?scoped_class_id:int -> unit -> Wire.t Js.Promise.t
 val delete_closed_value :
   ident:string -> choice_uuid:string -> Wire.t Js.Promise.t

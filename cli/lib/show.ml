@@ -355,8 +355,15 @@ let linked_references_value (refs : linked_references) =
                 refs.blocks) );
        |])
 
+let tag_instance_count_key = "show/tag-instance-count"
+
 let tree_data_value root linked_references =
   let fields = Vec.singleton (kw "root", sanitize_structured_value root) in
+  let fields =
+    match Edn_util.get root tag_instance_count_key with
+    | Some count -> Vec.push_back fields (kw "tag-instance-count", count)
+    | None -> fields
+  in
   let fields =
     match linked_references with
     | Some refs ->
@@ -458,7 +465,16 @@ let pull_entity config repo target =
     (Transport.thread_api_pull config ~repo
        ~selector:(Edn_util.expect_vector_t "show pull selector" pull_selector)
        ~lookup:(lookup_of_target target))
-    (fun value -> pure value)
+    (fun value ->
+      match Edn_util.get_int64 value "db/id" with
+      | Some tag_id
+        when has_tag_ident value "logseq.class/Tag" && not (recycled_page value)
+        ->
+          map
+            (fun count ->
+              Edn_util.assoc tag_instance_count_key (Edn_util.int count) value)
+            (Transport.thread_api_get_tag_instance_count config ~repo ~tag_id)
+      | _ -> pure value)
 
 let tree_block_selector =
   vector_vec
@@ -515,26 +531,6 @@ let tree_block_selector =
            (Vec.of_array [| (kw "block/link", link_target_selector) |]);
        |])
 
-let page_blocks_query =
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.singleton
-         (Edn_util.list_vec
-            (Vec.of_array [| sym "pull"; sym "?b"; tree_block_selector |])))
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?page-id";
-         |])
-    ~where:
-      (Vec.of_array
-         [|
-           Cli_primitive.V
-             (Edn_util.vector_t_vec
-                (Vec.of_array [| sym "?b"; kw "block/page"; sym "?page-id" |]));
-         |])
-    ()
-
 let page_hierarchy_children_query =
   Cli_primitive.make_datascript_query
     ~find:
@@ -568,24 +564,6 @@ let row_entity value =
 
 let id_of value = Edn_util.get_int64 value "db/id"
 
-let parent_id_of value =
-  match Edn_util.get value "block/parent" with
-  | Some parent -> (
-      match (Edn_util.as_map parent, Edn_util.as_int64 parent) with
-      | Some _, _ -> Edn_util.get_int64 parent "db/id"
-      | _, Some id -> Some id
-      | _ -> None)
-  | None -> None
-
-let page_id_of root =
-  match Edn_util.get root "block/page" with
-  | Some page -> (
-      match (Edn_util.as_map page, Edn_util.as_int64 page) with
-      | Some _, _ -> Edn_util.get_int64 page "db/id"
-      | _, Some id -> Some id
-      | _ -> id_of root)
-  | None -> id_of root
-
 let order_key value =
   match Edn_util.get value "block/order" with
   | Some value -> (
@@ -598,40 +576,6 @@ let order_key value =
 let assoc_children value children =
   if Vec.is_empty children then value
   else Edn_util.assoc "block/children" (Edn_util.vector_vec children) value
-
-let build_children ?max_depth blocks root_id =
-  let rec children_of depth parent_id =
-    match max_depth with
-    | Some max_depth when depth >= max_depth -> Vec.empty
-    | _ ->
-        blocks
-        |> Vec.filter (fun block -> parent_id_of block = Some parent_id)
-        |> Vec.sort (fun a b -> String.compare (order_key a) (order_key b))
-        |> Vec.map (fun block ->
-            match id_of block with
-            | Some id -> assoc_children block (children_of (depth + 1) id)
-            | None -> block)
-  in
-  children_of 1 root_id
-
-let fetch_page_blocks config repo page_id =
-  let open Cli_effect in
-  bind
-    (Transport.thread_api_q config ~repo
-       ~query:
-         (Edn_util.vector_t_vec
-            (Vec.of_array
-               [|
-                 Edn_util.any
-                   (Cli_primitive.datascript_query_to_edn page_blocks_query);
-                 Edn_util.int64 page_id;
-               |])))
-    (fun rows ->
-      let blocks =
-        Option.value (Edn_util.as_seq rows) ~default:Vec.empty
-        |> Vec.filter_map row_entity
-      in
-      pure (Vec.filter (fun block -> not (property_value_block block)) blocks))
 
 let fetch_page_hierarchy_children config repo parent_id =
   let open Cli_effect in
@@ -668,37 +612,43 @@ let linked_ref_ids value =
         refs
   | _ -> Vec.empty
 
-let fetch_linked_references config repo root_id =
+let fetch_linked_references config repo root_id ~include_tagged =
   let open Cli_effect in
   bind (Transport.thread_api_get_block_refs config ~repo ~block_id:root_id)
     (fun refs ->
-      let rec pull_blocks acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (id, rest) ->
-            bind
-              (Transport.thread_api_pull config ~repo
-                 ~selector:
-                   (Edn_util.expect_vector_t "show pull selector" pull_selector)
-                 ~lookup:(Edn_util.int64 id))
-              (fun value ->
-                let acc =
-                  if missing_entity value || property_value_block value then acc
-                  else Vec.push_back acc (Block.of_value value)
-                in
-                pull_blocks acc rest)
+      let ( let* ) = bind in
+      let* ids =
+        let linked = linked_ref_ids refs in
+        if not include_tagged then pure linked
+        else
+          let* tagged = Tagged_nodes.ids config repo (Vec.singleton (Edn_util.int64 root_id)) in
+          let seen = Hashtbl.create (Vec.length linked) in
+          Vec.iter (fun id -> Hashtbl.replace seen id ()) linked;
+          pure (Vec.append linked (Vec.filter (fun id -> not (Hashtbl.mem seen id)) tagged))
       in
-      bind
-        (pull_blocks Vec.empty (linked_ref_ids refs))
-        (fun blocks -> pure { count = Vec.length blocks; blocks }))
+      let pull id =
+        Transport.thread_api_pull config ~repo
+          ~selector:(Edn_util.expect_vector_t "show pull selector" pull_selector)
+          ~lookup:(Edn_util.int64 id)
+      in
+      let* entities = map_s pull ids in
+      let blocks = Vec.filter_map (fun value ->
+        if missing_entity value || property_value_block value
+           || Option.is_some (Edn_util.get value "logseq.property/deleted-at")
+        then None else Some (Block.of_value value)) entities in
+      pure {count = Vec.length blocks; blocks})
 
 let attach_children config repo ?max_depth root =
-  let open Cli_effect in
-  match (id_of root, page_id_of root) with
-  | Some root_id, Some page_id ->
-      bind (fetch_page_blocks config repo page_id) (fun blocks ->
-          pure (assoc_children root (build_children ?max_depth blocks root_id)))
-  | _ -> pure root
+  match id_of root with
+  | None -> Cli_effect.pure root
+  | Some id ->
+      Cli_effect.map
+        (fun tree ->
+          match Option.bind (Edn_util.get tree "block/children") Edn_util.as_seq with
+          | Some children -> assoc_children root children
+          | None -> raise (Show_error (Error.make Error.Exception "Worker did not return a projected page tree")))
+        (Transport.thread_api_get_page_blocks_tree config ~repo ~root:id
+           ~selector:tree_block_selector ~max_depth)
 
 let attach_page_hierarchy config repo ?max_depth root =
   let open Cli_effect in
@@ -845,20 +795,11 @@ let rec resolve_linked_blocks ?(depth = 1) ?(visited = Vec.empty) config
       in
       if Vec.is_empty children then pure root
       else
-        let rec resolve_all acc remaining =
-          match Vec.pop_front remaining with
-          | None -> pure acc
-          | Some (child, rest) ->
-              bind
-                (resolve_linked_blocks ~depth:(depth + 1) ~visited config action
-                   child)
-                (fun child -> resolve_all (Vec.push_back acc child) rest)
-        in
-        bind (resolve_all Vec.empty children) (fun children ->
-            pure
-              (Edn_util.assoc "block/children"
-                 (Edn_util.vector_vec children)
-                 root))
+        map
+          (fun resolved ->
+            Edn_util.assoc "block/children" (Edn_util.vector_vec resolved) root)
+          (map_s (resolve_linked_blocks ~depth:(depth + 1) ~visited config action)
+             children)
 
 let nonblank_string = function
   | Some text when String.trim text <> "" -> Some text
@@ -948,11 +889,12 @@ let unique_preserve_order values =
 
 let property_key_namespace key =
   let key = strip_keyword_prefix key in
-  key <> "logseq.property/status"
-  && (not (string_starts_with ~prefix:"logseq.property/created-" key))
-  && (string_starts_with ~prefix:"user.property/" key
-     || string_starts_with ~prefix:"logseq.property/" key
-     || string_starts_with ~prefix:"logseq.property." key)
+  key = "block/alias"
+  || (key <> "logseq.property/status"
+     && (not (string_starts_with ~prefix:"logseq.property/created-" key))
+     && (string_starts_with ~prefix:"user.property/" key
+        || string_starts_with ~prefix:"logseq.property/" key
+        || string_starts_with ~prefix:"logseq.property." key))
 
 let property_entity_hidden value =
   Edn_util.get_bool value "logseq.property/hide?" = Some true
@@ -1082,6 +1024,25 @@ let fallback_property_title key =
   | Some value when value <> "" -> value
   | _ -> key
 
+let format_float value = Js.Float.toString value
+
+let property_value_text_from_entity value =
+  match Edn_util.get value "logseq.property/value" with
+  | None -> None
+  | Some prop_val -> (
+      match nonblank_string (Edn_util.as_string_like prop_val) with
+      | Some text -> Some text
+      | None -> (
+          match
+            ( Edn_util.as_bool prop_val,
+              Edn_util.as_int64 prop_val,
+              Edn_util.as_float prop_val )
+          with
+          | Some b, _, _ -> Some (string_of_bool b)
+          | _, Some i, _ -> Some (Int64.to_string i)
+          | _, _, Some f -> Some (format_float f)
+          | _ -> None))
+
 let entity_label_from_value value =
   match nonblank_string (Edn_util.get_string value "block/title") with
   | Some title -> Some title
@@ -1089,9 +1050,7 @@ let entity_label_from_value value =
       match nonblank_string (Edn_util.get_string value "block/name") with
       | Some name -> Some name
       | None -> (
-          match
-            nonblank_string (Edn_util.get_string value "logseq.property/value")
-          with
+          match property_value_text_from_entity value with
           | Some value -> Some value
           | None -> (
               match nonblank_string (Edn_util.get_string value "db/ident") with
@@ -1264,7 +1223,7 @@ let scalar_property_value_text value =
   | Some text, _, _, _ -> Some (strip_keyword_prefix text)
   | _, Some bool, _, _ -> Some (string_of_bool bool)
   | _, _, Some int, _ -> Some (Int64.to_string int)
-  | _, _, _, Some float -> Some (string_of_float float)
+  | _, _, _, Some float -> Some (format_float float)
   | _ -> None
 
 let rec property_value_items metadata value =
@@ -1316,7 +1275,12 @@ let property_line metadata (key, _, value) =
   match property_title metadata key with
   | None -> None
   | Some title -> (
-      match property_value_items metadata value with
+      let values =
+        match Format_types.task_date_text key value with
+        | Some date -> Vec.singleton date
+        | None -> property_value_items metadata value
+      in
+      match values with
       | values when Vec.is_empty values -> None
       | values when Vec.length values = 1 ->
           Some (title ^ ": " ^ Vec.peek_front values)
@@ -1355,6 +1319,12 @@ let render_tree_text_value ?(metadata = empty_render_metadata) root =
     append_label_lines !lines ~id_width ~id:root_id ~prefix:"" ~branch:""
       ~continuation_prefix:"" (label_of root);
   lines := append_property_lines !lines ~id_width ~prefix:"" metadata root;
+  Option.iter
+    (fun count ->
+      lines :=
+        Vec.push_back !lines
+          (String.make (id_width + 1) ' ' ^ "Instances: " ^ string_of_int count))
+    (Edn_util.get_int root tag_instance_count_key);
   let rec walk prefix node =
     let children = children_of node in
     let total = Vec.length children in
@@ -1600,7 +1570,8 @@ let attach_linked_references config (action : action) root =
   else
     match id_of root with
     | Some root_id ->
-        bind (fetch_linked_references config action.repo root_id) (fun refs ->
+        bind (fetch_linked_references config action.repo root_id
+          ~include_tagged:(has_tag_ident root "logseq.class/Tag")) (fun refs ->
             pure (Some refs))
     | None -> pure (Some { count = 0; blocks = Vec.empty })
 
@@ -1608,17 +1579,10 @@ let resolve_linked_references config (action : action) = function
   | None -> Cli_effect.pure None
   | Some refs ->
       let open Cli_effect in
-      let rec resolve_all acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (block, rest) ->
-            bind (resolve_linked_blocks config action block.Block.raw)
-              (fun raw ->
-                let block = Block.of_value raw in
-                resolve_all (Vec.push_back acc { block with Block.raw }) rest)
+      let resolve block =
+        map Block.of_value (resolve_linked_blocks config action block.Block.raw)
       in
-      bind (resolve_all Vec.empty refs.blocks) (fun blocks ->
-          pure (Some { refs with blocks }))
+      map (fun blocks -> Some { refs with blocks }) (map_s resolve refs.blocks)
 
 let rec collect_tree_ids root =
   let child_ids = children_of root |> Vec.concat_map collect_tree_ids in

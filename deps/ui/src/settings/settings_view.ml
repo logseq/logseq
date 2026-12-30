@@ -137,7 +137,10 @@ let lang_menu ~scope ~key st mst =
     ~on_dismiss:(fun _ev -> lang_menu_close mst)
     (List.mapi
        (fun i (code, label) ->
-         Ui_components.dropdown_menu_item
+         (* Each language name is written in its own locale. *)
+         let style = Settings_state.cjk_font_family ~lang:code "system"
+           |> Option.map (fun font_family -> Slot_style.typography ~font_family ()) in
+         Ui_components.dropdown_menu_item ?style
               ~key:(Printf.sprintf "lmi-%s-%d" key i)
               ~text:label ~selection_placement:`leading
               ~selected:(code = current_lang ())

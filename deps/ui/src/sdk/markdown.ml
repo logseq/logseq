@@ -35,5 +35,7 @@ let markdown_to_html s =
   | Some html -> (
       match Js.Undefined.toOption (purify_sanitize html) with
       | Some clean -> clean
-      | None -> html)
+      (* Missing sanitizer infrastructure is a broken bundle. Omit plugin
+         HTML rather than fail open into an unsafe sink. *)
+      | None -> "")
   | None -> s

@@ -26,12 +26,22 @@
      native Db_worker_effect sleep blocks, so the 10-worker interleave
      is not observable natively)
 
-   src/test/frontend/worker/sync/restart_test.cljs is NOT ported: it
-   monkey-patches js/setInterval, js/setTimeout and the platform
-   websocket constructor, none of which exist behind the spec/platform
-   boundary. The OCaml Web_socket/Timers spec modules have no injectable
-   driver, so the reconnect/stale-ws branches they exercise are
-   unverifiable natively without changing production code for tests. *)
+   - src/test/frontend/worker/sync/restart_test.cljs — partially ported
+     (see the restart section at the bottom): the native port has the
+     Sync_state.fake_ws endpoint driver, rebindable
+     Sync_client.websocket_connect_fn and injectable timers through
+     Native_test_hooks.install_timers, so the stale-loop/close/start
+     state-machine branches ARE represented. Exact leftovers:
+     * large-title-authorization-backoff-test — the 60s auth cooldown
+       runs on Time.monotonic_now, which has no test seam; only the
+       credential-renewal branch is covered (auth-cooldown tests below).
+     * the full-socket branches of start-reconnects-closed-ws (onopen /
+       onclose over a completed handshake and the asset-queue scan
+       assertions) — a websocket_connect_fn stub cannot complete a fake
+       handshake because Web_socket.t is abstract behind the spec
+       boundary; only the reconnect/backoff/refresh branches are ported.
+     * remote-asset-downloads-bound-concurrency-test (assets_test.cljs)
+       stays dropped for the reason above. *)
 
 open Datascript
 open Db_worker_effect.Infix
@@ -965,11 +975,17 @@ let () =
   let repo = "snapshot-checksum-replacement" in
   let graph_id = fresh_uuid () in
   let download_headers = ref [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000001" ] in
+  let base = "https://sync.example.test/sync/" ^ graph_id in
   Sync_deps.fetch_json :=
-    Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
-      Db_worker_effect.pure
-        (Wire.Map [ kw "t", Wire.Int 11
-                  ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+    Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+      if url = base ^ "/checksum/verify" then
+        Db_worker_effect.pure
+          (Wire.kw_map [ "t", Wire.Int 12; "checksum", Wire.String "0000000000000001" ])
+      else begin
+        check "snapshot download URL" (url = base ^ "/snapshot/download");
+        Db_worker_effect.pure
+          (Wire.kw_map [ "t", Wire.Int 11; "url", Wire.String "https://sync.example.test/snapshot" ])
+      end);
   Sync_deps.http_send_stream :=
     Some (fun _req on_response -> on_response 200 !download_headers (read_blank_snapshot ()));
   Fun.protect
@@ -1092,7 +1108,7 @@ let () =
            (Sync_util.ex_info "download asset failed"
               [ kw "type", kw "rtc.exception/download-asset-failed"
               ; kw "data", Wire.Map [ kw "status", Wire.Int 404 ] ])
-       else Db_worker_effect.pure ());
+       else Db_worker_effect.pure true);
   Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
   Fun.protect
     (fun () ->
@@ -1146,7 +1162,7 @@ let () =
   Sync_assets.download_remote_asset_fn :=
     (fun r g u t ->
        download_calls := (r, g, u, t) :: !download_calls;
-       Db_worker_effect.pure ());
+       Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        Sync_assets.request_asset_download repo asset_uuid
@@ -1342,7 +1358,7 @@ let () =
   Sync_assets.download_remote_asset_fn :=
     (fun r g u t ->
        download_calls := (r, g, u, t) :: !download_calls;
-       Db_worker_effect.pure ());
+       Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        let result =
@@ -1377,7 +1393,7 @@ let () =
        download_calls := u :: !download_calls;
        if u = failed_uuid then
          Db_worker_effect.error (Failure "download asset failed")
-       else Db_worker_effect.pure ());
+       else Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        let result =
@@ -1502,13 +1518,18 @@ let await_network task =
   Mutex.unlock mutex;
   match value with Ok value -> value | Error exn -> raise exn
 
-let with_asset_server ?(before_get = fun _ -> ()) f =
+let with_asset_server ?(before_get = fun _ -> ()) ?(status_for = fun _ _ -> 200) f =
   let stored = Hashtbl.create 4 in
   let server =
     Http_server.create (fun req res ->
         let path = Http_server.req_url req in
+        let method_ = Http_server.req_method req in
+        let requested_status = status_for method_ path in
         let status, body =
-          match Http_server.req_method req with
+          match method_ with
+          | _ when requested_status <> 200 ->
+              if method_ <> "GET" then ignore (await (Http_server.read_body_buffer req));
+              requested_status, "denied"
           | "POST" ->
               ignore (await (Http_server.read_body_buffer req));
               200, {|{"mode":"proxy"}|}
@@ -1532,6 +1553,21 @@ let with_asset_server ?(before_get = fun _ -> ()) f =
   Fun.protect
     (fun () -> f (Printf.sprintf "http://127.0.0.1:%d" port) stored)
     ~finally:(fun () -> ignore (await (Http_server.close server)))
+
+let request_count requests method_ path =
+  match Hashtbl.find_opt requests (method_ ^ " " ^ path) with
+  | Some n -> n
+  | None -> 0
+
+let with_counted_asset_server f =
+  let requests = Hashtbl.create 8 in
+  let status = ref 200 in
+  let status_for method_ path =
+    Hashtbl.replace requests (method_ ^ " " ^ path) (request_count requests method_ path + 1);
+    !status
+  in
+  with_asset_server ~status_for (fun base stored ->
+      f base stored requests (fun next -> status := next))
 
 let () =
   with_asset_server (fun base stored ->
@@ -1588,15 +1624,15 @@ let () =
                     check "encrypted asset upload decrypts with graph key"
                       (await (Sync_crypt.decrypt_uint8array_impl key (Transit_codec.of_string uploaded)) = payload)
                   end else check "plain asset upload preserves bytes" (uploaded = payload);
-                  await_network
-                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png"));
+                  ignore (await_network
+                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png")));
                   check (label ^ " asset downloads to another client")
                     (await (Asset_store.read_bytes ~repo:receiver ~name:(asset_id ^ ".png")) = payload);
                   let missing_id = fresh_uuid () in
                   let failure =
                     try
-                      await_network
-                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png"));
+                      ignore (await_network
+                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png")));
                       None
                     with exn -> Some exn
                   in
@@ -1616,6 +1652,72 @@ let () =
                Sync_deps.ensure_graph_aes_key := previous_key;
                Worker_state.set_db_sync_config Wire.Nil))
         [ false; true ])
+
+let () =
+  with_counted_asset_server (fun base stored requests _ ->
+      let repo = "native-e2ee-asset-recovery" in
+      let graph = fresh_uuid () and asset = fresh_uuid () in
+      let name = asset ^ ".png" in
+      let path = "/assets/" ^ graph ^ "/" ^ name in
+      let payload = "\137PNG\r\n\026\n\000\000\000\rIHDR\255" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let conn = asset_conn ~checksum asset in
+      Sync_download.set_graph_sync_metadata conn graph true;
+      Worker_state.set_datascript_conn repo conn;
+      let previous_config = Worker_state.db_sync_config () in
+      let previous_key = !Sync_deps.ensure_graph_aes_key in
+      let key = Wire.Binary (String.init 32 Char.chr) in
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
+      set_sync_config base;
+      set_auth_token ();
+      let scan () =
+        (* Each step simulates the retry cooldown elapsing before the remote
+           fixture changes; this test exercises checksum recovery, not backoff. *)
+        Sync_assets.clear_download_retry (repo, graph, asset, "png");
+        await_network (Sync_assets.download_remote_assets_if_missing repo graph [asset, "png"])
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config;
+          Sync_deps.ensure_graph_aes_key := previous_key)
+        (fun () ->
+           Hashtbl.replace stored path (payload ^ "changed");
+           check "an encrypted graph rejects plaintext with the wrong checksum"
+             (Wire.get "failed" (scan ()) = Some (Wire.Int 1)
+              && not (await (Asset_store.exists ~repo ~name)));
+           let stale = await (Sync_crypt.encrypt_uint8array_impl key (payload ^ "stale")) in
+           Hashtbl.replace stored path (Transit_codec.to_string stale);
+           check "decrypted bytes must still match the current checksum"
+             (Wire.get "failed" (scan ()) = Some (Wire.Int 1)
+              && not (await (Asset_store.exists ~repo ~name)));
+           Hashtbl.replace stored path payload;
+           check "an encrypted graph recovers matching raw PNG bytes"
+             (Wire.get "downloaded" (scan ()) = Some (Wire.Int 1)
+              && await (Asset_store.read_bytes ~repo ~name) = payload);
+           let gets = request_count requests "GET" path in
+           check "a later scan skips the recovered asset without another GET"
+             (Wire.get "skipped-existing" (scan ()) = Some (Wire.Int 1)
+              && request_count requests "GET" path = gets);
+           await_network (Sync_assets.upload_remote_asset repo (Some graph) asset
+                            (Some "png") (Some checksum));
+           let uploaded = Transit_codec.of_string (Hashtbl.find stored path) in
+           check "a recovered attachment is encrypted on upload"
+             (await (Sync_crypt.decrypt_uint8array_impl key uploaded) = payload);
+           let json = {|["~binary file"]|} in
+           let id = fresh_uuid () in
+           let json_name = id ^ ".json" in
+           let digest = await (Crypto.sha256_hex json) in
+           ignore (Datascript.transact_conn conn
+             [ Add (Temp_id "json", "block/uuid", Uuid id)
+             ; Add (Temp_id "json", "logseq.property.asset/type", String "json")
+             ; Add (Temp_id "json", "logseq.property.asset/checksum", String digest) ]);
+           Hashtbl.replace stored ("/assets/" ^ graph ^ "/" ^ json_name) json;
+           let result = await_network
+             (Sync_assets.download_remote_assets_if_missing repo graph [id, "json"]) in
+           check "matching JSON with a Transit-like prefix remains a raw file"
+             (Wire.get "downloaded" result = Some (Wire.Int 1)
+              && await (Asset_store.read_bytes ~repo ~name:json_name) = json)))
 
 let () =
   let repo = "native-asset-changed-before-read" in
@@ -1683,6 +1785,32 @@ let () =
                  (Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
 
 let () =
+  let repo = "native-asset-recreated-during-get" in
+  let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  let original = "remote bytes" and edited = "local bytes awaiting indexing" in
+  let conn = asset_conn ~checksum:(await (Crypto.sha256_hex original)) asset_id in
+  Sync_download.set_graph_sync_metadata conn graph_id false;
+  let before_get requested_path =
+    if requested_path = path then await (Asset_store.write_bytes ~repo ~name edited)
+  in
+  let previous_config = Worker_state.db_sync_config () in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      Worker_state.drop_datascript_conn repo;
+      Worker_state.set_db_sync_config previous_config)
+    (fun () -> with_asset_server ~before_get (fun base stored ->
+         set_sync_config base;
+         set_auth_token ();
+         Hashtbl.replace stored path original;
+         let written = await_network (Sync_assets.download_remote_asset_if_missing repo graph_id asset_id "png") in
+         check "a skipped GET write does not acknowledge a restoration" (not written);
+         check "a missing-file GET preserves local bytes written before the checksum update"
+           (await (Asset_store.read_bytes ~repo ~name) = edited)))
+
+let () =
   List.iter (fun changed_during_get ->
       let repo = if changed_during_get then "native-asset-download-raced-edit" else "native-asset-download-mismatched-bytes" in
       let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
@@ -1714,7 +1842,7 @@ let () =
                await_network (Sync_assets.download_remote_asset_impl repo (Some graph_id) asset_id (Some "png"))
              in
              let rejected =
-               try download (); false
+               try ignore (download ()); false
                with error -> Sync_util.ex_message error = "asset bytes do not match the current checksum"
              in
              if changed_during_get then
@@ -1724,9 +1852,8 @@ let () =
                check "an HTTP 200 with the wrong checksum is not saved"
                  (rejected && not (await (Asset_store.exists ~repo ~name)));
                Hashtbl.replace stored path original;
-               download ();
                check "a correct retry after a checksum mismatch is saved"
-                 (await (Asset_store.read_bytes ~repo ~name) = original)
+                 (download () && await (Asset_store.read_bytes ~repo ~name) = original)
              end))) [false; true]
 
 let () =
@@ -1773,7 +1900,7 @@ let () =
                    else payload in
                  Hashtbl.replace stored path body;
                  let rejected = try
-                     await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png"));
+                     ignore (await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png")));
                      false
                    with Dispatcher.Exn_info _ -> true in
                  check ("a late response leaves no file after " ^ label)
@@ -1810,8 +1937,934 @@ let () =
        Db_worker_effect.reject cancel_old (Failure "old download cancelled");
        ignore (await_error old);
        check "late cancellation cannot clear the current download reservation" (download () == current);
-       Db_worker_effect.wakeup finish_new ();
+       Db_worker_effect.wakeup finish_new true;
        check "the current download completes after the old download is cancelled" (await current))
+
+let () =
+  with_counted_asset_server (fun base _stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-upload" in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let payload = "queued asset bytes" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let post_path = "/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png" in
+      let conn = asset_conn ~checksum asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
+      Worker_state.set_datascript_conn repo conn;
+      let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-upload-token" ();
+      set_status 401;
+      let enqueue_and_wait () =
+        Sync_assets.enqueue_asset_sync repo client
+          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+          ~current_client:(fun _ -> Some client)
+          ~broadcast_rtc_state:ignore;
+        await_network !(client.asset_queue)
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () -> with_client_ops_db repo (fun _ ->
+             await (Asset_store.write_bytes ~repo ~name:(asset_id ^ ".png") payload);
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "update-asset"; Wire.Int 1
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ];
+             enqueue_and_wait ();
+             check "the first 401 upload reaches the asset endpoint"
+               (request_count requests "POST" post_path = 1);
+             check "a 401 upload leaves the queued asset op pending"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 1);
+             enqueue_and_wait ();
+             check "a repeated asset-sync entry does not retry upload auth during cooldown"
+               (request_count requests "POST" post_path = 1);
+             check "the auth-limited upload op remains pending"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 1);
+
+             let isolated_repo = "native-asset-auth-cooldown-other-graph" in
+             let isolated_graph = fresh_uuid () in
+             let isolated_asset = fresh_uuid () in
+             let isolated_payload = "other graph bytes" in
+             let isolated_checksum = await (Crypto.sha256_hex isolated_payload) in
+             let isolated_path = "/assets/" ^ isolated_graph ^ "/" ^ isolated_asset ^ ".png" in
+             let isolated_conn = asset_conn ~checksum:isolated_checksum isolated_asset in
+             Sync_download.set_graph_sync_metadata isolated_conn isolated_graph false;
+             Worker_state.set_datascript_conn isolated_repo isolated_conn;
+             let isolated_client = { (Sync_state.new_client isolated_repo) with graph_id = Some isolated_graph } in
+             Fun.protect
+               ~finally:(fun () -> Worker_state.drop_datascript_conn isolated_repo)
+               (fun () -> with_client_ops_db isolated_repo (fun _ ->
+                    await (Asset_store.write_bytes ~repo:isolated_repo ~name:(isolated_asset ^ ".png") isolated_payload);
+                    Sync_client_op.add_asset_ops isolated_repo
+                      [ Wire.Array
+                          [ kw "update-asset"; Wire.Int 1
+                          ; Wire.Map [ kw "block-uuid", Wire.Uuid isolated_asset ] ] ];
+                    Sync_assets.enqueue_asset_sync isolated_repo isolated_client
+                      ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                      ~current_client:(fun _ -> Some isolated_client)
+                      ~broadcast_rtc_state:ignore;
+                    await_network !(isolated_client.asset_queue);
+                    check "asset auth cooldown is isolated to its graph"
+                      (request_count requests "POST" isolated_path = 1)));
+
+             set_auth_token ~token:"renewed-upload-token" ();
+             set_status 200;
+             enqueue_and_wait ();
+             check "renewed credentials retry asset upload without waiting for cooldown"
+               (request_count requests "POST" post_path = 2);
+             check "the recovered upload completes its pending op"
+               (Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "remove-asset"; Wire.Int 99
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ];
+             enqueue_and_wait ();
+             check "remove-asset queue entries complete without an asset HTTP retry"
+               (request_count requests "POST" post_path = 2
+                && Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+
+             let transient_graph = fresh_uuid () in
+             let transient_asset = fresh_uuid () in
+             let transient_payload = "transient bytes" in
+             let transient_checksum = await (Crypto.sha256_hex transient_payload) in
+             let transient_path = "/assets/" ^ transient_graph ^ "/" ^ transient_asset ^ ".png" in
+             ignore
+               (Datascript.transact_conn_string conn
+                  (Printf.sprintf
+                     "[{:block/uuid #uuid \"%s\"
+                        :logseq.property.asset/type \"png\"
+                        :logseq.property.asset/checksum %S}]"
+                     transient_asset transient_checksum));
+             let transient_client = { (Sync_state.new_client repo) with graph_id = Some transient_graph } in
+             await (Asset_store.write_bytes ~repo ~name:(transient_asset ^ ".png") transient_payload);
+             Sync_client_op.add_asset_ops repo
+               [ Wire.Array
+                   [ kw "update-asset"; Wire.Int 100
+                   ; Wire.Map [ kw "block-uuid", Wire.Uuid transient_asset ] ] ];
+             set_status 500;
+             let enqueue_transient () =
+               Sync_assets.enqueue_asset_sync repo transient_client
+                 ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                 ~current_client:(fun _ -> Some transient_client)
+                 ~broadcast_rtc_state:ignore;
+               await_network !(transient_client.asset_queue)
+             in
+             enqueue_transient ();
+             enqueue_transient ();
+             check "transient upload failures back off without blocking graph authentication"
+               (request_count requests "POST" transient_path = 1
+                && Sync_auth.asset_denial_status transient_graph = None
+                && Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
+
+let () =
+  with_counted_asset_server (fun base stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-download" in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let payload = "remote protected bytes" in
+      let checksum = await (Crypto.sha256_hex payload) in
+      let path = "/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png" in
+      let conn = asset_conn ~checksum asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
+      Worker_state.set_datascript_conn repo conn;
+      let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-download-token" ();
+      set_status 403;
+      Hashtbl.replace stored path payload;
+      let request_and_wait () =
+        Sync_assets.request_asset_download repo asset_id
+          ~current_client:(fun _ -> Some client)
+          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+          ~broadcast_rtc_state:ignore;
+        try await_network !(client.asset_queue) with _ -> ()
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           request_and_wait ();
+           check "the first 403 download reaches the asset endpoint"
+             (request_count requests "GET" path = 1);
+           ignore
+             (await_network
+                (Sync_assets.download_remote_assets_if_missing repo graph_id
+                   [ asset_id, "png" ]));
+           check "batch download entry does not retry during auth cooldown"
+             (request_count requests "GET" path = 1);
+           request_and_wait ();
+           check "on-demand download entry does not retry during auth cooldown"
+             (request_count requests "GET" path = 1);
+           check "the auth-limited download leaves no partial local file"
+             (not (await (Asset_store.exists ~repo ~name:(asset_id ^ ".png"))));
+           set_auth_token ~token:"renewed-download-token" ();
+           set_status 200;
+           request_and_wait ();
+           check "renewed credentials retry asset download without waiting for cooldown"
+             (request_count requests "GET" path = 2);
+           check "the recovered download saves the remote bytes"
+             (await (Asset_store.read_bytes ~repo ~name:(asset_id ^ ".png")) = payload)))
+
+let () =
+  with_counted_asset_server (fun base stored requests set_status ->
+      let repo = "native-asset-auth-cooldown-large-title" in
+      let count_method method_ =
+        Hashtbl.fold
+          (fun key n acc ->
+             if String.starts_with ~prefix:method_ key then acc + n else acc)
+          requests 0
+      in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ~token:"expired-title-token" ();
+      set_status 401;
+      let upload_graph = fresh_uuid () in
+      let upload_title () =
+        try
+          ignore
+            (await_network
+               (Sync_large_title.upload_large_title ~repo ~graph_id:upload_graph
+                  ~title:(String.make 4100 'x') ~aes_key:Wire.Nil ~http_base:base
+                  ~auth_headers:(Sync_auth.auth_headers ())));
+          true
+        with _ -> false
+      in
+      Fun.protect
+        ~finally:(fun () -> Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           check "the first 401 large-title upload reaches the asset endpoint"
+             ((not (upload_title ())) && count_method "PUT" = 1);
+           check "large-title upload does not retry during auth cooldown"
+             ((not (upload_title ())) && count_method "PUT" = 1);
+           set_auth_token ~token:"renewed-title-token" ();
+           set_status 200;
+           check "renewed credentials retry large-title upload without waiting for cooldown"
+             (upload_title () && count_method "PUT" = 2);
+
+           let download_graph = fresh_uuid () in
+           let title_asset = fresh_uuid () in
+           let title_path = "/assets/" ^ download_graph ^ "/" ^ title_asset ^ ".txt" in
+           let title = String.make 4200 'y' in
+           let obj = Sync_large_title.large_title_object_wire title_asset "txt" in
+           Hashtbl.replace stored title_path title;
+           set_auth_token ~token:"expired-title-download-token" ();
+           set_status 403;
+           let download_title () =
+             try
+               await_network
+                 (Sync_large_title.download_large_title ~repo ~graph_id:download_graph
+                    ~obj ~aes_key:Wire.Nil ~http_base:base
+                    ~auth_headers:(Sync_auth.auth_headers ()))
+             with _ -> ""
+           in
+           check "the first 403 large-title download reaches the asset endpoint"
+             (download_title () = "" && request_count requests "GET" title_path = 1);
+           check "large-title download does not retry during auth cooldown"
+             (download_title () = "" && request_count requests "GET" title_path = 1);
+           set_auth_token ~token:"renewed-title-download-token" ();
+           set_status 200;
+           check "renewed credentials retry large-title download without waiting for cooldown"
+             (download_title () = title && request_count requests "GET" title_path = 2)))
+
+let () =
+  let missing = Failure "missing title" in
+  let loaded = ref [] in
+  let download i =
+    if i = 1 then Db_worker_effect.error missing
+    else (loaded := i :: !loaded; Db_worker_effect.pure ())
+  in
+  let error = await_error (Sync_large_title.download_title_batches
+      ~graph_id:(fresh_uuid ()) ~is_current:(fun () -> true) download (List.init 11 succ)) in
+  check "a missing title is reported after later batches load"
+    (error == missing && List.length !loaded = 10 && List.mem 11 !loaded)
+
+(* ---- util_test.cljs: fetch-json error preservation ---- *)
+
+(* cljs fetch-json-preserves-errors-without-a-cause-test — adapted: the
+   native runtime has no JS error-cause chain. TLS/network exceptions
+   raised by the OCaml transport already carry their own diagnostic
+   message, so fetch-json must propagate the original exception
+   unchanged rather than wrapping (and losing) it. *)
+let () =
+  let network_error = Failure "Failed to fetch" in
+  Native_test_hooks.install_http
+    ~send:(fun _ -> Db_worker_effect.error network_error)
+    ~send_binary:(fun _ -> Db_worker_effect.error network_error);
+  Fun.protect
+    (fun () ->
+       set_auth_token ();
+       clear_sync_hooks ();
+       check "fetch-json propagates a network failure unchanged"
+         (await_error
+            (Sync_util.fetch_json "https://example.com/e2ee/user-keys" ())
+          == network_error))
+    ~finally:(fun () ->
+      Native_test_hooks.restore_http ();
+      clear_sync_hooks ())
+
+(* cljs fetch-json-preserves-network-cause-in-diagnostics-test — adapted:
+   in cljs js/fetch rejects with TypeError("fetch failed") whose .cause
+   carries the TLS code/message, and fetch-json rethrows an ex-info whose
+   message and :code preserve that cause. Native transports raise the
+   TLS failure directly, so the cause detail is already the exception
+   message; the port asserts the diagnostic pipeline keeps it intact. *)
+let () =
+  let tls_error =
+    Failure
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY: unable to get local issuer certificate"
+  in
+  Native_test_hooks.install_http
+    ~send:(fun _ -> Db_worker_effect.error tls_error)
+    ~send_binary:(fun _ -> Db_worker_effect.error tls_error);
+  Fun.protect
+    (fun () ->
+       set_auth_token ();
+       clear_sync_hooks ();
+       let result =
+         await_error
+           (Sync_util.fetch_json "https://example.com/e2ee/user-keys" ())
+       in
+       let diagnostic = Sync_util.error_to_diagnostic result in
+       check "fetch-json network diagnostics preserve the transport failure"
+         (result == tls_error
+          && wire_get "message" diagnostic
+             = Some (Wire.String (Sync_util.ex_message tls_error))
+          && wire_get "code" diagnostic <> None))
+    ~finally:(fun () ->
+      Native_test_hooks.restore_http ();
+      clear_sync_hooks ())
+
+(* ---- upload_test.cljs: graph-id->uuid validation ---- *)
+
+(* cljs graph-id->uuid-rejects-an-id-that-is-not-a-uuid-test *)
+let () =
+  check "graph-id->uuid accepts a uuid"
+    (Sync_upload.graph_id_uuid "repo" "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+     = "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+  (match
+     try
+       ignore (Sync_upload.graph_id_uuid "repo" "not-a-uuid");
+       `No_error
+     with
+     | Dispatcher.Exn_info (msg, kvs) -> `Exn_info (msg, kvs)
+     | _ -> `Other
+   with
+   | `Exn_info (_msg, kvs) ->
+       check "graph-id->uuid rejects an id that is not a uuid"
+         (Wire.get "field" (Wire.Map kvs) = Some (Wire.Keyword "graph-id")
+          && Wire.get "value" (Wire.Map kvs) = Some (Wire.String "not-a-uuid"))
+   | _ -> check "graph-id->uuid rejects an id that is not a uuid" false)
+
+(* ---- client_op_test.cljs: gc metadata preservation ---- *)
+
+(* cljs gc-on-client-ops-db-preserves-sync-metadata-test — adapted. cljs
+   documents that gc-kvs-table! crashes on the client-ops db (its kvs
+   table is empty, so transit sees undefined), which is why gc-sqlite-dbs!
+   must never include it. The native Graph_gc has no transit decoding on
+   the gc path — an empty kvs table is simply a no-op — so the meaningful
+   native invariant is the observable one: running gc + VACUUM on a
+   client-ops db leaves the sync metadata (local-tx) intact. *)
+let () =
+  let repo = "repo-gc-test" in
+  with_client_ops_db repo (fun db ->
+      Graph_store.create_kvs_table db;
+      Sync_client_op.update_local_tx repo 42;
+      check "local-tx is 42 before gc"
+        (Sync_client_op.get_local_tx repo = Some 42);
+      Graph_gc.gc_kvs_table ~full_gc:true db;
+      check "gc on the empty client-ops kvs table preserves local-tx"
+        (Sync_client_op.get_local_tx repo = Some 42);
+      Sqlite.exec db ~sql:"VACUUM" ~bind:[||];
+      check "vacuum preserves local-tx"
+        (Sync_client_op.get_local_tx repo = Some 42))
+
+(* ---- assets_test.cljs: rejected signed url requests a fresh plan ---- *)
+
+(* cljs rejected-signed-url-can-request-a-fresh-upload-plan — a 403 from
+   the signed upload URL must not be cached: the next upload re-requests
+   a fresh prepare plan instead of reusing the rejected URL. The direct
+   PUT carries no Logseq credential, so it must not trigger the asset
+   auth cooldown either (the second POST happens immediately). *)
+let () =
+  let base_ref = ref "" in
+  let methods = ref [] in
+  let server =
+    Http_server.create (fun req res ->
+        let path = Http_server.req_url req in
+        let method_ = Http_server.req_method req in
+        methods := method_ :: !methods;
+        ignore (await (Http_server.read_body_buffer req));
+        let status, body =
+          match method_, path with
+          | "POST", _ ->
+              200, Printf.sprintf {|{"mode":"direct","url":"%s/signed-upload","headers":{}}|}
+                     !base_ref
+          | "PUT", "/signed-upload" -> 403, "denied"
+          | _ -> 404, "missing"
+        in
+        Http_server.write_head res ~status
+          ~headers:[ "Content-Length", string_of_int (String.length body) ];
+        Http_server.write res body;
+        Http_server.res_end res)
+  in
+  let port = await (Http_server.listen server ~port:0 ~host:"127.0.0.1") in
+  Fun.protect
+    (fun () ->
+       let base = Printf.sprintf "http://127.0.0.1:%d" port in
+       base_ref := base;
+       let repo = "native-asset-signed-url-replan" in
+       let graph_id = fresh_uuid () in
+       let asset_id = fresh_uuid () in
+       let payload = "bytes for a signed upload" in
+       let checksum = await (Crypto.sha256_hex payload) in
+       let conn = asset_conn ~checksum asset_id in
+       Sync_download.set_graph_sync_metadata conn graph_id false;
+       Worker_state.set_datascript_conn repo conn;
+       let previous_config = Worker_state.db_sync_config () in
+       set_sync_config base;
+       set_auth_token ();
+       Fun.protect
+         ~finally:(fun () ->
+           Worker_state.drop_datascript_conn repo;
+           Worker_state.set_db_sync_config previous_config)
+         (fun () ->
+            await (Asset_store.write_bytes ~repo ~name:(asset_id ^ ".png") payload);
+            let attempt () =
+              try
+                await_network
+                  (Sync_assets.upload_remote_asset repo (Some graph_id) asset_id
+                     (Some "png") (Some checksum));
+                None
+              with error -> Some error
+            in
+            let denied = attempt () in
+            check "a rejected signed url fails the upload with its status"
+              (match denied with
+               | Some (Dispatcher.Exn_info (_, kvs)) ->
+                   (match Wire.get "data" (Wire.Map kvs) with
+                    | Some data -> Wire.get "status" data = Some (Wire.Int 403)
+                    | None -> false)
+               | _ -> false);
+            ignore (attempt ());
+            check "a rejected signed url can request a fresh upload plan"
+              (List.rev !methods = [ "POST"; "PUT"; "POST"; "PUT" ])))
+    ~finally:(fun () -> ignore (await (Http_server.close server)))
+
+(* ---- assets_test.cljs: download progress events ---- *)
+
+(* cljs download-remote-asset-clears-progress-when-content-length-is-
+   compressed-size-test / -keeps-compressed-download-active-until-body-
+   arrives-test / -clears-progress-for-uncompressed-and-missing-content-
+   length-test / -clears-progress-when-write-fails-test — adapted to the
+   native progress protocol. The native download reports an unknown total
+   as -1 (an encoded content-length is the compressed size, never the
+   decoded total) and clears progress with a final 0/0 broadcast in a
+   finally — the same "transfer no longer active" signal the cljs tests
+   assert as loaded=total. The write-failure case is driven by a checksum
+   mismatch: Asset_store writes are real on native and have no failure
+   seam, but both failure kinds exit through the same finally. *)
+let capture_asset_progress f =
+  let events = ref [] in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+      if kind = "rtc-asset-upload-download-progress" then
+        match Transit_codec.of_string payload with
+        | Wire.Array [ _; m ] | Wire.List [ _; m ] ->
+            (match Wire.get "progress" m with
+             | Some p -> events := (wire_get "loaded" p, wire_get "total" p) :: !events
+             | _ -> ())
+        | _ -> ());
+  Fun.protect
+    (fun () -> f (fun () -> List.rev !events))
+    ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+
+let () =
+  let body = String.init 3240 (fun i -> Char.chr (i mod 251)) in
+  let gzipped = await (Compression.gzip_encode body) in
+  (* label, extra headers, wire body, checksum matches, send content-length *)
+  let cases =
+    [ "gzip", [ "content-encoding", "gzip" ], gzipped, true, true
+    ; "identity", [], body, true, true
+    ; "no-length", [], body, true, false
+    ; "wrong-checksum", [], body, false, true ]
+  in
+  List.iter
+    (fun (label, extra_headers, wire_body, checksum_matches, send_length) ->
+       let server =
+         Http_server.create (fun req res ->
+             ignore (Http_server.req_method req);
+             let headers =
+               if send_length then
+                 ("content-length", string_of_int (String.length wire_body))
+                 :: extra_headers
+               else extra_headers
+             in
+             Http_server.write_head res ~status:200 ~headers;
+             Http_server.write res wire_body;
+             Http_server.res_end res)
+       in
+       let port = await (Http_server.listen server ~port:0 ~host:"127.0.0.1") in
+       Fun.protect
+         (fun () ->
+            let base = Printf.sprintf "http://127.0.0.1:%d" port in
+            let repo = "native-asset-progress-" ^ label in
+            let graph_id = fresh_uuid () in
+            let asset_id = fresh_uuid () in
+            let checksum =
+              if checksum_matches then await (Crypto.sha256_hex body)
+              else "0000000000000000000000000000000000000000000000000000000000000000"
+            in
+            let conn = asset_conn ~checksum asset_id in
+            Sync_download.set_graph_sync_metadata conn graph_id false;
+            Worker_state.set_datascript_conn repo conn;
+            let previous_config = Worker_state.db_sync_config () in
+            set_sync_config base;
+            set_auth_token ();
+            Fun.protect
+              ~finally:(fun () ->
+                Worker_state.drop_datascript_conn repo;
+                Worker_state.set_db_sync_config previous_config)
+              (fun () ->
+                 capture_asset_progress (fun events ->
+                     let result =
+                       try
+                         await_network
+                           (Sync_assets.download_remote_asset_impl repo (Some graph_id)
+                              asset_id (Some "png"))
+                       with _ -> false
+                     in
+                     let name = asset_id ^ ".png" in
+                     if checksum_matches then begin
+                       check (label ^ " download writes the decoded body")
+                         (result && await (Asset_store.read_bytes ~repo ~name) = body);
+                       let first, last =
+                         match events () with
+                         | first :: _ ->
+                             (match List.rev (events ()) with
+                              | last :: _ -> first, last
+                              | [] -> first, first)
+                         | [] -> (None, None), (None, None)
+                       in
+                       let expected_initial_total =
+                         if label = "identity" then Wire.Int 3240 else Wire.Int (-1)
+                       in
+                       check (label ^ " download starts with an active transfer")
+                         (first = (Some (Wire.Int 0), Some expected_initial_total));
+                       check (label ^ " download clears progress when complete")
+                         (last = (Some (Wire.Int 0), Some (Wire.Int 0)))
+                     end else begin
+                       check "a failed download is rejected" (not result);
+                       check "progress clears when the download write fails"
+                         (match events () with
+                          | [] -> false
+                          | xs ->
+                              (match List.rev xs with
+                               | last :: _ -> last = (Some (Wire.Int 0), Some (Wire.Int 0))
+                               | [] -> false))
+                     end)))
+         ~finally:(fun () -> ignore (await (Http_server.close server))))
+    cases
+
+(* ---- restart_test.cljs ---- *)
+
+let with_captured_timers f =
+  let timeouts = ref [] in
+  let intervals = ref [] in
+  Native_test_hooks.install_timers
+    ~set_timeout:(fun ms fn ->
+      let handle = { Native_test_hooks.cancelled = false } in
+      timeouts := (ms, fn, handle) :: !timeouts;
+      handle)
+    ~set_interval:(fun ms fn ->
+      let handle = { Native_test_hooks.cancelled = false } in
+      intervals := (ms, fn, handle) :: !intervals;
+      handle);
+  Fun.protect
+    (fun () -> f timeouts intervals)
+    ~finally:Native_test_hooks.restore_timers
+
+let capture_broadcasts f =
+  let captured = ref [] in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+      captured := (kind, payload) :: !captured);
+  Fun.protect
+    (fun () -> f captured)
+    ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+
+let set_ws_sync_config () =
+  Worker_state.set_db_sync_config
+    (Wire.Map [ kw "ws-url", Wire.String "wss://sync.example.test/sync/%s" ])
+
+(* cljs stale-loop-marks-non-open-ws-closed-test — the stale loop finds a
+   CLOSED socket behind an :open client state: it must tear the connection
+   down (inflight cleared, ws-state closed, interval cancelled, state
+   broadcast) so the reconnect backoff takes over. *)
+let () =
+  with_captured_timers (fun _timeouts intervals ->
+      capture_broadcasts (fun broadcasts ->
+          let repo = "stale-loop-closed-repo" in
+          let close_calls = ref 0 in
+          let ws =
+            Sync_state.fake_ws ~ready_state:3 ~on_send:ignore
+              ~on_close:(fun () -> incr close_calls) ()
+          in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_open;
+          client.online_users := [ Wire.String "user" ];
+          client.upload_request :=
+            Some
+              { Sync_state.entries = [ fresh_uuid (), fresh_uuid () ]
+              ; outliner_ops = []
+              ; t_before = Some 0
+              ; sent_at = Time.monotonic_now ()
+              ; response = Sync_state.Awaiting_response None };
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.close_stale_ws_loop client ws
+                 "wss://sync.example.test/sync/graph-1";
+               (match !intervals with
+                | [ (_ms, tick, handle) ] ->
+                    tick ();
+                    check "stale loop marks a non-open ws closed"
+                      (!(client.ws_state) = Sync_state.Ws_closed);
+                    check "stale loop clears inflight uploads"
+                      (!(client.upload_request) = None);
+                    check "stale loop clears online users"
+                      (!(client.online_users) = []);
+                    check "stale loop cancels its own interval"
+                      handle.Native_test_hooks.cancelled;
+                    check "stale loop does not close an already-closed ws again"
+                      (!close_calls = 0);
+                    check "stale loop broadcasts the sync state"
+                      (List.exists (fun (kind, _) -> kind = "rtc-sync-state") !broadcasts)
+                | _ -> check "stale loop installs one interval" false))
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs stale-loop-closes-ws-stuck-connecting-test — partially adapted.
+   A freshly connecting socket must be left alone: fully portable. The
+   60s connect-timeout branch reads Time.monotonic_now, and monotonic_ms
+   is abstract behind the spec boundary with no constructor for a
+   backdated reading and no test seam — so the timeout branch itself is
+   driven through its closest sibling instead: a pending hello journal
+   request on the still-connecting socket with response_timeout_ms = 0
+   (the one timeout close_stale_ws_loop does take as a parameter). The
+   pure connect-timeout branch is a leftover — it needs a monotonic
+   clock injection hook that does not exist natively. *)
+let () =
+  with_captured_timers (fun _timeouts intervals ->
+      capture_broadcasts (fun _broadcasts ->
+          let repo = "stale-loop-connecting-repo" in
+          let close_calls = ref 0 in
+          let ws =
+            Sync_state.fake_ws ~ready_state:0 ~on_send:ignore
+              ~on_close:(fun () -> incr close_calls) ()
+          in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_connecting;
+          client.last_ws_message_ts := Time.monotonic_now ();
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws
+                 "wss://sync.example.test/sync/graph-1";
+               match !intervals with
+               | [ (_ms, tick, _handle) ] ->
+                   tick ();
+                   check "a socket that started connecting recently is left alone"
+                     (!close_calls = 0);
+                   Sync_state.note_journal_request client Hello;
+                   tick ();
+                   (* the close goes through Db_worker_effect.async — a pure
+                      effect resolves inline, so the fake close has already run *)
+                   check "a socket stuck connecting past the response timeout is closed"
+                     (!close_calls = 1)
+               | _ -> check "stale loop installs one interval" false)
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs ws-close-clears-inflight-before-reconnect-test — adapted: the
+   cljs test drives attach-ws-handlers! + onclose; in the port the Close
+   event branch inside connect calls connection_closed directly, so the
+   test drives that function — the same code the event handler runs. *)
+let () =
+  with_captured_timers (fun timeouts _intervals ->
+      capture_broadcasts (fun broadcasts ->
+          let repo = "ws-close-inflight-repo" in
+          let ws = Sync_state.fake_ws ~ready_state:1 ~on_send:ignore ~on_close:ignore () in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_open;
+          client.online_users := [ Wire.String "user" ];
+          client.upload_request :=
+            Some
+              { Sync_state.entries =
+                  (let id = fresh_uuid () in [ id, id ])
+              ; outliner_ops = []
+              ; t_before = Some 0
+              ; sent_at = Time.monotonic_now ()
+              ; response = Sync_state.Awaiting_response None };
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.connection_closed client
+                 "wss://sync.example.test/sync/graph-1" "close";
+               check "ws close marks the client closed"
+                 (!(client.ws_state) = Sync_state.Ws_closed);
+               check "ws close clears inflight before reconnect"
+                 (!(client.upload_request) = None);
+               check "ws close clears online users"
+                 (!(client.online_users) = []);
+               check "ws close detaches the socket"
+                 (client.ws = None);
+               check "ws close schedules the reconnect backoff"
+                 (!timeouts <> [] && (!(client.reconnect)).timer <> None);
+               check "ws close broadcasts the sync state"
+                 (List.exists (fun (kind, _) -> kind = "rtc-sync-state") !broadcasts))
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs start-skips-when-client-op-local-tx-is-missing-test — start! must
+   wait for valid client-op local-tx instead of syncing from 0. *)
+let () =
+  let repo = "missing-local-tx-repo" in
+  let connect_calls = ref 0 in
+  let original_connect = !Sync_client.websocket_connect_fn in
+  let original_expired = !Sync_auth.id_token_expired_fn in
+  Fun.protect
+    (fun () ->
+       with_client_ops_db repo (fun _db ->
+          Sync_client_op.update_graph_uuid repo (Some "graph-1");
+          set_ws_sync_config ();
+          set_auth_token ();
+          Sync_auth.id_token_expired_fn := (fun _ -> false);
+          Sync_client.websocket_connect_fn :=
+            (fun ~url:_ ~on_event:_ ->
+               incr connect_calls;
+               Db_worker_effect.error (Failure "must not connect"));
+          await (Sync_client.start repo);
+          check "start skips when client-op local-tx is missing"
+            (!connect_calls = 0);
+          check "start does not initialize a missing local-tx to 0"
+            (Sync_client_op.get_local_tx repo = None)))
+    ~finally:(fun () ->
+      Sync_client.websocket_connect_fn := original_connect;
+      Sync_auth.id_token_expired_fn := original_expired;
+      Worker_state.set_db_sync_config Wire.Nil;
+      ignore (await (Sync_client.stop ())))
+
+(* cljs start-reconnects-closed-ws-with-stale-open-state-test — adapted.
+   The stale client believes its socket is :open while the socket itself
+   is already CLOSED: start! must not treat it as active and reconnects.
+   The repeated-start backoff and fresh-credential branches drive the
+   same sync/start! path; the onopen/onclose full-handshake branches are
+   not representable because a websocket_connect_fn stub cannot complete
+   a fake handshake (Web_socket.t is abstract) — see the file header. *)
+let () =
+  with_captured_timers (fun _timeouts _intervals ->
+      capture_broadcasts (fun _broadcasts ->
+          let repo = "stale-open-repo" in
+          let connect_calls = ref 0 in
+          let original_connect = !Sync_client.websocket_connect_fn in
+          let original_expired = !Sync_auth.id_token_expired_fn in
+          Fun.protect
+            (fun () ->
+               with_client_ops_db repo (fun _db ->
+                  Sync_client_op.update_graph_uuid repo (Some "graph-1");
+                  Sync_client_op.update_local_tx repo 0;
+                  set_ws_sync_config ();
+                  set_auth_token ~token:"first" ();
+                  Sync_auth.id_token_expired_fn := (fun _ -> false);
+                  Sync_client.websocket_connect_fn :=
+                    (fun ~url:_ ~on_event:_ ->
+                       incr connect_calls;
+                       Db_worker_effect.error (Failure "handshake rejected"));
+                  let stale_ws =
+                    Sync_state.fake_ws ~ready_state:3 ~on_send:ignore ~on_close:ignore ()
+                  in
+                  let stale_client = Sync_state.new_client repo in
+                  stale_client.graph_id <- Some "graph-1";
+                  stale_client.ws <- Some stale_ws;
+                  stale_client.ws_state := Sync_state.Ws_open;
+                  Sync_state.db_sync_client := Some stale_client;
+                  await (Sync_client.start repo);
+                  check "a stale socket with no retry scheduled reconnects"
+                    (!connect_calls = 1);
+                  await (Sync_client.start repo);
+                  check "repeated start respects the scheduled backoff"
+                    (!connect_calls = 1);
+                  set_auth_token ~token:"renewed" ();
+                  await (Sync_client.start repo);
+                  check "fresh credentials allow an immediate reconnect"
+                    (!connect_calls = 2);
+                  await (Sync_client.stop ())))
+            ~finally:(fun () ->
+              Sync_client.websocket_connect_fn := original_connect;
+              Sync_auth.id_token_expired_fn := original_expired;
+              Sync_state.db_sync_client := None;
+              Worker_state.set_db_sync_config Wire.Nil;
+              ignore (await (Sync_client.stop ())))))
+
+(* ---- restart_test.cljs: large-title rehydration ---- *)
+
+let rehydrate_fixture n =
+  let conn = Datascript.create_conn ~schema:(Datascript.schema_of_edn_string "{}") () in
+  let items =
+    List.init n (fun i ->
+        let eid = i + 1 in
+        let obj_wire = Sync_large_title.large_title_object_wire (string_of_int eid) "txt" in
+        ignore
+          (Datascript.transact_conn conn
+             [ Add (Entity_id eid, "block/title", String "")
+             ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                    Ds_wire.value_of_transit obj_wire) ]);
+        Wire.Array
+          [ kw "db/add"; Wire.Int eid
+          ; kw Sync_large_title.large_title_object_attr; obj_wire ])
+  in
+  conn, items
+
+let title_of db eid =
+  match Db_sync_checksum.first_datom_v db eid "block/title" with
+  | Some (String s) -> Some s
+  | _ -> None
+
+(* cljs denied-large-title-batch-stops-before-requesting-every-file *)
+let () =
+  let repo = "denied-titles-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 80 in
+  let requests = ref 0 in
+  set_auth_token ();
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr requests;
+    Sync_auth.note_asset_status graph_id (Sync_util.auth_token ()) 403;
+    Db_worker_effect.error
+      (Sync_util.ex_info "Access denied" [ kw "status", Wire.Int 403 ])
+  in
+  let error =
+    await_error
+      (Sync_large_title.rehydrate_large_titles repo
+         ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+         ~graph_e2ee:(fun () -> false)
+         ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+         ~conn:(Some conn))
+  in
+  check "denied large title batch fails with the denial status"
+    (match error with
+     | Dispatcher.Exn_info (_, kvs) ->
+         Wire.get "status" (Wire.Map kvs) = Some (Wire.Int 403)
+     | _ -> false);
+  check "denied large title batch stops before requesting every file"
+    (!requests >= 1 && !requests <= 10)
+
+(* cljs missing-large-title-does-not-block-later-batches — extended to
+   the rehydrate level (the existing batch-level test above only counts
+   download calls; this one asserts the titles land on the entities). *)
+let () =
+  let repo = "missing-title-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 11 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    match Wire.get "asset-uuid" obj with
+    | Some (Wire.String "1") ->
+        Db_worker_effect.error
+          (Sync_util.ex_info "Missing title" [ kw "status", Wire.Int 404 ])
+    | _ -> Db_worker_effect.pure "title"
+  in
+  let error =
+    await_error
+      (Sync_large_title.rehydrate_large_titles repo
+         ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+         ~graph_e2ee:(fun () -> false)
+         ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+         ~conn:(Some conn))
+  in
+  check "a missing large title is reported after the batches"
+    (match error with
+     | Dispatcher.Exn_info (_, kvs) ->
+         Wire.get "status" (Wire.Map kvs) = Some (Wire.Int 404)
+     | _ -> false);
+  let db = Datascript.db conn in
+  check "a missing large title does not block later batches"
+    (title_of db 1 = Some ""
+     && List.for_all (fun eid -> title_of db eid = Some "title")
+          (List.init 10 (fun i -> i + 2)))
+
+(* cljs rehydration-preserves-local-edits-and-replaced-references *)
+let () =
+  let repo = "rehydrate-edits-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 5 in
+  ignore
+    (Datascript.transact_conn conn
+       [ Add (Entity_id 1, "block/title", String "already restored")
+       ; Retract (Entity_id 5, "block/title", None) ]);
+  let calls = ref [] in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    (match Wire.get "asset-uuid" obj with
+     | Some (Wire.String uuid) ->
+         calls := uuid :: !calls;
+         (match uuid with
+          | "2" ->
+              ignore
+                (Datascript.transact_conn conn
+                   [ Add (Entity_id 2, "block/title", String "edited") ])
+          | "3" ->
+              ignore
+                (Datascript.transact_conn conn
+                   [ Add (Entity_id 3, Sync_large_title.large_title_object_attr,
+                          Ds_wire.value_of_transit
+                            (Sync_large_title.large_title_object_wire "new" "txt")) ])
+          | _ -> ())
+     | _ -> ());
+    Db_worker_effect.pure "downloaded"
+  in
+  await
+    (Sync_large_title.rehydrate_large_titles repo
+       ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+       ~graph_e2ee:(fun () -> false)
+       ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+       ~conn:(Some conn));
+  let db = Datascript.db conn in
+  check "rehydration skips restored and deleted titles"
+    (List.rev !calls = [ "2"; "3"; "4" ]);
+  check "rehydration preserves local edits and replaced references"
+    (title_of db 1 = Some "already restored"
+     && title_of db 2 = Some "edited"
+     && title_of db 3 = Some ""
+     && title_of db 4 = Some "downloaded"
+     && title_of db 5 = None)
+
+let () =
+  let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
+  let dir = Filename.dirname (Asset_store.path ~repo ~name) in
+  Fun.protect ~finally:(fun () -> await (File_sys.remove (Filename.dirname dir)))
+    (fun () ->
+      let publish payload = await (Asset_store.write_bytes_if_absent ~repo ~name payload) in
+      let binary = String.init 65536 (fun i -> Char.chr (i mod 256)) in
+      let left = "a" ^ binary and right = "b" ^ binary in
+      let other = Domain.spawn (fun () -> publish right) in
+      let won = publish left in
+      check "only one concurrent asset writer wins" (Domain.join other <> won);
+      check "a later download leaves the winning asset intact"
+        (not (publish "new") &&
+         await (Asset_store.read_bytes ~repo ~name) = (if won then left else right));
+      check "no temporary asset remains" (await (File_sys.readdir dir) = [name]))
 
 (* ---- summary ---- *)
 

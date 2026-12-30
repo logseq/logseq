@@ -208,7 +208,6 @@
  :cmdk.action/create "Buat"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Buka"
- :cmdk.action/open-in-sidebar "Buka di sidebar"
  :cmdk.action/search "Cari"
  :cmdk.action/trigger "Jalankan"
 
@@ -248,7 +247,6 @@
  :cmdk.tip/clear-filter "Tekan {1} untuk menghapus filter pencarian"
  :cmdk.tip/filter-results "Tekan {1} untuk memfilter hasil pencarian"
  :cmdk.tip/label "Tips:"
- :cmdk.tip/open-sidebar "Tekan {1} untuk membuka pencarian di sidebar"
 
  :collaboration/email-address "Alamat email"
  :collaboration/invite "Undang"
@@ -314,7 +312,6 @@
  :command.editor/insert-link "Tautan HTML"
  :command.editor/insert-youtube-timestamp "Sisipkan penanda waktu YouTube"
  :command.editor/italics "Miring"
- :command.editor/jump "Lompat"
  :command.editor/kill-line-after "Hapus baris setelah posisi kursor"
  :command.editor/kill-line-before "Hapus baris sebelum posisi kursor"
  :command.editor/left "Geser kursor ke kiri / Buka blok yang dipilih di awal"
@@ -324,8 +321,6 @@
  :command.editor/new-block "Buat blok baru"
  :command.editor/new-line "Baris baru dalam blok saat ini"
  :command.editor/open-edit "Sunting blok yang dipilih"
- :command.editor/open-link-in-sidebar "Buka tautan di sidebar"
- :command.editor/open-selected-blocks-in-sidebar "Buka blok terpilih di sidebar"
  :command.editor/outdent "Kurangi sisipan blok"
  :command.editor/paste-text-in-one-block-at-point "Tempelkan teks ke dalam satu blok pada posisi kursor"
  :command.editor/quick-add "Tambah cepat"
@@ -389,9 +384,6 @@
 
  :command.shell/run "Jalankan perintah git"
 
- :command.sidebar/clear "Hapus semua di bilah sisi kanan"
- :command.sidebar/close-top "Tutup item teratas di bilah sisi kanan"
- :command.sidebar/open-today-page "Buka halaman hari ini di bilah sisi kanan"
 
  :command.ui/clear-all-notifications "Hapus semua pemberitahuan"
  :command.ui/customize-appearance "Kustomisasi tampilan"
@@ -401,11 +393,9 @@
  :command.ui/install-plugins-from-file "Pasang plugin dari plugins.edn"
  :command.ui/select-theme-color "Pilih warna tema yang tersedia"
  :command.ui/toggle-brackets "Alihkan tampilan tanda kurung"
- :command.ui/toggle-contents "Alihkan Konten di bilah samping"
  :command.ui/toggle-document-mode "Alihkan mode dokumen"
  :command.ui/toggle-help "Alihkan bantuan"
  :command.ui/toggle-left-sidebar "Alihkan bilah sisi kiri"
- :command.ui/toggle-right-sidebar "Alihkan bilah sisi kanan"
  :command.ui/toggle-settings "Alihkan pengaturan"
  :command.ui/toggle-theme "Alihkan antara tema gelap/cerah"
  :command.ui/toggle-wide-mode "Alihkan mode lebar"
@@ -772,8 +762,6 @@
  :help/handbook "Buku Panduan"
  :help/learn-more "Pelajari lebih lanjut"
  :help/markdown-syntax "Sintaks penurunan harga"
- :help/open-link-in-sidebar "Buka tautan di bilah sisi"
- :help/open-link-in-sidebar-action "Shift+klik referensi"
  :help/privacy "Kebijakan privasi"
  :help/reference-autocomplete "Pelengkapan otomatis referensi halaman"
  :help/release-notes "Catatan rilis"
@@ -834,9 +822,7 @@
  :import/cannot-import-block-into-non-block-entity "Tidak dapat mengimpor blok ke entitas non-blok."
  :import/copying-assets "Menyalin aset"
  :import/db-edn-desc "Impor ekspor EDN graf DB ke graf DB baru"
- :import/db-edn-title "EDN ke graf DB"
  :import/debug-transit-desc "Impor file debug transit ke graf DB baru"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Perilaku default grafik DB"
  :import/empty-graph-name "Nama grafik tidak boleh kosong."
  :import/error-block-location "{1} (blok: {2})"
@@ -878,7 +864,6 @@
  :import/report-title "Laporan impor"
  :import/report-truncated (fn [shown total] (str "Menampilkan " shown " pertama dari " total ". Unduh laporan untuk daftar lengkapnya."))
  :import/report-validation-errors "Blok tidak valid"
- :import/scan-empty "Tidak ada yang perlu diperhatikan — folder ini tampaknya dapat diimpor sepenuhnya."
  :import/scan-failed "Gagal memindai folder"
  :import/scan-org-notice (fn [count] (str count " file Org akan diimpor sebagai Markdown"))
  :import/scan-summary (fn [pages blocks journals] (str "Ditemukan " pages " halaman, " blocks " blok, dan " journals " jurnal"))
@@ -1019,7 +1004,6 @@
  :nav/graph "Grafik"
  :nav/help "Bantuan"
  :nav/home "Beranda"
- :nav/invalid-jump-error "Lompatan tidak valid"
  :nav/journals "Jurnal"
  :nav/plugins "Plugin"
  :nav/search "Cari"
@@ -1036,11 +1020,6 @@
 
  :notification/copied "Disalin"
 
- :onboarding.import/desc "Jika ia dalam format EDN atau Markdown, Logseq dapat bekerja dengannya."
- :onboarding.import/sqlite-desc "Impor dari database SQLite"
- :onboarding.import/title "Apakah Anda sudah memiliki catatan yang ingin Anda impor?"
-
- :onboarding.import-option/desc "Anda juga dapat melakukan ini nanti di aplikasi."
  :onboarding.import-option/title "Mengimpor catatan yang ada"
 
  :onboarding.setup/desc "Pertama, Anda harus memilih folder di mana Logseq akan menyimpan pemikiran, ide, catatan Anda."
@@ -1599,8 +1578,6 @@
  :settings.advanced/auto-updater "Pembaruan otomatis"
  :settings.advanced/developer-mode "Mode pengembang"
  :settings.advanced/developer-mode-desc "Mode pengembang membantu kontributor dan pengembang ekstensi menguji integrasi mereka dengan Logseq dengan lebih efisien."
- :settings.advanced/disable-sentry "Kirim data penggunaan dan diagnosa ke Logseq"
- :settings.advanced/disable-sentry-desc "Logseq tidak akan pernah mengumpulkan database grafik lokal Anda atau menjual data Anda."
  :settings.advanced/network-proxy "Proxy jaringan"
  :settings.advanced/server-url-warning "Token autentikasi Logseq Anda akan dikirim ke server ini, jadi gunakan hanya URL yang tepercaya."
 
@@ -1681,19 +1658,6 @@
  :sidebar.left/navigations "Navigasi"
  :sidebar.left/recent-pages "Halaman terbaru"
 
- :sidebar.right/close "Tutup"
- :sidebar.right/close-all "Tutup semua"
- :sidebar.right/close-others "Tutup yang lain"
- :sidebar.right/collapse "Menciutkan"
- :sidebar.right/collapse-all "Tutup semua"
- :sidebar.right/collapse-others "Menciutkan yang lain"
- :sidebar.right/expand "Memperluas"
- :sidebar.right/expand-all "Perluas semua"
- :sidebar.right/more "Lebih banyak"
- :sidebar.right/open "Buka di sidebar"
- :sidebar.right/open-as-page "Buka sebagai halaman"
- :sidebar.right/resize-handle "Pengatur ukuran bilah sisi kanan"
- :sidebar.right/toggle "Beralih ke bilah sisi kanan"
 
  :storage/invalid-data-writing "Penulisan data tidak valid."
  :storage/sqlitedb-error "Kesalahan SQLiteDB: {1}"
@@ -1705,7 +1669,7 @@
  :storage.recycle/page-deleted-at "Halaman dihapus {1}"
  :storage.recycle/readonly "Tempat sampah (hanya-baca)"
  :storage.recycle/restore "Pulihkan"
- :storage.recycle/retention-desc "Halaman dan blok yang dihapus tetap di sini sampai dipulihkan atau dibersihkan otomatis setelah 30 hari."
+ :storage.recycle/retention-desc "Halaman yang dihapus tetap di sini sampai dipulihkan atau dibersihkan otomatis setelah 30 hari. Penghapusan blok biasa bersifat permanen."
  :storage.recycle/title "Tempat Sampah"
 
  :sync/assets-downloading-count "Mengunduh aset ({1})"

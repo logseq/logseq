@@ -83,6 +83,25 @@ let test_delete_rewrites_only_node_references () =
   check "only bracketed node references are rewritten on deletion"
     (Ldb.string_value result "block/title" = Some ("Target " ^ literal ^ " Target"))
 
+let test_delete_rewrites_edited_title () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [ { page = { default_page with pg_title = Some "Page" };
+        blocks = List.map (fun title -> { default_block with b_title = Some title })
+          ["Target"; "Source"] } ] () in
+  let find title = Option.get (find_block_by_content (db_of conn) title) in
+  let target = find "Target" and source = find "Source" in
+  let link = Page_ref.to_page_ref (Option.get (Ldb.uuid_value target "block/uuid")) in
+  ignore (Datascript.transact_conn conn
+    [ Add (Entity_id source.id, "block/title", String link);
+      Add (Entity_id source.id, "block/refs", ref_of target) ]);
+  let tx = [retract_entity target.id;
+            Add (Entity_id source.id, "block/title", String (link ^ " after merge"))] in
+  ignore (Datascript.transact_conn conn (tx @ update_refs_history (db_of conn) tx));
+  let result = ent_of_ref_exn (db_of conn) (Entity_id source.id) in
+  check "rewrite preserves the explicit title edit"
+    (Ldb.string_value result "block/title" = Some "Target after merge")
+
 (* (deftest delete-blocks-removes-reactions ...) *)
 let test_delete_blocks_removes_reactions () =
   let open Db_test_util in
@@ -680,6 +699,61 @@ let test_url () =
     ; "prop:: value", false
     ; "a:", false ]
 
+(* URL property validation in master uses `new URL`. These authority cases
+   cover the parseability contract without depending on URL normalization. *)
+let test_url_parses_master_authority_cases () =
+  List.iter
+    (fun (x, y) -> check (Printf.sprintf "url-parses %S" x) (Ns_util.url_parses x = y))
+    [ "http://user%zz@example.com/", true
+    ; "http://example.com\\path", true
+    ; "http:\\\\example.com", true
+    ; "file://server/share", true
+    ; "file:///share", true
+    ; "file://C:/docs/sample.pdf", true
+    ; "file://C|/docs/sample.pdf", true
+    ; "file://Jane Doe@server/share", false
+    ; "file://server:80/share", false
+    ; "http://:8080\\path", false
+    ; "http://:8080/path", false
+    ; {|http://exa"mple.com/|}, true
+    ; "http://exa{mple.com/", true
+    ; "https://[2001:db8::1]:8443/path", true
+    ; "http://1.2.3.4", true
+    ; "http://1.2.3", true
+    ; "http://0xC0A80001", true
+    ; "http://0300.0250.0000.0001", true
+    ; "http://4294967295", true
+    ; "http://999.example.com", true
+    ; "zotero://1.2.3.999", true
+    ; "http://exa%30mple", true
+    ; "http://exa%41mple", true
+    ; "http://exa%C3%A9mple", true
+    ; "zotero://exa%25mple", true
+    ; "http://./", true
+    ; "http://b9../", true
+    ; "file://../x", true
+    ; "zotero://ab/", true
+    ; "http://user@", false
+    ; "http://example.com:65536", false
+    ; "http://[12345::]/", false
+    ; "http://1.2.3.999", false
+    ; "http://999.1.1.1", false
+    ; "http://example.999", false
+    ; "http://09.1.1.1", false
+    ; "http://4294967296", false
+    ; "http://a:b:80/x", false
+    ; "zotero://a:b:80/x", false
+    ; "http://exa%25mple", false
+    ; "http://exa%00mple", false
+    ; "http://exa%20mple", false
+    ; "http://exa%2fmple", false
+    ; "http://%ff.com", false
+    ; "http://ab/", false
+    ; "http://\255.com", false
+    ; "http://exa[mple.com/", false
+    ; "http://exa mple.com/", false
+    ; "http://exa%zzmple.com/", false ]
+
 (* graph_dir_test.cljs — repo->encoded-graph-dir-name + the
    graph-name-whitespace-boundaries deftest (the other 4 deftests are
    ported in test_common_native.ml's graph_dir_test group) *)
@@ -1215,6 +1289,7 @@ let test_scheduled_deadline_range_tz_fixtures () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-rewrites-only-node-references" `Quick test_delete_rewrites_only_node_references;
+    Alcotest.test_case "delete-rewrites-edited-title" `Quick test_delete_rewrites_edited_title;
     Alcotest.test_case "delete-blocks-removes-reactions" `Quick test_delete_blocks_removes_reactions;
     Alcotest.test_case "delete-blocks-expands-property-value-children" `Quick test_delete_blocks_expands_property_value_children;
     Alcotest.test_case "delete-blocks-removes-history-with-ref-value" `Quick test_delete_blocks_removes_history_with_ref_value;
@@ -1232,6 +1307,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "get-block-refs-count-page-without-db-ident-test" `Quick test_get_block_refs_count_page_without_db_ident;
     Alcotest.test_case "page-ref?" `Quick test_page_ref;
     Alcotest.test_case "url?" `Quick test_url;
+    Alcotest.test_case "url-parses-master-authority-cases" `Quick test_url_parses_master_authority_cases;
     Alcotest.test_case "graph-dir" `Quick test_graph_dir;
     Alcotest.test_case "client-id-allowed?" `Quick test_client_id_allowed;
     Alcotest.test_case "jwt-exp-seconds-vs-ms" `Quick test_jwt_exp_seconds_vs_ms;

@@ -40,6 +40,7 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "graph-open" -> Graphs_view.selector ~remove:false ms
   | "graph-remove" -> Graphs_view.selector ~remove:true ms
   | "themes-select" -> Themes_select_view.body ms
+  | "shortcuts" -> Help_view.shortcut_help ()
   | _ -> box ~key:("empty-" ^ name) []
 
 (* Named dialogs specialize the shared card recipe with typed constraints. *)
@@ -61,8 +62,15 @@ let dialog_spec name =
       [Ui_components.Prop.accessibility_label (I18n.t "server.token/title")]
   | "server-config" -> 24, (fun _ -> 560.),
       [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
+  | "shortcuts" -> 24, (fun viewport -> Float.min 640. (viewport *. 0.9)),
+      [Ui_components.Prop.max_height_viewport 0.86]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
-  | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
+  | "export" | "export-graph" | "export-page" ->
+      20, (fun _ -> if name = "export-page" then 640. else 560.),
+      Ui_components.Prop.max_height_viewport 0.92 ::
+      (if Platform.desktop && name = "export-page" then
+         [Ui_components.Prop.transition "all 0ms"]
+       else [])
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
   | "login" -> 24, (fun viewport ->
       if viewport >= 640. then 490. else viewport *. 0.7 +. 50.),
@@ -71,10 +79,12 @@ let dialog_spec name =
 
 (* cljs shui/dialog-open! :title — h2.ui__dialog-title (omitted when none) *)
 let title_of = function
+  | "export" | "export-graph" -> I18n.t "export/graph"
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
   | "server-tokens" -> I18n.t "server.token/title"
   | "server-config" -> I18n.t "server.config/title"
+  | "shortcuts" -> I18n.t "help.shortcuts/label"
   | _ -> ""
 
 (* dialog kind: scrim + centered card + focus trap + outside/Escape
@@ -88,7 +98,7 @@ let dialog_view name (ms : Model.t Signal.signal) : t =
     (Ui_components.dialog ~key:("dlg-" ^ name) ~padding ~width
        ~style_class:("ls-dialog-" ^ name)
        ~data_attrs:
-         (if title = "" then []
+         (if title = "" && name <> "export-page" then []
          else [ ("aria-labelledby", "ls-dialog-title-" ^ name) ])
        ~on_dismiss:(fun _ -> Dialogs_state.close_named name)
        ( [ (* no ~grow — the dialog hugs its content height instead of
@@ -187,6 +197,37 @@ let confirm_view (c : Dialogs_state.confirm) =
                   ~text:c.Dialogs_state.confirm_label
                   ~autofocus:c.autofocus_confirm
                   ~on_press:(fun _ -> Dialogs_state.confirm ()) [] ] ] ) ]
+let file_graph_fields (form : Dialogs_state.file_graph_options) =
+  let hint value =
+    text ~font_size:"12px" ~line_height:"17px" ~white_space:`normal
+      ~foreground:Ui_components.control_secondary ~value [] in
+  let toggle label field =
+    row ~cross:`center ~gap:8
+      [ Ui_components.checkbox ~label ~checked_signal:(Signal.value field)
+          ~on_toggle:(Runtime.signal_set field) []
+      ; text ~font_size:"13px" ~font_weight:500 ~value:label ~white_space:`normal
+          ~on_press:(fun _ -> Runtime.signal_set field (not (Signal.get_state field))) [] ] in
+  let names ?disabled_signal label placeholder field =
+    column ~gap:4
+      [ text ~font_size:"13px" ~value:label ~white_space:`normal []
+      ; Ui_components.form_input ~height:32 ~margin_vertical:0 ~label ~placeholder
+          ?disabled_signal ~text_signal:(Signal.value field) ~on_input:(Signal.set field) [] ] in
+  column ~gap:12 ~min_width:0
+    [ toggle (I18n.t "import/extract-inline-code-snippets") form.extract_code
+    ; column ~gap:4
+        [ toggle (I18n.t "import/all-tags") form.all_tags
+        ; hint (I18n.t "import/all-tags-desc") ]
+    ; column ~gap:4
+        [ names ~disabled_signal:(Signal.value form.all_tags) (I18n.t "import/specific-tags")
+            (I18n.t "import/tag-classes-placeholder") form.tags
+        ; hint (I18n.t "import/tags-case-insensitive") ]
+    ; toggle (I18n.t "import/remove-inline-tags") form.remove_tags
+    ; names (I18n.t "import/property-value-tags") (I18n.t "import/property-classes-placeholder")
+        form.properties
+    ; names (I18n.t "import/property-value-tag-parents")
+        (I18n.t "import/property-parent-classes-placeholder") form.parents
+    ; hint (I18n.t "import/properties-case-insensitive-commas") ]
+
 (* Prompt body — mounted inside a dialog kind in [render]; outside
    presses and Escape dismiss through ~on_dismiss. *)
 let prompt_body (p : Dialogs_state.prompt) : t =
@@ -195,7 +236,53 @@ let prompt_body (p : Dialogs_state.prompt) : t =
   let submit () =
     Dialogs_state.submit_prompt (Runtime.signal_get value)
   in
-  let node =
+  match p.preview with
+  | Some preview ->
+      let summary =
+        text ~value:preview.summary ~font_size:"14px" ~line_height:"20px" ~grow:1.
+          ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~overflow:`hidden
+          ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" [] in
+      column ~key:"prmt-preview" ~gap:16 ~min_width:0
+        [ row ~gap:10 ~cross:`center ~min_width:0 ~margin_right:22
+            [ (match preview.logo with
+               | Some url -> image ~url ~alt:"" ~width:28 ~height:28 ~corner_radius:6 []
+               | None -> Logseq_el.nothing)
+            ; heading ~level:`h2 ~value:preview.heading ~font_size:"18px" ~line_height:"24px"
+                ~font_weight:600 ~margin:0 ~min_width:0 ~white_space:`normal
+                ~accessibility_identifier:"ls-prompt-title" ~style_class:"ls-prompt-headline" [] ]
+        ; (match preview.change_file with
+           | None -> summary
+           | Some change ->
+             row ~gap:8 ~min_width:0 ~cross:`center ~padding_horizontal:10 ~padding_vertical:6
+               ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+               [ icon ~name:(`app "file") ~point_size:17
+                   ~foreground:"var(--lx-gray-11, var(--ls-primary-text-color))" []
+               ; summary
+               ; Ui_components.button ~key:"change-file" ~variant:`ghost ~size:`sm
+                   ~text:(I18n.t "import/change-file")
+                   ~on_press:(fun () -> change (Runtime.signal_get value)) [] ])
+        ; (match preview.file_graph with
+           | None -> Logseq_el.nothing
+           | Some form ->
+               let height = int_of_float (Ui_services.dom_viewport_height ()) in
+               scroll ~orientation:`vertical ~max_height:(max 160 (min 480 (height - 304))) ~min_height:0
+                 [column ~gap:12 ~min_width:0 ~padding:4
+                    [ (if preview.details = "" then Logseq_el.nothing else
+                         column ~padding:10 ~corner_radius:8 ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+                           [text ~value:preview.details ~white_space:`pre_wrap ~font_size:"13px" ~line_height:"19px" []])
+                    ; file_graph_fields form ]])
+        ; column ~min_width:0 ~gap:6
+            [ text ~value:p.title ~font_size:"13px" ~font_weight:500 []
+            ; Ui_components.form_input ~key:"prmt-in" ~height:36 ~min_height:36 ~min_width:0
+                ~margin_vertical:0 ~label:p.title ~autofocus:(preview.details = "") ~placeholder:p.placeholder
+                ~style_class:"form-input ls-prompt-input" ~text:(reactive (Signal.value value))
+                ~on_input:(Signal.set value) ~on_submit:(fun _ -> submit ()) [] ]
+        ; row ~main:`end_ ~gap:8
+            [ Ui_components.button ~variant:`outline ~size:`sm ~height:34 ~text:(I18n.t "ui/cancel")
+                ~autofocus:(preview.details <> "") ~on_press:Dialogs_state.dismiss_prompt []
+            ; Ui_components.button ~key:"prmt-ok" ~variant:`primary ~size:`sm ~height:34
+                ~text:p.submit_label ~on_press:submit [] ] ]
+  | None ->
     column ~key:"prmt-box"
       ( (if p.desc = "" then
            [ heading ~key:"prmt-h" ~level:`h3
@@ -243,9 +330,7 @@ let prompt_body (p : Dialogs_state.prompt) : t =
             []))
         ; row ~gap:0 [Ui_components.button ~key:"prmt-ok" ~size:`sm
             ~variant:`primary ~text:p.submit_label
-            ~on_press:(fun _ -> submit ()) []] ] )
-  in
-  node)
+            ~on_press:(fun _ -> submit ()) []] ] ))
 
 (* pdf docinfo modal (cljs docinfo-display): `<strong>key::</strong>
    <i>json</i>` run pairs inside #pdf-docinfo; the footer Copy all
@@ -418,7 +503,10 @@ let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
           reactive ~equal:(fun a b -> a.Dialogs_state.prompt == b.Dialogs_state.prompt)
             (fun d -> match d.Dialogs_state.prompt with
               | Some p ->
-                  Ui_components.dialog ~key:"dlg-prompt" ~padding:24
+                  let padding, width = match p.preview with
+                    | Some _ -> 20, (fun _ -> 460.)
+                    | None -> 24, Ui_components.dialog_width in
+                  Ui_components.dialog ~key:"dlg-prompt" ~padding ~width
                     ~style_class:"ls-dialog-prompt"
                     ~data_attrs:[ ("aria-labelledby", "ls-prompt-title") ]
                     ~on_dismiss:(fun _ -> Dialogs_state.dismiss_prompt ())

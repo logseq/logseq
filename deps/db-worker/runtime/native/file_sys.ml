@@ -48,11 +48,11 @@ let remove path =
 
 let write_text_atomic path contents =
   wrap (fun () ->
-      (* cljs write-text-atomic!: ensure-dir + .<base>.tmp-<uuid> + rename *)
+      (* Do not append temporary suffixes to a full-length filename. *)
       let dir = Filename.dirname path in
       let tmp =
         Filename.concat dir
-          ("." ^ Filename.basename path ^ ".tmp-" ^ Uuid_gen.uuid ())
+          (".tmp-" ^ Uuid_gen.uuid ())
       in
       ensure_dir dir;
       Fun.protect ~finally:(fun () ->

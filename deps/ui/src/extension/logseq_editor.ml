@@ -628,7 +628,7 @@ let offset_at_el ?index ?(word = false) el ~x ~y : int option =
         else if word && u16 > 0 && j_node_type cont = 3 then begin
           (* A caret hit on the trailing half of a glyph is already at
              the next boundary. Double click selects the glyph itself. *)
-          let previous = Edit_model.prev_caret_off U16 (j_text_content cont) u16 in
+          let previous = Edit_model.prev_off U16 (j_text_content cont) u16 in
           let range = create_range () in
           range_set_start range cont previous;
           range_set_end range cont u16;

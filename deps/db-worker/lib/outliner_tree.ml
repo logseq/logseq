@@ -21,11 +21,15 @@ let pulled_uuid (p : pulled_entity) : string =
   | Some (Pulled_scalar (Uuid u)) | Some (Pulled_scalar (String u)) -> u
   | _ -> ""
 
-let compare_pulled_order =
-  Ldb.compare_block_order ~order_of:pulled_order ~uuid_of:pulled_uuid
-
-let drop_key (k : string) (pairs : (Wire.t * Wire.t) list) =
-  List.filter (fun (key, _) -> key <> Wire.keyword k) pairs
+(* Read each order key once, even on a page with thousands of siblings. *)
+let sort_children = function
+  | ([] | [_]) as children -> children
+  | children ->
+      let compare = Ldb.compare_block_order ~order_of:fst
+          ~uuid_of:(fun (_, block) -> pulled_uuid block) in
+      List.map (fun block -> pulled_order block, block) children
+      |> List.stable_sort compare
+      |> List.map snd
 
 let assoc_wire k v pairs = (Wire.keyword k, v) :: pairs
 
@@ -54,24 +58,10 @@ let block_reactions db (block_id : entity_id) : Wire.t =
    pulled maps; emits transit-ready wire maps. cljs opt
    :keep-block-tx-id? keeps :block/tx-id on each emitted map
    (default drops it). *)
-let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summary
+let vec_tree_data ?(projected = false) ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summary
     ~(db : db) ~(root : pulled_entity option) ~(root_id : entity_id)
     (blocks : pulled_entity list) : Wire.t list =
   let summarize = Option.value ref_summary ~default:(Plain_value.ref_value_summary db) in
-  let tag_summaries = Hashtbl.create 16 in
-  let summarize_tag id =
-    match Hashtbl.find_opt tag_summaries id with
-    | Some tag -> tag
-    | None ->
-        let hidden_from_node = match Ldb.ent_of_id db id with
-          | Some tag -> Ldb.truthy (Ldb.value tag "logseq.property.class/hide-from-node")
-          | None -> false in
-        let tag = Wire.Map
-            ((Wire.keyword "logseq.property.class/hide-from-node", Wire.Bool hidden_from_node)
-             :: Wire.as_map (summarize id)) in
-        Hashtbl.add tag_summaries id tag;
-        tag
-  in
   let authors = Hashtbl.create 8 in
   let author_wire id =
     match Hashtbl.find_opt authors id with
@@ -82,8 +72,13 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
         Hashtbl.add authors id author;
         author
   in
-  let drop_tx_id pairs =
-    if keep_block_tx_id then pairs else drop_key "block/tx-id" pairs
+  (* Child maps get their canonical parent below. Do not serialize the
+     wildcard pull's parent a second time. Keep the root's own parent. *)
+  let block_fields ~root pairs =
+    List.filter (function
+      | Wire.Keyword "block/tx-id", _ -> keep_block_tx_id
+      | Wire.Keyword "block/parent", _ -> root
+      | _ -> true) pairs
   in
   (* the [*] pull emits :block/tags/:block/refs entries as bare {db/id}
      stubs; the UI reads tag ident/title/icon off the entity reactively in
@@ -92,9 +87,8 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     List.map
       (fun (k, v) ->
         match (k, v) with
-        | ( Wire.Keyword ("block/tags" | "block/refs" as kind)
+        | ( Wire.Keyword ("block/tags" | "block/refs")
           , (Wire.Set xs | Wire.List xs | Wire.Array xs) ) ->
-            let summarize = if kind = "block/tags" then summarize_tag else summarize in
             ( k
             , Wire.List
                 (List.map
@@ -141,15 +135,20 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     blocks;
   let sorted_children parent =
     match Hashtbl.find_opt parent_children parent with
-    | Some cs -> List.stable_sort compare_pulled_order cs
+    | Some cs -> sort_children cs
     | None -> []
   in
   let rec block_wire (m : pulled_entity) (parent : entity_id) (level : int)
       : Wire.t =
     let children = children_of m.pulled_id (level + 1) in
+    if projected then
+      let block = Ds_wire.transit_of_pulled m in
+      if children = [] then block
+      else Cljs_map.assoc block "block/children" (Wire.Array children)
+    else
     let pairs =
       match Ds_wire.transit_of_pulled m with
-      | Wire.Map pairs -> drop_tx_id pairs
+      | Wire.Map pairs -> block_fields ~root:false pairs
       | _ -> []
     in
     Wire.Map
@@ -169,7 +168,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     | Some root_p ->
         let pairs =
           match Ds_wire.transit_of_pulled root_p with
-          | Wire.Map pairs -> drop_tx_id pairs
+          | Wire.Map pairs -> block_fields ~root:true pairs
           | _ -> []
         in
         [ Wire.Map
@@ -199,12 +198,12 @@ let is_property_key (k : Wire.t) : bool =
    without confusing the label with reference delimiters. *)
 let expand_page_refs ~summarize (db : db) (ws : Wire.t list) : Wire.t list =
   let convert (id : entity_id) (title : string) =
-    if not (Regexp.test Db_content.id_ref_re title) then title
+    if not (String.contains title '[' && Regexp.test Db_content.id_ref_re title) then title
     else
       match Ldb.ent_of_id db id with
       | None -> title
       | Some e ->
-          Db_content.id_ref_to_title_ref ~preserve_bracketed_tags:true title
+          Db_content.renderer_title_refs title
             (Ldb.ref_ents e "block/refs")
   in
   let rec go (w : Wire.t) : Wire.t =
@@ -295,7 +294,10 @@ let with_property_cache db render =
         | None -> Render_snapshot.new_batch_cache () in
       window.properties <- None;
       let result = render cache in
-      Hashtbl.reset cache.plain_property_refs;
+      Hashtbl.reset cache.ref_summaries;
+      Hashtbl.reset cache.title_refs_pages;
+      Hashtbl.reset cache.ref_eavt;
+      Hashtbl.reset cache.direct_property_scans;
       let entries = Hashtbl.length cache.ident_entity
         + Hashtbl.length cache.classes_props
         + Hashtbl.length cache.tag_ident_value
@@ -305,7 +307,12 @@ let with_property_cache db render =
         + Hashtbl.length cache.entity_ident
         + Hashtbl.length cache.sort_keys
         + Hashtbl.length cache.tag_class_page
-        + Hashtbl.length cache.attr_schema in
+        + Hashtbl.length cache.attr_schema
+        + Hashtbl.length cache.ref_attr_cache
+        + Hashtbl.length cache.node_attr_cache
+        + Hashtbl.length cache.entity_by_id
+        + Hashtbl.length cache.recycled_status
+        + Hashtbl.length cache.many_attrs in
       if entries <= 512 then
         window.properties <- Some cache;
       result

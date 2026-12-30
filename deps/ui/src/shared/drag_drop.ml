@@ -92,46 +92,79 @@ let hit_row ?(slop = 0.) ~x ~y rows =
   |> Option.map fst
 
 module Preview = struct
-  type preview_frame = { label : string; x : float; y : float; visible : bool }
+  type preview_frame = { label : string; width : int; x : float; y : float; visible : bool }
 
-  let layer : (preview_frame Signal.state * (unit -> unit)) option ref = ref None
+  let padding = 10
+  let font_size = "1rem"
 
-  let show ~label ~x ~y =
-    Option.iter (fun (state, flush) ->
-      let x = Float.max 0. (Float.min (x +. 14.)
-          (Ui_services.dom_viewport_width () -. 212.)) in
+  (* Match single-line whitespace in the measured and displayed label. *)
+  let single_line label =
+    let replace s c =
+      if String.contains s c then String.concat " " (String.split_on_char c s) else s in
+    List.fold_left replace label ['\n'; '\r'; '\t']
+    |> String.split_on_char ' ' |> List.filter ((<>) "") |> String.concat " "
+
+  let bounds ~viewport ~measured ~pointer =
+    let available = max 0 (int_of_float viewport - 12) in
+    let width = match measured with
+      | Some w -> min available (int_of_float (Float.ceil w) + 2 * (padding + 1))
+      | None -> min available 200 in
+    width, Float.max 0. (Float.min (pointer +. 14.) (float (available - width)))
+
+  let layer : (preview_frame Signal.state * (unit -> unit) * (string -> string * float option)) option ref =
+    ref None
+
+  let show ~label:source ~x ~y =
+    Option.iter (fun (state, flush, prepare) ->
+      let label, measured = prepare source in
+      let width, x = bounds ~viewport:(Ui_services.dom_viewport_width ())
+        ~measured ~pointer:x in
       let y = Float.max 0. (Float.min (y +. 12.)
           (Ui_services.dom_viewport_height () -. 40.)) in
-      Signal.set state { label; x; y; visible = true };
+      Signal.set state { label; width; x; y; visible = true };
       flush ()) !layer
 
   let hide () =
-    Option.iter (fun (state, flush) ->
+    Option.iter (fun (state, flush, _) ->
       let frame = Signal.get (Signal.value state) in
       if frame.visible then begin
         Signal.set state { frame with visible = false };
         flush ()
       end) !layer
 
-  let view ~flush : Lui_elements.t =
+  let view ~flush ~font_family ~text_width : Lui_elements.t =
     let open Lui_elements in
     scoped (fun context ->
       let state = Signal.state context.Lui_ui.ui_scheduler
-          { label = ""; x = 0.; y = 0.; visible = false } in
-      layer := Some (state, flush);
+          { label = ""; width = 0; x = 0.; y = 0.; visible = false } in
+      (* Pointer motion reuses one measurement for the current drag. *)
+      let cache = ref None in
+      let prepare source =
+        match !cache with
+        | Some (previous, result) when previous = source && (Signal.get (Signal.value state)).visible ->
+            result
+        | _ ->
+            let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
+            let label = single_line source in
+            let result = label, text_width ~font_family:(font_family ~apple ()) ~font_size [label] in
+            cache := Some (source, result);
+            result
+      in
+      layer := Some (state, flush, prepare);
       Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
         match !layer with
-        | Some (current, _) when state == current -> layer := None
+        | Some (current, _, _) when state == current -> layer := None
         | _ -> ());
       let frame = Signal.value state in
       let content =
-        row ~max_width:200 ~padding_horizontal:10
+        row ~min_width:0 ~padding_horizontal:padding
           ~height:30 ~cross:`center ~corner_radius:6
           ~border_width:1 ~border_color:"var(--lx-gray-06)"
           ~background:"var(--lx-gray-02)" ~foreground:"var(--ls-primary-text-color)"
           ~opacity:(reactive (fun frame -> if frame.visible then 0.96 else 0.) frame)
           ~transition:"opacity 90ms ease-out"
           [ text ~value:(reactive (fun frame -> frame.label) frame)
+              ~font_size ~grow:1. ~min_width:0 ~overflow:`hidden
               ~text_overflow:`ellipsis ~white_space:`nowrap [] ]
         |> Ui_parts.hit_transparent in
       let preview =
@@ -139,8 +172,10 @@ module Preview = struct
           ~value:(reactive (fun (frame : preview_frame) -> frame.x) frame)
           (Ui_parts.float_prop Lui_protocol.InsetTop
             ~value:(reactive (fun (frame : preview_frame) -> frame.y) frame)
-            (box ~key:"drag-preview" ~accessibility_identifier:"drag-preview"
-               ~width:200 ~height:30 ~inert:true [content]))
+            (Ui_parts.int_prop Lui_protocol.WidthValue
+               ~value:(reactive (fun (frame : preview_frame) -> frame.width) frame)
+               (box ~key:"drag-preview" ~accessibility_identifier:"drag-preview"
+                  ~height:30 ~inert:true [content])))
         |> Ui_parts.hit_transparent in
       custom (fun context parent ->
         let node = mount context ?parent preview in
@@ -177,17 +212,94 @@ module Pointer = struct
     { mutable cancel : unit -> unit
     ; mutable dragged : bool
     ; mutable serial : int
+    ; mutable release_click : (unit -> unit) option
     }
 
-  let create () = { cancel = (fun () -> ()); dragged = false; serial = 0 }
+  let create () =
+    { cancel = (fun () -> ()); dragged = false; serial = 0; release_click = None }
   let cancel session = session.cancel ()
   let dragged session = session.dragged
 
   let reset session =
     session.serial <- session.serial + 1;
+    Option.iter (fun remove -> remove ()) session.release_click;
+    session.release_click <- None;
     session.dragged <- false
 
-  let start session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
+  (* A completed drag still produces the browser click belonging to its
+     release. LUI turns that click into a typed press asynchronously, by
+     which time the drop may already have remounted the pressed header, so
+     a press-time state check alone is too late. Suppress only the click at
+     the release position, in capture phase before it can become a press.
+     Escape can end a drag before the primary pointer is released, so the
+     release position may have to be observed first. A fresh pointer or
+     keyboard activation ends the old gesture before that activation is
+     dispatched. *)
+  let suppress_release_click session release =
+    let dom = (Ui_services.get ()).dom in
+    let capture name = dom.subscribe_document_event ~capture:true name in
+    let serial = session.serial in
+    let listeners = ref [] in
+    let active = ref true in
+    let cleanup () =
+      if !active then begin
+        active := false;
+        List.iter (fun remove -> remove ()) !listeners;
+        listeners := [];
+        session.release_click <- None
+      end
+    in
+    let clear _ = reset session in
+    let position = ref release in
+    let finish () =
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if session.serial = serial then begin
+               cleanup ();
+               session.dragged <- false
+             end)
+           0)
+    in
+    let on_click (click : Ui_services.ev) =
+      match !position with
+      | Some (x, y)
+        when abs_float (click.x -. x) <= 1. && abs_float (click.y -. y) <= 1. ->
+          cleanup ();
+          click.prevent_default ();
+          click.stop_immediate ()
+      | Some _ | None ->
+          (* A mismatched click cannot be the release click. It is already a
+             fresh activation, so clear the old gesture before the click can
+             become a typed press. *)
+          clear click
+    in
+    listeners :=
+      [ capture "pointerdown" clear
+      ; dom.subscribe_window_event "pointercancel" clear
+      ; dom.subscribe_window_event "blur" clear
+      ; capture "keydown" (fun ev ->
+          match ev.key with
+          | Some ("Enter" | " ") -> clear ev
+          | _ -> ())
+      ; capture "click" on_click
+      ];
+    (match release with
+     | Some _ -> ()
+     | None ->
+         listeners :=
+           dom.subscribe_window_event "pointerup" (fun ev ->
+             if ev.button = 0 && !position = None then begin
+               position := Some (ev.x, ev.y);
+               finish ()
+             end)
+           :: !listeners);
+    session.release_click <- Some cleanup;
+    finish
+
+  (* [~ghost:false] skips the floating label, for surfaces that move the
+     dragged item itself. *)
+  let start ?(ghost = true) session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
     reset session;
     let serial = session.serial in
@@ -195,11 +307,6 @@ module Pointer = struct
     let last_event = ref None in
     let listeners = ref [] in
     let frame = ref None in
-    let release_listener = ref None in
-    let cancel_release_listener () =
-      Option.iter (fun remove -> remove ()) !release_listener;
-      release_listener := None
-    in
     let clear_after_click () =
       ignore
         (Ui_services.timers_timeout
@@ -214,27 +321,20 @@ module Pointer = struct
       session.cancel <- (fun () -> ());
       List.iter (fun remove -> remove ()) !listeners;
       listeners := [];
-      cancel_release_listener ();
       if session.dragged then Preview.hide ()
     in
     let abort ?(wait_for_release = false) () =
       stop ();
       session.dragged <- true;
       if wait_for_release then begin
-        let on_release (event : Ui_services.ev) =
-          if event.Ui_services.button = 0 then begin
-            cancel_release_listener ();
-            clear_after_click ()
-          end
-        in
-        release_listener := Some (subscribe "pointerup" on_release);
-        session.cancel <- cancel_release_listener
+        let (_ : unit -> unit) = suppress_release_click session None in
+        session.cancel <- (fun () -> reset session)
       end
       else clear_after_click ();
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
-      Preview.show ~label ~x:event.x ~y:event.y;
+      if ghost then Preview.show ~label ~x:event.x ~y:event.y;
       move event
     in
     let next_frame () =
@@ -245,7 +345,7 @@ module Pointer = struct
     in
     let on_move (event : Ui_services.ev) =
       if session.dragged then begin
-        if event.buttons land 1 = 0 then abort ~wait_for_release:true ()
+        if event.buttons land 1 = 0 then abort ()
         else begin
           last_event := Some event;
           if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
@@ -262,8 +362,11 @@ module Pointer = struct
         let was_dragged = session.dragged in
         stop ();
         if was_dragged then begin
+          let finish_release =
+            suppress_release_click session (Some (event.x, event.y))
+          in
           drop event;
-          clear_after_click ()
+          finish_release ()
         end
       end
     in

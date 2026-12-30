@@ -378,13 +378,25 @@ let resolve_recur_frequency (db : db) (ent : entity)
             "logseq.property/default-value",
             Ref_to (Lookup_ref ("block/uuid", Uuid dvb_uuid))) ])
 
+let resolve_recur_unit (db : db) (ent : entity) : entity option =
+  match Ldb.ref_ent ent "logseq.property.repeat/recur-unit" with
+  | Some _ as explicit -> explicit
+  | None ->
+      (* The repeat picker displays the built-in Day default without
+         writing it to the block. Honor the property default here as
+         well; otherwise completing such a task only reopens it. *)
+      Option.bind
+        (entity db (Ident "logseq.property.repeat/recur-unit"))
+        (fun property ->
+           Ldb.ref_ent property "logseq.property/default-value")
+
 (* cljs compute-reschedule-property-tx *)
 let compute_reschedule_property_tx (db : db) (ent : entity)
     (property_ident : string) : tx_op list =
   let frequency, default_value_tx_data =
     resolve_recur_frequency db ent
   in
-  let unit = Ldb.ref_ent ent "logseq.property.repeat/recur-unit" in
+  let unit = resolve_recur_unit db ent in
   let repeat_type =
     match
       Option.bind

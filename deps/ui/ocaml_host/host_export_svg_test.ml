@@ -18,7 +18,7 @@ let text_style ?(size = 16.) content color =
   Text { content; style = { size = Some size; weight = Some 300; line_height = Some 20.; color = Some color; mono = false; align = None } }
 
 let () =
-  let canvas =
+  let canvas layout =
     Canvas
       { children =
           [| Canvas_path
@@ -32,7 +32,7 @@ let () =
                      { label = "node"; on_press = 1; variant = Ghost; icon = None;
                        children =
                          [| Column
-                              { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
+                              { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
                                 width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
@@ -41,7 +41,10 @@ let () =
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
   in
-  let tree = Overlay { alignment = Center; children = [| Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } |] } in
+  check "SVG rejects unavailable measured child frames"
+    (Host_export_svg.render ~width:100. ~height:80. (canvas (Some "pair")) = None);
+  let canvas = canvas None in
+  let tree = Overlay { alignment = Center; children = [| Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } |] } in
   match Host_export_svg.render ~width:100. ~height:80. tree with
   | None ->
       check "nested canvas serializes" false

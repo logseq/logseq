@@ -30,17 +30,27 @@ let toast_item (t : Model.toast) : t =
   let duration =
     Option.value t.toast_duration ~default:(
     if kind = "error" || Option.is_some t.toast_code then 0
+    else if kind = "warning" then 5000
     else if t.toast_key = None then 1500 else 2000)
   in
   let dismiss () = Toast.dismiss t.toast_id in
   let status =
     icon ~key:"ti-icon" ~name:(toast_icon kind) ~width:20 ~height:20
       ~margin_top:6 ~foreground:(toast_icon_color kind) [] in
-  let close =
-    Ui_components.icon_button ~key:"ti-close" ~variant:`ghost ~size:`icon
+  let control key icon label action =
+    Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
       ~width:32 ~height:32 ~corner_radius:6
       ~foreground:"color-mix(in oklab, var(--lui-c-foreground) 50%, transparent)"
-      ~label:(I18n.t "ui/close") ~on_press:(fun _ -> dismiss ()) ~icon:(`app "x") [] in
+      ~label ~on_press:(fun _ -> action ()) ~icon:(`app icon) [] in
+  let close =
+    let dismiss_button = control "ti-close" "x" (I18n.t "ui/close") dismiss in
+    match t.toast_code with
+    | Some _ -> dismiss_button
+    | None ->
+        row ~gap:0
+          [ control "ti-copy" "copy" (I18n.t "ui/copy-to-clipboard")
+              (fun () -> Ui_services.clipboard_copy t.toast_text)
+          ; dismiss_button ] in
   let content, body_action =
     match t.toast_code with
     | None when reserved ->
@@ -73,6 +83,7 @@ let toast_item (t : Model.toast) : t =
   let body = Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
       ; Ui_components.Prop.line_height "1.25rem"
+      ; Ui_components.Prop.user_select `text
       ; Ui_components.Prop.opacity 0.9 ] content in
   toast ~key:("toast-" ^ string_of_int t.toast_id)
     ~padding:12 ~data_attrs:["role", "dialog"] ~duration ~label:t.toast_text

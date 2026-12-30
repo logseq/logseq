@@ -280,6 +280,11 @@
   gap: 0.25rem;
 }
 
+/* Keyboard focus keeps the menu highlight without the pointer warning. */
+.ui__dropdown-menu-item[data-page-action="delete"]:focus-within:not(:hover) {
+  --lui-current-hover-fg: currentColor;
+}
+
 /* menu item internals — cljs keeps labels on one line (menu sizes to
    content); LUI's flex shrink would wrap two-word labels. The kind emits
    .lui-menu-item-label; .menu-item-label remains for imperative markup */
@@ -448,21 +453,8 @@
 /* the 280px/240px widths moved onto the popover emitters as ~width
    (page_menu.ml, popups_view.ml) */
 
-/* color swatch row + heading row inside the block context menu */
-.ls-cm-colors,
-.ls-cm-headings {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  padding-left: 0.5rem;
-  padding-right: 0.5rem;
-}
-
-.ls-cm-headings {
-  padding-top: 0.25rem;
-  padding-bottom: 0.5rem;
-}
+/* Color swatch and heading row geometry is typed in popups_view.ml so
+   web and native use the same menu-row metrics. */
 
 /* ---- cmdk palette ----------------------------------------------------- */
 
@@ -1163,7 +1155,7 @@ select.form-select {
   content: '*';
   position: absolute;
   bottom: 10px;
-  right: 4px;
+  right: 7px;
   width: 7px;
   height: 7px;
   border-radius: 9999px;
@@ -1469,9 +1461,7 @@ select.form-select {
   padding: 0.25rem 0.5rem;
 }
 
-.ui__dropdown-menu-item.del,
-
-.property-key {
+.ui__dropdown-menu-item.del {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1582,26 +1572,9 @@ select.form-select {
   opacity: 1;
 }
 
-/* cljs .ls-table-resize-handle: absolute col-resize grip on the cell's
-   right edge, invisible until hover */
 .ls-table-resize-handle {
-  position: absolute;
-  top: 0;
-  right: -0.125rem;
-  width: 0.25rem;
-  height: 100%;
   cursor: col-resize;
-  background: var(--accent-08, var(--ls-accent-color));
-  border-radius: 0.25rem;
-  opacity: 0;
-}
-
-.ls-table-resize-handle:hover {
-  opacity: 0.7;
-}
-
-.ls-table-resize-handle:active {
-  opacity: 1;
+  touch-action: none;
 }
 
 .ls-table-row div,
@@ -1634,6 +1607,11 @@ select.form-select {
    block-highlight */
 .ls-table-row.ls-block.selected {
   background-color: hsl(var(--muted));
+}
+
+/* The web checkbox paints its checked face on the inner input. */
+:is(.ls-table-cell:not([data-table-row-select]), .ls-gallery-card-property) .lui-checkbox-control:checked {
+  background-color: hsl(var(--muted-foreground));
 }
 
 /* cljs table text is text-sm (14px/20px) — LUI rows inherited the
@@ -1684,6 +1662,11 @@ select.form-select {
 
 /* cljs ls-view-head: count/tabs left, view-actions right on one row
    (flex flex-1 flex-nowrap items-center justify-between gap-1) */
+
+/* Drag the selected tab to reorder. Swiping other tabs scrolls the strip. */
+.ls-view-tab[aria-pressed='true'] {
+  touch-action: pan-y pinch-zoom;
+}
 
 .ls-view-head-left {
   display: flex;
@@ -1819,10 +1802,6 @@ html[data-theme=light] {
   --destructive-foreground: 210 40% 98%;
   --border: 300 1% 92%;
 }
-
-/* cljs .ls-page-icon button: text-muted-foreground 38px glyph offset
-   8px inside a 46px wrap (self-start) — LUI's ghost button rendered
-   near-black, 40px, flush top */
 
 .ls-page-icon .lui-button.ui__button:hover {
   color: hsl(var(--foreground));

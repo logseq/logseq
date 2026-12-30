@@ -176,7 +176,6 @@
  :cmdk.action/create "Vytvoriť"
  :cmdk.action/filter "Filtr"
  :cmdk.action/open "Otvoriť"
- :cmdk.action/open-in-sidebar "Otvoriť v postranním panelu"
  :cmdk.action/search "Hľadať"
  :cmdk.action/trigger "Spustiť"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Stlačte {1} na vymazanie filtra hľadania"
  :cmdk.tip/filter-results "Stlačte {1} na filtrovanie výsledkov hľadania"
  :cmdk.tip/label "Tip:"
- :cmdk.tip/open-sidebar "Stlačte {1} na otvorenie hľadania v postrannom paneli"
 
  :collaboration/email-address "E-mailová adresa"
  :collaboration/invite "Pozvať"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "HTML odkaz"
  :command.editor/insert-youtube-timestamp "Vložiť časovú značku z YouTube"
  :command.editor/italics "Kurzíva"
- :command.editor/jump "Prejsť"
  :command.editor/kill-line-after "Odstrániť riadok za pozíciou kurzora"
  :command.editor/kill-line-before "Odstrániť riadok pred pozíciou kurzora"
  :command.editor/left "Posunúť kurzor doľava/Otvoriť vybraný blok na začiatku"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Vytvoriť nový blok"
  :command.editor/new-line "Nový riadok v aktuálnom bloku"
  :command.editor/open-edit "Upraviť vybraný blok"
- :command.editor/open-link-in-sidebar "Otvoriť odkaz v bočnom paneli"
- :command.editor/open-selected-blocks-in-sidebar "Otvoriť vybrané bloky v panelu"
  :command.editor/outdent "Zrusiť odsadenie bloku"
  :command.editor/paste-text-in-one-block-at-point "Prilepiť text do jedného bloku na danom mieste"
  :command.editor/quick-add "Rychle přidat"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Spustiť príkaz GIT"
 
- :command.sidebar/clear "Vymazať všetko na pravom bočnom paneli"
- :command.sidebar/close-top "Zavrieť hornú položku na pravom bočnom paneli"
- :command.sidebar/open-today-page "Otvoriť dnešnú stránku v pravom bočnom paneli"
 
  :command.ui/clear-all-notifications "Vymazat všetky oznámenia"
  :command.ui/customize-appearance "Přizpůsobit vzhled"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Inštalovať doplnky z plugins.edn"
  :command.ui/select-theme-color "Vybrať dostupné farby motívu"
  :command.ui/toggle-brackets "Prepnúť zobrazenie zátvoriek"
- :command.ui/toggle-contents "Zobraziť/Skryť obsah na bočnom paneli"
  :command.ui/toggle-document-mode "Zobraziť/Skryť režim dokumentu"
  :command.ui/toggle-help "Zobraziť/Skryť pomocníka"
  :command.ui/toggle-left-sidebar "Zobraziť/Skryť ľavý bočný panel"
- :command.ui/toggle-right-sidebar "Zobraziť/Skryť pravý bočný panel"
  :command.ui/toggle-settings "Prepnúť nastavenia"
  :command.ui/toggle-theme "Prepínať medzi tmavým/svetlým motívom"
  :command.ui/toggle-wide-mode "Prepnúť širokouhlý režim"
@@ -728,8 +718,6 @@
  :help/handbook "Príručka"
  :help/learn-more "Zistiť viac"
  :help/markdown-syntax "Syntax Markdownu"
- :help/open-link-in-sidebar "Otvoriť odkaz v bočnom paneli"
- :help/open-link-in-sidebar-action "Shift+klik na odkaz"
  :help/privacy "Zásady ochrany osobných údajov"
  :help/reference-autocomplete "Automatické dopĺňanie referencie na stránku"
  :help/release-notes "Poznámky k vydaniu"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} súborů přeskočeno. Podrobnosti v konzole."
  :import/cannot-import-block-into-non-block-entity "Nemožno importovat blok do entity, která není blokem."
  :import/db-edn-desc "Importovať export EDN z DB grafu do nového DB grafu"
- :import/db-edn-title "EDN do DB grafu"
  :import/debug-transit-desc "Importovať ladiaci transit súbor do nového DB grafu"
- :import/debug-transit-title "Ladiaci Transit"
  :import/default-db-graph-behavior "Predvolený chování DB grafu"
  :import/empty-graph-name "Názov grafu nemôže byť prázdný."
  :import/extract-inline-code-snippets "Extrahovat inline kód jako podbloky"
@@ -935,7 +921,6 @@
  :nav/graph "Graf"
  :nav/help "Pomoc"
  :nav/home "Domov"
- :nav/invalid-jump-error "Neplatný skok"
  :nav/journals "Denníky"
  :nav/plugins "Pluginy"
  :nav/search "Hľadať"
@@ -952,11 +937,6 @@
 
  :notification/copied "Skopírované"
 
- :onboarding.import/desc "Popis importu"
- :onboarding.import/sqlite-desc "Import z databáze SQLite"
- :onboarding.import/title "Import"
-
- :onboarding.import-option/desc "Můžete importovat data z jiných aplikací"
  :onboarding.import-option/title "Import dat"
 
  :onboarding.setup/desc "Pracovný priestor pre vaše znalosti"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Automatická aktualizácia"
  :settings.advanced/developer-mode "Režim pre vývojárov"
  :settings.advanced/developer-mode-desc "Režim pre vývojárov pomáha prispievateľom a vývojárom doplnkov efektívnejšie testovať integráciu s Logseq."
- :settings.advanced/disable-sentry "Odoslať údaje o používaní a diagnostiku do Logseq"
- :settings.advanced/disable-sentry-desc "Logseq nebude nikdy zhromažďovať vašu lokálnu databázu grafov ani predávať vaše údaje."
  :settings.advanced/network-proxy "Sieťová proxy"
  :settings.advanced/server-url-warning "Vaše autentifikačné tokeny Logseq budú odoslané na tento server, preto používajte iba dôveryhodnú URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigácia"
  :sidebar.left/recent-pages "Nedávne"
 
- :sidebar.right/close "Zavrieť panel"
- :sidebar.right/close-all "Zavrieť všetky panely"
- :sidebar.right/close-others "Zavrieť ostatné panely"
- :sidebar.right/collapse "Zbaliť panel"
- :sidebar.right/collapse-all "Zbaliť všetky panely"
- :sidebar.right/collapse-others "Zbaliť ostatné panely"
- :sidebar.right/expand "Rozbaliť panel"
- :sidebar.right/expand-all "Rozbaliť všetky panely"
- :sidebar.right/more "Viac"
- :sidebar.right/open "Otvoriť v bočnom paneli"
- :sidebar.right/open-as-page "Otvoriť ako stránku"
- :sidebar.right/resize-handle "Nástroj na zmenu veľkosti pravého bočného panelu"
- :sidebar.right/toggle "Prepnúť pravý panel"
 
  :storage/invalid-data-writing "Neplatný zápis dat."
  :storage/sqlitedb-error "Chyba SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Stránka bola odstránená {1}"
  :storage.recycle/readonly "Koš (iba pro čtení)"
  :storage.recycle/restore "Obnoviť"
- :storage.recycle/retention-desc "Odstránené stránky a bloky tu zostanú, kým sa neobnovia alebo nebudú po 30 dňoch automaticky vyčistené."
+ :storage.recycle/retention-desc "Odstránené stránky tu zostanú, kým sa neobnovia alebo nebudú po 30 dňoch automaticky vyčistené. Bežné odstránenie bloku je trvalé."
  :storage.recycle/title "Kôš"
 
  :sync/assets-downloading-count "Sťahovanie majetku ({1})"

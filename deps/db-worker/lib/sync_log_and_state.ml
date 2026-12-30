@@ -5,7 +5,7 @@
 let rtc_log : Wire.t ref = ref Wire.Nil
 
 let allowed_types =
-  [ "rtc.log/upload"; "rtc.log/download"; "rtc.log/checksum-mismatch"
+  [ "rtc.log/upload"; "rtc.log/download"; "rtc.log/repair"; "rtc.log/checksum-mismatch"
   ; "rtc.log/tx-rejected"; "rtc.asset.log/upload-assets"
   ; "rtc.asset.log/download-assets"; "rtc.asset.log/remove-assets"
   ; "rtc.asset.log/asset-too-large"

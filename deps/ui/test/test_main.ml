@@ -3,24 +3,91 @@
 
 open Test_check
 
+let () = Installed_plugins.install ()
+
 (* pin the suite to a macOS platform string — decorate_binding renders
    mod as ⌘ on mac and ctrl elsewhere; node's real navigator.platform
    reports the host OS, making the check host-dependent *)
 let () =
   [%mel.raw
-    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel'})"]
+    "Object.defineProperty(globalThis.navigator,'platform',{value:'MacIntel',writable:true})"]
 
 (* The Node host has an in-memory clipboard, not an operating-system clipboard. *)
 let () =
   [%mel.raw {|(() => {
     let text = "";
     Object.defineProperty(globalThis.navigator, "clipboard", {writable: true, configurable: true, value: {
-      writeText(value) { text = value; return Promise.resolve(); },
+      writeText(value) { text = value; globalThis.__luiTestClipboardText = value; return Promise.resolve(); },
       readText() { return Promise.resolve(text); }
     }});
+    globalThis.__luiTestClipboardText = "";
   })()|}]
 
+let test_clipboard_text () : string =
+  [%mel.raw "globalThis.__luiTestClipboardText || ''"]
+
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
+
+(* Graph switching reuses the target graph's saved leaf as its destination.
+   The chooser itself is not graph content: restoring it would send every
+   row click straight back to All graphs. *)
+let test_all_graphs_not_initial_destination () =
+  let module L = Layout_model in
+  let layout = L.of_page (L.Screen All_graphs) in
+  let scheduler = Signal.scheduler () in
+  let st =
+    { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
+    ; gen = Signal.state scheduler 0
+    ; repo = None
+    ; last_synced_route = None
+    ; enabled = true
+    ; restore_pending = false
+    ; persisted_layout = layout
+    }
+  in
+  check "all graphs is not an initial graph destination"
+    (Layout_state.current_hash ~initial:true st = None);
+  check "the visible all graphs pane still owns its explicit hash"
+    (Layout_state.current_hash st = Some "#/graphs")
+
+let () = test_all_graphs_not_initial_destination ()
+
+(* Consume the native benchmark's Transit rows through the palette's actual
+   visibility and grouping logic. Only selectable node UUIDs are scored. *)
+let () =
+  if [%mel.raw "process.argv.includes('--search-baseline')"] then begin
+    let module C = Cmdk_state in
+    C.services_ref := Some (Cmdk_host.services ());
+    let input : string = [%mel.raw "require('node:fs').readFileSync(0, 'utf8')"] in
+    let replay line =
+      match String.split_on_char '\t' line with
+      | [key; q; scope; backend; payload] ->
+          let result = Transit.of_string payload in
+          let source_rows =
+            Option.get (Wire.get result "items") |> Wire.elems |> List.filter (C.keep_cmdk_row q)
+          in
+          let total = Option.get (Wire.map_get_int result "matched-count") in
+          let items = List.mapi (fun i row -> C.item_of_row row i) source_rows in
+          let filter = if scope = "" then None else Some C.G_current_page in
+          let view = { C.initial_view with input = q; open_ = true; filter } in
+          let groups = C.group_order ~source_rows view q items total in
+          let visible =
+            C.flat_items { view with groups } |> Array.to_list
+            |> List.filter_map (fun (item : C.item) ->
+                match item.act with
+                | C.Open_page id | C.Open_block id -> Some id
+                | _ -> None)
+          in
+          String.concat "\t" [key; backend; String.concat "," visible]
+      | _ -> failwith "invalid search baseline input"
+    in
+    let write : string -> unit = [%mel.raw "s => require('node:fs').writeFileSync(1, s)"] in
+    String.split_on_char '\n' input |> List.filter ((<>) "") |> List.map replay
+    |> String.concat "\n" |> write;
+    [%mel.raw "process.exit(0)"]
+  end
 
 let () =
   let text = {js|中😀|js} in
@@ -30,6 +97,8 @@ let () =
   check "layout rejects an unmatched surrogate" (Layout_json.parse {|"\ud83d\u0041"|} = None);
   eqs "collaborator initials preserve a ZWJ sequence" {js|👩‍💻|js}
     (Collaborators.initials {js|👩‍💻 Li|js});
+  eqs "collaborator colors match uniqolor for UTF-16 surrogate pairs" "#90e28350"
+    (Collaborators.uuid_color text);
   let prefix = String.make 25 'a' in
   eqs "tab clipping preserves an astral character at the cutoff"
     (prefix ^ {js|😀…|js})
@@ -46,6 +115,11 @@ let () =
     {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "block labels use readable reference names and preserve literal code"
+    {js|See 中😀x and `[[literal]]` [[unfinished|js}
+    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
+  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}
@@ -74,6 +148,50 @@ let () =
   check "Zotero file URLs encode UTF-8 under Melange"
     (Render_inline.zotero_file_url {js|C:\\Zotero\\é #.pdf|js}
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
+
+let () =
+  check "HTML sanitizer removes executable surfaces"
+    (Render_html_safety.sanitize_attrs ~tag:"iframe"
+       [ "srcdoc", "<script>alert(1)</script>"
+       ; "src", "java&#115cript:alert(1)"
+       ; "onload", "alert(1)" ]
+     = []
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+       = [ "src", "data:image/png;base64,AAAA"; "alt", "safe" ]
+    && Render_html_safety.sanitize_attrs ~tag:"svg"
+         [ "viewBox", "0 0 10 10" ]
+       = [ "viewBox", "0 0 10 10" ]
+    && Render_html_safety.sanitize_attrs ~tag:"iframe"
+         [ "SRC", "https://example.com/embed" ]
+       = [ "src", "https://example.com/embed" ]
+    && Render_html_safety.sanitize_attrs ~tag:"img"
+         [ "src", "  data:image/png;base64,AAAA  " ]
+       = [ "src", "  data:image/png;base64,AAAA  " ]
+    && Logseq_el.attrs_json [ "title", "a\rb" ] = "{\"title\":\"a\\rb\"}"
+    && not (Render_html_safety.allowed_tag "script"))
+
+let () =
+  let install_emoji_data : unit -> unit = [%mel.raw
+    "function () { window.__emojiData = require('@emoji-mart/data') }"] in
+  install_emoji_data ();
+  let emoji_tokens source =
+    List.filter
+      (fun (tok : Render_inline.span_tok) ->
+        match tok.tok_spec with
+        | Render_inline.Rs_atomic (_, "ed-emoji") -> true
+        | _ -> false)
+      (Render_inline.match_tokens source)
+  in
+  check "numeric clock fragments are not inline emoji tokens"
+    (emoji_tokens "zz71typed time 12:44:15 end" = []
+    && emoji_tokens "01:02:03 middle 12:44:15" = []);
+  check "unknown shortcodes remain source text"
+    (emoji_tokens "unknown :notarealemoji71: end" = []
+    && Render_inline.plain_text "unknown :notarealemoji71: end" = Some "unknown :notarealemoji71: end"
+    && Render_inline.plain_text "underscored :_draft_: end" = Some "underscored :_draft_: end");
+  check "valid emoji ids and aliases remain inline emoji tokens"
+    (List.length (emoji_tokens "valid :smile: numeric :100: alias :thumbsup:") = 3)
 
 let () =
   check "Hours that overflow seconds produce no timestamp"
@@ -156,21 +274,68 @@ let outcome_tag = function
   | Editor_cmds.Unknown c -> "unknown:" ^ c
   | Editor_cmds.No_target -> "no-target"
 
-let rec cmds_after n f =
-  ignore
-    (Js.Promise.(resolve () |> then_ (fun () ->
-         if n <= 0 then (f (); Js.Promise.resolve ())
-         else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
+let test_db_hooks () =
+  let repo = "logseq_db_hooks" and uuid = "00000000-0000-0000-0000-000000000099" in
+  let previous = !Runtime.read_model in
+  let capture : (string -> Js.Json.t -> unit) -> (unit -> unit) =
+    [%mel.raw {|function (receive) {
+      const prior = window.LSPluginCore;
+      window.LSPluginCore = {hookDb(name, payload) { receive(name, payload) }};
+      return () => { window.LSPluginCore = prior };
+    }|}] in
+  let events = ref [] in
+  let restore = capture (fun name data ->
+    events := (name, Json.get "txData" (Sdk_json.of_js data)) :: !events) in
+  let block_key = "hook:db:block_" ^ String.map (function '-' -> '_' | c -> c) uuid in
+  let hook method_name key =
+    ignore ((List.assoc method_name Plugin_host.api_methods)
+      (Js.Json.string "hooks") (Js.Json.string key) Js.Json.null Js.Json.null) in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some repo });
+  Fun.protect ~finally:(fun () ->
+    hook "uninstall_plugin_hook" "all"; restore (); Runtime.read_model := previous) (fun () ->
+      let fire tx =
+        events := [];
+        let open Wire in
+        let block = Map [kw "block/uuid", Uuid uuid] in
+        Plugin_host.fire_db_hooks (Map [kw "repo", String repo; kw "tx-data", tx;
+          kw "delta", Map [kw "blocks", Map [Uuid uuid, block]]]) in
+      let both value = !events = ["block:" ^ uuid, Some value; "changed", Some value] in
+      fire Wire.Nil;
+      check "no DB hook work without subscribers" (!events = []);
+      hook "install_plugin_hook" block_key;
+      fire Wire.Nil;
+      check "a block listener alone gets the change" (!events = ["block:" ^ uuid, Some (Json.Array [||])]);
+      hook "install_plugin_hook" "hook:db:changed";
+      fire Wire.(Array [Array [Int 4; kw "block/tags"; Int 5; Int 8; Bool true];
+                        Array [Int 4; kw "block/title"; String "old"; Int 8; Bool false]]);
+      check "DB and block hooks preserve datom attributes and retractions"
+        (both Json.(Array [|Array [|Number 4.; String ":block/tags"; Number 5.; Number 8.; Bool true|];
+                           Array [|Number 4.; String ":block/title"; String "old"; Number 8.; Bool false|]|]));
+      fire Wire.Nil;
+      check "oversized transactions keep the block notification" (both (Json.Array [||])))
+
+let test_webview_activation () =
+  let messages () =
+    let window = Stub_dom.rec_r (Stub_dom.window ()) in
+    List.length (List.filter (fun l -> l.Stub_dom.l_name = "message") window.listeners) in
+  let before = messages () in
+  let register id = Webview_host.register_builtin ~id ~name:id ~entry:(id ^ ".html") [] in
+  register "webview-first";
+  eqi "first webview installs its transport" (before + 1) (messages ());
+  Webview_host.detach "webview-first";
+  register "webview-second";
+  eqi "webviews share one transport" (before + 1) (messages ())
 
 let test_editor_cmds () =
-  let clip = ref [] and side = ref [] and dialogs = ref []
+  let clip = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
   let invokes = ref [] in
   let prev_model = !Runtime.read_model in
   Editor_cmds.install_host
     { Editor_cmds.clipboard_write = (fun s -> clip := !clip @ [ s ])
-    ; open_right_sidebar = (fun u -> side := !side @ [ u ])
     ; pick_files = (fun () -> incr picked)
+    ; show_file_in_folder =
+        Editor_cmds.Supported (fun uuid -> reveals := !reveals @ [ uuid ])
     ; exec_plugin_ctx =
         Editor_cmds.Supported
           (fun ~uuid ~plugin ~key ->
@@ -220,6 +385,8 @@ let test_editor_cmds () =
               f ();
               Runtime.read_model := prev_model;
               ignore (Fake_worker.install Test_drive.worker_handler);
+              test_db_hooks ();
+              test_webview_activation ();
               Js.log
                 (Printf.sprintf
                    "%d checks, %d failures, %d expected-failures, %d unexpected-passes"
@@ -238,7 +405,7 @@ let test_editor_cmds () =
                         ~scope:"main" ~base:"Copy me" ())
                     u }))
     ; clipboard = (fun () -> !clip)
-    ; sidebars = (fun () -> !side)
+    ; reveals = (fun () -> !reveals)
     ; dialogs = (fun () -> !dialogs)
     ; picked = (fun () -> !picked)
     ; plugin_calls = (fun () -> !plugs)
@@ -315,7 +482,27 @@ let test_move () =
   (* dedup: same uuid twice behaves like once *)
   let dup = Model.move_selected_top_blocks p [ "b"; "b" ] true in
   eq "dup selection deduped" [ "2"; "1"; "3"; "4" ] (titles dup)
-    (String.concat ",")
+    (String.concat ",");
+  let first = block "a" "First" in
+  let children = [first; block "b" "Second"; block "c" "Third"; block "d" "Fourth"] in
+  let outline = [block ~children "value" "Description"] in
+  let order label expected result =
+    let parent = List.hd (Option.get result) in
+    eq label expected (List.map (fun b -> b.Model.block_title) parent.Model.block_children)
+      (String.concat ",")
+  in
+  let move ids placement = Model.reorder_in_blocks outline ids placement in
+  order "nested pair up" ["First"; "Third"; "Fourth"; "Second"] (move ["c"; "d"] `Up);
+  order "nested pair down" ["First"; "Fourth"; "Second"; "Third"] (move ["b"; "c"] `Down);
+  order "drop at top" ["Fourth"; "First"; "Second"; "Third"] (move ["d"] (`Before "a"));
+  order "drop after sibling" ["First"; "Third"; "Second"; "Fourth"] (move ["b"] (`After "c"));
+  check "skip partial sibling moves" (move ["value"; "b"] `Up = None);
+  check "skip cross-parent drops" (move ["b"] (`After "value") = None);
+  check "skip non-contiguous drops" (move ["a"; "c"] (`After "d") = None);
+  let result = Model.delete_selected_in_blocks outline ["b"; "d"] in
+  order "delete nested selection" ["First"; "Third"] result;
+  check "preserve unrelated row identity"
+    (List.hd (List.hd (Option.get result)).Model.block_children == first)
 
 (* ---- Update.update ---- *)
 
@@ -387,7 +574,46 @@ let test_decode () =
   eqs "child title" "child" (List.hd b.block_children).block_title;
   (* block/name fallback when block/title missing *)
   let w2 = Wire.Map [ (Wire.kw "block/name", Wire.String "nm") ] in
-  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title
+  eqs "name fallback" "nm" (Decode.block_of_wire w2).block_title;
+  (* Linked-reference rows use the same embed projection as page
+     outlines. Static rows must project nested embed descendants too;
+     otherwise the empty synthetic link row renders as a blank bullet. *)
+  let nested_target =
+    Decode.block_of_wire
+      (Wire.Map
+         [ (Wire.kw "block/uuid", Wire.String "nested-target")
+         ; (Wire.kw "block/title", Wire.String "Nested target") ])
+  in
+  let nested_host =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "nested-host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 43) ]) ])) with
+      Model.block_embed_children = [ nested_target ] }
+  in
+  let target =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "target")
+            ; (Wire.kw "block/title", Wire.String "Linked source") ])) with
+      Model.block_children = [ nested_host ] }
+  in
+  let host =
+    { (Decode.block_of_wire
+         (Wire.Map
+            [ (Wire.kw "block/uuid", Wire.String "host")
+            ; (Wire.kw "block/title", Wire.String "")
+            ; ( Wire.kw "block/link"
+              , Wire.Map [ (Wire.kw "db/id", Wire.Int 42) ]) ])) with
+      Model.block_embed_children = [ target ] }
+  in
+  check "wire embed retains its link id" (host.Model.block_link = Some 42);
+  let rendered = Editor_state.rendered_block_tree ~scope:"linked-references" host in
+  eqs "wire embed projects linked content" "Linked source" rendered.block_title;
+  eqs "wire embed projects nested linked content" "Nested target"
+    (List.hd rendered.block_children).block_title
 
 (* ---- Wire helpers ---- *)
 
@@ -487,9 +713,11 @@ let test_router () =
     (Router.parse_path "page/my%20page" = Page "my page");
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
-  (* master parity: only /page/* routes exist; a block uuid inside the
-     page segment resolves to the zoom view at load time, while /block/*
-     itself is an unknown route *)
+  (* A block uuid inside the page segment resolves to the zoom view at load
+     time, while /block/* itself is an unknown route. *)
+  check "route page block deep link"
+    (Router.parse_path "page/foo/block/header%202"
+     = Page_block ("foo", "header 2"));
   check "route block is Not_found"
     (match Router.parse_path "block/abc-123" with
      | Not_found _ -> true
@@ -566,6 +794,17 @@ let test_update_loaders () =
   let m2 = Update.update m1 (Action.Page_loaded p) in
   check "page_loaded sets route_page"
     (m2.route_page = Some p && not m2.page_missing);
+  let reading = { m2 with phase = Ready; repo = Some "Books"; route = Model.Page "Reading list";
+                          page_ref_count = 3; unlinked_exists = true } in
+  let reopen repo = Update.update reading (Action.Boot_graph_ready (repo, Wire.Map [])) in
+  let switching = reopen "Travels" in
+  check "the incoming graph never shows the previous page or its reference views while loading"
+    (switching.repo = Some "Travels" && switching.route <> reading.route
+     && switching.route_page = None && not switching.page_missing
+     && switching.page_ref_count = 0 && not switching.unlinked_exists);
+  let same = reopen "Books" in
+  check "reopening the same graph keeps its current page"
+    (same.route = reading.route && same.route_page = Some p);
   let m3 = Update.update m2 Action.Page_load_failed in
   check "page_load_failed clears page + flags missing"
     (m3.route_page = None && m3.page_missing);
@@ -616,11 +855,7 @@ let test_update_popups2 () =
   check "unlinked open toggles off" (not m8.unlinked_open);
   check "unlinked open toggles back"
     (Update.update m8 Action.Unlinked_toggle_open).unlinked_open;
-  let m11 = Update.update m8 Action.Help_toggle in
-  check "help open" m11.help_open;
-  check "help toggle back"
-    (not (Update.update m11 Action.Help_toggle).help_open);
-  let m12 = Update.update m11 Action.Toasts_clear in
+  let m12 = Update.update m8 Action.Toasts_clear in
   check "toasts cleared" (m12.toasts = []);
   (* Navigate_to resets all page-local UI state *)
   let dirty =
@@ -722,6 +957,20 @@ let test_edn2 () =
     check "EDN rejects invalid tagged values"
       (try ignore (Edn.parse source); false with Edn.Parse_error _ -> true))
     ["#uuid nil"; "#inst \"not a date\""];
+  let regex = {|#"\s+\uD83D\uDE00x"|} in
+  check "EDN preserves regex escapes across a query round trip"
+    (Edn.to_string (Edn.parse_exact regex) = regex);
+  check "browser backups isolate literal percent escapes"
+    (Asset_store.asset_dir "logseq_db_A B" = "/A B/assets"
+     && Asset_store.asset_dir "logseq_db_Field%2fNotes" = "/Field%2fNotes/assets"
+     && Asset_store.asset_dir "logseq_db_Field%41" = "/Field%41/assets"
+     && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
+  check "EDN combines escaped surrogate pairs and keeps the next character"
+    (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
+  List.iter (fun source ->
+    check "EDN rejects malformed escapes and unterminated strings"
+      (try ignore (Edn.parse_exact source); false with Edn.Parse_error _ -> true))
+    [{|"\ud83dx"|}; {|"\ude00"|}; {|"\u000z"|}; {|"text|}];
   (* string escapes, both directions *)
   let s = "a\"b\\c\nd\te" in
   check "string escapes decode"
@@ -738,6 +987,15 @@ let test_edn2 () =
     (Edn.to_string (Wire.List [ Wire.Int 1; Wire.kw "a" ]));
   eqs "print int64" "42" (Edn.to_string (Wire.Int64 42L));
   eqs "print float" "2.5" (Edn.to_string (Wire.Float 2.5));
+  eqs "print whole float" "2.0" (Edn.to_string (Wire.Float 2.));
+  check "printed nonfinite floats round-trip as floats"
+    (List.for_all
+       (fun f ->
+         let printed = Edn.to_string (Wire.Float f) in
+         match Edn.parse printed with
+         | Wire.Float parsed -> Edn.to_string (Wire.Float parsed) = printed
+         | _ -> false)
+       [ Float.infinity; -.Float.infinity; Float.nan ]);
   check "EDN rejects odd map"
     (try ignore (Edn.parse "{:a 1 :dangling}"); false with Edn.Parse_error _ -> true);
   check "exact EDN accepts trailing discard"
@@ -906,6 +1164,13 @@ let test_block_parse2 () =
   check "only bracketed UUIDs contribute references in mixed text"
     (Block_parse.parse_title (literal ^ " [[" ^ uu ^ "]]")
      = (literal ^ " [[" ^ uu ^ "]]", refs, [], []));
+  check "follow link keeps the entire parenthesized destination"
+    (Editor_keys.link_at_caret "[label](link(abc)def)" 18 = Some (`Url "link(abc)def")
+     && Editor_keys.link_at_caret "[label](url(a(b)c)d)" 3 = Some (`Url "url(a(b)c)d")
+     && Editor_keys.link_at_caret {js|[字😀](link\\)end)|js} 2 = Some (`Url "link)end")
+     && Editor_keys.link_at_caret "[label](missing(close)" 2 = None);
+  let _, labels, _ = Title_refs.scan_title "[x](https://example.org/a(b)#chapter) #outside" in
+  check "a fragment after balanced parentheses stays inside the URL" (labels = ["outside"]);
   check "follow link ignores double parentheses"
     (Editor_keys.link_at_caret literal 4 = None
      && Editor_keys.link_at_caret "((plain))" 4 = None);
@@ -1045,6 +1310,108 @@ let () =
      Some author, None, false; Some author, Some other, false;
      Some author, Some author, true]
 
+let pdf_payload color =
+  let rect =
+    wmap
+      [ ("x1", Wire.Float 1.); ("y1", Wire.Float 2.)
+      ; ("x2", Wire.Float 3.); ("y2", Wire.Float 4.)
+      ; ("width", Wire.Float 100.); ("height", Wire.Float 200.) ]
+  in
+  wmap
+    [ ("page", Wire.Int 1)
+    ; ( "position"
+      , wmap
+          [ ("bounding", rect); ("rects", Wire.Array [ rect ])
+          ; ("page", Wire.Int 1) ] )
+    ; ("content", wmap [ ("text", Wire.String "pdf text") ])
+    ; ("properties", wmap [ ("color", Wire.kw color) ]) ]
+
+let test_annotation_writes ~finish =
+  let open Promise_ext in
+  let uuid = "00000000-0000-4000-8000-000000000123" in
+  let page = { (Test_check.page []) with Model.page_uuid = Some uuid } in
+  let origin = { Model.initial with repo = Some "A"; route = Model.Block_zoom uuid;
+                                    route_page = Some page } in
+  let highlight = Option.get (Decode.hl_of_wire (Some (pdf_payload "blue"))) in
+  let hl = { highlight with Model.hl_id = Some uuid } in
+  let saved = !model_stub and worker = !Runtime.worker and send = !Runtime.app_send
+  and hash = Ui_services.nav_hash () and gen = !Runtime.load_gen in
+  let writes = ref [] and switch_on = ref "" and deleted = ref false in
+  let start endpoint =
+    writes := [];
+    deleted := false;
+    switch_on := endpoint;
+    model_stub := origin;
+    Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=A")
+  in
+  Runtime.app_send := (fun action ->
+      model_stub := Update.update !model_stub action;
+      true);
+  ignore (Fake_worker.install (fun name args ->
+    if name = !switch_on then (
+      model_stub := { origin with repo = Some "B" };
+      Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=B"));
+    match name, args with
+    | "thread-api/get-property-closed-values", _ ->
+        Wire.Array [wmap ["block/title", Wire.String "blue"; "db/id", Wire.Int 42]]
+    | "thread-api/entity", _ -> wmap ["logseq.property.pdf/hl-value", pdf_payload "yellow"]
+    | "thread-api/apply-outliner-ops", [repo; ops; _] ->
+        if ops = Wire.Array [Outliner_ops.delete_blocks [uuid]] then deleted := true;
+        writes := (repo, ops) :: !writes;
+        wmap []
+    | "thread-api/get-blocks", _ when not !deleted ->
+        Wire.Array [wmap ["block", wmap ["block/uuid", Wire.Uuid uuid]]]
+    | _ -> Wire.Array []));
+  let settle () = Js.Promise.make (fun ~resolve ~reject:_ ->
+      ignore (Js.Global.setTimeout ~f:(fun () -> let value = () in resolve value [@u]) 0)) in
+  ignore (
+    start "thread-api/entity";
+    Pdf_assets.update_hl_block hl;
+    let* () = settle () in
+    check "A recolor cannot write a copied annotation in another graph" (!writes = []);
+    start "";
+    Pdf_assets.update_hl_block hl;
+    let* () = settle () in
+    check "A recolor writes both colors together and preserves the highlight"
+      (!writes = [Wire.String "A", Wire.Array
+          [Outliner_ops.set_block_property uuid "logseq.property.pdf/hl-color" (Wire.Int 42);
+           Outliner_ops.set_block_property uuid "logseq.property.pdf/hl-value" (pdf_payload "blue")]]);
+    start "thread-api/apply-outliner-ops";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "A late delete cannot clear the same annotation in another graph"
+      ((!model_stub).repo = Some "B" && (!model_stub).route_page = Some page);
+    start "";
+    Outliner_ops.schedule_save "00000000-0000-4000-8000-000000000456" "pending";
+    Pdf_assets.del_ref_block hl;
+    model_stub := Update.update origin (Action.Page_loaded page);
+    let* () = settle () in
+    check "A delete cancelled while saving keeps the annotation visible"
+      (not !deleted && (!model_stub).route_page = Some page);
+    start "";
+    Pdf_assets.del_ref_block hl;
+    model_stub := Update.update origin (Action.Page_loaded page);
+    let* () = settle () in
+    check "A refresh after submission cannot keep a deleted annotation visible"
+      (!deleted && (!model_stub).page_missing);
+    start "thread-api/get-blocks";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "A graph switch during the page refresh preserves the new graph"
+      ((!model_stub).repo = Some "B" && (!model_stub).route_page = Some page);
+    start "";
+    Pdf_assets.del_ref_block hl;
+    let* () = settle () in
+    check "Deleting the visible annotation clears the page"
+      ((!model_stub).page_missing && (!model_stub).route_page = None);
+    model_stub := saved;
+    Runtime.worker := worker;
+    Runtime.app_send := send;
+    Runtime.load_gen := gen;
+    Ui_services.nav_set_hash hash;
+    finish ();
+    Js.Promise.resolve ())
+
 let test_decode3 () =
   (* prop_label accepts scalar and entity-map values *)
   check "prop_label keyword"
@@ -1065,6 +1432,35 @@ let test_decode3 () =
        "k" = Some "s");
   check "prop_label miss"
     (Decode.prop_label (wmap []) "k" = None);
+  let stored color =
+    wmap ["id", Wire.String "original"; "properties",
+          wmap ["color", Wire.String color; "custom", Wire.Bool true]]
+  in
+  check "A recolor preserves string colors and unrelated annotation fields"
+    (Outliner_ops.pdf_highlight_color_ops ~uuid:"original" ~color:"blue" ~color_id:42
+       (wmap ["logseq.property.pdf/hl-value", stored "yellow"])
+     = Some [Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-color" (Wire.Int 42);
+             Outliner_ops.set_block_property "original" "logseq.property.pdf/hl-value" (stored "blue")]);
+  let annotation color_prop =
+    wmap
+      [ ("logseq.property.pdf/hl-value", pdf_payload "yellow")
+      ; ( "logseq.property.pdf/hl-color"
+        , wmap [ ("block/title", Wire.String color_prop) ] ) ]
+  in
+  (match Decode.annotation_hl_of_wire (annotation "blue") with
+   | Some hl ->
+       check "PDF annotation graph color overrides stale payload color"
+         (hl.Model.hl_color = Some "blue" && hl.hl_text = "pdf text")
+   | None -> check "PDF annotation decoded" false);
+  check "Decoded annotation blocks carry the authoritative PDF color"
+    ((Decode.block_of_wire (annotation "blue")).block_hl
+     |> Option.map (fun hl -> hl.Model.hl_color) = Some (Some "blue"));
+  (match Decode.annotation_hl_of_wire
+           (wmap [ ("logseq.property.pdf/hl-value", pdf_payload "yellow") ]) with
+   | Some hl ->
+       check "PDF annotation payload color remains the fallback"
+         (hl.Model.hl_color = Some "yellow")
+   | None -> check "PDF annotation fallback decoded" false);
   check "order_list lowercases"
     (Decode.order_list_type_of_wire
        (wmap [ ("logseq.property/order-list-type", Wire.kw "Number") ])
@@ -1143,25 +1539,21 @@ let test_decode4 () =
   check "block/name makes it a page"
     ((Decode.block_of_wire (wmap [ ("block/name", Wire.String "n") ]))
        .block_is_page);
-  (* heading: direct field, property int in range, bool -> level+1 *)
-  check "heading-level field"
-    ((Decode.block_of_wire
-        (wmap [ ("block/heading-level", Wire.Int 4) ])).block_heading
+  let heading value = Decode.block_of_wire (wmap [ "logseq.property/heading", value ]) in
+  check "heading-level field takes precedence"
+    (Model.heading_level (Decode.block_of_wire
+       (wmap [ "block/heading-level", Wire.Int 4; "logseq.property/heading", Wire.Bool true ]))
      = Some 4);
-  check "heading prop int"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 3) ])).block_heading
-     = Some 3);
+  let fixed = heading (Wire.Int 3) in
+  check "explicit heading is independent of nesting"
+    (Model.heading_level { fixed with block_level = 4 } = Some 3);
   check "heading prop out of range"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 9) ])).block_heading
-     = None);
-  check "heading bool -> level+1"
-    ((Decode.block_of_wire
-        (wmap
-           [ ("block/level", Wire.Int 2)
-           ; ("logseq.property/heading", Wire.Bool true) ])).block_heading
-     = Some 3)
+    (Model.heading_level (heading (Wire.Int 9)) = None);
+  let auto = heading (Wire.Bool true) in
+  check "automatic heading follows the level assigned after decoding"
+    (Model.heading_level auto = Some 2
+     && Model.heading_level { auto with block_level = 3 } = Some 4
+     && Model.heading_level { auto with block_level = 7 } = Some 6)
 
 let test_decode5 () =
   (* asset fields *)
@@ -1179,6 +1571,12 @@ let test_decode5 () =
     (a.block_asset_type = Some "image" && a.block_asset_width = Some 100
     && a.block_asset_height = Some 50 && a.block_asset_resize = Some 33
     && a.block_asset_align = Some "center");
+  let file block = Editor_state.local_asset_file "u1" block in
+  check "local assets use the stored extension for reveal" (file a = Some "u1.image");
+  check "remote assets do not offer local reveal"
+    (file {a with block_asset_url = Some "https://example.test/asset"} = None);
+  check "ordinary blocks do not offer local reveal"
+    (file {a with block_asset_type = None} = None);
   (* comment targets count *)
   let c =
     Decode.block_of_wire
@@ -1660,6 +2058,62 @@ let test_outliner_ops3 () =
      && Editor_actions.decode_block_clipboard ~repo:"graph" ("[[" ^ parent ^ "]]") = None);
   check "Logseq clipboard preserves cut intent, preorder, parent refs and properties"
     (cut && maps = [parent_block; block child "Child" [Wire.kw "block/parent", parent_ref]]);
+  (* frontend.handler.common-test: copied block payloads keep the
+     original raw title even when the fetched entity also carries a
+     display-resolved title. *)
+  let raw_title_block =
+    block parent "rendered title"
+      [ Wire.kw "block/raw-title", Wire.String "raw title" ]
+  in
+  let copied_title data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ copied ])) ->
+        Wire.map_get_string copied "block/title"
+    | _ -> None
+  in
+  check "structured clipboard uses raw titles instead of display titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ raw_title_block ])
+     = Some "raw title");
+  check "structured clipboard keeps titles without raw titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ block parent "plain title" [] ])
+     = Some "plain title");
+  (* frontend.handler.editor-test/copied-blocks-exclude-render-only-identity-fields *)
+  let render_only_block =
+    block child "child"
+      [ Wire.kw "db/id", Wire.Int 10
+      ; Wire.kw "block/raw-title", Wire.String "child"
+      ; Wire.kw "block/parent", Wire.Map
+          [ Wire.kw "db/id", Wire.Int 9; Wire.kw "block/uuid", Wire.Uuid parent ]
+      ; Wire.kw "block/parent-id", Wire.Int 9
+      ; Wire.kw "block/parent-uuid", Wire.Uuid parent
+      ; Wire.kw "block/page-id", Wire.Int 1
+      ; Wire.kw "block/page-uuid", Wire.Uuid parent
+      ; Wire.kw "block.temp/has-children?", Wire.Bool false ]
+  in
+  let copied_fields data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ Wire.Map fields ])) -> fields
+    | _ -> []
+  in
+  let copied_fields =
+    copied_fields
+      (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+         [ render_only_block ])
+  in
+  let has_field name = List.exists (fun (key, _) -> key = Wire.kw name) copied_fields in
+  check "structured clipboard excludes render-only identity fields"
+    (has_field "db/id" && has_field "block/uuid" && has_field "block/title"
+     && has_field "block/parent"
+     && not (has_field "block/raw-title")
+     && not (has_field "block/parent-id")
+     && not (has_field "block/parent-uuid")
+     && not (has_field "block/page-id")
+     && not (has_field "block/page-uuid")
+     && not (has_field "block.temp/has-children?"));
   check "paste_blocks op"
     (match
        op_name_args (Outliner_ops.paste_blocks maps "tgt"
@@ -1734,6 +2188,46 @@ let test_outliner_ops4 () =
          Wire.get m "replace-empty-target?" = Some (Wire.Bool true)
      | _ -> false)
 
+let test_asset_alignment_menu () =
+  check "asset alignment writes the schema keyword value"
+    (match op_name_args (Asset_dom.align_op "u" "center") with
+     | Some ("set-block-property", [ Wire.Uuid "u"
+                                   ; Wire.Keyword "logseq.property.asset/align"
+                                   ; Wire.Keyword "center" ]) ->
+         true
+     | _ -> false);
+  check "asset alignment choices form one single-selection group"
+    (match Asset_dom.alignment_menu_items "u" (Some "center") with
+     | [ Views_popup.MCheckGroup (left_group, _, left_checked, _)
+       ; Views_popup.MCheckGroup (center_group, _, center_checked, _)
+       ; Views_popup.MCheckGroup (right_group, _, right_checked, _)
+       ] ->
+         left_group = center_group && center_group = right_group
+         && not left_checked && center_checked && not right_checked
+     | _ -> false)
+
+let test_asset_resize_width () =
+  (* centered images grow symmetrically around the column center, so the
+     width delta is twice the pointer travel — this is what keeps the
+     dragged handle coherent with the re-centered preview *)
+  check "centered resize doubles the right-handle pointer delta"
+    (Asset_dom.drag_width ~centered:true ~side:`Right ~start_x:100. ~x:150. ~start_w:200.
+     = 300.);
+  check "centered resize doubles the left-handle pointer delta"
+    (Asset_dom.drag_width ~centered:true ~side:`Left ~start_x:150. ~x:100. ~start_w:200.
+     = 300.);
+  check "non-centered resize tracks the pointer delta one to one"
+    (Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:150. ~start_w:200.
+     = 250.);
+  check "non-centered resize shrinks when the handle moves inward"
+    (Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:80. ~start_w:200.
+     = 180.);
+  check "resize width is floored at 60px"
+    (Asset_dom.drag_width ~centered:true ~side:`Right ~start_x:100. ~x:500. ~start_w:200.
+     = 1000.
+     && Asset_dom.drag_width ~centered:false ~side:`Right ~start_x:100. ~x:0. ~start_w:100.
+        = 60.)
+
 let test_outliner_ops5 () =
   (* collect_collapsed walks children for block/collapsed? *)
   let w =
@@ -1756,11 +2250,25 @@ let test_outliner_ops5 () =
     (Outliner_ops.internal_tag_ident "logseq.class/Page"
     && not (Outliner_ops.internal_tag_ident "user.class/x"));
   check "tag_hidden"
-    (Outliner_ops.tag_hidden
+    (Decode.tag_hidden
        (wmap [ ("block/hidden?", Wire.Bool true) ])
-    && Outliner_ops.tag_hidden
+    && Decode.tag_hidden
          (wmap [ ("logseq.property.class/hide-from-node", Wire.Bool true) ])
-    && not (Outliner_ops.tag_hidden (wmap [])));
+    && not (Decode.tag_hidden (wmap [ "block/hidden?", Wire.Bool true
+                                    ; "logseq.property.class/hide-from-node", Wire.Bool false ]))
+    && not (Decode.tag_hidden (wmap [])));
+  let mixed = Decode.block_of_wire (wmap [
+    "block/tags", Wire.Array [
+      Wire.Keyword "logseq.class/Asset";
+      wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
+            "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
+      wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
+            "block/title", Wire.String "Topic name"; "block/uuid", Wire.Uuid "topic";
+            "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
+  check "Only titled, visible tags contribute chip labels and identities"
+    (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
+     && mixed.block_tags = ["Topic name"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]
          "r" "p")
@@ -1845,6 +2353,26 @@ let test_cmdk_rows () =
   in
   eqs "breadcrumb joined" "P / C"
     (Option.value (Cmdk_state.breadcrumb_of crumb) ~default:"");
+  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let ancestors = Wire.Array
+      [wmap ["block/title", Wire.String {js|旅行|js}];
+       wmap ["block/title", Wire.String ({js|서울 [[“東京”]] [[|js} ^ id ^ "]]")]] in
+  let refs = Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}] in
+  let result = wmap ["block.temp/breadcrumb", ancestors;
+                     "block.temp/breadcrumb-ref-titles", refs] in
+  eqs "search shows resolved page titles in multilingual paths"
+    {js|旅行 / 서울 [[“東京”]] [[京都]]|js}
+    (Option.get (Cmdk_state.breadcrumb_of result));
+  let leaf = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee" in
+  let nested entries = Title_refs.breadcrumb_titles ~refs:(Some (Wire.Map entries))
+      (Wire.Array [wmap ["block/title", Wire.String ("[[" ^ id ^ "]]")]]) in
+  let outer = Wire.Uuid id, Wire.String ("[[" ^ leaf ^ "]] bar") in
+  let inner = Wire.Uuid leaf, Wire.String "foo" in
+  List.iter (fun refs ->
+    check "nested breadcrumbs are independent of reference map order"
+      (nested refs = ["[[[[foo]] bar]]"])) [[inner; outer]; [outer; inner]];
+  check "cyclic breadcrumb references stop at the repeated target"
+    (nested [Wire.Uuid id, Wire.String ("[[" ^ id ^ "]]")] = ["[[[[" ^ id ^ "]]]]"]);
   check "breadcrumb absent"
     (Cmdk_state.breadcrumb_of (wmap []) = None);
   let row =
@@ -1964,19 +2492,19 @@ let test_cmdk_view () =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ] }
   in
-  check "upsert create follows the matching group unfiltered"
+  check "upsert create follows the first matching item unfiltered"
     (List.length v2.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v2.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
   let v3 =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ]
                                    ; filter = Some Cmdk_state.G_nodes }
   in
-  check "upsert create follows the matching group when filtered"
+  check "upsert create follows the first matching item when filtered"
     (List.length v3.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v3.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
   let source_row title = wmap
     ["block/uuid", Wire.Uuid title; "page?", Wire.Bool true;
      "block.temp/original-title", Wire.String title] in
@@ -1990,7 +2518,7 @@ let test_cmdk_view () =
       (List.concat_map (fun (group : Cmdk_state.group) ->
         List.map (fun (item : Cmdk_state.item) -> item.gid) group.gitems) result.groups = expected))
     ["Source", ["Source archive"; "Source notes"],
-        [Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create];
+        [Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes];
      "Source", ["Source"; "Source archive"], [Cmdk_state.G_nodes; Cmdk_state.G_nodes];
      "Source", [], [Cmdk_state.G_create];
      "", [], []]
@@ -2077,6 +2605,7 @@ let test_cmdk_filter_dispatch ~finish =
         List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) !timers in
       searches := [];
       type_and_debounce "held";
+      settle (fun () ->
       type_and_debounce "intermediate";
       type_and_debounce "latest";
       check "Pending search keeps input responsive and replaces queued searches"
@@ -2088,7 +2617,73 @@ let test_cmdk_filter_dispatch ~finish =
          && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ())))) )
+      finish ()))))) )
+
+let test_cmdk_search_completion ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
+  let scheduler = Signal.scheduler () in
+  let searches = ref [] in
+  let page = wmap [ "block/uuid", Wire.Uuid "match"
+                  ; "block/title", Wire.String "Needle result"
+                  ; "page?", Wire.Bool true ] in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; set_timeout = (fun f _ -> f ())
+    ; reset_search_scroll = (fun () -> ())
+    ; invoke = (fun name args ->
+        match name, args with
+        | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+            Ui_task.resolve (Wire.Array [page])
+        | "thread-api/search-blocks", [_; Wire.String q; _] ->
+            searches := q :: !searches;
+            (match q with
+             | "missing" -> failwith "dispatch failed"
+             | "needle" -> Ui_task.reject (Failure "search failed")
+             | _ ->
+                 let model = Runtime.model () in
+                 Runtime.read_model := (fun () ->
+                     { model with context_revision = model.context_revision + 1 });
+                 Ui_task.resolve (Wire.Array [page]))
+        | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let has_create v =
+    Array.exists (fun (it : C.item) ->
+        match it.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+      (C.flat_items v)
+  in
+  let opens_match v =
+    Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+    = Some (C.Open_page "match")
+  in
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "missing";
+  C.run_highlighted st;
+  settle (fun () ->
+      let v = C.get st in
+      check "Dispatch failure settles without creating or replaying Enter"
+        (v.open_ && v.results_query = "missing" && not (has_create v)
+         && !(st.pending_enter) = None);
+      C.on_input st "needle";
+      settle (fun () ->
+          let v = C.get st in
+          check "A rejected full search retains the matching page and hides creation"
+            (v.results_query = "needle" && opens_match v && not (has_create v));
+          C.on_input st "Need";
+          settle (fun () ->
+              let v = C.get st in
+              check "A context update during search still publishes the current match"
+                (v.results_query = "Need" && opens_match v && has_create v);
+              check "Each query dispatches one full search"
+                (List.rev !searches = ["missing"; "needle"; "Need"]);
+              Runtime.read_model := previous_model;
+              C.services_ref := previous_services;
+              Signal.stabilize scheduler;
+              finish ())))
 
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
@@ -2097,6 +2692,7 @@ let test_cmdk_enter_pending ~finish =
   let scheduler = Signal.scheduler () in
   let base = Cmdk_host.services () in
   let timers = ref [] and created = ref [] in
+  let files, release_files, _ = Ui_task.pending () in
   let hit_search, release_hit, _ = Ui_task.pending () in
   let create_search, _, _ = Ui_task.pending () in
   let row uuid title =
@@ -2124,7 +2720,9 @@ let test_cmdk_enter_pending ~finish =
     ; invoke =
         (fun name args ->
           match name, args with
-          | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/q", _ -> files
+          | "thread-api/search-navigation", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/search-navigation", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
           | "thread-api/search-blocks", [_; Wire.String _; _] ->
               Ui_task.resolve (wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ])
@@ -2149,34 +2747,68 @@ let test_cmdk_enter_pending ~finish =
   cancel_pending "Changing input cancels deferred Enter" (fun s -> C.on_input s "changed");
   cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
   cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
+  let locked = C.make ~register:false scheduler services in
+  C.set locked { C.initial_view with open_ = true; input = "needle" };
+  let refresh ids =
+    let rows = List.map (fun uuid -> row uuid "Needle result") ids in
+    C.apply_results ~keep_highlight:true ~source_rows:rows locked "needle" false []
+      (List.mapi (fun i w -> C.item_of_row w i) rows) (List.length rows)
+  in
+  refresh ["a"; "b"];
+  (* Create sits between the first two page rows. *)
+  C.move_hl locked 1;
+  C.move_hl locked 1;
+  refresh ["b"; "a"];
+  check "Arrow selection follows its UUID"
+    (Option.map (fun (it : C.item) -> it.act) (C.highlighted_item (C.get locked))
+     = Some (C.Open_page "b"));
+  refresh ["a"];
+  refresh ["a"; "c"];
+  check "Missing UUID stays unselected across later refreshes"
+    (C.highlighted_item (C.get locked) = None);
   C.set st { C.initial_view with open_ = true };
+  let repo = ref "first" in
+  let stale = C.make ~register:false scheduler { services with repo = (fun () -> Some !repo) } in
+  C.set stale { C.initial_view with open_ = true; input = "needle" };
+  C.refresh stale;
+  repo := "second";
+  C.on_composition st true;
+  C.on_input st {js|针|js};
+  C.run_highlighted st;
+  check "IME composition cannot queue an open or create"
+    (!created = [] && !(st.pending_enter) = None && (C.get st).open_);
   C.on_input st "needle";
+  C.on_composition st false;
   C.run_highlighted st;
   check "Fast Enter is held instead of creating while search is pending"
     (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
-  fire_debounce ();
   release_hit
     (wmap
        [ "items", Wire.Array [ row "page-hit" "Needle" ]
        ; "matched-count", Wire.Int 1 ]);
   ignore (Ui_services.timers_timeout (fun () ->
-      check "Fast Enter opens the arriving match"
+      check "Fast Enter opens the alias owner before body and file results"
         (!created = [] && not (C.get st).open_
          && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
-      (* Explicitly focusing Create still means creation, even while the
-         worker search for that input is unresolved. *)
+      fire_debounce ();
+      release_files (Wire.Array [ Wire.String "needle.pdf" ]);
+      ignore (Ui_services.timers_timeout (fun () ->
+      check "A graph switch discards the old graph's pending rows"
+        (not (Array.exists (fun (it : C.item) -> it.act = C.Open_page "page-hit")
+                (C.flat_items (C.get stale))));
+      C.close stale;
       let explicit = C.make ~register:false scheduler services in
       Ui_services.nav_set_hash "#/";
       C.set explicit { C.initial_view with open_ = true };
       C.on_input explicit "brand new";
       C.move_hl explicit 1;
       C.run_highlighted explicit;
-      check "Explicit Create remains immediate while search is pending"
-        (!created = [ "brand new" ]);
+      check "Explicit Create cannot bypass an unresolved exact lookup"
+        (!created = [] && (C.get explicit).open_);
       C.services_ref := previous_services;
       Ui_services.nav_set_hash previous_hash;
       Signal.stabilize scheduler;
-      finish ()) 0)
+      finish ()) 0)) 0)
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -2216,8 +2848,6 @@ let test_cmdk_block_reveal ~finish =
   let cases =
     [ "Original block gets its page and anchor", `None, false,
         "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
-    ; "Sidebar filter clearing keeps the selected block reveal active", `Sidebar, false,
-        "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
     ; "Property-origin reveal retains the resolved target's own page", `Tagged, false,
         "#/page/page-q?graph-id=graph-g&anchor=ls-block-owner-o"
     ; "Original collapsed ancestors zoom the resolved target", `Tagged, true,
@@ -2239,7 +2869,7 @@ let test_cmdk_block_reveal ~finish =
           else original in
         let parents =
           match origin_shape with
-          | `None | `Sidebar -> []
+          | `None -> []
           | `Scalar ->
             [ wmap ["db/id", Wire.Int 195; "block/uuid", Wire.Uuid "page-p"]
             ; wmap ["db/id", Wire.Int 205; "block/uuid", Wire.Uuid "owner-o";
@@ -2279,53 +2909,13 @@ let test_cmdk_block_reveal ~finish =
             Ui_task.resolve answer) } in
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
-        let sidebar = origin_shape = `Sidebar in
-        let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; sidebar; filter};
+        C.set st {C.initial_view with open_ = true};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
-        if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
-          check label (Ui_services.nav_hash () = expected
-                       && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
+          check label (Ui_services.nav_hash () = expected);
           run rest) 0)
   in
   run cases
-
-let test_cmdk_sidebar_recents ~finish =
-  let module C = Cmdk_state in
-  let recent_ids = ref [42] in
-  let page id =
-    wmap ["block/uuid", Wire.Uuid ("recent-" ^ string_of_int id);
-          "block/title", Wire.String ("Recent page " ^ string_of_int id)]
-  in
-  let services = { (Cmdk_host.services ()) with
-    repo = (fun () -> Some "cmdk-fixture");
-    sidebar_recent_ids = (fun _ -> !recent_ids);
-    invoke = (fun name args ->
-      Ui_task.resolve (match name, args with
-        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List ids] ->
-            Wire.Array (List.filter_map (function Wire.Int id -> Some (page id) | _ -> None) ids)
-        | _ -> Wire.Nil)) } in
-  let input = {js|   |js} in
-  let st = C.make_sidebar (Signal.scheduler ()) services input in
-  let recents () =
-    match List.find_opt (fun (g : C.group) -> g.gid = C.G_recently_updated) (C.get st).groups with
-    | Some group -> List.map (fun (it : C.item) -> it.act) group.gitems
-    | None -> []
-  in
-  ignore (Ui_services.timers_timeout (fun () ->
-    check "Whitespace-only sidebar search keeps its query and shows recent pages"
-      ((C.get st).input = input
-       && recents () = [C.Open_page "recent-42"]
-       && not (List.exists (fun (g : C.group) -> g.gid = C.G_create)
-                 (C.get st).groups));
-    C.on_input st "Nonblank search";
-    recent_ids := [43; 42];
-    ignore (C.clear_or_close st);
-    ignore (Ui_services.timers_timeout (fun () ->
-      check "Clearing a mounted sidebar search includes pages visited since mounting"
-        (recents () = [C.Open_page "recent-43"; C.Open_page "recent-42"]);
-      finish ()) 0)) 0)
 
 let test_cmdk_groups () =
   let gids v q rows total =
@@ -2484,44 +3074,22 @@ let test_cmdk_result_destinations () =
       is_mac = (fun () -> mac);
       repo = (fun () -> None);
       matches_shortcut = (fun _ _ -> false);
-      layout_open_tab_uuid = (fun uuid -> opened := (`Tab, uuid) :: !opened);
-      sidebar_open_uuid = (fun uuid -> opened := (`Sidebar, uuid) :: !opened) } in
+      layout_open_tab_uuid = (fun uuid -> opened := uuid :: !opened) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     let results query uuid =
       let hit = cmdk_item ~act:(C.Open_page uuid) query in
       C.set st { C.initial_view with open_ = true; input = "new"; results_query = query;
         hl = 0; groups = [cmdk_group C.G_nodes [hit]] } in
-    List.iter (fun (alt, expected) ->
-      opened := [];
       results "old" "stale";
       ignore (Cmdk_view.handle_keydown st
-        { key = "Enter"; ctrl = not mac && not alt; meta = mac && not alt; shift = false;
-          alt; composing = false; query_text_selected = false });
+        { key = "Enter"; ctrl = not mac; meta = mac; shift = false;
+          alt = false; composing = false; query_text_selected = false });
       check "Modified Enter never opens a stale result" (!opened = [] && (C.get st).open_);
       let pending = Option.get !(st.pending_enter) in
       results "new" "current";
       pending.enter_fire ();
       check "Deferred Enter keeps its original destination on both platforms"
-        (!opened = [expected, "current"] && not (C.get st).open_))
-      [false, `Tab; true, `Sidebar]) [true; false]
-
-let test_cmdk_blank_sidebar_pin () =
-  let module C = Cmdk_state in
-  let pins_query input =
-    let pinned = ref None in
-    let services =
-      { (Cmdk_host.services ()) with
-        is_mac = (fun () -> true);
-        matches_shortcut = (fun _ _ -> false);
-        sidebar_add_search = (fun query -> pinned := Some query) } in
-    let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input };
-    ignore (Cmdk_view.handle_keydown st
-      { key = "Enter"; ctrl = false; meta = true; shift = true; alt = false;
-        composing = false; query_text_selected = false });
-    not (C.get st).open_ && !pinned = Some input
-  in
-  check "Cmd+K pins the original blank query" (List.for_all pins_query [ ""; "   " ])
+        (!opened = ["current"] && not (C.get st).open_)) [true; false]
 
 let test_cmdk_whitespace_escape () =
   let module C = Cmdk_state in
@@ -2547,7 +3115,7 @@ let test_cmdk_whitespace_escape () =
 let test_cmdk_move_shift_return () =
   let module C = Cmdk_state in
   let selected = [ "first"; "second" ] in
-  let applied = ref [] and opened_in_sidebar = ref [] in
+  let applied = ref [] in
   let move_op = Wire.String "move-selected-blocks" in
   let services =
     { (Cmdk_host.services ()) with
@@ -2560,8 +3128,7 @@ let test_cmdk_move_shift_return () =
         check "move uses both selected blocks in order and the highlighted destination"
           (uuids = selected && target = "destination");
         move_op);
-      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
-      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ()) } in
   let st = C.make ~register:false (Signal.scheduler ()) services in
   C.set st
     { C.initial_view with open_ = true; move_mode = true;
@@ -2572,7 +3139,7 @@ let test_cmdk_move_shift_return () =
         alt = false; composing = false; query_text_selected = false } in
   check "Move blocks to uses Shift+Return to move the selection"
     (answer.prevent && answer.stop && !applied = [ move_op ]
-     && !opened_in_sidebar = [] && not (C.get st).open_)
+     && not (C.get st).open_)
 
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
@@ -2664,10 +3231,11 @@ let test_model_indent () =
              (uus b'.Model.block_children = [ "c" ])
        | _ -> check "indent past link: c under b" false)
    | None -> check "indent past link: c under b" false);
-  (* nested level *)
+  (* Indent once, after the previous sibling's existing children. *)
+  let x = block ~children:[ block "z" "Z" ] "x" "X" in
   let pn =
     page
-      [ block ~children:[ block "x" "X"; block "y" "Y" ] "p" "P" ]
+      [ block ~children:[ x; block "y" "Y" ] "p" "P" ]
   in
   (match Model.indent_blocks pn [ "y" ] with
    | Some p' -> (
@@ -2676,7 +3244,7 @@ let test_model_indent () =
            match pr.Model.block_children with
            | [ x ] ->
                check "indent nested: y under x"
-                 (uus x.Model.block_children = [ "y" ])
+                 (uus x.Model.block_children = [ "z"; "y" ])
            | _ -> check "indent nested: y under x" false)
        | _ -> check "indent nested" false)
    | None -> check "indent nested" false);
@@ -3413,6 +3981,9 @@ let test_views_db () =
     (Ui_unicode.utf16_units {js|😀|js} = [| 0xD83D; 0xDE00 |]);
   check "utf16 mixed"
     (Ui_unicode.utf16_units {js|aé中|js} = [| 0x61; 0xE9; 0x4E2D |]);
+  let emojis count = String.concat "" (List.init count (fun _ -> {js|😀|js})) in
+  check "truncate utf16 counts surrogate pairs"
+    (Ui_unicode.truncate_utf16 (emojis 25) (Ui_unicode.utf16_budget 48) = emojis 24);
   eqi "hash empty" 0 (Views_db.hash_string "");
   eqi "hash known answer" 1968171120 (Views_db.hash_string "abc");
   check "hash deterministic"
@@ -3435,6 +4006,45 @@ let test_views_db () =
     (u <> Views_db.gen_view_uuid ~owner:"other" ~feature_type:"all-pages");
   check "gen_view_uuid differs by feature"
     (u <> Views_db.gen_view_uuid ~owner:"owneruuid" ~feature_type:"x")
+
+(* ---- view tab order ---- *)
+
+let test_view_tab_order () =
+  let module V = Views_state in
+  let view u = Option.get (Views_wire.decode_view_ent (wmap ["block/uuid", Wire.Uuid u])) in
+  let views = List.map view ["a"; "b"; "c"; "d"] in
+  let order = function
+    | Some (vs, placement) -> Some (List.map (fun v -> v.Views_wire.vu) vs, placement)
+    | None -> None in
+  check "Moving a view to the front places its block before the first tab"
+    (order (V.move_view views ~uuid:"c" ~to_index:0) = Some (["c"; "a"; "b"; "d"], V.Before "a"));
+  check "Moving a view left places it after the view now on its left"
+    (order (V.move_view views ~uuid:"d" ~to_index:1) = Some (["a"; "d"; "b"; "c"], V.After "a"));
+  check "Moving a view right places it after the view it passed"
+    (order (V.move_view views ~uuid:"a" ~to_index:2) = Some (["b"; "c"; "a"; "d"], V.After "c"));
+  check "Moving a view to the end places it after the last view"
+    (order (V.move_view views ~uuid:"b" ~to_index:3) = Some (["a"; "c"; "d"; "b"], V.After "d"));
+  check "A view already at the index or no longer listed is not moved"
+    (V.move_view views ~uuid:"b" ~to_index:1 = None
+     && V.move_view views ~uuid:"gone" ~to_index:0 = None);
+  check "A move index outside the strip is a programming error"
+    (try ignore (V.move_view views ~uuid:"a" ~to_index:4); false
+     with Invalid_argument _ -> true);
+  (* three 100-wide tabs, 4 apart; the grabbed tab's leading edge decides *)
+  let slots = [| (0., 0., 100., 24.); (104., 0., 100., 24.); (208., 0., 100., 24.) |] in
+  let preview ~source ~delta = Tab_reorder.preview ~gap:4. ~source ~delta slots in
+  let p = preview ~source:2 ~delta:(-150.) in
+  check "Dragging the last tab past a neighbour's middle takes that neighbour's place"
+    (p.Tab_reorder.to_index = 1 && p.offset = -150. && p.shift = 104.);
+  check "Crossed tabs make room by one slot and the grabbed tab follows the pointer"
+    (Tab_reorder.offset 1 (Some p) = 104. && Tab_reorder.offset 0 (Some p) = 0.
+     && Tab_reorder.offset 2 (Some p) = -150. && Tab_reorder.offset 1 None = 0.);
+  check "The grabbed tab is clamped to the strip"
+    ((preview ~source:0 ~delta:(-80.)).offset = 0.
+     && (preview ~source:0 ~delta:900.).offset = 208.
+     && (preview ~source:0 ~delta:900.).to_index = 2);
+  check "A short drag stays in place"
+    ((preview ~source:1 ~delta:20.).to_index = 1)
 
 (* ---- views_state codecs + query ---- *)
 
@@ -3533,6 +4143,20 @@ let test_views_state () =
   check "filters no filters key keeps or"
     (Views_state.filters_of_wire (wmap [ "or?", Wire.Bool true ])
      = ([], true));
+  check "scalar filter values render their property value"
+    (let scalar_uuid = "scalar-value" in
+     let blocks = Hashtbl.create 1 in
+     Hashtbl.replace blocks scalar_uuid
+       (wmap
+          [ "block/uuid", Wire.Uuid scalar_uuid
+          ; "logseq.property/value", Wire.Int 1 ]);
+     let label_inst = mk_view_inst "class-objects" in
+     Views_state.set label_inst
+       { (vget label_inst) with Views_state.blocks = blocks };
+     Views_head.filter_value_label label_inst
+       { Views_state.c_prop = "p/n"; c_op = "is"
+       ; c_val = Some (Wire.Set [ Wire.Uuid scalar_uuid ]) }
+     = "1");
   (* ctx_of: query-result emits row uuids; filters land when set *)
   let inst = mk_view_inst "query-result" in
   Views_state.set inst
@@ -4040,7 +4664,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false; show_chip = true }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -4053,13 +4677,13 @@ let test_popups_state () =
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
-     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | [{ ai_act = Tag_apply { title = "MyTag"; class_id = 1; _ }; _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
   popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
   popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
   check "trailing space reuses an existing multiword tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
-     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | [ { ai_act = Tag_apply { title = "Project Alpha"; class_id = 4; _ }; _ } ] -> true
      | _ -> false);
   check "new tag trims surrounding whitespace without removing internal spaces"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
@@ -4084,6 +4708,12 @@ let test_popups_state () =
     [""; "Car"];
   model_stub := saved;
   let now = Dates.date_now () in
+  List.iter (fun (offset, expected) ->
+    let date = Dates.fields (Dates.shift_day now offset) in
+    check ("relative date label " ^ string_of_int offset)
+      (Render_inline.date_label ~title:"journal" date.year date.month date.day = expected))
+    [-2, "journal"; -1, I18n.t "date.nlp/yesterday"; 0, I18n.t "date.nlp/today";
+      1, I18n.t "date.nlp/tomorrow"; 2, "journal"];
   let ms_diff en = Popups_state.nlp_date_of en -. now in
   check "nlp tomorrow" (ms_diff "Tomorrow" > 86000000. && ms_diff "Tomorrow" < 87000000.);
   check "nlp yesterday" (ms_diff "Yesterday" < -86000000.);
@@ -4163,6 +4793,12 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
+  check "Autocomplete does not preview classes hidden on the node"
+    (match Popups_state.class_titles_of [wmap [
+       "db/id", Wire.Int 43; "block/title", Wire.String "Private";
+       "logseq.property.class/hide-from-node", Wire.Bool true]] with
+     | [{show_chip=false; _}] -> true
+     | _ -> false);
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
@@ -4170,8 +4806,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
@@ -4360,9 +4996,6 @@ let test_editor_actions () =
 
 let test_update2 () =
   let m0 = Model.initial in
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggle"
-    (m1.Model.right_sidebar_open = not m0.Model.right_sidebar_open);
   let rtc =
     { Model.rtc_lock = true; rtc_ws_state = "on"; rtc_graph_uuid = None
     ; rtc_local_tx = Some 3; rtc_remote_tx = Some 4
@@ -4370,7 +5003,7 @@ let test_update2 () =
     ; rtc_pending_asset = 2; rtc_pending_server = 3
     ; rtc_online_users = []; rtc_missing_files = [] }
   in
-  let m2 = Update.update m1 (Action.Rtc_state rtc) in
+  let m2 = Update.update m0 (Action.Rtc_state rtc) in
   check "rtc_state sets" (m2.Model.rtc = Some rtc);
   let m3 = Update.update m2 Action.Rtc_state_clear in
   check "rtc cleared" (m3.Model.rtc = None);
@@ -4525,112 +5158,21 @@ let test_properties_data () =
    | _ -> check "positioned row" false);
   check "positioned missing" (Properties_data.positioned_rows block_w "zzz" = [])
 
-(* ---- sidebar_state ---- *)
-
-let test_sidebar_favorite_order () =
-  let original = ["a"; "b"; "c"] in
-  check "favorite moves preserve every identity at the target's original index"
-    (List.for_all (fun (source, target, expected) ->
-       Sidebar_state.favorite_order ~source ~target original = expected)
-      [ ("a", "c", ["b"; "c"; "a"])
-      ; ("c", "a", ["c"; "a"; "b"])
-      ; ("a", "b", ["b"; "a"; "c"])
-      ; ("b", "a", ["b"; "a"; "c"])
-      ; ("b", "b", original)
-      ; ("gone", "b", original)
-      ; ("a", "gone", original) ]
-     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = []);
-  check "favorite downward outside drop moves the source to the end"
-    (Sidebar_state.favorite_order_end ~source:"a" original = ["b"; "c"; "a"]
-     && Sidebar_state.favorite_order_end ~source:"c" original = original
-     && Sidebar_state.favorite_order_end ~source:"gone" original = original)
-
-let test_sidebar_recents () =
-  let previous = Ui_services.storage_get "recent-pages" in
-  Fun.protect
-    ~finally:(fun () ->
-      match previous with
-      | Some value -> Ui_services.storage_set "recent-pages" value
-      | None -> Ui_services.storage_remove "recent-pages")
-    (fun () ->
-      Ui_services.storage_set "recent-pages" "{}";
-      List.iter (Sidebar_state.push_recent "first") (List.init 16 (fun i -> i + 1));
-      Sidebar_state.push_recent "second" 99;
-      Sidebar_state.push_recent "first" 5;
-      check "recent navigation keeps insertion order, limit and graph isolation"
-        (Sidebar_state.recent_ids_of_storage "first" = List.init 15 (fun i -> 16 - i)
-         && Sidebar_state.recent_ids_of_storage "second" = [99]))
-
-let test_sidebar_state () =
-  let p = page [ block "b" "B" ] in
-  let it = Sidebar_state.item_of_page p in
-  let other = { it with Sidebar_state.key = "second"; title = "Second" } in
-  let snapshot = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; other] in
-  check "sidebar state survives its storage round trip"
-    (Edn.parse (Edn.to_string snapshot) = snapshot);
-  let unchanged = Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-      ~repo:"graph" ~open_:false [{ other with collapsed = true }; it] in
-  check "sidebar open state persists without reorder or collapse"
-    (Wire.get unchanged "open?" = Some (Wire.Bool false)
-     && Wire.get unchanged "items" = Wire.get snapshot "items");
-  let search = { other with kind = "search"; title = "original" } in
-  let before_edit = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; search] in
-  let after_edit = Sidebar_state.right_sidebar_snapshot ~previous:before_edit
-      ~repo:"graph" ~open_:false [{ search with title = "" }; it] in
-  check "sidebar storage saves a cleared search without changing pane order"
-    (List.map (fun item -> Wire.map_get_string item "key",
-                           Wire.map_get_string item "title")
-      (Sidebar_state.saved_sidebar_items after_edit)
-     = [Some it.key, Some it.title; Some search.key, Some ""]);
-  check "closing all sidebar items persists empty membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"graph" ~open_:false []) = []);
-  check "a different graph cannot reuse saved sidebar membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"other" ~open_:true [other]) <>
-      Sidebar_state.saved_sidebar_items snapshot);
-  check "item_of_page"
-    (it.Sidebar_state.key = "page-p" && it.kind = "page"
-    && it.title = "p" && it.page_ref = Some "p"
-    && it.props_collapsed);
-  check "item_of_page tag keeps props"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_is_tag = true }).props_collapsed
-     = false);
-  check "item_of_page uuid ref"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_title = "" }).page_ref
-     = Some "p");
-  eqs "page_key uuid" "u:p" (Sidebar_state.page_key p);
-  eqs "page_key dbid" "d:5"
-    (Sidebar_state.page_key
-       { p with Model.page_uuid = None; page_db_id = Some 5 });
-  check "breadcrumb_titles"
-    (Sidebar_state.breadcrumb_titles
-       (Wire.List
-          [ wmap [ "block/title", Wire.String "T1" ]
-          ; wmap [ "block/name", Wire.String "n2" ]
-          ; Wire.Int 3 ])
-     = [ "T1"; "n2" ]);
-  check "is_page_entity class"
-    (Sidebar_state.is_page_entity
-       (wmap
-          [ "block/tags"
-          , Wire.Set [ wmap [ "db/ident", Wire.String "logseq.class/Page" ] ]
-          ; "block/page", Wire.Int 1 ]));
-  check "is_page_entity name no page"
-    (Sidebar_state.is_page_entity (wmap [ "block/name", Wire.String "n" ]));
-  check "is_page_entity block"
-    (not
-       (Sidebar_state.is_page_entity
-          (wmap [ "block/page", Wire.Int 1; "block/title", Wire.String "t" ])));
-  check "sidebar block_of_pair"
-    (Sidebar_state.block_of_pair (Wire.Map [ (Wire.Keyword "block", Wire.Int 4) ])
-     = Wire.Int 4)
+let test_pane_document () =
+  let child = block "child" "Child" in
+  let document = Pane_document.of_page
+      (page [ block ~children:[ child ] "root" "Root" ]) in
+  let changed key uuid = [ Subs_state.watch_key_uuid key uuid ] in
+  check "a pane follows its page and every descendant"
+    (List.for_all (fun affected -> Pane_document.affected_by affected document)
+      [ changed "entity" "p"; changed "children" "root"; changed "entity" "child"
+      ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
+  check "a pane ignores other pages"
+    (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "new rows keep the pane frame"
+    (Pane_document.same_frame document { document with blocks = [ child ] });
+  check "a new title replaces the pane frame"
+    (not (Pane_document.same_frame document { document with title = "Renamed" }))
 
 (* ---- settings_state / cards_state / graphs_ops / boot ---- *)
 
@@ -4656,68 +5198,788 @@ let test_settings_state () =
   check "map_dissoc keeps strings"
     (Settings_state.map_dissoc "s" kvs = kvs)
 
-let test_cards_state () =
-  check "cards elems"
-    (Wire.elems (Wire.Set [ Wire.Int 1 ]) = [ Wire.Int 1 ]);
-  check "cards elems other" (Wire.elems Wire.Nil = []);
-  (* uuid refs -> names; spaced names keep [[..]] *)
-  check "refs_to_names"
-    (Cards_state.refs_to_names "x [[u1]] #[[u2]] and #u3"
-       [ ("u1", "A"); ("u2", "B C"); ("u3", "D") ]
-     = "x [[A]] #[[B C]] and #u3");
-  check "refs_to_names untouched"
-    (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
-  let saved = !model_stub in
-  let previous_cards = !Cards_state.st_ref in
-  let source = Signal.(value (state (scheduler ()) Model.initial)) in
-  let cards = Cards_state.init source in
-  Fun.protect
-    ~finally:(fun () ->
-      Cards_state.close cards;
-      model_stub := saved;
-      Cards_state.st_ref := previous_cards)
-    (fun () ->
-       model_stub := {Model.initial with Model.graph_config =
-         Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
-       Cards_state.open_cards None;
-       check "disabled flashcards block the modal entry point"
-         (not (Runtime.signal_get cards.Cards_state.open_)))
+(* frontend.handler.search-test: the SDK search handler resolves a string
+   page filter through the worker before invoking block search. *)
+let test_sdk_search_page_filter ~finish =
+  let saved = !model_stub and previous_worker = !Runtime.worker in
+  let repo = "sdk-search-page-filter" in
+  let calls = ref [] in
+  let worker =
+    { Worker_client.invoke_fn = (fun name args ->
+          calls := !calls @ [ name, args ];
+          Js.Promise.resolve
+            (match name with
+             | "thread-api/pull" -> Wire.Map [ Wire.kw "db/id", Wire.Int 42 ]
+             | "thread-api/search-blocks" -> Wire.List []
+             | _ -> Wire.Nil))
+    ; on_message = (fun _ _ -> ())
+    ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
+    }
+  in
+  model_stub := { Model.initial with Model.repo = Some repo };
+  Runtime.worker := Some worker;
+  let options = Js.Dict.empty () in
+  Js.Dict.set options "pageDbId" (Js.Json.string "page-name");
+  Js.Dict.set options "limit" (Js.Json.number 5.);
+  ignore
+    (let open Promise_ext in
+     let* _ =
+       Sdk_read.search (Js.Json.string "needle") (Js.Json.object_ options)
+         Js.Json.null Js.Json.null
+     in
+     let pull_resolves_page =
+       List.exists
+         (fun (name, args) ->
+           name = "thread-api/pull"
+           && args
+              = [ Wire.String repo
+                ; Wire.Array [ Wire.kw "db/id" ]
+                ; Wire.Array [ Wire.kw "block/name"; Wire.String "page-name" ] ])
+         !calls
+     in
+     let search_uses_db_id =
+       List.exists
+         (fun (name, args) ->
+           match name, args with
+           | ( "thread-api/search-blocks"
+             , [ Wire.String r; Wire.String "needle"; opts ] ) ->
+               r = repo && Wire.get opts "page" = Some (Wire.String "42")
+           | _ -> false)
+         !calls
+     in
+     xfail "sdk search resolves a string page filter through the worker"
+       (pull_resolves_page && search_uses_db_id);
+     Runtime.worker := previous_worker;
+     model_stub := saved;
+     finish ();
+     Js.Promise.resolve ())
 
-let test_cards_retry ~finish =
-  let saved = !model_stub and previous_cards = !Cards_state.st_ref
+(* frontend.handler.export-test/export-sqlite-db-on-web-uses-file-system-writable:
+   when the browser exposes showSaveFilePicker, SQLite export should stream
+   the worker snapshot through the picker instead of falling back to a silent
+   blob download. *)
+let test_web_sqlite_export_save_picker ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_team/fieldlogseq_db_notes\\archive" in
+  let picked = ref [] in
+  let writes = ref [] in
+  let capture_save_file_picker : (string -> unit) -> (string -> unit) -> unit -> unit =
+    [%mel.raw {|function(pick, write) {
+      const previous = window.showSaveFilePicker;
+      window.showSaveFilePicker = (opts) => {
+        pick((opts && opts.suggestedName) || "");
+        return Promise.resolve({createWritable() {
+          return Promise.resolve({
+            write() { write("write"); return Promise.resolve(); },
+            close() { write("close"); return Promise.resolve(); }
+          });
+        }});
+      };
+      return () => { window.showSaveFilePicker = previous; };
+    }|}]
+  in
+  let restore_picker = capture_save_file_picker
+      (fun name -> picked := !picked @ [ name ])
+      (fun event -> writes := !writes @ [ event ]) in
+  let restore () =
+    restore_picker ();
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    finish ()
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            Js.Promise.resolve
+              (if name = "thread-api/export-db-binary"
+               then Wire.Binary ""
+               else Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let valid_suggested_name name =
+    let prefix = "logseq_db_team_fieldlogseq_db_notes_archive_" in
+    Str_util.starts_with_ci name prefix
+    && Str_util.ends_with name ".sqlite"
+    && String.length name > String.length prefix + 7 + 1
+  in
+  ignore
+    ((let* () = Exporter.export_binary () in
+      let* () =
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+            ignore
+              (Js.Global.setTimeout ~f:(fun () ->
+                   let value = () in
+                   resolve value [@u])
+                10))
+      in
+      check "Web SQLite export uses the File System Access save picker"
+        (List.exists valid_suggested_name !picked && !writes = [ "write"; "close" ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("web sqlite export test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
+   and logout asks the worker to discard the persisted E2EE password before
+   clearing the auth session. *)
+let test_user_token_lifecycle ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
   and previous_worker = !Runtime.worker in
-  Cards_state.st_ref := None;
-  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
-  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
-  let fail_decks = ref true in
-  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
-  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
-      if name = "thread-api/q" && !fail_decks then
-        Js.Promise.reject (Failure "deck fixture unavailable")
-      else worker.invoke_fn name args)};
-  Cards_state.open_cards None;
-  ignore (Js.Global.setTimeout ~f:(fun () ->
-    check "A rejected deck load leaves Flashcards open with a retry state"
-      (Runtime.signal_get cards.Cards_state.open_
-       && Runtime.signal_get cards.Cards_state.failed
-       && not (Runtime.signal_get cards.Cards_state.loading));
-    fail_decks := false;
-    Cards_state.reload cards;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
-      check "Retry distinguishes an empty deck from a failed load"
-        (not (Runtime.signal_get cards.Cards_state.failed)
-         && not (Runtime.signal_get cards.Cards_state.loading)
-         && Runtime.signal_get cards.Cards_state.all_cards = []);
-      Cards_state.close cards;
-      Cards_state.st_ref := previous_cards;
-      Runtime.worker := previous_worker;
-      model_stub := saved;
-      finish ()) 0)) 0)
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  Ui_services.storage_set "refresh-token" "refresh-existing";
+  ignore
+    ((let* () = Platform.save_auth_tokens "id-v2" "access-v2" "" in
+      check "Saving refreshed auth tokens preserves the existing refresh token"
+        (Ui_services.storage_get "refresh-token" = Some "refresh-existing");
+      let* () = Platform.save_auth_tokens "id-v3" "access-v3" "refresh-new" in
+      check "A Cognito refresh token replaces the stored one"
+        (Ui_services.storage_get "id-token" = Some "id-v3"
+         && Ui_services.storage_get "access-token" = Some "access-v3"
+         && Ui_services.storage_get "refresh-token" = Some "refresh-new");
+      let calls = ref [] in
+      ignore
+        (Fake_worker.install (fun name _ ->
+             calls := !calls @ [ name ];
+             Wire.Nil));
+      let* () = Rtc_flows.sign_out () in
+      check "Logout asks the worker to clear the persisted E2EE password"
+        (List.mem "thread-api/clear-e2ee-password" !calls);
+      check "Logout clears all stored auth tokens"
+        (Ui_services.storage_get "id-token" = None
+         && Ui_services.storage_get "access-token" = None
+         && Ui_services.storage_get "refresh-token" = None);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.common.page-test/delete-page and after-page-renamed:
+   deleting or renaming the configured default-home page must update
+   :default-home without dropping its sidebar configuration. *)
+let test_page_home_config_updates ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_page_home_config" in
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  let initial_config = "{:default-home {:page \"Old Page\" :sidebar [\"Contents\"]}}" in
+  let file_content = ref (Wire.String initial_config) in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  let transacted_contents () =
+    List.filter_map
+      (fun (name, args) ->
+        match name, args with
+        | ( "thread-api/transact"
+          , [ Wire.String _; Wire.Array [ file ]; _; _ ] ) -> (
+            match Wire.map_get_string file "file/content" with
+            | Some content -> Some content
+            | None -> None)
+        | _ -> None)
+      !calls
+  in
+  let contains needle text = Str_util.contains text needle in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/get-file-content" -> !file_content
+               | "thread-api/pull" ->
+                   Wire.Map
+                     [ Wire.kw "block/uuid", Wire.Uuid uuid
+                     ; Wire.kw "block/title", Wire.String "Old Page" ]
+               | "thread-api/apply-outliner-ops" ->
+                   Wire.Map [ Wire.kw "result", Wire.Nil ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo
+    ; graph_config = Wire.Map [ Wire.kw "default-home", Wire.Map [ Wire.kw "page", Wire.String "Old Page"; Wire.kw "sidebar", Wire.Array [ Wire.String "Contents" ] ] ] };
+  ignore
+    ((let* () = Page_ops.rename uuid "New Page" in
+      check "Page rename uses the atomic worker rename op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "rename-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.String "New Page" ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Renaming the default home page updates default-home config"
+        (List.exists
+           (fun content ->
+             contains ":page \"New Page\"" content
+             && not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      calls := [];
+      file_content := Wire.String initial_config;
+      let* () = Page_ops.delete uuid in
+      check "Page delete uses the atomic worker delete op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "delete-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.Map [] ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Deleting the default home page clears only its default-home page entry"
+        (List.exists
+           (fun content ->
+             not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("page home config test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
+   the worker must receive the auth app state before db-sync-start tries to
+   open the remote-graph websocket. LUI also awaits the sync config because
+   daemon transports do not preserve un-awaited invocation ordering. *)
+let test_rtc_start_ordering ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    finish ()
+  in
+  let repo = "logseq_db_RTCOrdering" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  (match Rtc_flows.graph_session () with
+   | Some session ->
+       Graphs_ops.remote_cache :=
+         Some
+           ( session
+           , [ { Graphs_ops.name = "RTCOrdering"
+               ; uuid = "rtc-ordering-graph"
+               ; e2ee = false
+               ; role = "manager"
+               ; ready = true
+               ; schema_version = None
+               ; created_at = None } ] )
+   | None -> check "RTC ordering test has a graph session" false);
+  Rtc_ops.start repo;
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            0))
+  in
+  ignore
+    ((let* () = settle () in
+      let expected_payload =
+        Wire.Map
+          [ Wire.kw "git/current-repo", Wire.String repo
+          ; Wire.kw "auth/id-token", Wire.String "id-token"
+          ; Wire.kw "auth/access-token", Wire.String "access-token"
+          ; Wire.kw "auth/refresh-token", Wire.String "refresh-token"
+          ; Wire.kw "auth/oauth-client-id", Wire.String Rtc_ops.client_id
+          ; Wire.kw "auth/oauth-token-url", Wire.String Rtc_ops.oauth_token_url
+          ]
+      in
+      check "RTC start sends auth state, sync config, then db-sync-start"
+        (!calls
+         = [ "thread-api/sync-app-state", [ expected_payload ]
+           ; "thread-api/set-db-sync-config", [ Rtc_ops.db_sync_config () ]
+           ; "thread-api/db-sync-start", [ Wire.String repo ] ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC start ordering test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-skips-while-graph-upload-is-active
+   and rtc-start-skips-when-remote-graph-is-not-ready-for-use: start must
+   refuse an upload-in-progress or not-ready remote graph and stop sync instead
+   of opening db-sync-start. *)
+let test_rtc_start_readiness_gate ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state
+  and previous_graphs_meta = Ui_services.storage_get Graphs_meta.key in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage Graphs_meta.key previous_graphs_meta;
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_StartGate" in
+  let remote ?(ready=true) () =
+    { Graphs_ops.name = "StartGate"
+    ; uuid = "start-gate-graph"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready
+    ; schema_version = None
+    ; created_at = None }
+  in
+  let calls = ref [] in
+  let stop_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-stop") !calls in
+  let start_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-start") !calls in
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Rtc_flows.graph_session_state := None;
+  (match Rtc_flows.graph_session () with
+   | Some session -> Graphs_ops.remote_cache := Some (session, [ remote () ])
+   | None -> check "RTC readiness test has a graph session" false);
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start while graph upload is active"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      calls := [];
+      (match Rtc_flows.graph_session () with
+       | Some session -> Graphs_ops.remote_cache := Some (session, [ remote ~ready:false () ])
+       | None -> check "RTC readiness test keeps its graph session" false);
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start when the remote graph is not ready"
+        ((not (start_requested ())) && stop_requested ());
+      calls := [];
+      Graphs_meta.remember_uuid repo "start-gate-graph";
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start resumes a linked graph whose repair snapshot is not ready"
+        (start_requested () && not (stop_requested ()));
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC readiness gate test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
+   a slow account-A response must not populate the remote-graph cache after
+   the user has switched to account B. *)
+let test_remote_graph_account_isolation ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let finish_request = ref None in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            if name = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  finish_request := Some (fun value -> resolve value [@u]))
+            else Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "account-a";
+  Graphs_ops.remote_cache := None;
+  Rtc_flows.graph_session_state := None;
+  let request = Graphs_ops.list_remote_graphs () in
+  check "Remote graph list is loading for the first account"
+    (Graphs_ops.remote_loading ());
+  Ui_services.storage_set "id-token" "account-b";
+  let graph =
+    Wire.Map
+      [ Wire.kw "graph-name", Wire.String "Sample"
+      ; Wire.kw "graph-id", Wire.String "graph-id"
+      ; Wire.kw "role", Wire.String "manager"
+      ; Wire.kw "graph-ready-for-use?", Wire.Bool true ]
+  in
+  (match !finish_request with
+   | Some finish -> finish (Wire.List [ graph ])
+   | None -> check "Remote graph list reached the worker" false);
+  ignore
+    ((let* result = request in
+      check "A stale account response resolves without remote graphs"
+        (result = []);
+      check "A stale account response does not populate the cache"
+        (Graphs_ops.remote_graphs () = [] && not (Graphs_ops.remote_loading ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("remote graph account isolation test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test graph transfer mutex tests: a download
+   or upload must reject before touching the worker while another graph
+   transfer is active. *)
+let test_transfer_operation_mutex ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         Wire.Nil));
+  let rejected promise =
+    (let* () = promise in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let remote =
+    { Graphs_ops.name = "Demo"
+    ; uuid = "graph-2"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready = true
+    ; schema_version = None
+    ; created_at = None }
+  in
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
+      let* download_rejected = rejected (Graphs_ops.download_remote remote) in
+      check "Downloading a graph rejects while an upload is active"
+        (download_rejected && !calls = []);
+      Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
+      let* upload_rejected =
+        rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
+      in
+      check "Uploading a graph rejects while a download is active"
+        (upload_rejected && !calls = []);
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("transfer mutex test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-upload-graph-creates-remote-graph-as-not-ready
+   and rtc-upload-graph-syncs-cleared-refresh-token: upload syncs auth state
+   first, passes the requested e2ee flag to the worker, refreshes remote
+   graphs, and restarts sync. *)
+let test_rtc_upload_graph_flow ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_model = !model_stub
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_UploadFlow" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/db-sync-upload-graph" ->
+                   Wire.Map [ Wire.kw "graph-id", Wire.String "uploaded-graph" ]
+               | "thread-api/db-sync-list-remote-graphs" ->
+                   Wire.Array
+                     [ Wire.Map
+                         [ Wire.kw "graph-name", Wire.String "UploadFlow"
+                         ; Wire.kw "graph-id", Wire.String "uploaded-graph"
+                         ; Wire.kw "graph-e2ee?", Wire.Bool false
+                         ; Wire.kw "graph-ready-for-use?", Wire.Bool true ] ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_remove "refresh-token";
+  Rtc_flows.graph_session_state := None;
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  ignore
+    ((let* () = Graphs_ops.upload ~graph_e2ee:false repo in
+      let* () = settle () in
+      let first_calls = List.take 4 !calls in
+      check "RTC upload syncs auth and config before uploading"
+        (List.map fst first_calls
+         = [ "thread-api/sync-app-state"
+           ; "thread-api/set-db-sync-config"
+           ; "thread-api/db-sync-upload-graph"
+           ; "thread-api/db-sync-list-remote-graphs" ]);
+      check "RTC upload preserves a cleared refresh token key"
+        (match first_calls with
+         | ("thread-api/sync-app-state", [ Wire.Map entries ]) :: _ ->
+             List.exists
+               (fun (key, value) ->
+                 key = Wire.kw "auth/refresh-token" && value = Wire.Nil)
+               entries
+         | _ -> false);
+      check "RTC upload passes the requested e2ee flag"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/db-sync-upload-graph"
+             && args = [ Wire.String repo; Wire.Bool false ])
+           !calls);
+      check "RTC upload refreshes graphs and starts sync"
+        (List.exists (fun (name, _) -> name = "thread-api/db-sync-list-remote-graphs") !calls
+         && List.exists
+              (fun (name, args) ->
+                name = "thread-api/db-sync-start" && args = [ Wire.String repo ])
+              !calls);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC upload flow test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remove-member-request-test,
+   leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
+   Member management is a plain authenticated REST DELETE; it must not carry
+   the worker client-revision header used by sync HTTP coercion. *)
+let test_collaborator_member_requests ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let capture_fetch : (string -> string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(capture) {
+      const previous = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        capture(String(url), JSON.stringify({
+          method: init && init.method,
+          headers: init && init.headers,
+          body: init && init.body
+        }));
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}')
+        });
+      };
+      return () => { globalThis.fetch = previous; };
+    }|}]
+  in
+  let restore_fetch = ref (fun () -> ()) in
+  let restore () =
+    !restore_fetch ();
+    restore_storage "id-token" previous_id;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let requests = ref [] in
+  restore_fetch := capture_fetch (fun url init -> requests := !requests @ [ url, init ]);
+  let jwt_user2 = "x.eyJzdWIiOiJ1c2VyLTIifQ.y" in
+  let ensure_token = ref jwt_user2 in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun _name _args ->
+            Js.Promise.resolve
+              (Wire.Map [ Wire.kw "id-token", Wire.String !ensure_token ]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" jwt_user2;
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  ignore
+    ((let* removed = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Removing a collaborator accepts the REST success response" removed;
+      let jwt_user1 = "x.eyJzdWIiOiJ1c2VyLTEifQ.y" in
+      ensure_token := jwt_user1;
+      Ui_services.storage_set "id-token" jwt_user1;
+      let* left = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph accepts the REST success response" left;
+      Ui_services.storage_set "id-token" "token-without-user-claim";
+      let* missing = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph without a user claim does not issue a request"
+        (not missing);
+      let delete_requests =
+        List.filter
+          (fun (_url, init) ->
+            Str_util.contains init "\"method\":\"DELETE\"")
+          !requests
+      in
+      check "Member removal uses the member REST DELETE URL"
+        (List.exists
+           (fun (url, init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-2"
+             && Str_util.contains init ("Bearer " ^ jwt_user2)
+             && not (Str_util.contains init "x-sync-client-revision"))
+           delete_requests);
+      check "Leaving a graph deletes the current user's own member row"
+        (List.exists
+           (fun (url, _init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-1")
+           delete_requests);
+      check "The missing-user leave attempt stays below the REST layer"
+        (List.length delete_requests = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("collaborator member request test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
 
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
   check "invalid_chars ok" (Graphs_ops.invalid_chars "MyGraph" = []);
+  let cjk = String.concat "" (List.init 80 (fun _ -> {js|中|js})) in
+  check "new graph accepts exactly 255 UTF-8 bytes including the OPFS prefix"
+    (not (Graphs_ops.invalid_name (cjk ^ "ab")));
+  check "new graph rejects 256 UTF-8 bytes before submitting"
+    (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
+  check "web graph rejects the db storage prefix at the start"
+    (Graphs_ops.invalid_name "logseq_db_notes");
+  check "web graph rejects the db storage prefix when embedded"
+    (Graphs_ops.invalid_name "notes-logseq_db_suffix");
+  check "web validation reports invalid graph name reasons"
+    (List.map Platform.validate_graph_name
+       [ "notes-logseq_db_suffix"; "."; cjk ^ {js|中|js} ^ "logseq_db_"; "notes.v2" ]
+     = [ Some Platform.Db_version_prefix; Some Platform.Reserved_name
+       ; Some Platform.Name_too_long; None ]);
+  check "new graph rejects a single dot path segment"
+    (Graphs_ops.invalid_name ".");
+  check "new graph rejects a parent directory path segment"
+    (Graphs_ops.invalid_name "..");
+  check "new graph still accepts dotted normal names"
+    (not (Graphs_ops.invalid_name "notes.v2"));
+  let previous_send = !Runtime.app_send in
+  let state = ref Model.initial in
+  Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
+    Runtime.app_send := (fun action -> state := Update.update !state action; true);
+    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done;
+    check "repeated long names show one temporary warning"
+      (match !state.Model.toasts with
+       | [{Model.toast_duration = Some ms; _}] -> ms > 0
+       | _ -> false);
+    Graphs_ops.warn_invalid_name "notes-logseq_db_suffix";
+    check "embedded db storage prefix keeps the browser warning"
+      (match !state.Model.toasts with
+       | {Model.toast_text = text; toast_kind = "error"; _} :: _ ->
+           text = I18n.t "graph.validation/name-db-prefix-browser-error"
+       | _ -> false));
   eqs "short_name" "MyGraph" (Graphs_ops.short_name "logseq_db_MyGraph");
   eqs "short_name other" "other" (Graphs_ops.short_name "other");
   check "is_demo exact" (Graphs_ops.is_demo "logseq_db_Demo");
@@ -4727,12 +5989,434 @@ let test_graphs_ops () =
   let saved = !model_stub in
   model_stub := {saved with Model.repos=[ "logseq_db_A"; "logseq_db_Demo" ]};
   check "already_exists" (Graphs_ops.already_exists "A");
+  (* frontend.handler.repo-test/graph-already-exists-trims-input-name *)
+  check "already_exists trims input" (Graphs_ops.already_exists "  A  ");
   check "already_exists no" (not (Graphs_ops.already_exists "B"));
   check "removable demo multi" (Graphs_ops.removable "logseq_db_Demo");
   model_stub := {saved with Model.repos=[ "logseq_db_Demo" ]};
   check "removable demo single" (not (Graphs_ops.removable "logseq_db_Demo"));
   check "removable normal" (Graphs_ops.removable "logseq_db_A");
   model_stub := saved
+
+(* frontend.handler.events.rtc-error-test: E2EE password failures are
+   recognized through direct error codes and nested worker causes, while
+   unrelated download failures keep their generic handling. *)
+let test_rtc_error () =
+  let error inner = Wire.Tagged ("error", inner) in
+  let coded code =
+    error (Wire.Map [ Wire.kw "code", Wire.Keyword code ])
+  in
+  check "RTC errors recognize an invalid E2EE password code"
+    (Rtc_error.report (coded "db-sync/invalid-e2ee-password"));
+  let nested =
+    error
+      (Wire.Map
+         [ ( Wire.kw "error"
+           , Wire.Map [ Wire.kw "message", Wire.String "decrypt-aes-key" ] ) ])
+  in
+  check "RTC errors recognize a nested E2EE decrypt failure"
+    (Rtc_error.report nested);
+  let unrelated =
+    error
+      (Wire.Map [ Wire.kw "error-message", Wire.String "snapshot download failed" ])
+  in
+  check "RTC errors ignore unrelated download failures"
+    (not (Rtc_error.report unrelated))
+
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
+
+(* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
+   stable navigation guard: deep links win, then this tab's graph, then the
+   persisted current graph, then the first registered graph. *)
+let test_startup_graph_resolution ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_boot-test-first"
+  and tab = "logseq_db_boot-test-tab"
+  and current = "logseq_db_boot-test-current"
+  and url = "logseq_db_boot-test-url"
+  and source = "logseq_db_boot-test-source"
+  and work = "logseq_db_boot-test-work"
+  and prefixed = "logseq_db_LOGSEQ_DB_Work"
+  and unicode = "logseq_db_" ^ {js|Équipe|js} in
+  let repos = [ first; tab; current; url; source; work; prefixed; unicode ] in
+  let url_uuid = "11111111-1111-1111-1111-111111111111"
+  and shared_uuid = "22222222-2222-4222-8222-222222222222"
+  and tab_uuid = "33333333-3333-4333-8333-333333333333" in
+  let previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo" in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let clear () =
+    Ui_services.session_set "ls-tab-repo" "";
+    Ui_services.session_set "ls-tab-graph-id" "";
+    Ui_services.storage_remove "ls-last-repo";
+    Ui_services.nav_set_hash "#/"
+  in
+  let run_case (name, expected, setup, expected_failure) =
+    clear ();
+    setup ();
+    let* selected = Boot.pick_graph repos in
+    if expected_failure then xfail name (selected = expected)
+    else check name (selected = expected);
+    Js.Promise.resolve ()
+  in
+  let rec sequence cases =
+    match cases with
+    | [] ->
+        Ui_services.nav_set_hash previous_hash;
+        restore_session "ls-tab-repo" previous_tab_repo;
+        restore_session "ls-tab-graph-id" previous_tab_graph_id;
+        restore_storage "ls-last-repo" previous_last_repo;
+        List.iter Graphs_meta.drop [ first; tab; current; url; source; work; prefixed; unicode ];
+        finish ();
+        Js.Promise.resolve ()
+    | case :: rest ->
+        let* () = run_case case in
+        sequence rest
+  in
+  ignore
+    (sequence
+       [ ( "startup resolution prefers this tab's repo over the persisted graph"
+         , tab
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution resolves a tab graph id through graph metadata"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab tab_uuid;
+             Ui_services.session_set "ls-tab-graph-id" tab_uuid)
+         , false )
+       ; ( "startup resolution prefers a graph-id deep link over the tab graph"
+         , url
+         , (fun () ->
+             Graphs_meta.remember_uuid url url_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ url_uuid))
+         , false )
+       ; ( "startup resolution keeps the tab copy when graphs share a graph id"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab shared_uuid;
+             Graphs_meta.remember_uuid source shared_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ shared_uuid))
+         , false )
+       ; ( "startup resolution ignores an unknown graph id and uses the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.storage_set "ls-last-repo" current;
+             Ui_services.nav_set_hash "#/page/Home?graph-id=99999999-9999-4999-8999-999999999999")
+         , false )
+       ; ( "startup resolution skips a missing tab repo before the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" "logseq_db_boot-test-missing";
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution skips a stale persisted repo before the first graph"
+         , first
+         , (fun () -> Ui_services.storage_set "ls-last-repo" "logseq_db_boot-test-deleted")
+         , false )
+       ; ( "startup resolution accepts legacy graph-name deep links"
+         , work
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
+         , false )
+       ; ( "startup resolution preserves names that only share the database prefix case-insensitively"
+         , prefixed
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=logseq_db_LOGSEQ_DB_Work")
+         , false )
+       ; ( "startup resolution matches legacy graph names with Unicode casing"
+         , unicode
+         , (fun () -> Ui_services.nav_set_hash ("#/page/Home?graph=" ^ {js|équipe|js}))
+         , false ) ])
+
+(* frontend.handler.graph-test: graph creation trims and lowercases the
+   user-entered short name, passes creation/opening intent explicitly to the
+   worker, and opening a graph remembers both the tab-scoped and persistent
+   graph selections plus the worker graph uuid. *)
+let test_graph_creation_and_open ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_Lifecycle Create"
+  and imported = "logseq_db_Lifecycle Import"
+  and uuid = "44444444-4444-4444-8444-444444444444" in
+  let previous_worker = !Runtime.worker
+  and previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo"
+  and previous_graph_uuid = !Runtime.current_graph_uuid
+  and previous_standalone = !Quick_add_state.standalone in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let restore () =
+    Ui_services.nav_set_hash previous_hash;
+    restore_session "ls-tab-repo" previous_tab_repo;
+    restore_session "ls-tab-graph-id" previous_tab_graph_id;
+    restore_storage "ls-last-repo" previous_last_repo;
+    Runtime.current_graph_uuid := previous_graph_uuid;
+    Quick_add_state.standalone := previous_standalone;
+    Runtime.worker := previous_worker;
+    Graphs_meta.drop first;
+    Graphs_meta.drop imported;
+    finish ()
+  in
+  let calls = ref [] in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ (name, args) ];
+         (match name with
+          | "thread-api/get-graph-uuid" -> Wire.Uuid uuid
+          | _ -> Wire.Nil)));
+  ignore
+    ((let* created = Graph.create_graph ~remote:true "  Lifecycle Create  " in
+      check "Graph creation trims whitespace without changing the entered name"
+        (created = first);
+      let* created_import =
+        Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" "Lifecycle Import"
+      in
+      check "Background import creation returns its normalized graph name"
+        (created_import = imported);
+      let creations =
+        List.filter_map
+          (fun (name, args) ->
+            match name, args with
+            | "thread-api/create-or-open-db", [ Wire.String repo; options ] ->
+                Some (repo, options)
+            | _ -> None)
+          !calls
+      in
+      (match creations with
+       | [ (repo1, opts1); (repo2, opts2) ] ->
+           check "Graph creation passes the normalized names to the worker"
+             (repo1 = first && repo2 = imported);
+           check "Interactive creation carries default config and remote intent"
+             (Wire.get opts1 "config" = Some (Wire.String Graph.default_config)
+              && Wire.get opts1 "creating-remote-graph?" = Some (Wire.Bool true)
+              && Wire.get opts1 "background?" = None
+              && Wire.get opts1 "create-only?" = None);
+           check "Interactive creation records the application revision as graph-git-sha"
+             (match Wire.get opts1 "graph-git-sha" with
+              | Some (Wire.String sha) -> sha <> ""
+              | _ -> false);
+           check "File import creation carries create-only intent"
+             (Wire.get opts2 "creating-remote-graph?" = None
+              && Wire.get opts2 "create-only?" = Some (Wire.Bool true));
+           check "File import creation marks the graph as a file-graph import"
+             (Wire.get opts2 "import-type" = Some (Wire.Keyword "file-graph"))
+       | _ -> check "Graph creation invokes the worker once per graph" false);
+      Ui_services.session_set "ls-tab-repo" "";
+      Ui_services.session_set "ls-tab-graph-id" "";
+      Ui_services.storage_remove "ls-last-repo";
+      Ui_services.nav_set_hash "#/";
+      Quick_add_state.standalone := false;
+      Runtime.hooks.on_graph_opened first;
+      cmds_after 15 (fun () ->
+        check "Opening a graph remembers the tab repo"
+          (Ui_services.session_get "ls-tab-repo" = Some first);
+        check "Opening a graph remembers the persistent graph"
+          (Ui_services.storage_get "ls-last-repo" = Some first);
+        check "Opening a graph remembers the worker graph uuid"
+          (Ui_services.session_get "ls-tab-graph-id" = Some uuid
+           && Graphs_meta.uuid_of first = Some uuid
+           && !Runtime.current_graph_uuid = Some uuid);
+        restore ());
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("graph creation lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.repo-config-test restore cases: reading graph config
+   goes through the worker file endpoint, and a missing or malformed file
+   falls back to usable defaults instead of breaking startup/settings. *)
+let test_repo_config_restore_fallback ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let bool_value key config = Wire.get config key in
+  ignore
+    ((let* valid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "Repo config restore reads config.edn through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_repo_config_restore"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Repo config restore uses the persisted setting"
+        (bool_value "ui/show-brackets?" valid = Some (Wire.Bool false));
+      file_content := Wire.Nil;
+      let* missing = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A missing repo config still provides default settings"
+        (bool_value "feature/enable-search-remove-accents?" missing
+         = Some (Wire.Bool true));
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A malformed repo config falls back to default settings"
+        (bool_value "feature/enable-search-remove-accents?" invalid
+         = Some (Wire.Bool true));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "repo config restore completed" false;
+          Ui_services.log_error ("repo config restore test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
+   set-config-recreates-missing-config-edn-test, and
+   set-config-repairs-invalid-config-edn-test. LUI persists file entities through
+   thread-api/transact instead of master's save-file!, but the recovery contract
+   is the same: a settings write must not be locked by a missing or malformed
+   config.edn. *)
+let test_config_mutation_recovery ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let restore () =
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let writes = ref [] in
+  let reject = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name, args with
+         | "thread-api/get-file-content", _ -> !file_content
+         | "thread-api/transact", [ Wire.String _; Wire.Array files; _; _ ] ->
+             let batch = List.map (fun file ->
+               Option.get (Wire.map_get_string file "file/path"),
+               Option.get (Wire.map_get_string file "file/content")) files in
+             writes := batch :: !writes;
+             if !reject then Wire.Tagged ("error", Wire.String "Write failed")
+             else (
+               file_content := Wire.String (List.assoc Sdk_config.config_path batch);
+               Wire.Nil)
+         | _ -> Wire.Nil));
+  let transacted_contents () =
+    List.concat !writes |> List.filter_map (fun (path, text) ->
+      if path = Sdk_config.config_path then Some text else None)
+  in
+  let write_key repo key value =
+    Sdk_config.mutate_config repo (fun cfg ->
+        let key_wire = Wire.kw key in
+        let entries =
+          match cfg with Wire.Map entries -> entries | _ -> []
+        in
+        let kept =
+          List.filter (fun (existing, _) -> existing <> key_wire) entries
+        in
+        Wire.Map (kept @ [ key_wire, Wire.Bool value ]))
+  in
+  let write_brackets repo value = write_key repo "ui/show-brackets?" value in
+  let contains needle text = Str_util.contains text needle in
+  ignore
+    ((let* () = write_brackets "logseq_db_config_valid" true in
+      check "Config mutation reads the current config through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_config_valid"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Config mutation preserves and updates the current config entry"
+        (!writes = [[Sdk_config.config_path, "{:ui/show-brackets? true}"]]);
+      writes := [];
+      file_content := Wire.Nil;
+      let* () = write_brackets "logseq_db_config_missing" false in
+      let missing_content = String.concat "
+" (transacted_contents ()) in
+      check "A missing config file is recreated with the requested setting"
+        (contains ":ui/show-brackets? false" missing_content);
+      check "A missing config file is recreated from the default config"
+        (contains ":meta/version 1" missing_content);
+      writes := [];
+      let check_repair source =
+        writes := [];
+        file_content := Wire.String source;
+        let* () = write_brackets "logseq_db_config_invalid" false in
+        let backup = match !writes with
+          | [[(path, original); (config, repaired)]]
+            when config = Sdk_config.config_path && path <> config && original = source
+                 && contains ":ui/show-brackets? false" repaired && contains ":meta/version 1" repaired
+                 && Wire.map_get_int (Edn.parse_exact repaired) "start-of-week" = Some 6 ->
+              Some path
+          | _ -> None in
+        check "A single transaction backs up the exact source before repairing config"
+          (Option.is_some backup);
+        Js.Promise.resolve backup in
+      let broken = "{; preserve this comment\r\n :preferred-format :markdown :ui/show-brackets?" in
+      let* first_backup = check_repair broken in
+      let* second_backup = check_repair "{:a 1 :a 2}" in
+      check "Successive config repairs retain distinct backups" (first_backup <> second_backup);
+      writes := [];
+      file_content := Wire.String broken;
+      reject := true;
+      let* failed =
+        (let* () = write_brackets "logseq_db_config_invalid" true in Js.Promise.resolve false)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+      reject := false;
+      check "A failed transaction leaves the original file intact without a repair-only retry"
+        (failed && !file_content = Wire.String broken && List.length !writes = 1);
+      writes := [];
+      file_content := Wire.String "{}";
+      let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
+      let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
+      let* () = first in
+      let* () = second in
+      let final_content =
+        match !file_content with Wire.String text -> text | _ -> ""
+      in
+      check "Overlapping config mutations preserve both settings"
+        (contains ":ui/enable-tooltip? true" final_content
+         && contains ":ui/show-brackets? false" final_content
+         && List.length (transacted_contents ()) = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "config mutation recovery completed" false;
+          Ui_services.log_error ("config mutation recovery test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
 
 let test_boot () =
   Array.iter (fun (key, value) ->
@@ -4750,7 +6434,26 @@ let test_boot () =
         (try ignore (Sdk_config.calendar_week_starts_on ());false with Invalid_argument _ -> true))
       [Wire.Int (-1);Wire.Int 7;Wire.Float 0.;Wire.String "0"];
     model_stub:={previous with Model.graph_config=Wire.Map []};
-    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ()));
+    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ());
+    (* frontend.handler.common.config-edn-test: config content validation
+       accepts valid maps and rejects non-map, malformed, schema-invalid and
+       duplicate-key inputs at the validation boundary. *)
+    check "config validation accepts a valid map"
+      (match Sdk_config.validate_config_content "{:macros {}}" with
+       | Wire.Map _ -> true
+       | _ -> false);
+    check "config validation rejects a non-map document"
+      (try ignore (Sdk_config.validate_config_content ":export/bullet-indentation :two-spaces"); false
+       with Invalid_argument _ -> true);
+    check "config validation rejects malformed EDN"
+      (try ignore (Sdk_config.validate_config_content "{:macros"); false
+       with Edn.Parse_error _ -> true);
+    check "config validation rejects schema-invalid values"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 7}"); false
+       with Invalid_argument _ | Sdk_config.Config_schema_error _ -> true);
+    check "config validation rejects duplicate keys"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 5\n:start-of-week 6}"); false
+       with Sdk_config.Config_duplicate_key key -> key = ":start-of-week"));
   eqs "unquote" "x" (Platform.storage_unquote "\"x\"");
   eqs "unquote bare" "x" (Platform.storage_unquote "x");
   eqs "unquote empty" "" (Platform.storage_unquote "\"\"");
@@ -4803,6 +6506,43 @@ let test_runtime_nav () =
     (not (Page_ops.cloud_graph ~sync_server:None "00000000-1234-4567-8901-000000000001"));
   check "Self-hosted graphs use desktop links"
     (not (Page_ops.cloud_graph ~sync_server:(Some "https://example.org") "graph-id"));
+  (* frontend.handler.page-test/copy-page-url cases: cloud graph ids produce
+     web links, while missing, local and self-hosted ids produce desktop links. *)
+  let previous_model = !Runtime.read_model
+  and previous_uuid = !Runtime.current_graph_uuid
+  and previous_sync_server = Ui_services.storage_get "sync-server-url" in
+  Fun.protect
+    ~finally:(fun () ->
+      Runtime.read_model := previous_model;
+      Runtime.current_graph_uuid := previous_uuid;
+      (match previous_sync_server with
+       | Some value -> Ui_services.storage_set "sync-server-url" value
+       | None -> Ui_services.storage_remove "sync-server-url"))
+    (fun () ->
+      let uuid = "33333333-3333-3333-3333-333333333333" in
+      Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_work" });
+      Ui_services.storage_remove "sync-server-url";
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses the cloud web URL"
+        ("https://app.logseq.com/#/page/" ^ uuid ^ "?graph-id=remote-graph-uuid")
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := None;
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL falls back to a desktop URL without a graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "00000000-b7a0-4824-9d31-60fdbf37d922";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for a local graph id"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ());
+      Runtime.current_graph_uuid := Some "remote-graph-uuid";
+      Ui_services.storage_set "sync-server-url" "https://sync.example.com";
+      Page_ops.copy_url (Some uuid);
+      eqs "copy page URL uses a desktop URL for self-hosted sync"
+        ("logseq://graph/work?block-id=" ^ uuid)
+        (test_clipboard_text ()));
   let saved_uuid = !Runtime.current_graph_uuid in
   Runtime.current_graph_uuid := None;
   eqs "nav_hash no uuid" "#/page/u" (Runtime.nav_hash "#/page/u");
@@ -4891,6 +6631,27 @@ let test_edn3 () =
   check "as_int int64" (Wire.as_int (Wire.Int64 7L) = Some 7)
 
 (* ---- block_parse edges ---- *)
+
+(* frontend.handler.editor-test/extract-nearest-link-from-text-test: caret
+   link extraction recognizes page refs, tags, block refs, bare URLs and
+   markdown/org links. *)
+let test_editor_nearest_link () =
+  let open Editor_keys in
+  check "nearest link finds the first page ref"
+    (link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
+  check "nearest link finds the second page ref"
+    (link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+  check "nearest link finds a tag"
+    (link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
+  check "nearest link finds a bare URL"
+    (link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds a markdown URL"
+    (link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds an org URL"
+    (link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"))
 
 let test_block_parse3 () =
   (* only whitespace/brackets/parens/# delimit a bare tag name — a
@@ -5008,6 +6769,27 @@ let test_scoped_keyboard_selection () =
   Fun.protect ~finally:(fun () ->
     model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources)
     (fun () ->
+      let journal uuid blocks = { (page blocks) with Model.page_uuid = Some uuid } in
+      model_stub := { Model.initial with route = Model.Journals; journals =
+        [journal "today" [block "a" "First"]; journal "empty" [];
+         journal "older" [block "b" "Last"]] };
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let full = !model_stub in
+      model_stub := {full with journals = [journal "today" []; journal "older" [block "b" "Last"]]};
+      A.move_selection_focus false;
+      check "Down starts on the first empty journal without creating a block"
+        ((S.value ()).selected_footer = Some "today" && A.selected_uuids () = []);
+      A.move_selection_focus false;
+      check "Down from the empty journal reaches the next journal"
+        (A.selected_uuids () = ["b"] && (S.value ()).selected_footer = None);
+      model_stub := full;
+      A.select_single_in ~scope:"main" "a";
+      List.iter (fun (up, blocks, footer) ->
+        A.move_selection_focus up;
+        check "Vertical navigation stops at the empty journal in both directions"
+          (A.selected_uuids () = blocks && (S.value ()).selected_footer = footer))
+        [false, [], Some "empty"; false, ["b"], None;
+         true, [], Some "empty"; true, ["a"], None];
       let scope = "keyboard-sidebar" in
       let tree = [block ~children:[block "c1" "First child"; block "c2" "Last child"]
           "parent" "Parent"; block "sibling" "Next sibling"] in
@@ -5072,6 +6854,366 @@ let test_scoped_keyboard_selection () =
         A.move_selection_focus true;
         check "ArrowUp returns from an embedded root to its preceding host row"
           (S.selected () = S.String_set.singleton "before-embed")) [linking;page_link];
+      let embedded_source scope host =
+        S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" host]) in
+      model_stub := {Model.initial with route_page = Some (page [linked; linking; page_link])};
+      S.extra_sources := [embedded_source "first" linking; embedded_source "second" page_link];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let press ?(meta = false) ?(shift = false) scope uuid host =
+        let target = Web_dom.create_element "div" in
+        Web_dom.el_set_class target "ls-block";
+        Web_dom.el_set_attr target "data-cid" scope;
+        Web_dom.el_set_attr target "data-blockid" uuid;
+        Option.iter (Web_dom.el_set_attr target "data-originalblockid") host;
+        let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target "pointerdown") in
+        Block_selection.pointerdown {ev with buttons = 1; meta; shift};
+        Block_selection.pointerup ev;
+        ignore (Block_selection.consume_suppress ()) in
+      let toggle scope uuid host = press ~meta:true scope uuid host in
+      let placements () = List.map (fun uuid ->
+        fst (S.selected_owner_in_scope ~scope:(S.selection_scope ()) uuid)) (A.selected_uuids ()) in
+      toggle "first" "linked" (Some "linking");
+      toggle "second" "target" (Some "page-link");
+      check "Modifier selection retains the host of each embed"
+        (placements () = ["linking"; "page-link"]);
+      let snapshot = Option.get (S.selection_snapshot ()) in
+      A.clear_selection ();
+      A.restore_selection_snapshot snapshot;
+      toggle "second" "target" (Some "page-link");
+      check "Deselecting a second embed leaves the first host selected"
+        (placements () = ["linking"]);
+      toggle "first" "linked" (Some "linking");
+      toggle "main" "linked" None;
+      toggle "second" "target" (Some "page-link");
+      check "An ordinary selected source stays independent of a nested copy"
+        (placements () = ["linked"; "page-link"]);
+      model_stub := {Model.initial with route_page = Some (page [linking; linked; page_link])};
+      A.clear_selection ();
+      A.select_single_in ~scope:"main" "linked";
+      check "A selected source after its embed keeps its own identity"
+        (placements () = ["linked"]);
+      S.set (fun st -> {st with selected=S.String_set.of_list ["linked"; "target"]});
+      check "Range members resolve to their host even without a pointer press"
+        (placements () = ["linked"; "page-link"]);
+      let range_a = block "range-a" "A"
+      and range_b = block "range-b" "B"
+      and range_c = block "range-c" "C" in
+      let range_embed = {(block "range-embed-b" "") with Model.block_link = Some 59;
+        block_embed_children = [range_b]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [range_embed; range_a; range_b; range_c])};
+      S.extra_sources := [];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~meta:true "main" "range-a" None;
+      press ~shift:true "main" "range-c" None;
+      check "Range deletion keeps an embedded copy outside the range unselected"
+        (A.selected_uuids () = ["range-a"; "range-b"; "range-c"]
+         && placements () = ["range-a"; "range-b"; "range-c"]);
+      let endpoint_source = block "endpoint-source" "Endpoint source" in
+      let endpoint_between = block "endpoint-between" "Endpoint between" in
+      let endpoint_host = {(block "endpoint-host" "") with Model.block_link = Some 60;
+        block_embed_children = [endpoint_source]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [endpoint_source; endpoint_between; endpoint_host; block "endpoint-tail" "Tail"])};
+      register_embed endpoint_host;
+      let reset_endpoint_selection () =
+        S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+          selection_scope = "main";
+          selected = S.String_set.singleton "endpoint-source";
+          selected_hosts = S.Hosts.singleton "endpoint-source" ("endpoint-source", "main");
+          anchor = Some "endpoint-source"}) in
+      let endpoint_range_includes_between () =
+        List.sort String.compare (A.selected_uuids ())
+        = List.sort String.compare ["endpoint-source"; "endpoint-between"] in
+      reset_endpoint_selection ();
+      press ~shift:true (Outliner_projection.embedded_scope ~scope:"main" endpoint_host)
+        "endpoint-source" (Some "endpoint-host");
+      check "Shift-click range onto another occurrence includes the rows in between"
+        (endpoint_range_includes_between ());
+      reset_endpoint_selection ();
+      press ~shift:true "main" "endpoint-source" (Some "endpoint-host");
+      check "The clicked embed row supplies its exact range endpoint"
+        (endpoint_range_includes_between ());
+      check "Selecting both occurrences targets the embed for structural edits"
+        (List.mem "endpoint-host" (placements ()));
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A second Shift-click extends from the original source"
+        (S.is_selected "endpoint-between" && S.is_selected "endpoint-tail");
+      press ~shift:true "main" "endpoint-between" None;
+      check "Shrinking back to the middle releases the embed host"
+        (endpoint_range_includes_between () && placements () = ["endpoint-source"; "endpoint-between"]);
+      A.clear_selection ();
+      press ~meta:true "main" "endpoint-source" (Some "endpoint-host");
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A row with an explicit embed host anchors the range on that host"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-host"; "endpoint-tail"]);
+      let endpoint_scope = Outliner_projection.embedded_scope ~scope:"main" endpoint_host in
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~shift:true endpoint_scope "endpoint-source" (Some "endpoint-host");
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A first Shift-click on an embed starts the next range at the embed"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-host"; "endpoint-tail"]);
+      A.clear_selection ();
+      press ~meta:true "main" "endpoint-between" None;
+      press ~meta:true endpoint_scope "endpoint-source" (Some "endpoint-host");
+      check "Adding an embed keeps the toolbar in the surrounding outline"
+        (S.selection_scope () = "main" && S.is_selected "endpoint-between"
+         && S.is_selected "endpoint-source");
+      let list_scope = "result-list" in
+      let projected = S.rendered_block ~scope:list_scope endpoint_host in
+      S.extra_sources := [S.make_block_source ~scope:list_scope ~kind:S.Outliner
+        (fun () -> [projected; endpoint_between; endpoint_source; block "endpoint-tail" "Tail"])];
+      A.clear_selection ();
+      press ~meta:true list_scope "endpoint-source" None;
+      press ~shift:true list_scope "endpoint-tail" None;
+      check "A projected embed above the clicked source cannot capture the range"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-source"; "endpoint-tail"]);
+      let duplicate_source = block "duplicate-source" "Duplicate source" in
+      let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
+        block_embed_children = [duplicate_source]} in
+      model_stub := {Model.initial with route_page = Some
+        (page [block "duplicate-before" "Before"; duplicate_source; duplicate_host])};
+      let duplicate_scope = Outliner_projection.embedded_scope ~scope:"main" duplicate_host in
+      S.extra_sources := [S.make_block_source ~scope:duplicate_scope ~kind:S.Outliner
+        (fun () -> [S.rendered_block ~scope:"main" duplicate_host])];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~meta:true duplicate_scope "duplicate-source" (Some "duplicate-host");
+      press ~shift:true "main" "duplicate-before" None;
+      let delete_hosts () =
+        List.filter_map (fun (b : Model.block) ->
+          Option.map (fun uuid -> fst (S.selected_owner_in_scope
+            ~scope:(S.selection_scope ()) uuid)) b.Model.block_uuid)
+          (A.selected_snapshot ~for_delete:true ()).roots in
+      check "A range anchored on an embed keeps the anchor's host for deletion"
+        (delete_hosts () = ["duplicate-before"; "duplicate-host"]);
+      A.clear_selection ();
+      S.set (fun st -> {st with
+        selection_scope = "main";
+        selected = S.String_set.singleton "duplicate-source";
+        selected_hosts = S.Hosts.of_list ["duplicate-source", ("duplicate-host", "main")]});
+      A.begin_block_drag ~scope:"main" "duplicate-source";
+      check "Dragging an unselected source occurrence does not move its selected embed"
+        (A.dragged_block_uuids "duplicate-source" = ["duplicate-source"]);
+      A.end_block_drag ();
+      let range_scope = Outliner_projection.embedded_scope ~scope:"main" range_embed in
+      let repeated = [range_b; range_a; range_embed; range_c] in
+      model_stub := {Model.initial with route_page = Some (page repeated)};
+      register_embed range_embed;
+      A.clear_selection ();
+      toggle range_scope "range-b" (Some "range-embed-b");
+      press ~shift:true "main" "range-a" None;
+      check "Extending back from an embed excludes the preceding source"
+        (placements () = ["range-a"; "range-embed-b"]);
+      A.clear_selection ();
+      toggle range_scope "range-b" (Some "range-embed-b");
+      A.begin_block_drag ~scope:"main" "range-b";
+      check "Dragging the source leaves the selected embed in place"
+        (A.dragged_block_uuids "range-b" = ["range-b"]);
+      A.end_block_drag ();
+      toggle "main" "range-c" None;
+      toggle range_scope "range-b" (Some "range-embed-b");
+      let row_event name uuid y =
+        let target = Web_dom.create_element "div" in
+        Web_dom.el_set_class target "ls-block";
+        Web_dom.el_set_attr target "data-cid" "main";
+        Web_dom.el_set_attr target "data-blockid" uuid;
+        let ev = Ui_dom_web.ev_of (Stub_dom.make_event ~target name) in
+        {ev with buttons = 1; y} in
+      let get_selection : Js.Json.t = Stub_dom.get_field (Stub_dom.window ()) "getSelection" in
+      Stub_dom.set_field (Stub_dom.window ()) "getSelection"
+        (fun () -> [%mel.obj {removeAllRanges = (fun () -> ())}]);
+      Block_selection.pointerdown (row_event "pointerdown" "range-b" 0.);
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      Block_selection.pointermove (row_event "pointermove" "range-c" 78.);
+      check "Dragging across the embed selects its structural host"
+        (placements () = ["range-a"; "range-embed-b"; "range-c"]);
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      check "Reversing the drag uses the original source"
+        (placements () = ["range-b"; "range-a"]);
+      Block_selection.extend_to "range-c";
+      Block_selection.pointermove (row_event "pointermove" "range-a" 26.);
+      Block_selection.pointerup (row_event "pointerup" "range-a" 26.);
+      Stub_dom.set_field (Stub_dom.window ()) "getSelection" get_selection;
+      ignore (Block_selection.consume_suppress ());
+      check "A fresh drag from source row padding replaces the old embed anchor"
+        (placements () = ["range-b"; "range-a"]);
+      A.select_single_in ~scope:"main" "range-a";
+      A.move_selection_focus false;
+      A.extend_selection false;
+      check "Shift-Down extends from the arrow-selected occurrence"
+        (placements () = ["range-embed-b"; "range-c"]);
+      model_stub := {Model.initial with route_page = Some (page [range_embed; range_c])};
+      A.clear_selection ~scope:"main" ();
+      A.select_all ();
+      check "Select All targets a leading embed and leaves the external source alone"
+        (placements () = ["range-embed-b"; "range-c"]);
+      let reference = S.rendered_block_tree ~scope:"list" (block ~children:repeated "root" "Root") in
+      let embedded = List.nth reference.block_children 2 in
+      S.extra_sources := [
+        S.make_block_source ~scope:"list" ~kind:S.Outliner (fun () -> [reference]);
+        S.make_block_source ~scope:"list:embed:range-embed-b" ~kind:S.Outliner (fun () -> [embedded])];
+      A.select_single_in ~scope:"list" "range-a";
+      A.move_selection_focus false;
+      check "ArrowDown into a nested reference keeps the destination host"
+        (placements () = ["range-embed-b"]);
+      A.move_selection_focus false;
+      check "ArrowDown leaves the nested reference at its following sibling"
+        (placements () = ["range-c"]);
+      let source = block "source" "Source" in
+      let inner_host = {(block "inner-host" "") with Model.block_link = Some 61;
+        block_embed_children = [source]} in
+      let target_block = {(block "target-block" "Target") with Model.block_children = [inner_host]} in
+      let outer_host = {(block "outer-host" "") with Model.block_link = Some 62;
+        block_embed_children = [target_block]} in
+      let reference_row = {(block "reference-row" "Reference") with
+        Model.block_children = [outer_host; source]} in
+      let outer_scope = "reference-row-scope" in
+      let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
+      let projected_target = List.hd projected_row.Model.block_children in
+      let nested_scope = outer_scope ^ ":embed:outer-host" in
+      S.extra_sources := [S.make_block_source ~scope:outer_scope ~kind:S.Outliner
+        ~focused_root:"reference-row" (fun () -> [projected_row]);
+        S.make_block_source ~scope:nested_scope ~kind:S.Outliner
+          ~focused_root:"target-block" (fun () -> [projected_target])];
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      toggle outer_scope "source" None;
+      toggle nested_scope "target-block" (Some "outer-host");
+      let delete_root_hosts () =
+        List.sort String.compare (List.filter_map (fun (b : Model.block) ->
+          Option.map (fun uuid -> fst (S.selected_owner_in_scope
+            ~scope:(S.selection_scope ()) uuid)) b.Model.block_uuid)
+          (A.selected_snapshot ~for_delete:true ()).roots) in
+      check "A source after its nested embed remains a delete root"
+        (delete_root_hosts () = ["outer-host"; "source"]);
+      A.begin_block_drag ~scope:nested_scope "target-block";
+      check "Dragging a selected embed carries the whole selection"
+        (List.sort String.compare (A.dragged_block_uuids "target-block")
+         = ["outer-host"; "source"]);
+      A.end_block_drag ();
+      model_stub := {Model.initial with route_page = Some (page [outer_host; source])};
+      S.extra_sources := [];
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = "main";
+        selected = S.String_set.of_list ["source"; "target-block"];
+        selected_hosts = S.Hosts.of_list ["source", ("source", "main");
+          "target-block", ("outer-host", "main")]});
+      check "Raw outline projections retain the same delete roots"
+        (delete_root_hosts () = ["outer-host"; "source"]);
+      let roots (snapshot : A.selected_snapshot) =
+        List.filter_map (fun b -> b.Model.block_uuid) snapshot.A.roots in
+      let delete_roots () = roots (A.selected_snapshot ~for_delete:true ()) in
+      let embed_parent = block ~children:[linking] "parent" "Parent" in
+      let middle = block "a" "A" and last = block "end" "End" in
+      let another = {linking with Model.block_uuid = Some "another"} in
+      let embed_scope = Outliner_projection.embedded_scope ~scope:"main" linking in
+      let another_scope = Outliner_projection.embedded_scope ~scope:"main" another in
+      S.extra_sources := [embedded_source embed_scope linking; embedded_source another_scope another];
+      model_stub := {Model.initial with route_page = Some (page [middle; linking; another; last])};
+      A.clear_selection ~scope:"main" ();
+      toggle embed_scope "linked" (Some "linking");
+      press ~shift:true "main" "end" None;
+      check "A range through two embeds never cuts a source child as a separate root"
+        (delete_root_hosts () = ["end"; "linking"]);
+      List.iter (fun pair ->
+        model_stub := {Model.initial with route_page = Some (page (middle :: pair @ [last]))};
+        A.clear_selection ~scope:"main" ();
+        A.select_all ();
+        check "Select All prefers the embed over its source in either order"
+          (delete_root_hosts () = ["a"; "end"; "linking"]);
+        A.clear_selection ();
+        toggle "main" "a" None;
+        press ~shift:true "main" "end" None;
+        check "A range containing both occurrences preserves the source and its children"
+          (delete_root_hosts () = ["a"; "end"; "linking"]))
+        [[linking; linked]; [linked; linking]];
+      model_stub := {Model.initial with route_page = Some (page [embed_parent; middle; linked])};
+      S.st := Some (Signal.state (Signal.scheduler ())
+        (S.collapsed_ui_transform ~scope:"main" "parent" true S.initial));
+      toggle "main" "parent" None;
+      toggle "main" "linked" None;
+      check "A separately selected source remains a root beside a collapsed parent"
+        (delete_roots () = ["parent"; "linked"]);
+      model_stub := {Model.initial with route_page = Some (page [linking; middle; linked; last])};
+      register_embed linking;
+      A.clear_selection ();
+      toggle "main" "a" None;
+      press ~shift:true "main" "end" None;
+      check "Shift-click keeps the source between the endpoints instead of an earlier embed"
+        (placements () = ["a"; "linked"; "child"; "end"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      press ~shift:true "main" "end" None;
+      press ~shift:true "main" "a" None;
+      check "Shrinking a range past the source retains the original embed anchor"
+        (placements () = ["linking"; "child"; "a"]);
+      A.clear_selection ();
+      toggle "main" "a" None;
+      toggle embed_scope "linked" (Some "linking");
+      A.begin_block_drag ~scope:embed_scope "linked";
+      check "Dragging a selected embed moves its host with the other selected row"
+        (A.dragged_block_uuids "linked" = ["linking"; "a"]);
+      A.end_block_drag ();
+      model_stub := {Model.initial with route_page = Some (page [linked; middle; linking; last])};
+      A.select_single_in ~scope:"main" "a";
+      A.extend_selection false;
+      check "Shift-Down keeps the later embed in visual order"
+        (placements () = ["a"; "linking"]);
+      A.extend_selection true;
+      check "Shift-Up retracts the later embed" (placements () = ["a"]);
+      A.clear_selection ();
+      toggle embed_scope "linked" (Some "linking");
+      check "The selected embed retains its editing scope" (S.selection_scope () = embed_scope);
+      toggle embed_scope "child" None;
+      check "A selected embed still covers its projected children for deletion"
+        (delete_roots () = ["linked"]);
+      let nested = {linked_page with Model.block_children = [linked]} in
+      model_stub := {Model.initial with route_page = Some (page [nested])};
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selected = S.String_set.of_list ["target"; "child"]});
+      check "Detaching a page preserves a separately selected grandchild in the delete request"
+        (roots (A.selected_snapshot ~for_delete:true ()) = ["target"; "child"]
+         && roots (A.selected_snapshot ()) = ["target"]);
+      let outline = [S.rendered_block ~scope:"reference" linking; block "after" "After"] in
+      S.extra_sources := [S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> outline);
+        S.make_block_source ~scope:"nested" ~kind:S.Outliner ~focused_root:"linked"
+          (fun () -> [List.hd outline])];
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope="nested"; selected=S.String_set.singleton "linked"; anchor=Some "linked"});
+      A.extend_selection false;
+      check "Keyboard selection crosses the nested embed boundary"
+        (A.selected_uuids () = ["linked"; "after"]);
+      let parent = block ~children:[linking] "row" "Row" in
+      let row = S.rendered_block_tree ~scope:"reference" parent in
+      let nested_scope = "reference:embed:linking" in
+      S.extra_sources := [
+        S.make_block_source ~scope:"reference" ~kind:S.Outliner (fun () -> [row]);
+        S.make_block_source ~scope:nested_scope ~kind:S.Outliner (fun () -> row.block_children)];
+      A.clear_selection ();
+      let control = Web_dom.create_element "a" in
+      Web_dom.el_set_class control "block-control";
+      Web_dom.el_set_attr control "href" "#";
+      Web_dom.el_focus control;
+      toggle nested_scope "child" None;
+      check "Selecting a child releases keyboard focus from its expand control"
+        (Option.bind (Ui_services.dom_active_element ())
+           (fun el -> el.Ui_services.closest ".block-control") = None);
+      check "A selected child in a nested reference embed resolves for deletion"
+        (delete_roots () = ["child"]);
+      A.clear_selection ();
+      let count = Web_dom.create_element "button" in
+      Web_dom.el_set_class count "block-refs-count";
+      Web_dom.el_focus count;
+      toggle nested_scope "linked" (Some "linking");
+      check "A selected reference receives Delete after opening the reference count"
+        (Option.bind (Ui_services.dom_active_element ())
+           (fun el -> el.Ui_services.closest ".block-refs-count") = None
+         && delete_root_hosts () = ["linking"]);
+      A.clear_selection ();
+      toggle "reference" "row" None;
+      press ~shift:true nested_scope "child" None;
+      check "Shift-click reaches a nested reference child in its own scope"
+        (A.selected_uuids () = ["row"; "linked"; "child"]);
       let empty_page_link = {page_link with Model.block_embed_children =
         [{linked_page with Model.block_children = []}]} in
       model_stub := {Model.initial with route_page = Some
@@ -5117,6 +7259,10 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
+      let selected = S.String_set.singleton "shared" in
+      let shows scope = S.is_selected_in_view ~scope "shared" ("pane-2", selected) in
+      check "a selection stays in the pane where it was made"
+        (shows "pane-2" && not (shows "pane-3") && not (shows "main"));
       let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
         (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
@@ -5156,6 +7302,219 @@ let test_scoped_keyboard_selection () =
           (A.selected_uuids () = expected))
         [["linked"; "between"]; ["linked"; "between"; "target"]])
 
+let test_page_delta_cyclic_embed_source ~finish =
+  let donor_shell =
+    {(block "donor" "Donor") with Model.block_db_id = Some 42}
+  in
+  (* The link back to the displayed page is cut in every occurrence. *)
+  let route_id = 44 in
+  let before = {(block "before" "") with Model.block_link = Some route_id} in
+  let cyclic_host =
+    {(block "host" "") with Model.block_link = Some 42}
+  in
+  let embedded_parent =
+    {(block ~children:[before; cyclic_host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let embedded_donor =
+    {donor_shell with Model.block_children = [embedded_parent]}
+  in
+  let host =
+    {(block "host" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]}
+  in
+  let parent =
+    {(block ~children:[before; host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let donor = {donor_shell with Model.block_children = [parent]} in
+  let anchor = block "anchor" "Anchor" in
+  let canon_parent = Wire.Map
+    [ Wire.kw "block/uuid", Wire.Uuid "parent"
+    ; Wire.kw "block/title", Wire.String "Parent"
+    ; Wire.kw "block/order", Wire.String "parent-order" ] in
+  let pair uuid order = Wire.Array [Wire.Uuid uuid; Wire.String order] in
+  let patch remove upsert = Wire.Map
+    [ Wire.kw "base-rev", Wire.Int 0
+    ; Wire.kw "remove", Wire.Array remove
+    ; Wire.kw "upsert", Wire.Array upsert ] in
+  let delta = Wire.Map
+    [ Wire.kw "rev", Wire.Int 77
+    ; Wire.kw "blocks", Wire.Map [Wire.Uuid "parent", canon_parent]
+    ; Wire.kw "deleted", Wire.Map []
+    ; Wire.kw "children", Wire.Map
+        [ Wire.Uuid "donor", patch [pair "parent" "parent-order"] []
+        ; Wire.Uuid "anchor", patch [] [pair "parent" "parent-order"] ]
+    ; Wire.kw "affected-keys", Wire.List [] ] in
+  let helpers =
+    { Page_delta.resolve = (fun bs -> Ui_task.resolve bs)
+    ; fill_embeds = (fun bs -> Ui_task.resolve bs)
+    ; merge_collapsed = (fun _ _ -> ())
+    ; refresh_page_fields = (fun p -> Ui_task.resolve p) } in
+  let restored blocks =
+    let find uuid = List.find_opt (fun b -> b.Model.block_uuid = Some uuid) in
+    let find_child uuid b = find uuid b.Model.block_children in
+    let moved = Option.bind (find "anchor" blocks) (find_child "parent") in
+    match Option.bind moved (find_child "host") with
+    | Some {Model.block_embed_children = [linked]; _} ->
+        linked.block_uuid = Some "donor" && linked.block_children = []
+    | _ -> false in
+  let roots = [donor; anchor] in
+  let outer = {(block "outer" "") with Model.block_link = Some 43;
+    block_embed_children = roots} in
+  let apply blocks =
+    Page_delta.reset ();
+    let current = {(page blocks) with Model.page_db_id = Some route_id} in
+    Page_delta.apply_to_page ~strict:false helpers current delta in
+  let ( let* ) = Ui_task.bind in
+  ignore (
+    let* direct = apply roots in
+    check "Undo moves the structural parent out of a cyclic embed"
+      (match direct with
+       | Page_delta.Applied p -> restored p.Model.page_blocks
+       | _ -> false);
+    let direct_embed = {(block "other" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]} in
+    let check_embedded label blocks =
+      let* result = apply blocks in
+      check label (match result with
+        | Page_delta.Applied p ->
+            List.exists (fun b -> b.Model.block_uuid = Some "outer"
+              && restored b.block_embed_children) p.Model.page_blocks
+        | _ -> false);
+      Ui_task.resolve () in
+    let* () = check_embedded "Undo restores the donor when the whole page is embedded"
+        [outer] in
+    let* () = check_embedded "A later donor embed cannot hide the restored donor"
+        [outer; direct_embed] in
+    let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
+        [direct_embed; outer] in
+    let* missing = apply [direct_embed; anchor] in
+    check "Moving out of the only cyclic copy requires a refetch"
+      (missing = Page_delta.Failed);
+    (* Each projection of the same parent cuts a different link. *)
+    let projection link =
+      let linked uuid target =
+        let children = if target = link then [] else [block uuid "Linked"] in
+        {(block ("link-" ^ uuid) "") with Model.block_link = Some target;
+          block_embed_children = children} in
+      let copy = {parent with Model.block_children = [linked "a" 50; linked "b" 51]} in
+      let source = {donor_shell with Model.block_children = [copy]} in
+      {(block (string_of_int link) "") with Model.block_link = Some link;
+        block_embed_children = [source; anchor]} in
+    let* both = apply [projection 50; projection 51] in
+    let visible (root : Model.block) =
+      match root.block_embed_children with
+      | [_; {block_children = [moved]; _}] ->
+          List.concat_map (fun b -> b.Model.block_embed_children) moved.block_children
+          |> List.map (fun b -> b.Model.block_uuid)
+      | _ -> [] in
+    check "Each destination restores links outside its own cycle"
+      (match both with
+       | Page_delta.Applied p -> List.map visible p.Model.page_blocks = [[Some "b"]; [Some "a"]]
+       | _ -> false);
+    Page_delta.reset ();
+    finish ();
+    Ui_task.resolve ())
+
+let test_embedded_undo ~finish =
+  let module S = Editor_state in
+  let module A = Editor_actions in
+  let saved_model = !model_stub and saved_state = !S.st and saved_sources = !S.extra_sources in
+  let target = block "undo-target" "Embedded only" in
+  let host = {(block "undo-host" "") with Model.block_link = Some 92;
+    block_embed_children = [target]} in
+  (* Keep both presentations in the raw main outline. Without the restored
+     placement the anchor lookup finds the ordinary source row first. *)
+  model_stub := {Model.initial with route_page = Some (page [target; host])};
+  S.extra_sources := [];
+  S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+    selection_scope = "main";
+    selected = S.String_set.singleton "undo-target";
+    selected_hosts = S.Hosts.of_list ["undo-target", ("undo-host", "main")];
+    anchor = Some "undo-target"});
+  let cursor = S.history_cursor () in
+  S.set (fun st -> {st with S.selected_hosts = S.Hosts.empty});
+  ignore (A.restore_history (Wire.Map
+    [ Wire.kw "editor-cursors", Wire.List [cursor]
+    ; Wire.kw "undo?", Wire.Bool true ]));
+  ignore (Ui_services.timers_timeout (fun () ->
+    check "Undo restores the selected embed placement"
+      (fst (S.selected_owner_in_scope ~scope:"main" "undo-target") = "undo-host");
+    model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+    finish ()) 20)
+
+let test_embedded_enter ~finish =
+  let module S = Editor_state in
+  let module A = Editor_actions in
+  let saved_model = !model_stub and saved_state = !S.st and saved_sources = !S.extra_sources in
+  let saved_focus = !S.pending_focus in
+  let child = block "enter-child" "Embedded child" in
+  let target = block ~children:[child] "enter-target" "Embedded only" in
+  let host = {(block "enter-host" "") with Model.block_link = Some 91;
+    block_embed_children = [target]} in
+  let journal = {(block "enter-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  let reference_row = {(block "enter-reference" "Reference") with
+    Model.block_children = [host; journal]} in
+  let outer_scope = "enter-reference-row" in
+  let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
+  let projected_target = List.hd projected_row.Model.block_children in
+  let nested_scope = outer_scope ^ ":embed:enter-host" in
+  model_stub := {Model.initial with repo = Some "enter-test";
+    route_page = Some (page [block "enter-unrelated" "Unrelated"])};
+  S.extra_sources := [S.make_block_source ~scope:outer_scope ~kind:S.Outliner
+    ~focused_root:"enter-reference" (fun () -> [projected_row]);
+    S.make_block_source ~scope:nested_scope ~kind:S.Outliner
+      ~focused_root:"enter-target" (fun () -> [projected_target])];
+  S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+    selection_scope = outer_scope;
+    selected = S.String_set.singleton "enter-target";
+    selected_hosts = S.Hosts.of_list ["enter-target", ("enter-host", outer_scope)];
+    anchor = Some "enter-target"});
+  A.open_selected_block ~at_end:true ();
+  ignore (Ui_services.timers_timeout (fun () ->
+    check "Enter opens a ctrl-clicked embed in its occurrence scope"
+      (match S.editing () with
+       | Some editing -> editing.S.uuid = "enter-target" && editing.S.scope = nested_scope
+       | None -> false);
+    S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+      selection_scope = outer_scope;
+      selected = S.String_set.of_list ["enter-reference"; "enter-child"];
+      selected_hosts = S.Hosts.of_list ["enter-reference", ("enter-reference", outer_scope);
+                                       "enter-child", ("enter-child", nested_scope)];
+      anchor = Some "enter-child"});
+    A.open_selected_block ~at_end:true ();
+    ignore (Ui_services.timers_timeout (fun () ->
+      check "Enter edits the last selected child in its own embed scope"
+        (match S.editing () with
+         | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
+         | None -> false);
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = outer_scope;
+        selected = S.String_set.singleton "enter-journal";
+        selected_hosts = S.Hosts.of_list ["enter-journal", ("enter-journal", outer_scope)];
+        anchor = Some "enter-journal"});
+      A.open_selected_block ~at_end:true ();
+      ignore (Ui_services.timers_timeout (fun () ->
+        check "Enter keeps a selected journal row read-only"
+          (S.editing () = None
+           && S.String_set.mem "enter-journal" (S.value ()).S.selected);
+        model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+        S.pending_focus := saved_focus;
+        finish ()) 20)) 20)) 20)
+
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
+
 let test_retired_embed_selection () =
   let module S = Editor_state in
   let module A = Editor_actions in
@@ -5182,18 +7541,9 @@ let test_retired_embed_selection () =
 
 (* ---- Update.update: remaining arm ---- *)
 
-let test_update_sidebar2 () =
+let test_update_noop () =
   let m0 = Model.initial in
-  check "right sidebar closed" (not m0.Model.right_sidebar_open);
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggles on" m1.Model.right_sidebar_open;
-  let m2 = Update.update m1 Action.Toggle_right_sidebar in
-  check "right sidebar toggles off" (not m2.Model.right_sidebar_open);
-  (* left/right are independent *)
-  let m3 = Update.update m1 Action.Toggle_left_sidebar in
-  check "sidebars independent"
-    (m3.Model.right_sidebar_open && m3.Model.left_sidebar_open);
-  check "noop identity" (Update.update m3 Action.Noop == m3)
+  check "noop identity" (Update.update m0 Action.Noop == m0)
 
 (* ---- Decode: collection wrappers ---- *)
 
@@ -6159,7 +8509,7 @@ let test_delta_merge_sibling_order () =
   let old_c = child "c" "a0" and new_c = child "c" "z9" in
   let p : D.parsed =
     { rev = 1; canon = D.SMap.empty; deleted = D.SSet.singleton "deleted";
-      affected = []; patches = D.SMap.singleton "page"
+      patches = D.SMap.singleton "page"
         { D.base_rev = 0; remove = D.SSet.singleton "removed"; upsert = ["c", "a1"] } } in
   let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
   Hashtbl.add canon_nodes "c" new_c;
@@ -6226,6 +8576,33 @@ let test_coalesced_root_insertions () =
      delta ~remove:[pair "start" "a0"] 1_203 1_205 "new-2" "b1";
      delta 1_203 1_205 "new-1" "b1"]
 
+let test_delta_auto_heading () =
+  let module D = Page_delta in
+  let heading = { (block "heading" "Original") with Model.block_heading = Some `Auto;
+    block_level = 3 } in
+  let nested = { (block "nested" "Nested") with Model.block_level = 2;
+    block_children = [heading] } in
+  let parent = { (block "parent" "Parent") with Model.block_children = [nested] } in
+  let canon_nodes = Hashtbl.create 2 in
+  Hashtbl.add canon_nodes "nested" {nested with block_children = []; block_level = 1};
+  Hashtbl.add canon_nodes "heading" {heading with block_title = "Edited"; block_level = 1};
+  let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
+    patches=D.SMap.empty} in
+  let env : D.env = {p;destinations=D.destinations p;canon_nodes;
+    idx_nodes=Hashtbl.create 0;consumed=Hashtbl.create 1;failed=false} in
+  let updated = D.splice_children env (Some "page") [parent] 1 in
+  check "An edit without wire levels preserves nested Auto Heading depth"
+    (match updated with
+     | [{Model.block_children = [{block_children = [b]; _}]; _}] ->
+         b.block_title = "Edited" && Model.heading_level b = Some 4
+     | _ -> false);
+  let embed = { (block "embed" "") with Model.block_link = Some 41;
+    block_embed_children = [heading] } in
+  check "A linked heading replaces its host at the same depth during a delta"
+    (match D.splice_children env None [embed] 2 with
+     | [{block_embed_children=[target]; _}] -> Model.heading_level target = Some 3
+     | _ -> false)
+
 let test_delta_preserves_embed_children () =
   let module D = Page_delta in
   List.iter (fun membership ->
@@ -6237,7 +8614,7 @@ let test_delta_preserves_embed_children () =
     Hashtbl.add canon_nodes "embed-target" canonical;
     Hashtbl.add idx_nodes "embed-target" old;
     let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
-      affected=[];patches=(if membership then D.SMap.singleton "page"
+      patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
     let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
@@ -6263,7 +8640,7 @@ let test_delta_recursive_embed () =
   let occurrence uuid = { (block uuid "") with Model.block_link = Some 213;
     block_embed_children = [source] } in
   List.iter (fun (name, upsert, failed) ->
-    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;affected=[];
+    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
       patches=D.SMap.singleton "source-parent" {D.base_rev=0;remove=D.SSet.empty;upsert}} in
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
@@ -6293,9 +8670,103 @@ let test_delta_recursive_embed () =
     ["moved", ["page-link","a1"], false; "empty", [], false;
      "missing", ["missing","a1"], true]
 
+let test_notion () =
+  let csv = Notion_csv.to_markdown in
+  let expect label input expected =
+    check ("Notion CSV " ^ label) (csv input = expected)
+  in
+  expect "quoted commas, newlines and escaped quotes"
+    "Name,Notes\r\nA,\"One, two\r\nNext \"\"line\"\"\"\r\n"
+    "- A\n\t- Notes: One, two\n\t  Next \"line\"\n";
+  expect "empty values and trailing columns"
+    "Name,Tags,Due\nA,,Friday\nB,,"
+    "- A\n\t- Due: Friday\n- B\n";
+  expect "Unicode after a byte order mark"
+    ({js|﻿Name,Owner|js} ^ "\n" ^ {js|中,😀|js}) ("- " ^ {js|中|js} ^ "\n\t- Owner: " ^ {js|😀|js} ^ "\n");
+  List.iter (fun input ->
+      check ("Reject malformed CSV: " ^ input)
+        (try ignore (csv input); false with Invalid_argument _ -> true))
+    [""; "Name, ,Notes"; "Name\n\"a"; "Name\n\"a\"x"; "Name\na,extra"; "Name,B\na"; "Name\na\"x"];
+  let zip = Zip.build ["First.md", "One"; "Second.md", "Two"] in
+  let marker = "PK\003\004" in
+  let first = Option.get (Str_util.index_of zip "PK\001\002") in
+  let second = Option.get (Str_util.index_from zip (first + 1) "PK\001\002") in
+  let broken = String.sub zip 0 second ^ marker ^ String.sub zip (second + 4) (String.length zip - second - 4) in
+  let oversized = Bytes.of_string zip in
+  Bytes.set oversized (first + 45) '\128';
+  check "Web ZIP reader rejects local offsets beyond its integer range"
+    (try ignore (Zip.entries (Bytes.to_string oversized)); false with Invalid_argument _ -> true);
+  check "Notion refuses an incomplete directory even with a readable first page"
+    (try ignore (Zip.checked_entries broken); false with Invalid_argument _ -> true)
+
+let test_roam () =
+  let parse = Roam_import.parse ~builtins:[] in
+  List.iter (fun (label, source) ->
+      check ("Reject Roam " ^ label)
+        (try ignore (parse source); false with Invalid_argument _ -> true))
+    ["invalid JSON", "{";
+     "empty graph", "[]";
+     "non-page data", {|[{"uid":"x"}]|};
+     "blank page title", {|[{"title":"  "}]|};
+     "duplicate page", {|[{"title":"A"},{"title":"A"}]|};
+     "duplicate uid", {|[{"title":"A","uid":"x","children":[{"string":"B","uid":"x"}]}]|};
+     "malformed children", {|[{"title":"A","children":null}]|};
+     "invalid time", {|[{"title":"A","edit-time":"yesterday"}]|}];
+  let data = parse {|[{"title":"A","children":[{"string":"((missing)) {{[[DONE]]}}"}]}]|} in
+  let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
+  let block = first (first data "pages-and-blocks") "blocks" in
+  check "Roam preserves unresolved references and inline macro text"
+    (Wire.map_get_string block "block/title" = Some "((missing)) {{[[DONE]]}}")
+
+let test_workflowy () =
+  let outline text children = { Workflowy_import.text; note = None; complete = false; children } in
+  let convert = Workflowy_import.convert ~title:"Notes" in
+  let data = convert [outline "" [outline "<b>Deep</b> & <i>nested</i>" []]] in
+  let items x key = Wire.elems (Option.get (Wire.get x key)) in
+  let page = List.hd (items data "pages-and-blocks") in
+  let root = List.hd (items page "blocks") in
+  let child = List.hd (items root "build/children") in
+  check "Workflowy keeps unnamed parents and inline emphasis"
+    (Wire.map_get_string child "block/title" = Some "<b>Deep</b> & <i>nested</i>");
+  check "An empty Workflowy outline cannot create a graph"
+    (try ignore (convert []); false with Invalid_argument _ -> true)
+
+let test_core_plugins () =
+  let module C = Core_plugins in
+  let module L = Layout_model in
+  let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  check "Web exposes only the built-ins it can render"
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
+  check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
+  let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
+  check "Sidebar can be disabled independently and remembers its open state"
+    (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
+     && C.enabled Layout disabled && Model.sidebar_visible {disabled with graph_config = Wire.Map []});
+  check "Layout can be disabled without changing card review"
+    (not (C.enabled Layout (off "feature/enable-layout?"))
+     && C.enabled Flashcards (off "feature/enable-layout?"));
+  check "The existing Flashcards preference remains authoritative"
+    (not (C.enabled Flashcards (off "feature/enable-flashcards?")));
+  check "Core plugins are independent of third-party plugin support"
+    (C.enabled Layout (off "feature/enable-plugins?")
+     && C.enabled Flashcards (off "feature/enable-plugins?"));
+  let initial = L.of_page (L.Page "unchanged") in
+  let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
+  let picker = (L.active opened).focus in
+  let selected = L.replace_payload opened picker C.cards in
+  check "The chosen plugin replaces its picker without a history entry"
+    (not (L.can_back selected picker) && L.leaf_count selected = 2);
+  check "Plugin pane payloads round trip with the layout"
+    (L.deserialize (L.serialize selected) = Some selected)
+
 let () =
+  test_core_plugins ();
+  test_notion ();
+  test_roam ();
+  test_workflowy ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
+  test_delta_auto_heading ();
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();
@@ -6330,6 +8801,8 @@ let () =
   test_outliner_ops2 ();
   test_outliner_ops3 ();
   test_outliner_ops4 ();
+  test_asset_alignment_menu ();
+  test_asset_resize_width ();
   test_outliner_ops5 ();
   test_cmdk_items ();
   test_cmdk_rows ();
@@ -6338,7 +8811,6 @@ let () =
   test_cmdk_cached_filters ();
   test_cmdk_control_arrow_aliases ();
   test_cmdk_result_destinations ();
-  test_cmdk_blank_sidebar_pin ();
   test_cmdk_whitespace_escape ();
   test_cmdk_move_shift_return ();
   test_model_delete ();
@@ -6353,6 +8825,7 @@ let () =
   test_views_wire ();
   test_views_db ();
   test_views_state ();
+  test_view_tab_order ();
   test_views_query ();
   test_views_table ();
   test_popups_state ();
@@ -6362,24 +8835,23 @@ let () =
   test_update2 ();
   test_decode_rtc ();
   test_properties_data ();
-  test_sidebar_recents ();
-  test_sidebar_favorite_order ();
-  test_sidebar_state ();
+  test_pane_document ();
   test_settings_state ();
-  test_cards_state ();
   test_graphs_ops ();
+  test_rtc_error ();
   test_boot ();
   test_update3 ();
   test_runtime_nav ();
   test_views_pinned ();
   test_edn3 ();
   test_block_parse3 ();
+  test_editor_nearest_link ();
   test_title_refs3 ();
   test_block_source_remount ();
   test_selected_uuids ();
   test_scoped_keyboard_selection ();
   test_retired_embed_selection ();
-  test_update_sidebar2 ();
+  test_update_noop ();
   test_decode7 ();
   test_edn3 ();
   test_sdk_convert ();
@@ -6411,24 +8883,46 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
-  Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
-  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
-  Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
-  Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
-  test_cards_retry ~finish:(fun () ->
-  test_cmdk_filter_dispatch ~finish:(fun () ->
-  test_cmdk_enter_pending ~finish:(fun () ->
-  test_cmdk_block_reveal ~finish:(fun () ->
-  test_cmdk_empty_page_url ~finish:(fun () ->
-  test_cmdk_sidebar_recents ~finish:(fun () ->
-  Parity_drive_test.run ~finish:(fun () ->
-  Test_drive.run ~finish:(fun () ->
-      Handbook_scenarios.run ~check;
-      Test_drive_sidebar.run ~finish:(fun () ->
-      Bug_report_drive.run ~finish:(fun () ->
-      Handbook_drive.run ~finish:(fun () ->
-      Views_drive.run ~session:(Test_drive.s ()) ~finish:(fun () ->
-          (* after the drive mount + deferred assertions — Editor_state's
-             cell and Platform_web services exist by then; the summary
-             runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))
+  let rec run_stages = function
+    | [] ->
+        (* The drive mount and its deferred assertions have finished. *)
+        test_editor_cmds ()
+    | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
+  in
+  run_stages
+    [ test_zip_asset_exclusions
+    ; test_startup_graph_resolution
+    ; test_graph_creation_and_open
+    ; test_repo_config_restore_fallback
+    ; test_config_mutation_recovery
+    ; Ui_dom_web_regression_test.backup_pruning
+    ; Ui_dom_web_regression_test.worker_call_lifetime
+    ; Ui_dom_web_regression_test.desktop_create_reservation
+    ; Ui_dom_web_regression_test.page_rename_route
+    ; Theme_web_test.custom_css_graph_switch
+    ; test_page_delta_cyclic_embed_source
+    ; test_embedded_undo
+    ; test_embedded_enter
+    ; test_annotation_writes
+    ; test_web_sqlite_export_save_picker
+    ; test_user_token_lifecycle
+    ; test_page_home_config_updates
+    ; test_rtc_start_ordering
+    ; test_rtc_start_readiness_gate
+    ; test_remote_graph_account_isolation
+    ; test_rtc_upload_graph_flow
+    ; test_collaborator_member_requests
+    ; test_transfer_operation_mutex
+    ; test_sdk_search_page_filter
+    ; test_cmdk_filter_dispatch
+    ; test_cmdk_search_completion
+    ; test_cmdk_enter_pending
+    ; test_cmdk_block_reveal
+    ; test_cmdk_empty_page_url
+    ; Parity_drive_test.run
+    ; Test_drive.run
+    ; (fun ~finish -> Handbook_scenarios.run ~check; finish ())
+    ; Bug_report_drive.run
+    ; Handbook_drive.run
+    ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ]

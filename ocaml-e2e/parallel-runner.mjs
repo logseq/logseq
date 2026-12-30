@@ -85,7 +85,7 @@ const DEFAULT_EST_SECS = {
   "test_query_builder_basic.js": 25.5,
   "test_query_results_basic.js": 100.8,
   "test_reference_basic.js": 40.5,
-  "test_right_sidebar.js": 23.8,
+  "test_split_panes.js": 23.8,
   "test_rtc_basic.js": 101.9,
   "test_rtc_extra.js": 762.6,
   "test_rtc_extra_part2.js": 568.8,

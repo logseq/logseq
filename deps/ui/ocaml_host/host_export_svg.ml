@@ -117,8 +117,17 @@ let dimension explicit min_v max_v fallback =
 
 open Plugin_ui
 
+let navigation_text (nav : Plugin_ui.navigation) =
+  let separator = match nav.kind with Shortcut_dock -> "    " | Tab_list -> "\n" in
+  let labels = List.map (fun (item : Plugin_ui.navigation_item) -> item.label) nav.items in
+  let lines = Option.to_list nav.heading @ (if labels = [] then Option.to_list nav.empty_label else labels) in
+  Text {content = String.concat separator lines;
+    style = {size = Some 13.; weight = Some 500; line_height = Some 34.;
+             color = None; mono = false; align = None}}
+
 let rec measure node =
   match node with
+  | Navigation nav -> measure (navigation_text nav)
   | Text { content; style } -> text_dims content style
   | Button { label; children; _ } ->
       if Array.length children = 0 then
@@ -303,8 +312,12 @@ let scaled_path_commands factor commands =
                      x = x *. factor; y = y *. factor })
     commands
 
+(* The declarative tree carries a provider token but no live child frames. *)
+exception Missing_layout_frames
+
 let rec render_node b x y node =
   match node with
+  | Navigation nav -> render_node b x y (navigation_text nav)
   | Text { content; style } -> render_text b x y content style
   | Button { label; variant; children; _ } ->
       let d = measure node in
@@ -312,7 +325,9 @@ let rec render_node b x y node =
        | Ghost -> ()
        | Default | Primary ->
            rect_element x y d ~rx:6. (Some "primary") None 0. 1. b
-       | Outline ->
+       | Secondary ->
+           rect_element x y d ~rx:6. (Some "secondary") None 0. 1. b
+       | Outline | Toned _ ->
            rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b
        | Destructive ->
            rect_element x y d ~rx:6. (Some "destructive") None 0. 1. b);
@@ -395,6 +410,7 @@ let rec render_node b x y node =
       Buffer.add_string b ">";
       render_node b x y child;
       Buffer.add_string b "</g>"
+  | Column { layout = Some _; _ } -> raise Missing_layout_frames
   | Column column ->
       render_column b x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
         ~background:column.background ~border_color:column.border_color
@@ -492,10 +508,10 @@ let rec find_canvas node =
   | Scroll scroll -> find_canvas scroll.child
   | Drop_target target -> find_canvas target.target_child
   | Drag_source source -> find_canvas source.source_child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
-let render ~width ~height tree =
+let render_canvas ~width ~height tree =
   match find_canvas tree with
   | None -> None
   | Some (Canvas canvas) ->
@@ -543,3 +559,6 @@ let render ~width ~height tree =
         Some (Buffer.contents b)
       end
   | Some _ -> None
+
+let render ~width ~height tree =
+  try render_canvas ~width ~height tree with Missing_layout_frames -> None

@@ -99,64 +99,21 @@ let rec parse_nodes s i n acc =
 and starts_closing s i n =
   i + 1 < n && s.[i] = '<' && s.[i + 1] = '/'
 
-let numeric_entity entity =
-  let n = String.length entity in
-  if n < 2 || entity.[0] <> '#' then None else
-  let base, start =
-    if n > 2 && (entity.[1] = 'x' || entity.[1] = 'X') then 16, 2 else 10, 1 in
-  let rec parse i value =
-    if i = n then
-      if value <> 0 && Uchar.is_valid value then Some value else None
-    else
-      let digit = match entity.[i] with
-        | '0' .. '9' as c -> Char.code c - Char.code '0'
-        | 'a' .. 'f' as c -> Char.code c - Char.code 'a' + 10
-        | 'A' .. 'F' as c -> Char.code c - Char.code 'A' + 10
-        | _ -> -1 in
-      if digit < 0 || digit >= base || value > (0x10FFFF - digit) / base then None
-      else parse (i + 1) (value * base + digit)
-  in
-  if start = n then None else parse start 0
+let decode_entities = Render_html_safety.decode_entities
 
 let rec el_of_node = function
   | Text s ->
-      if String.trim s = "" then [] else [ D.txt (decode_entities s) ]
+      if String.trim s = "" then [] else [ D.txt (Render_html_safety.decode_entities s) ]
   | Elem (tag, attrs, kids) ->
-      (* TODO(component): @@html parses arbitrary tags/attrs — no
-         fixed component kind maps a parsed fragment *)
-      [ D.el ~tag ~attrs (List.concat_map el_of_node kids) ]
-
-and decode_entities s =
-  let b = Buffer.create (String.length s) in
-  let n = String.length s in
-  let add_entity entity =
-    match entity with
-    | "amp" -> Buffer.add_char b '&'; true
-    | "lt" -> Buffer.add_char b '<'; true
-    | "gt" -> Buffer.add_char b '>'; true
-    | "quot" -> Buffer.add_char b '"'; true
-    | "apos" -> Buffer.add_char b '\''; true
-    | "nbsp" -> Ui_unicode.add_scalar b 0xA0; true
-    | _ -> match numeric_entity entity with
-      | Some codepoint -> Ui_unicode.add_scalar b codepoint; true
-      | None -> false
-  in
-  let rec go i =
-    if i < n then begin
-      if s.[i] = '&' then begin
-        let rec find_semi j =
-          if j >= n || is_ws s.[j] || s.[j] = '&' || s.[j] = '<' then -1
-          else if s.[j] = ';' then j
-          else find_semi (j + 1)
-        in
-        let j = find_semi (i + 1) in
-        if j > 0 && add_entity (String.sub s (i + 1) (j - i - 1)) then go (j + 1)
-        else begin Buffer.add_char b s.[i]; go (i + 1) end
-      end else begin Buffer.add_char b s.[i]; go (i + 1) end
-    end
-  in
-  go 0;
-  Buffer.contents b
+      let children = List.concat_map el_of_node kids in
+      if Render_html_safety.allowed_tag tag then
+        (* TODO(component): @@html parses arbitrary tags/attrs — no
+           fixed component kind maps a parsed fragment. The safety layer
+           supplies the upstream sanitizer contract before DOM creation. *)
+        let children = if Render_html_safety.drops_contents tag then [] else children in
+        [ D.el ~tag ~attrs:(Render_html_safety.sanitize_attrs ~tag attrs) children ]
+      else if Render_html_safety.drops_contents tag then []
+      else children
 
 let els_of_string frag : t list =
   let nodes, _ = parse_nodes frag 0 (String.length frag) [] in

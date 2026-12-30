@@ -176,7 +176,6 @@
  :cmdk.action/create "Opprett"
  :cmdk.action/filter "Filter"
  :cmdk.action/open "Åpne"
- :cmdk.action/open-in-sidebar "Åpne i sidepanel"
  :cmdk.action/search "Søk"
  :cmdk.action/trigger "Utfør"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Trykk {1} for å tømme søkefilteret"
  :cmdk.tip/filter-results "Trykk {1} for å filtrere søkeresultater"
  :cmdk.tip/label "Tips:"
- :cmdk.tip/open-sidebar "Trykk {1} for å åpne søk i sidepanelet"
 
  :collaboration/email-address "E-postadresse"
  :collaboration/invite "Inviter"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Sett inn lenke"
  :command.editor/insert-youtube-timestamp "Sett inn YouTube tidsstempel"
  :command.editor/italics "Kursiv"
- :command.editor/jump "Hopp"
  :command.editor/kill-line-after "Slett linsje etter markøren"
  :command.editor/kill-line-before "Slett linje foran markøren"
  :command.editor/left "Flytt markøren til venstre / Åpne valgt blokk på begynnelsen"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Opprett ny blokk"
  :command.editor/new-line "Ny linje i nåværende blokk"
  :command.editor/open-edit "Rediger valgt blokk"
- :command.editor/open-link-in-sidebar "Åpne lenke i sidestolpe"
- :command.editor/open-selected-blocks-in-sidebar "Åpne valgte blokker i sidepanel"
  :command.editor/outdent "Innrykk ut"
  :command.editor/paste-text-in-one-block-at-point "Lim inn tekst i blokk ved markør"
  :command.editor/quick-add "Hurtigtillegg"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Kjør git kommando"
 
- :command.sidebar/clear "Fjern alt i høyre sidestolpe"
- :command.sidebar/close-top "Lukk øverste panel"
- :command.sidebar/open-today-page "Åpne dagens side i høyre sidestolpe"
 
  :command.ui/clear-all-notifications "Fjern alle varsler"
  :command.ui/customize-appearance "Tilpass utseende"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Installer utvidelser fra fil"
  :command.ui/select-theme-color "Velg tilgjengelige temafarger"
  :command.ui/toggle-brackets "Aktiver vising av klammer"
- :command.ui/toggle-contents "Åpne favoritter i sidestolpen"
  :command.ui/toggle-document-mode "Aktiver dokumentmodus"
  :command.ui/toggle-help "Slå av/på hjelp"
  :command.ui/toggle-left-sidebar "Aktiver venstre sidestolpe"
- :command.ui/toggle-right-sidebar "Aktiver høyre sidestolpe"
  :command.ui/toggle-settings "Slå av/på innstillinger"
  :command.ui/toggle-theme "Veksle mellom lyst og mørkt tema"
  :command.ui/toggle-wide-mode "Aktiver vid-modus"
@@ -728,8 +718,6 @@
  :help/handbook "Håndbok"
  :help/learn-more "Lær mer"
  :help/markdown-syntax "Markdown-syntaks"
- :help/open-link-in-sidebar "Åpne lenke i sidestolpe"
- :help/open-link-in-sidebar-action "Shift-klikk på referanse"
  :help/privacy "Personvernerklæring"
  :help/reference-autocomplete "Sidereferanse Autofullføring"
  :help/release-notes "Utgivelsesnotater"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} filer hoppet over. Detaljer i konsollen."
  :import/cannot-import-block-into-non-block-entity "Kan ikke importere blokk til ikke-blokkentitet."
  :import/db-edn-desc "Importer en DB-grafs EDN-eksport til en ny DB-graf"
- :import/db-edn-title "EDN til DB-graf"
  :import/debug-transit-desc "Importer debug transit-fil til en ny DB-graf"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Standard DB-grafoppførsel"
  :import/empty-graph-name "Grafnavn kan ikke være tomt."
  :import/extract-inline-code-snippets "Ekstraher innebygde kodebiter som underblokker"
@@ -935,7 +921,6 @@
  :nav/graph "Graf"
  :nav/help "Hjelp"
  :nav/home "Hjem"
- :nav/invalid-jump-error "Ugyldig hopp"
  :nav/journals "Dagbøker"
  :nav/plugins "Utvidelser"
  :nav/search "Søk"
@@ -952,11 +937,6 @@
 
  :notification/copied "Kopiert"
 
- :onboarding.import/desc "Importbeskrivelse"
- :onboarding.import/sqlite-desc "Importer fra SQLite-database"
- :onboarding.import/title "Importer"
-
- :onboarding.import-option/desc "Importer data fra andre programmer"
  :onboarding.import-option/title "Dataimport"
 
  :onboarding.setup/desc "Arbeidsområde for din kunnskap"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Automatiske oppdateringer"
  :settings.advanced/developer-mode "Utviklermodus"
  :settings.advanced/developer-mode-desc "Utviklermodus hjelper bidragsytere og tilleggsutviklere med å teste sine integrasjoner mot Logseq mer effektivt."
- :settings.advanced/disable-sentry "Send bruksdata og diagnostikk til Logseq"
- :settings.advanced/disable-sentry-desc "Deaktiver krasjrapportering"
  :settings.advanced/network-proxy "Nettverksproxy"
  :settings.advanced/server-url-warning "Logseq-autentiseringstokenene dine sendes til denne serveren, så bruk bare en pålitelig URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigasjon"
  :sidebar.left/recent-pages "Nylige sider"
 
- :sidebar.right/close "Lukk panel"
- :sidebar.right/close-all "Lukk alle paneler"
- :sidebar.right/close-others "Lukk andre paneler"
- :sidebar.right/collapse "Skjul panel"
- :sidebar.right/collapse-all "Skjul alle paneler"
- :sidebar.right/collapse-others "Skjul andre paneler"
- :sidebar.right/expand "Utvid panel"
- :sidebar.right/expand-all "Utvid alle paneler"
- :sidebar.right/more "Mer"
- :sidebar.right/open "Åpne i sidefeltet"
- :sidebar.right/open-as-page "Åpne som side"
- :sidebar.right/resize-handle "Skillelinje"
- :sidebar.right/toggle "Slå av/på høyre sidepanel"
 
  :storage/invalid-data-writing "Ugyldig dataskriving."
  :storage/sqlitedb-error "SQLiteDB-feil: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Side slettet {1}"
  :storage.recycle/readonly "Papirkurv (skrivebeskyttet)"
  :storage.recycle/restore "Gjenopprett"
- :storage.recycle/retention-desc "Slettede sider og blokker blir her til de gjenopprettes eller automatisk ryddes opp etter 30 dager."
+ :storage.recycle/retention-desc "Slettede sider blir her til de gjenopprettes eller automatisk ryddes opp etter 30 dager. Vanlig sletting av blokker er permanent."
  :storage.recycle/title "Papirkurv"
 
  :sync/assets-downloading-count "Nedlasting av ressurser ({1})"

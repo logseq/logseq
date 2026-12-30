@@ -68,7 +68,8 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
     | None -> At (x, y)
     | Some source -> Anchor {
         side = (if right then `right else `below); source; align = anchor_alignment;
-        offset = Option.value anchor_offset_override ~default:(if right then -4. else 0.);
+        offset = Option.value anchor_offset_override
+                   ~default:(if right then Ui_components.nested_menu_side_offset ~parent_padding:4 else 0.);
         align_offset = Option.value anchor_alignment_offset_override ~default:(if right then -4. else 0.) }
   in
   let view =
@@ -104,31 +105,32 @@ let open_at ?role ?(cls = "") ~x ~y content =
   open_at_key ~key ?role ~cls ~x ~y content;
   key
 
-(* On backends with async measurement (the native host) the anchor's
-   first rect is still pending, so an element-anchored popup would
-   mount at 0,0 on first open. Retry while rect_pending reports the
-   measurement outstanding — a resolved rect (zero or not) is final —
-   same pattern as Properties_dialog.open_for_anchor_el. *)
+(* A resolved rect, even a zero-sized one, is final. *)
 let measure_anchor ~is_current (anchor : Ui_services.el) f =
-  let rec go tries_left =
-    if not (is_current ()) then ()
-    else if anchor.Ui_services.rect_pending () && tries_left > 0 then
-      ignore
-        (Ui_services.timers_timeout (fun () -> go (tries_left - 1)) 32)
-    else
+  Ui_services.with_measured_rects ~is_current ~pending:anchor.Ui_services.rect_pending
+    (fun () ->
       let x, y, w, h = anchor.Ui_services.rect () in
-      f x y w h
-  in
-  go 4
+      f x y w h)
 
 let pending_value = ref None
 
-let toggle_value anchor_id open_value =
-  let key = "property-value:" ^ anchor_id in
-  if S.view_overlay_open_key key || !pending_value = Some (key, !S.overlay_generation) then begin
-    pending_value := None;
+let value_key anchor_id = "property-value:" ^ anchor_id
+
+let value_active key =
+  S.view_overlay_open_key key || !pending_value = Some (key, !S.overlay_generation)
+
+let close_value anchor_id =
+  let key = value_key anchor_id in
+  if value_active key then begin
+    if Option.exists (fun (pending, _) -> pending = key) !pending_value then
+      pending_value := None;
     S.remove_view_overlay key
-  end else begin
+  end
+
+let toggle_value anchor_id open_value =
+  let key = value_key anchor_id in
+  if value_active key then close_value anchor_id
+  else begin
     incr S.overlay_generation;
     let generation = !S.overlay_generation in
     pending_value := Some (key, generation);
@@ -150,7 +152,8 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
     | _ -> None
   in
   let anchor_offset =
-    Option.value anchor_offset ~default:(if right then -4. else 0.)
+    Option.value anchor_offset
+      ~default:(if right then Ui_components.nested_menu_side_offset ~parent_padding:4 else 0.)
   in
   let anchor_alignment_offset =
     Option.value anchor_alignment_offset ~default:(if right then -4. else 0.)
@@ -179,7 +182,7 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
       in
       let x, y =
         if right then
-          x +. w +. anchor_alignment_offset, y +. anchor_offset
+          x +. w +. anchor_offset, y +. anchor_alignment_offset
         else
           x +. anchor_alignment_offset, y +. h +. anchor_offset
       in

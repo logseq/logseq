@@ -2,9 +2,10 @@ module D = Properties_data
 module S = Properties_state
 module Sel = Properties_select
 module W = Wire
+val panel_column_gap : int
 type ctx = {
   owner_key : string;
-  jump_owner : Jump_state.owner;
+  navigation_owner : Property_navigation.owner;
   block_uuid : string;
   block_id : int option;
   refresh : unit -> unit;
@@ -36,8 +37,9 @@ type rep = {
 }
 val view :
   ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) ->
+  ?bind_toggle:(Signal.scope -> (unit -> unit) -> unit) ->
   ?panel_active:bool Signal.signal ->
-  ?jump_target:bool ->
+  ?register_control:bool ->
   ?positioned:bool ->
   ?table_view:bool ->
   ?compact:bool ->
@@ -52,14 +54,15 @@ val navigation_id : ctx -> D.W.t -> string
 val text_editor_scope : ctx -> string -> string
 val read_only_in_table : D.W.t -> bool
 val table_ref_values : Lui_elements.t list -> Lui_elements.t list
-val toggle_checkbox : ctx -> D.W.t -> unit
 val with_refresh : table_view:bool -> ctx -> ctx
 val node_view :
   positioned:bool ->
-  ?jump_target:bool ->
+  ?register_control:bool ->
   ?surface:[ `Default | `Table | `Tag_cell ] ->
   ?bottom_pill:bool ->
   ?bottom_expanded:bool -> ctx -> D.W.t -> Lui_elements.t
+val recycled_tag_cell :
+  (ctx * D.W.t) Signal.signal -> Lui_elements.t
 val node_items_source :
   block_uuid:string ->
   prop:D.W.t ->
@@ -74,7 +77,9 @@ val date_picker_content :
   is_datetime:bool ->
   value:D.W.t ->
   on_value:(D.W.t -> unit) ->
-  on_clear:(unit -> unit) -> on_dismiss:(unit -> unit) -> Lui_elements.t
+  on_clear:(unit -> unit) ->
+  register_flush:((unit -> unit) -> unit) ->
+  on_dismiss:(unit -> unit) -> Lui_elements.t
 val set_pending_edit :
   ?owner_key:string ->
   block_uuid:string ->
@@ -82,17 +87,23 @@ val set_pending_edit :
 val block_value_wrap :
   ?panel_indent:bool -> Lui_elements.t -> Lui_elements.t
 val close_editor : (unit -> unit) ref
-val active_editor : (string * string * string) option ref
+type active_edit
+val active_editor : active_edit option ref
 val pending_edit : (string option * string * string * string) option ref
-val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?jump_target:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
+val scalar_edit_cell : ?bind_edit:(Signal.scope -> (unit -> unit) -> unit) -> ?panel:bool -> ?register_control:bool -> ?bottom_pill:bool -> ?table_view:bool -> ctx -> D.W.t -> Lui_elements.t
 val set_picker_value : ctx -> ident:string -> value:W.t -> unit
 val parse_ms : string -> Dates.t option
 val commit_or_cancel : ctx -> D.W.t -> string -> bool
 val parse_date : string -> int option
 val ms_of_value : D.W.t -> float option
 val ymd_of_datetime_value : D.W.t -> (int * int * int) option
+val choice_selected : D.W.t -> D.W.t -> bool
 val choice_visible : D.W.t -> int list -> int list -> bool
 val closed_value_icon_id : D.W.t -> string option
-val date_view : ?panel_active:bool Signal.signal -> ?jump_target:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t
+val date_view : ?panel_active:bool Signal.signal -> ?register_control:bool -> ?table_view:bool -> ?bottom_pill:bool -> ?bottom_expanded:bool -> ?raw_value:D.W.t -> hover:bool Signal.state option -> ctx -> D.W.t -> Lui_elements.t
 val fetch_repeat : ctx -> ident:string -> is_datetime:bool -> (rep -> unit) -> unit
 val repeat_column : ctx -> ident:string -> is_datetime:bool -> rep:rep option Signal.state -> Lui_elements.t
+
+val asset_picker :
+  block_uuids:string list -> ident:string -> many:bool ->
+  close:(unit -> unit) -> refresh:(unit -> unit) -> Lui_elements.t

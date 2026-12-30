@@ -95,6 +95,8 @@ type nav = {
   (* Push a destination: updates the hash and notifies observers. *)
   replace_hash : string -> unit;
   (* Quiet rewrite: no history entry and no observer notification. *)
+  cancel_navigation : string -> unit;
+  (* Restore the outgoing entry after rejecting a navigation. *)
   pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
@@ -245,6 +247,7 @@ type env = {
 (* Host timers — the same setTimeout/clearTimeout contract the DOM API
    exposes, so shared code never reaches for window.*)
 type timers = {
+  after_paint : (unit -> unit) -> unit;
   timeout : (unit -> unit) -> int -> int;
   clear_timeout : int -> unit;
   interval : (unit -> unit) -> int -> int;
@@ -324,6 +327,8 @@ type el = {
   closest : string -> el option;
   attr : string -> string option;
   rect : unit -> float * float * float * float; (* x, y, width, height *)
+  (* Synchronous layout visibility, including the active ViewThatFits candidate. *)
+  has_layout_box : unit -> bool;
   rect_pending : unit -> bool;
   (* True while the element's rect is still awaiting an async host
      measurement — distinct from a genuinely measured zero rect, which
@@ -352,7 +357,7 @@ type el = {
   scroll_into_view_nearest : unit -> unit;
   scroll_by : float -> float -> unit;
   scroll_top : unit -> float;
-  set_scroll_top : float -> unit;
+  set_scroll_top : ?clamp:bool -> float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
   scroll_width : unit -> float;
@@ -528,6 +533,7 @@ let theme_apply_snapshot v = (get ()).theme.apply_snapshot v
 
 let nav_hash () = (get ()).nav.hash ()
 let nav_set_hash h = (get ()).nav.set_hash h
+let nav_cancel_navigation h = (get ()).nav.cancel_navigation h
 let nav_replace_hash h = (get ()).nav.replace_hash h
 let nav_pop_hash () = (get ()).nav.pop_hash ()
 let nav_back () = (get ()).nav.back ()
@@ -595,9 +601,10 @@ let env_css_animations () = (get ()).env.css_animations ()
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f
 let dom_subscribe_document_event ~scope ?capture name f =
   Signal.on_dispose scope ((get ()).dom.subscribe_document_event ?capture name f)
-let dom_subscribe_field_key ~scope ~identifier handle =
+let dom_subscribe_field_key ?(unmodified = false) ~scope ~identifier handle =
   dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
     if not event.composing && not event.default_prevented &&
+       not (unmodified && (event.ctrl || event.meta || event.shift || event.alt)) &&
        Option.fold ~none:false ~some:(fun el -> el.closest ("#" ^ identifier) <> None) event.target &&
        Option.fold ~none:false ~some:handle event.key then begin
       event.prevent_default ();
@@ -672,7 +679,18 @@ let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
 
+let after_paint f = (get ()).timers.after_paint f
 let timers_timeout f ms = (get ()).timers.timeout f ms
+
+let with_measured_rects ~is_current ~pending f =
+  let rec wait remaining =
+    if is_current () then
+      if remaining > 0 && pending () then
+        ignore (timers_timeout (fun () -> wait (remaining - 1)) 32)
+      else f ()
+  in
+  wait 4
+
 let timers_clear_timeout id = (get ()).timers.clear_timeout id
 let timers_interval f ms = (get ()).timers.interval f ms
 let timers_clear_interval id = (get ()).timers.clear_interval id

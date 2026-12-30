@@ -1,12 +1,5 @@
 (include_subdirs no)
 
-(library
- (name logseq_ui_shared)
- (wrapped false)
- (modes byte native melange)
- (libraries lui logseq_ui_contracts)
- (preprocess (pps lui.ppx)))
-
 ; The package metadata lives outside this Dune project. Re-read it on
 ; every build so changing the release version cannot leave stale
 ; metadata. Single generation shared by all runtimes.
@@ -46,3 +39,22 @@
    sh
    -c
    "node \"$DUNE_SOURCEROOT/../../scripts/generate-ui-theme.mjs\" \"$DUNE_SOURCEROOT/../../resources/css\" %{target}")))
+
+; Use the same graph repair template as the settings handler on master.
+(rule
+ (target graph_config_template.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (progn
+    (echo "let content = {config|")
+    (run sh -c "cat \"$DUNE_SOURCEROOT/../common/resources/templates/config.edn\"")
+    (echo "|config}")))))
+
+; The worker and UI are separate Dune projects. Keep one journal formatter.
+(rule
+ (target journal_format.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/lib/journal_format.ml\""))))

@@ -91,18 +91,6 @@ let rebuild_block_refs (report : tx_report) (blocks : entity list)
 
 (* ---------- template journals ---------- *)
 
-let journal_title (db : db) (journal_day : int) : string =
-  let fmt =
-    match entity db (Ident "logseq.class/Journal") with
-    | Some j -> Ldb.string_value j "logseq.property.journal/title-format"
-    | None -> None
-  in
-  match fmt with
-  | Some f -> Ldb.journal_title_of_day journal_day f
-  | None ->
-      Ldb.journal_title_of_day journal_day
-        Date_time_util.default_journal_title_formatter
-
 (* cljs ensure-template-journal-pages *)
 let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
     : db * datom list =
@@ -112,7 +100,8 @@ let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
       | Some _ -> (db, tx_data)
       | None ->
           let r =
-            Outliner_page.create db (journal_title db journal_day)
+            Outliner_page.create db
+              (Ldb.journal_title_of_day journal_day (Ldb.journal_title_format db))
               ~journal:true ()
           in
           if r.tx_data = [] then
@@ -132,81 +121,39 @@ let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
 (* cljs insert-tag-templates *)
 let insert_tag_templates (tx_report : tx_report) : tx_op list =
   let db = tx_report.db_after in
-  let journal_id =
-    match entity db (Ident "logseq.class/Journal") with
-    | Some e -> Some e.id
-    | None -> None
+  let tag_to_templates tag =
+    Db_class.get_class_extends tag @ [ tag ]
+    |> List.concat_map (fun t -> Ldb.ref_ents t "logseq.property/_template-applied-to")
   in
-  let journal_page =
-    List.find_map
-      (fun (d : datom) ->
-        if d.a = "block/journal-day" && d.added then
-          entity db (Entity_id d.e)
-        else None)
-      tx_report.tx_data
-  in
-  let journal_template =
-    match journal_id with
-    | Some jid ->
-        List.exists
-          (fun (d : datom) ->
-            d.added && d.a = "block/tags"
-            && (match d.v with
-                | Ref i -> i = jid
-                | Int64 i -> Int64.equal i (Int64.of_int jid)
-                | _ -> false))
-          tx_report.tx_data
-    | None -> false
-  in
-  (* (template entity, journal entity option) *)
-  let tag_to_templates (id : entity_id) : (entity * entity option) list =
-    match entity db (Entity_id id) with
-    | None -> []
-    | Some tag ->
-        Db_class.get_class_extends tag @ [ tag ]
-        |> List.concat_map
-             (fun (t : entity) ->
-               Ldb.ref_ents t "logseq.property/_template-applied-to")
-        |> List.map (fun t -> (t, journal_page))
-  in
-  let raw_template_blocks (template : entity) (journal : entity option)
-      : Block_map.t list =
-    match Ldb.value template "block/uuid" with
-    | Some (Uuid tu) -> begin
-        (match
-           Ldb.get_block_and_children db
-             ~include_property_block:true tu
-         with
-         | [] -> []
-         | _self :: children ->
-             (* cljs (next children-list) — childless templates skipped *)
-             (match children with
-              | [] -> []
-              | first_child :: rest_children ->
-                  (Block_map.put (Block_map.of_entity first_child)
-                     "logseq.property/used-template" (Int64 (Int64.of_int template.id))
-                   :: List.map Block_map.of_entity rest_children)
-                  |> List.map
-                       (fun (m : Block_map.t) ->
-                         match journal with
-                         | Some jp ->
-                             let ju =
-                               (match Ldb.value jp "block/uuid" with
-                                | Some (Uuid u) -> u
-                                | _ -> "")
-                             in
-                             let bu =
-                               Block_map.uuid_attr m "block/uuid"
-                               |> Option.value
-                                    ~default:(Common_uuid.new_block_id ())
-                             in
-                             Block_map.put m "block/uuid"
-                               (Uuid
-                                  (Common_uuid.gen_journal_template_block
-                                     ju bu))
-                         | None -> m)))
-                  end
+  let raw_template_blocks journal_uuid copies (template : entity) =
+    let uuid = Option.get (Ldb.uuid_value template "block/uuid") in
+    match Ldb.get_block_and_children db ~include_property_block:true uuid with
+    | _ :: first :: rest ->
+        let copy child =
+          let block = Block_map.of_entity child in
+          match journal_uuid with
+          | None -> block
+          | Some journal ->
+              let source = Option.get (Ldb.uuid_value child "block/uuid") in
+              let copy = Option.value (Hashtbl.find_opt copies source) ~default:0 in
+              Hashtbl.replace copies source (copy + 1);
+              Block_map.put block "block/uuid"
+                (Uuid (Common_uuid.gen_journal_template_block ~copy journal source))
+        in
+        Block_map.put (copy first) "logseq.property/used-template" (Ref template.id)
+        :: List.map copy rest
     | _ -> []
+  in
+  (* Reserve sibling positions together, but copy each tree independently.
+     A nested template can share source blocks with an outer template. *)
+  let order_groups target groups =
+    let orders = Outliner_core.get_block_orders (List.concat groups) target false false in
+    let assign orders block =
+      match orders with
+      | order :: rest -> rest, Block_map.put block "block/order" (String order)
+      | [] -> invalid_arg "Missing template block order"
+    in
+    snd (List.fold_left_map (List.fold_left_map assign) orders groups)
   in
   let tag_additions =
     let tbl = Hashtbl.create 16 in
@@ -226,41 +173,36 @@ let insert_tag_templates (tx_report : tx_report) : tx_op list =
   let insertion_inputs =
     List.concat_map
       (fun (e, (ds : datom list)) ->
-        let tag_ids =
-          List.sort_uniq compare
-            (List.filter_map
-               (fun (d : datom) ->
-                 match d.v with
-                 | Ref i -> Some i
-                 | Int64 i -> Datascript.Util.int64_to_int i
-                 | _ -> None)
-               ds)
-        in
+        let tags = List.filter_map (fun (d : datom) -> ent_of_datom_v db d.v) ds in
         let templates =
-          tag_ids
-          |> List.concat_map tag_to_templates
-          |> List.sort_uniq (fun (a, _) (b, _) -> compare a.id b.id)
-          |> List.sort
-               (fun (a, _) (b, _) ->
-                 Int64.compare
-                   (Option.value ~default:0L
-                      (Ldb.int64_value a "block/created-at"))
-                   (Option.value ~default:0L
-                      (Ldb.int64_value b "block/created-at")))
+          List.concat_map tag_to_templates tags
+          |> List.sort_uniq (fun (a : entity) b -> compare a.id b.id)
+          |> List.filter (fun t -> not (Ldb.hidden t))
+          |> List.stable_sort (fun a b ->
+               compare (Ldb.int64_value a "block/created-at") (Ldb.int64_value b "block/created-at"))
         in
-        List.map
-          (fun (template, journal) ->
-            (e, raw_template_blocks template journal))
-          templates)
+        match (if templates = [] then None else Ldb.ent_of_id db e) with
+        | None -> []
+        | Some target ->
+            let journal_uuid =
+              if List.exists (fun tag -> Ldb.ident_of tag = Some "logseq.class/Journal") tags
+              then Ldb.uuid_value target "block/uuid"
+              else None
+            in
+            let copies = Hashtbl.create 8 in
+            List.map (raw_template_blocks journal_uuid copies) templates
+            |> List.filter (fun blocks -> blocks <> [])
+            |> order_groups target
+            |> List.map (fun blocks -> e, Option.is_some journal_uuid, blocks))
       tag_additions
   in
   let db_with_pages, page_tx_data =
     ensure_template_journal_pages db
-      (List.concat_map snd insertion_inputs)
+      (List.concat_map (fun (_, _, blocks) -> blocks) insertion_inputs)
   in
   let insert_tx_data =
     List.concat_map
-      (fun (object_id, blocks) ->
+      (fun (object_id, journal_template, blocks) ->
         match entity db_with_pages (Entity_id object_id) with
         | None -> []
         | Some object_ ->
@@ -269,11 +211,15 @@ let insert_tag_templates (tx_report : tx_report) : tx_op list =
                 db_with_pages object_ blocks
             in
             let tx_result, inserted_blocks =
-              Outliner_core.insert_blocks db_with_pages blocks_to_insert
+              (* Each target shares this transaction, so local negative IDs would collide. *)
+              Outliner_core.insert_blocks
+                ~temp_id:(fun _ block -> String (Option.get (Block_map.uuid_attr block "block/uuid")))
+                db_with_pages blocks_to_insert
                 (Block_map.of_entity object_)
                 { Outliner_core.default_insert_opts with
                   sibling = false
                 ; keep_uuid = journal_template
+                ; keep_block_order = true
                 ; outliner_op = Some "insert-template-blocks" }
             in
             tx_result.tx_data
@@ -427,22 +373,10 @@ let fix_page_tags (report : tx_report) : tx_op list =
 (* ---------- fix-inline-built-in-page-classes ---------- *)
 
 let contains_sub (s : string) (sub : string) : bool =
-  let n = String.length s and m = String.length sub in
-  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
-  go 0
+  String_scan.contains s sub
 
 let replace_sub_all (s : string) (sub : string) : string =
-  let n = String.length s and m = String.length sub in
-  let b = Buffer.create n in
-  let rec go i =
-    if i + m <= n && String.sub s i m = sub then go (i + m)
-    else if i < n then begin
-      Buffer.add_char b s.[i];
-      go (i + 1)
-    end
-  in
-  go 0;
-  Buffer.contents b
+  Common_util.str_replace_all s sub ""
 
 (* cljs remove-inline-page-class-from-title *)
 let remove_inline_page_class_from_title (block : entity) (page_tag : entity)
@@ -627,8 +561,10 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
           match block_after with
           | None -> []
           | Some ba ->
-              if move_to_library && not (Ldb.is_page ba) then
-                (* move non-page block to Library *)
+              let asset_ = Ldb.asset ba in
+              if move_to_library && not (Ldb.is_page ba) && not asset_ then
+                (* move non-page block to Library; asset objects must remain
+                   asset blocks rather than becoming page/asset hybrids *)
                 Block_map.to_tx_op db
                   [ "db/id", Int64 (Int64.of_int id)
                   ; "block/name",
@@ -643,7 +579,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                 (* page moved under another page — register the
                    topmost namespace root in Library *)
                 move_parent_to_library_tx (Ldb.ref_ent ba "block/parent")
-              else if (not move_under_page) && d.added
+              else if (not move_under_page) && d.added && not asset_
                       && (match block_before with
                           | None -> true
                           | Some bb -> not (Ldb.is_page bb))
@@ -953,7 +889,8 @@ let add_created_by_ref_hook (db_before : db) (db_after : db)
                 | Some e
                   when Ldb.value e
                          "logseq.property/created-by-ref"
-                       = None ->
+                       = None
+                       && Ldb.value e "file/path" = None ->
                     Some
                       (add d.e "logseq.property/created-by-ref"
                          created_by_ref)
@@ -974,11 +911,11 @@ let add_created_by_ref_hook (db_before : db) (db_after : db)
                           | None -> false)
               then
                 (match entity db_after (Entity_id d.e) with
-                 | Some _ ->
+                 | Some e when Ldb.value e "file/path" = None ->
                      Some
                        (add d.e "logseq.property/created-by-ref"
                           created_by_ref)
-                 | None -> None)
+                 | Some _ | None -> None)
               else None)
             tx_data
         in
@@ -1140,6 +1077,14 @@ let journal_title_updates (report : tx_report) =
   else if ids = [] then []
   else Ldb.journal_title_updates report.db_after (List.to_seq (List.sort_uniq Int.compare ids))
 
+let imported_journal_title_updates (report : tx_report) : tx_op list =
+  report.tx_data
+  |> List.filter_map (fun (d : datom) ->
+       if d.a = "block/journal-day" && d.added then Some d.e else None)
+  |> List.sort_uniq Int.compare
+  |> List.to_seq
+  |> Ldb.journal_title_updates report.db_after
+
 let compute_extra_tx_data (report : tx_report) : tx_op list =
   let db = report.db_after in
   let tx_meta = report.tx_meta in
@@ -1277,11 +1222,15 @@ let reference_attrs_cached (db : db) : string list =
 
 let reference_owner_ids_at (db : db) (attrs : string list)
     (target_id : entity_id) : entity_id list =
-  List.concat_map
+  let owner_ids = ref Db_reference.IdSet.empty in
+  List.iter
     (fun attr ->
-      List.map (fun (d : datom) -> d.e)
-        (List.of_seq (datoms db Avet ~a:attr ~v:(Ref target_id) ())))
-    attrs
+      Seq.iter
+        (fun (d : datom) ->
+          owner_ids := Db_reference.IdSet.add d.e !owner_ids)
+        (datoms db Avet ~a:attr ~v:(Ref target_id) ()))
+    attrs;
+  Db_reference.IdSet.elements !owner_ids
 
 let projected_reference_owner_ids (report : tx_report) : entity_id list =
   let db_before = report.db_before and db_after = report.db_after in
@@ -1471,7 +1420,16 @@ let transact_pipeline (tx_report : tx_report) : tx_report =
   if derive_extra_data && not (rtc_tx_or_download_graph tx_meta) then
     ensure_journal_page_protected_attrs_not_updated tx_report;
   let extra_tx_data =
-    if derive_extra_data then compute_extra_tx_data tx_report else []
+    if derive_extra_data then compute_extra_tx_data tx_report
+    else if Db_tx.tx_meta_flag tx_meta "logseq.db.sqlite.export/imported-data?"
+            && not (rtc_tx_or_download_graph tx_meta) then
+      (* cljs sqlite-build/build-blocks-tx has a db-aware arity which
+         appends these journal title repairs before the import is
+         transacted. LUI keeps journal creation rewrites in the worker
+         pipeline, so apply the same created-journal repair
+         here even though other derived data stays disabled for imports. *)
+      imported_journal_title_updates tx_report
+    else []
   in
   let tx_report' =
     if extra_tx_data <> [] then
@@ -1508,6 +1466,16 @@ let transact_pipeline (tx_report : tx_report) : tx_report =
     @ (match replace_tx_report with
        | Some r -> r.tx_data
        | None -> [])
+  in
+  let tx_meta =
+    if Ldb.journal_title_format tx_report.db_before
+       <> Ldb.journal_title_format tx_report''.db_after
+    then
+      (* cljs marks format-change transactions non-undoable. Undoing the
+         format alone would leave stored journal titles generated by the
+         pipeline inconsistent with the reverted formatter. *)
+      ("gen-undo-ops?", Bool false) :: List.remove_assoc "gen-undo-ops?" tx_meta
+    else tx_meta
   in
   { tx_report'' with
     tx_data = full_tx_data

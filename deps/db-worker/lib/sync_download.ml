@@ -272,13 +272,19 @@ let snapshot_datoms_in_import_order (conn : conn) : datom Seq.t =
     (List.to_seq schema_datoms)
     (Seq.filter (fun d -> not (is_schema d)) (datoms db Eavt ()))
 
-let log_import_progress graph_id total_datoms imported_datoms =
+(* A repair fetches a snapshot for an already-open graph. Its progress
+   belongs to sync, not to the user-initiated graph download lifecycle. *)
+let log_snapshot ~repairing =
+  Sync_log_and_state.add_rtc_log
+    (if repairing then "rtc.log/repair" else "rtc.log/download")
+
+let log_import_progress ~log graph_id total_datoms imported_datoms =
   let message =
     match total_datoms with
     | Some total -> Printf.sprintf "Importing data %d/%d" imported_datoms total
     | None -> Printf.sprintf "Importing data %d" imported_datoms
   in
-  Sync_log_and_state.add_rtc_log "rtc.log/download"
+  log
     (Wire.Map
        [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
        ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -288,7 +294,7 @@ let snapshot_import_batch_size = 10000
 
 let missing_snapshot_root = Failure "snapshot is missing its DataScript root"
 
-let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
+let replay_imported_rows ~log ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
     ?(check_current = fun () -> ()) rows_db
     : unit Db_worker_effect.t =
   let source_conn =
@@ -324,7 +330,7 @@ let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
           (Db_worker_effect.pure () >>= fun () ->
            import_datoms_batch conn aes_key graph_e2ee (List.map Ds_wire.transit_of_datom batch)
            >>= fun () ->
-           log_import_progress graph_id total_datoms imported_datoms;
+           log_import_progress ~log graph_id total_datoms imported_datoms;
            Db_worker_effect.sleep 0.)
           (fun () -> step imported_datoms)
           (fun e -> Db_worker_effect.reject done_resolver e)
@@ -344,14 +350,15 @@ let require_thread_fn (r : 'a option ref) name : 'a =
         (Wire.Map [ (Wire.Keyword "field", Wire.Keyword name) ])
 
 (* complete-datoms-import! *)
-let complete_datoms_import ?(save_cursor = true) repo graph_id remote_tx : unit Db_worker_effect.t =
+let complete_datoms_import ?(save_cursor = true) ?(repairing = false)
+    repo graph_id remote_tx : unit Db_worker_effect.t =
   Db_worker_effect.catch
     ((match Worker_state.sqlite_conn_of repo Search with
       | Some search_db ->
           Sync_deps.require "search_truncate_table"
             Sync_deps.search_truncate_table search_db
       | None -> ());
-     Sync_log_and_state.add_rtc_log "rtc.log/download"
+     log_snapshot ~repairing
        (Wire.Map
           [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
           ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -369,17 +376,18 @@ let complete_datoms_import ?(save_cursor = true) repo graph_id remote_tx : unit 
           Sqlite.exec db ~sql:"PRAGMA wal_checkpoint(TRUNCATE)" ~bind:[||]
       | None -> ());
      if save_cursor then Sync_client_op.update_local_tx repo remote_tx;
-     Sync_log_and_state.add_rtc_log "rtc.log/download"
+     log_snapshot ~repairing
        (Wire.Map
           [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
           ; Wire.Keyword "graph-uuid", Wire.String graph_id
           ; Wire.Keyword "message", Wire.String "Graph is ready!" ]);
-     Broadcast.to_clients ~kind:"add-repo"
-       ~transit_payload:
-         (Transit_codec.to_string
-            (Wire.Array
-               [ Wire.Keyword "add-repo"
-               ; Wire.Map [ (Wire.Keyword "repo", Wire.String repo) ] ]));
+     if not repairing then
+       Broadcast.to_clients ~kind:"add-repo"
+         ~transit_payload:
+           (Transit_codec.to_string
+              (Wire.Array
+                 [ Wire.Keyword "add-repo"
+                 ; Wire.Map [ (Wire.Keyword "repo", Wire.String repo) ] ]));
      Db_worker_effect.pure ())
     (fun e ->
        Worker_log.error "complete-datoms-import-failed"
@@ -521,7 +529,8 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
           flags.skip_store <- true;
           Db_worker_effect.finally
             (Db_worker_effect.pure () >>= fun () ->
-             replay_imported_rows ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
+             replay_imported_rows ~log:(log_snapshot ~repairing:false)
+               ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
                ~aes_key:state.aes_key ?total_datoms:state.total_datoms ~check_current rows_db
              >>= fun () ->
              check_current ();
@@ -538,6 +547,11 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
         early-returns), so the open-time heal never sees imported
         datoms; heal the instant attrs here once the replay lands. *)
      Worker_db_fix.heal_instant_values state.conn;
+     (* Open-time schema repair is intentionally skipped while the conn is
+        empty. Run it once replayed snapshot datoms are present, without
+        recording the canonical repair as a user operation. *)
+     Worker_db_fix.check_and_fix_schema
+       ~tx_meta:[ "persist-op?", Bool false ] state.conn;
      complete_datoms_import repo graph_id remote_tx >>= fun () ->
      clear_import_state import_id)
     (fun e ->
@@ -608,26 +622,52 @@ let set_graph_sync_metadata conn graph_id graph_e2ee =
        ; kv_row "logseq.kv/graph-rtc-e2ee?" (Bool graph_e2ee) ]
        [ ("persist-op?", Bool false) ])
 
-let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
+let build_downloaded_graph ?(log = log_snapshot ~repairing:false) graph_id graph_e2ee aes_key rows_db target_db =
   let conn = Datascript.create_conn ~schema:(Db_schema.schema ())
       ~storage:(Graph_store.storage target_db) () in
-  replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
+  replay_imported_rows ~log ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
   Worker_db_fix.heal_instant_values conn;
+  (* The candidate conn is detached from the live graph, so canonical schema
+     repair here cannot become a local operation; it must happen before the
+     snapshot is installed. *)
+  Worker_db_fix.check_and_fix_schema conn;
   set_graph_sync_metadata conn graph_id graph_e2ee;
   Db_worker_effect.pure (Conn.db conn)
 
-let verify_snapshot_checksum db expected =
-  Option.map (fun expected ->
-      let actual = Db_sync_checksum.recompute_checksum db in
-      if actual <> expected then
-        raise (Sync_util.ex_info "snapshot checksum mismatch"
-                 [ Wire.Keyword "expected-checksum", Wire.String expected
-                 ; Wire.Keyword "actual-checksum", Wire.String actual ]);
-      actual, db.max_tx)
-    expected
+(* Ask the server to verify its own stored digest, never to adopt ours. *)
+let verify_server_checksum ~base ~graph_id ~t ~expected ~actual =
+  if expected = actual then Db_worker_effect.pure actual
+  else
+    let body = Json_codec.encode (Wire.kw_map
+        [ "t", Wire.Int t
+        ; "server-checksum", Wire.String expected
+        ; "checksum", Wire.String actual ]) in
+    Db_worker_effect.catch
+      (Sync_util.fetch_json (base ^ "/sync/" ^ graph_id ^ "/checksum/verify")
+         ~meth:"POST" ~headers:[ "content-type", "application/json" ] ~body ()
+       >>= fun reply ->
+       match Wire.get "t" reply, Wire.get "checksum" reply with
+       | Some (Wire.Int head), Some (Wire.String digest)
+         when head = t && Db_sync_checksum.valid_checksum digest ->
+           Db_worker_effect.pure (String.lowercase_ascii digest)
+       | _ -> Db_worker_effect.error (Failure "Invalid checksum verification response"))
+      (fun error ->
+         (* Older servers have no verification endpoint. Keep the original
+            comparison and snapshot recovery behavior during rollout. *)
+         if Wire.get "status" (Sync_util.ex_data error) = Some (Wire.Int 404)
+         then Db_worker_effect.pure expected
+         else Db_worker_effect.error error)
 
-let rtc_download_log payload =
-  Sync_log_and_state.add_rtc_log "rtc.log/download" payload
+let verify_snapshot_checksum ~base ~graph_id ~t db = function
+  | None -> Db_worker_effect.pure None
+  | Some expected ->
+      let actual = Db_sync_checksum.recompute_checksum db in
+      verify_server_checksum ~base ~graph_id ~t ~expected ~actual >>= fun verified ->
+      if actual <> verified then
+        Db_worker_effect.error (Sync_util.ex_info "snapshot checksum mismatch"
+          [ Wire.Keyword "expected-checksum", Wire.String verified
+          ; Wire.Keyword "actual-checksum", Wire.String actual ])
+      else Db_worker_effect.pure (Some (actual, db.max_tx))
 
 (* snapshot row wire form -> (addr, content, addresses) *)
 let row_of_wire (w : Wire.t) : int * string * string option =
@@ -753,7 +793,10 @@ let require_repair_basis repo graph_id basis =
      || Sync_client_op.get_graph_uuid repo <> Some graph_id
      || Sync_client_op.journal_generation repo <> basis.generation
      || Sync_client_op.get_local_tx repo <> Some basis.cursor
-  then failwith "The graph changed during snapshot repair"
+  then
+    raise
+      (Sync_util.ex_info "The graph changed during snapshot repair"
+         [ Wire.Keyword "code", Wire.Keyword "snapshot-repair-concurrent-change" ])
 
 let fetch_snapshot_receipts ~base ~graph_id ~through ids =
   let rec take n batch rest =
@@ -790,6 +833,8 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
     : Wire.t Db_worker_effect.t =
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
+      let repairing = Option.is_some repair in
+      let log = log_snapshot ~repairing in
       let stage = ref "init" in
       let owns_fresh_target = ref false in
       let generation = Uuid_gen.uuid () in
@@ -828,7 +873,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
       in
       let download = Db_worker_effect.catch
         (check_target () >>= fun () ->
-         rtc_download_log
+         log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -868,7 +913,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                 then int_of_string_opt value
                 else None
               in
-              rtc_download_log
+              log
                 (Wire.Map
                    [ Wire.Keyword "sub-type"
                    , Wire.Keyword "download-progress"
@@ -931,7 +976,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                             (int_of_float (100. *. float_of_int !loaded /. float_of_int total)) in
                         if percent > !last_percent then begin
                           last_percent := percent;
-                          rtc_download_log
+                          log
                             (Wire.Map
                                [ Wire.Keyword "sub-type", Wire.Keyword "download-bytes"
                                ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -946,7 +991,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
               Db_worker_effect.pure ())
          >>= fun () ->
          let remote_tx, snapshot_checksum = Option.get !received_snapshot in
-         rtc_download_log
+         log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -961,10 +1006,11 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
               >>= fun candidate ->
               Db_worker_effect.finally
                 (Db_worker_effect.pure () >>= fun () ->
-                 build_downloaded_graph graph_id graph_e2ee aes_key db candidate
+                 build_downloaded_graph ~log graph_id graph_e2ee aes_key db candidate
                  >>= fun downloaded ->
                  stage := "verify-snapshot";
-                 let verified_checksum = verify_snapshot_checksum downloaded snapshot_checksum in
+                 verify_snapshot_checksum ~base ~graph_id ~t:remote_tx downloaded snapshot_checksum
+                 >>= fun verified_checksum ->
                  (match repair with
                   | None -> Db_worker_effect.pure None
                   | Some basis ->
@@ -1004,14 +1050,14 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
               >>= fun _ ->
               owns_fresh_target := false;
-              complete_datoms_import ~save_cursor:false repo graph_id remote_tx
+              complete_datoms_import ~save_cursor:false ~repairing repo graph_id remote_tx
           | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
          if Sync_platform.desktop_owner () then
            Sync_state.with_graph_access (fun () ->
                Sync_client_op.mark_snapshot_assets_pending repo graph_id;
                Sync_assets.resume_pending_snapshot_assets repo graph_id);
-         rtc_download_log
+         log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id ]);
@@ -1034,7 +1080,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                   [ "repo", repo; "error", Printexc.to_string cleanup_error ];
                 Db_worker_effect.pure ())
            >>= fun () ->
-           rtc_download_log
+           log
              (Wire.Map
                 [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
                 ; Wire.Keyword "graph-uuid", Wire.String graph_id

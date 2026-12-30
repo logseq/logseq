@@ -17,14 +17,22 @@ let call command request =
 
 let json fields = Js.Json.stringify (Js.Json.object_ (Js.Dict.fromList fields))
 
-let post t name args =
+let post ?repo t name args =
   (* the invoke wire speaks bare transit: a success body is exactly the
      result transit, and the daemon reports errors as a non-200 status
      that the desktop shell raises through the command bridge *)
+  let repo = match repo with
+    | Some repo -> repo
+    | None -> t.repo in
   let* result = call Desktop_commands.invoke (json [
-    "repo", Js.Json.string t.repo; "method", Js.Json.string name;
+    "repo", Js.Json.string repo; "method", Js.Json.string name;
     "argsTransit", Js.Json.string (Transit.to_string (Wire.Array args))]) in
   Js.Promise.resolve (Transit.of_string result)
+
+let open_graph ~repo ~creating ~importing =
+  call Desktop_commands.open_graph
+    (json ["repo", Js.Json.string repo; "create", Js.Json.boolean creating;
+      "import", Js.Json.boolean importing])
 
 let list_graphs () =
   let* result = call Desktop_commands.list_graphs () in
@@ -36,30 +44,68 @@ let list_graphs () =
       | None -> failwith "Invalid native graph name") names)))
 
 let invoke t name args =
-  match name with
-  | "thread-api/init" -> Js.Promise.resolve Wire.Nil
-  | "thread-api/list-db" -> list_graphs ()
-  | "thread-api/create-or-open-db" -> (
-      match args with
-      | Wire.String repo :: options :: _ ->
-          let creating = Wire.get options "config" <> None in
-          let* () = call Desktop_commands.open_graph
-              (json ["repo", Js.Json.string repo; "create", Js.Json.boolean creating]) in
-          t.repo <- repo;
-          let rec flush () =
-            if Queue.is_empty t.pending then Js.Promise.resolve ()
-            else let method_, arguments = Queue.take t.pending in
-              let* _ = post t method_ arguments in flush () in
-          let* () = flush () in
-          post t name args
-      | _ -> Js.Promise.reject (Failure "Invalid native graph open request"))
-  | "thread-api/ensure-id&access-token" ->
+  match name, args with
+  | "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
+  | "thread-api/list-db", _ -> list_graphs ()
+  | "thread-api/create-or-open-db", Wire.String repo :: options :: _ ->
+      let creating =
+        Wire.get options "config" <> None
+        || Wire.get options "datoms" <> None
+        || Wire.get options "debug-transit-raw" <> None
+        || Wire.get options "import-type" <> None in
+      let background = Wire.get options "background?" = Some (Wire.Bool true) in
+      if background then
+        let* () = open_graph ~repo ~creating ~importing:true in
+        let created = post ~repo t name args in
+        let* failed =
+          created
+          |> Js.Promise.then_ (fun result ->
+                 Js.Promise.resolve (match result with
+                   | Wire.Tagged (("error" | "js/Error"), _) -> true
+                   | _ -> false))
+          |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+        (* The importer only rolls back after a successful creation, so a
+           rejected one must release the host's reservation here. The storage
+           may belong to an existing graph and is left alone. *)
+        let* _ =
+          if failed then
+            post ~repo t "ui/finish-file-graph-import" [Wire.String repo]
+            |> Js.Promise.catch (fun error ->
+                   Ui_services.log_error ("import reservation release failed", error);
+                   Js.Promise.resolve Wire.Nil)
+          else Js.Promise.resolve Wire.Nil in
+        created
+      else
+        let* () = open_graph ~repo ~creating ~importing:false in
+        t.repo <- repo;
+        let rec flush () =
+          if Queue.is_empty t.pending then Js.Promise.resolve ()
+          else let method_, arguments = Queue.take t.pending in
+            let* _ = post t method_ arguments in flush () in
+        let* () = flush () in
+        post t name args
+  | "thread-api/create-or-open-db", _ ->
+      Js.Promise.reject (Failure "Invalid native graph open request")
+  | "thread-api/import-graph", [Wire.String repo; Wire.Map _]
+  | "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _; Wire.Map _] ->
+      let* () = open_graph ~repo ~creating:true ~importing:true in
+      post ~repo t name args
+  | "thread-api/import-db-binary", _ ->
+      Js.Promise.reject (Failure "Invalid native SQLite import request")
+  | ("thread-api/import-file-graph" | "thread-api/cancel-import-file-graph"
+    | "ui/finish-file-graph-import" | "thread-api/unsafe-unlink-db"), Wire.String repo :: _ ->
+      post ~repo t name args
+  | ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"
+    | "thread-api/validate-export"), _
+  | ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"), _ ->
+      post t name args
+  | "thread-api/ensure-id&access-token", _ ->
       if t.repo = "" then Js.Promise.reject (Failure "No attached desktop worker")
       else post t name (Wire.String t.repo :: args)
-  | "thread-api/db-sync-list-remote-graphs" when t.repo = "" ->
+  | "thread-api/db-sync-list-remote-graphs", _ when t.repo = "" ->
       Js.Promise.reject (Failure "No attached desktop worker")
-  | _ when t.repo = "" -> Queue.add (name, args) t.pending; Js.Promise.resolve Wire.Nil
-  | _ -> post t name args
+  | _, _ when t.repo = "" -> Queue.add (name, args) t.pending; Js.Promise.resolve Wire.Nil
+  | _, _ -> post t name args
 
 let deliver t frame =
   match Transit.of_string frame with

@@ -232,7 +232,6 @@
  :cmdk.action/create "Oluştur"
  :cmdk.action/filter "Filtre"
  :cmdk.action/open "Aç"
- :cmdk.action/open-in-sidebar "Yan panelde aç"
  :cmdk.action/search "Ara"
  :cmdk.action/trigger "Çalıştır"
 
@@ -272,7 +271,6 @@
  :cmdk.tip/clear-filter "{1} tuşuna basarak arama filtresini temizleyin"
  :cmdk.tip/filter-results "{1} tuşuna basarak arama sonuçlarını filtreleyin"
  :cmdk.tip/label "İpucu:"
- :cmdk.tip/open-sidebar "{1} tuşuna basarak aramayı yan panelde açın"
 
  :collaboration/email-address "E-posta adresi"
  :collaboration/invite "Davet et"
@@ -339,7 +337,6 @@
  :command.editor/insert-link "HTML Bağlantısı"
  :command.editor/insert-youtube-timestamp "Youtube zaman damgası ekle"
  :command.editor/italics "İtalik"
- :command.editor/jump "Atla"
  :command.editor/kill-line-after "İmleç konumundan sonraki satırı sil"
  :command.editor/kill-line-before "İmleç konumundan önceki satırı sil"
  :command.editor/left "İmleci sola hareket ettir / Seçili bloğu aç ve başına git"
@@ -349,8 +346,6 @@
  :command.editor/new-block "Yeni blok oluştur"
  :command.editor/new-line "Geçerli blokta yeni satır"
  :command.editor/open-edit "Seçili bloğu düzenle"
- :command.editor/open-link-in-sidebar "Bağlantıyı kenar çubuğunda aç"
- :command.editor/open-selected-blocks-in-sidebar "Seçili blokları panelde aç"
  :command.editor/outdent "Blok girintisini azalt"
  :command.editor/paste-text-in-one-block-at-point "İmleç konumunda metin olarak yapıştırın"
  :command.editor/quick-add "Hızlı ekle"
@@ -414,9 +409,6 @@
 
  :command.shell/run "Git komutunu çalıştır"
 
- :command.sidebar/clear "Sağ kenar çubuğundaki herşeyi temizle"
- :command.sidebar/close-top "Sağ kenar çubuğunun en üst öğesini kapatır"
- :command.sidebar/open-today-page "Sağ kenar çubuğunda bugünün sayfasını açın"
 
  :command.ui/clear-all-notifications "Tüm bildirimleri temizle"
  :command.ui/customize-appearance "Görünümü özelleştir"
@@ -426,11 +418,9 @@
  :command.ui/install-plugins-from-file "Eklentileri plugins.edn dosyasından yükleyin"
  :command.ui/select-theme-color "Kullanılabilir tema renklerini seçin"
  :command.ui/toggle-brackets "Köşeli ayraçların görüntülenip görüntülenmeyeceğini değiştir"
- :command.ui/toggle-contents "Kenar çubuğundaki içeriği aç/kapat"
  :command.ui/toggle-document-mode "Belge modunu aç/kapat"
  :command.ui/toggle-help "Yardımı aç/kapat"
  :command.ui/toggle-left-sidebar "Sol kenar çubuğunu aç/kapat"
- :command.ui/toggle-right-sidebar "Sağ kenar çubuğunu aç/kapat"
  :command.ui/toggle-settings "Ayarları aç/kapat"
  :command.ui/toggle-theme "Koyu ve açık tema arasında geçiş yap"
  :command.ui/toggle-wide-mode "Geniş modu aç/kapat"
@@ -803,8 +793,6 @@
  :help/inline-math-example-prefix "satır içi"
  :help/learn-more "Daha fazla bilgi"
  :help/markdown-syntax "Markdown sözdizimi"
- :help/open-link-in-sidebar "Bağlantıyı kenar çubuğunda aç"
- :help/open-link-in-sidebar-action "Referansa Shift ile tıkla"
  :help/privacy "Gizlilik ilkesi"
  :help/reference-autocomplete "Sayfa referansı otomatik tamamlama"
  :help/release-notes "Sürüm notları"
@@ -865,9 +853,7 @@
  :import/cannot-import-block-into-non-block-entity "Blok olmayan varlığa blok içe aktarılamaz."
  :import/copying-assets "Dosyalar kopyalanıyor"
  :import/db-edn-desc "Bir DB grafiğinin EDN dışa aktarımını yeni bir DB grafiğine içe aktar"
- :import/db-edn-title "EDN'den DB grafiğine"
  :import/debug-transit-desc "Hata ayıklama transit dosyasını yeni bir DB grafiğine içe aktar"
- :import/debug-transit-title "Hata Ayıklama Transit"
  :import/default-db-graph-behavior "Varsayılan DB grafik davranışı"
  :import/empty-graph-name "Grafik adı boş olamaz."
  :import/extract-inline-code-snippets "Satır içi kod parçacıklarını alt blok olarak çıkar"
@@ -1018,7 +1004,6 @@
  :nav/graph "Grafik"
  :nav/help "Yardım"
  :nav/home "Ana sayfa"
- :nav/invalid-jump-error "Geçersiz atlama"
  :nav/journals "Günlük"
  :nav/plugins "Eklentiler"
  :nav/search "Ara"
@@ -1035,11 +1020,6 @@
 
  :notification/copied "Kopyalandı"
 
- :onboarding.import/desc "Notlarınız EDN veya Markdown biçimindeyse, Logseq bunlarla çalışabilir."
- :onboarding.import/sqlite-desc "SQLite veritabanından içe aktar"
- :onboarding.import/title "İçe aktarmak istediğiniz notlarınız var mı?"
-
- :onboarding.import-option/desc "Bunu uygulama içinde daha sonra da yapabilirsiniz."
  :onboarding.import-option/title "Mevcut notları içe aktar"
 
  :onboarding.setup/desc "Önce Logseq'in düşüncelerinizi, fikirlerinizi ve notlarınızı depolayacağı bir klasör seçmeniz gerekir."
@@ -1645,8 +1625,6 @@
  :settings.advanced/auto-updater "Otomatik güncelleme"
  :settings.advanced/developer-mode "Geliştirici modu"
  :settings.advanced/developer-mode-desc "Geliştirici modu, katkıda bulunanların ve eklenti geliştiricilerinin Logseq ile entegrasyonlarını daha verimli bir şekilde test etmelerine yardımcı olur."
- :settings.advanced/disable-sentry "Kullanım verilerini ve tanılamayı Logseq'e gönderin"
- :settings.advanced/disable-sentry-desc "Logseq asla yerel graf veritabanınızı toplamayacak veya verilerinizi satmayacaktır."
  :settings.advanced/network-proxy "Ağ ara sunucusu"
  :settings.advanced/server-url-warning "Logseq kimlik doğrulama belirteçleriniz bu sunucuya gönderileceğinden yalnızca güvenilir bir URL kullanın."
 
@@ -1742,19 +1720,6 @@
  :sidebar.left/navigations "Gezinme"
  :sidebar.left/recent-pages "En son"
 
- :sidebar.right/close "Paneli kapat"
- :sidebar.right/close-all "Tüm panelleri kapat"
- :sidebar.right/close-others "Diğer panelleri kapat"
- :sidebar.right/collapse "Paneli daralt"
- :sidebar.right/collapse-all "Tüm panelleri daralt"
- :sidebar.right/collapse-others "Diğer panelleri daralt"
- :sidebar.right/expand "Paneli genişlet"
- :sidebar.right/expand-all "Tüm panelleri genişlet"
- :sidebar.right/more "Daha fazla"
- :sidebar.right/open "Kenar çubuğunda aç"
- :sidebar.right/open-as-page "Sayfa olarak aç"
- :sidebar.right/resize-handle "Sağ kenar çubuğu yeniden boyutlandırma işleyicisi"
- :sidebar.right/toggle "Sağ paneli aç/kapat"
 
  :storage/invalid-data-writing "Geçersiz veri yazımı."
  :storage/sqlitedb-error "SQLiteDB hatası: {1}"
@@ -1766,7 +1731,7 @@
  :storage.recycle/page-deleted-at "Sayfa silindi {1}"
  :storage.recycle/readonly "Çöp kutusu (salt okunur)"
  :storage.recycle/restore "Geri yükle"
- :storage.recycle/retention-desc "Silinen sayfalar ve bloklar, geri yüklenene veya 30 gün sonra otomatik olarak temizlenene kadar burada kalır."
+ :storage.recycle/retention-desc "Silinen sayfalar geri yüklenene veya 30 gün sonra otomatik olarak temizlenene kadar burada kalır. Normal blok silme işlemi kalıcıdır."
  :storage.recycle/title "Geri Dönüşüm"
 
  :sync/assets-downloading "dosyalar indiriliyor"

@@ -147,14 +147,14 @@ let page_group ~scope_prefix (g : group) : t =
             ~style_class:"page-ref" ~text:g.page_title []
         ]
   in
+  let on_press _ =
+    Signal.set collapsed (not (Signal.get (Signal.value collapsed)));
+    Runtime.flush ()
+  in
   let header =
-    Ui_parts.pressable
-      ~on_press:(fun _ ->
-        Signal.set collapsed (not (Signal.get (Signal.value collapsed)));
-        Runtime.flush ())
-      (row ~key:(key ^ "-hdr") ~cross:`center ~gap:4
+    (row ~key:(key ^ "-hdr") ~cross:`center ~gap:4
          ~style_class:"ls-foldable-header"
-         [ Ui_components.foldable_control ~key:(key ^ "-ctrl")
+         [ Ui_parts.pressable ~on_press @@ Ui_components.foldable_control ~key:(key ^ "-ctrl")
              [ box ~key:"ch"
                  [ icon ~key:"caret" ~point_size:16
                      ~name:
@@ -167,7 +167,7 @@ let page_group ~scope_prefix (g : group) : t =
                      []
                  ]
              ]
-         ; title_el
+         ; Ui_parts.pressable ~on_press (box ~grow:1. [title_el])
          ])
   in
   (column ~key ~style_class:"references-blocks-item" ~margin_vertical:8
@@ -189,7 +189,7 @@ let body ~scope_prefix (groups : group list) : t =
 let section ~scope_prefix (groups : group list) : t =
  Lui_elements.scoped (fun ctx ->
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
-  let toggle () =
+  let on_press _ =
     Signal.set collapsed (not (Signal.get (Signal.value collapsed)));
     Runtime.flush ()
   in
@@ -201,10 +201,10 @@ let section ~scope_prefix (groups : group list) : t =
       (text ~key:"sched-title" ~value:(I18n.t "page/scheduled-and-deadline") [])
   in
   (column ~key:"scheduled-or-deadlines" ~style_class:"scheduled-or-deadlines"
-     [ Ui_parts.pressable ~on_press:(fun _ -> toggle ())
-         (row ~key:"sched-hdr" ~cross:`center ~gap:4
+     [ (* The disclosure sits in the gutter outside the header hit area. *)
+       (row ~key:"sched-hdr" ~cross:`center ~gap:4
             ~style_class:"ls-foldable-header content"
-            [ Ui_components.foldable_control ~key:"sched-ctrl"
+            [ Ui_parts.pressable ~on_press @@ Ui_components.foldable_control ~key:"sched-ctrl"
                 [ Ui_parts.class_signal (Signal.value collapsed)
                     (fun c -> if c then "" else "control-hide")
                     (box ~key:"ch"
@@ -219,7 +219,7 @@ let section ~scope_prefix (groups : group list) : t =
                            []
                        ])
                 ]
-            ; title
+            ; Ui_parts.pressable ~on_press (box ~grow:1. [title])
             ])
      ; if_ ~test:(reactive not (Signal.value collapsed))
          (box ~key:"sched-content" ~style_class:"ls-foldable-content"
@@ -244,10 +244,22 @@ let view (page : Model.page) : t =
         let seq = ref 0 in
         incr seq;
         let my = !seq in
-        fetch ~day (fun groups ->
-            if !seq = my then (
-              Runtime.signal_set groups_st groups;
-              Runtime.flush ()));
+        let timer = ref None in
+        timer :=
+          Some
+            (Ui_services.timers_timeout
+               (fun () ->
+                 timer := None;
+                 if Ui_effect.alive ctx.Lui_ui.ui_scope && !seq = my then
+                   fetch ~day (fun groups ->
+                       if Ui_effect.alive ctx.Lui_ui.ui_scope && !seq = my then (
+                         Runtime.signal_set groups_st groups;
+                         Runtime.flush ())))
+               0);
+        Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+            incr seq;
+            Option.iter Ui_services.timers_clear_timeout !timer;
+            timer := None);
         Lui_elements.mount ctx ?parent (reactive
            (fun groups ->
              if groups = [] then Logseq_el.nothing

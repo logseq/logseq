@@ -25,12 +25,64 @@ external cpu_presenter_resize : int -> int -> int -> string option
   = "logseq_native_cpu_presenter_resize"
 external cpu_presenter_update : int -> int * int * int * int -> bytes -> int -> string option
   = "logseq_native_cpu_presenter_update"
-external cpu_presenter_present : int -> unit = "logseq_native_cpu_presenter_present"
+external cpu_presenter_present : int -> int * int * bool -> unit = "logseq_native_cpu_presenter_present"
 external set_metal_layer_style : int -> float -> int * int * int * int -> unit
   = "logseq_native_set_metal_layer_style"
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"
 external software_begin : int -> int * int * int -> unit = "logseq_native_software_begin"
 external software_tile : int -> int * int * int * bytes -> unit = "logseq_native_software_tile"
+external software_shift : int -> int -> int = "logseq_native_software_shift"
+
+type scroll_bands = { mutable phase : int; mutable spare : bytes list }
+let scroll_phase state = state.phase
+let scroll_bands () = { phase = 0; spare = [] }
+
+(* Raster workers deliver borrowed, screen-aligned tiles in arbitrary order.
+   Join fragments only until a document-aligned band is complete. An
+   aligned crop can upload directly from the borrowed staging pixels. *)
+let scroll_tiles state id ~width ~height ~rows ~dy =
+  if dy = 0 && state.phase = 0 then software_tile id
+  else begin
+    let phase = software_shift id dy in
+    state.phase <- phase;
+    if phase = 0 then software_tile id
+    else
+      let last = (height - 1) / rows in
+      let pending = Array.make (last + 1) None in
+      let capacity = width * 4 * rows in
+      let take size =
+        if size > capacity then Bytes.create size
+        else match state.spare with
+          | b :: rest when Bytes.length b = capacity -> state.spare <- rest; b
+          | _ -> state.spare <- []; Bytes.create capacity
+      in
+      fun (y, h, stride, pixels) ->
+        let rec copy start =
+          let index = min last ((start + phase) / rows) in
+          let top = max 0 (index * rows - phase) in
+          let bottom = if index = last then height else (index + 1) * rows - phase in
+          if start = y && y = top && y + h = bottom then
+            software_tile id (y, h, stride, pixels)
+          else begin
+            let stop = min (y + h) bottom in
+            let size = (bottom - top) * stride in
+            let buffer, filled = match pending.(index) with
+              | Some entry -> entry
+              | None -> take size, 0 in
+            let length = (stop - start) * stride in
+            Bytes.blit pixels ((start - y) * stride) buffer ((start - top) * stride) length;
+            if filled + length = size then begin
+              software_tile id (top, bottom - top, stride, buffer);
+              pending.(index) <- None;
+              if Bytes.length buffer = capacity && List.length state.spare < 4 then
+                state.spare <- buffer :: state.spare
+            end else pending.(index) <- Some (buffer, filled + length);
+            if stop < y + h then copy stop
+          end
+        in
+        copy y
+  end
+
 external software_present : int -> unit = "logseq_native_software_present"
 external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
@@ -107,8 +159,34 @@ let mods_of_keymod km =
       alt = km land Sdl.Kmod.alt <> 0;
       meta = km land Sdl.Kmod.gui <> 0 }
 
-type input_state = { mutable keymod : int }
-let input_state ~keymod = {keymod}
+(* AppKit matches Command shortcuts and Cocoa control editing by letter.
+   Command needs SDL's modifier-aware key for Dvorak-QWERTY Command;
+   Control chords use the unmodified layout key so Option cannot replace
+   the letter Cocoa needs. Keep DOM-style physical input elsewhere. *)
+let layout_scancode ~scancode ~keycode =
+  let keycode =
+    if keycode >= Char.code 'A' && keycode <= Char.code 'Z'
+    then keycode - Char.code 'A' + Char.code 'a'
+    else keycode
+  in
+  if keycode >= Char.code 'a' && keycode <= Char.code 'z'
+  then Sdl.Scancode.a + keycode - Char.code 'a'
+  else scancode
+
+let shortcut_scancode ~mac ~scancode ~keycode ~modified_keycode ~keymod =
+  let primary_chord =
+    keymod land Sdl.Kmod.gui <> 0
+    || (mac && keymod land Sdl.Kmod.ctrl <> 0)
+  in
+  if primary_chord then
+    let keycode =
+      if keymod land Sdl.Kmod.gui <> 0 then modified_keycode else keycode
+    in
+    layout_scancode ~scancode ~keycode
+  else scancode
+
+type input_state = { mutable keymod : int; mac : bool }
+let input_state ~keymod ~mac = {keymod; mac}
 let current_modifiers state = mods_of_keymod state.keymod
 
 (* SDL pumping updates its global modifiers before queued events are
@@ -124,9 +202,11 @@ let input_of_event state e =
   let open Input in
   match kind with
   | Sdl.Event.Window (Resized, w, h) -> Some (Resize (w, h))
-  | Window (Close_requested, _, _) -> Some Quit_input
   | Key_down key ->
-    Some (Key_down (Input.key_of_sdl_scancode key.scancode,
+    let scancode = shortcut_scancode ~mac:state.mac ~scancode:key.scancode
+        ~keycode:key.keycode ~modified_keycode:key.modified_keycode
+        ~keymod:key.keymod in
+    Some (Key_down (Input.key_of_sdl_scancode scancode,
                     mods_of_keymod key.keymod, key.repeat))
   | Text_input text ->
     (* Keep AltGr commits, but do not insert text generated by shortcuts. *)
@@ -146,3 +226,18 @@ let input_of_event state e =
   | Drop_text text -> Some (Drop_text text)
   | Quit -> Some Quit_input
   | _ -> None
+
+let selection_items ~editing ~label =
+  let open Lui_sdl3.Scancode in
+  let copy = c, label "ui/copy" and all = a, label "editor/select-all" in
+  if editing then [x, label "editor/cut"; copy; v, label "editor/paste"; all]
+  else [copy; all]
+
+(* Ctrl+A on a fully selected editor promotes the selection to the block.
+   The text menu must keep the selection inside the editor. *)
+let selection_action scancode ~copy ~select_all ~clipboard =
+  let open Lui_sdl3.Scancode in
+  if scancode = c then copy ()
+  else if scancode = a then select_all ()
+  else if scancode = x then clipboard `Cut
+  else if scancode = v then clipboard `Paste

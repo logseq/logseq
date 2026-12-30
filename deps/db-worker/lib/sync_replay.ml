@@ -1087,27 +1087,98 @@ let apply_history_data conn ~undo ~kind tx reverse meta =
   | Some titles -> Db_transact.transact conn titles meta
   | None ->
       let items = history_items db reverse in
-      let pages =
-        if undo && kind = "create-page" then
+      let retracted =
+        if undo && (kind = "create-page" || kind = "apply-outliner-ops") then
           Db_transact.retracted_entities db items
-          |> List.filter (fun e -> Ldb.is_page e && not (Ldb.is_class e || Ldb.is_property e))
         else [] in
-      match pages with
-      | [page] ->
-          (* Recycle a standalone page. Never discard a second subject's changes. *)
-          if not (List.for_all (fun item ->
-              Option.exists (fun (e : entity) -> e.id = page.id)
-                (entity_of_wire_ref db (tx_item_entity item))) items)
-          then raise History_conflict;
-          Some (Db_tx.transact_sync conn (Outliner_recycle.recycle_page_tx_data db page ()) meta)
-      | _ :: _ -> raise History_conflict
-      | [] ->
+      let pages, created_nonpages =
+        List.partition
+          (fun e -> Ldb.is_page e && not (Ldb.is_class e || Ldb.is_property e))
+          retracted
+      in
+      (* Pure create-page batches may create classes/properties through page
+         tags, but they never create ordinary blocks. An ordinary retracted
+         block means the batch is input insertion/template work whose derived
+         pages must follow the exact reverse rather than page-create recycling. *)
+      let create_page_batch =
+        pages <> []
+        && not
+             (List.exists
+                (fun e ->
+                  (not (Ldb.is_page e))
+                  && not (Ldb.is_class e || Ldb.is_property e))
+                created_nonpages)
+      in
+      let exact_reverse () =
+        batch_transact_with_temp_conn conn meta (fun c ->
+            match Db_transact.transact c items [] with
+            | None -> raise History_conflict
+            | Some report ->
+                let fixups = replayed_block_page_fixups report in
+                if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      in
+      match pages, create_page_batch with
+      | _ :: _, true ->
+          (* Recycle user pages instead of hard-retracting their creation.
+             Namespaced creates and creates that also allocate a new tag have
+             several subjects in one history step. Apply the exact reverse only
+             to the non-page entities created by that same step, plus page refs
+             that would otherwise dangle after those entities are retracted. *)
+          let page_ids = List.fold_left (fun s (e : entity) -> Int_set.add e.id s) Int_set.empty pages in
+          let nonpage_ids = List.fold_left (fun s (e : entity) -> Int_set.add e.id s) Int_set.empty created_nonpages in
+          let subject_id item =
+            match entity_of_wire_ref db (tx_item_entity item) with
+            | Some e -> Some e.id
+            | None -> None
+          in
+          let covered item =
+            match subject_id item with
+            | Some id -> Int_set.mem id page_ids || Int_set.mem id nonpage_ids
+            | None -> false
+          in
+          if not (List.for_all covered items) then begin
+            (* apply-outliner-ops can mix ordinary edits to pre-existing
+               blocks with a derived page created by a new link. That is not
+               a pure page creation: exact reversal is the established LUI
+               behavior. Keep strict refusal only for genuine create-page
+               batches. *)
+            if kind = "create-page" then raise History_conflict;
+            exact_reverse ()
+          end
+          else
+          let targets_created_nonpage item =
+            match tx_item_attr item, item_nth item 3 with
+            | Wire.Keyword a, v when ref_attr db a -> (
+                match entity_of_wire_ref db v with
+                | Some target -> Int_set.mem target.id nonpage_ids
+                | None -> false)
+            | _ -> false
+          in
+          let is_page_item item =
+            match subject_id item with
+            | Some id -> Int_set.mem id page_ids
+            | None -> false
+          in
+          let reverse_nonpage_or_dangling =
+            List.filter
+              (fun item -> (not (is_page_item item)) || targets_created_nonpage item)
+              items
+          in
+          let recycle_ops =
+            List.concat_map
+              (fun page -> Outliner_recycle.recycle_page_tx_data db page ())
+              pages
+          in
+          let reverse_ops =
+            Db_transact.tx_ops_of_tx_data db reverse_nonpage_or_dangling
+          in
           batch_transact_with_temp_conn conn meta (fun c ->
-              match Db_transact.transact c items [] with
-              | None -> raise History_conflict
-              | Some report ->
-                  let fixups = replayed_block_page_fixups report in
-                  if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+              let report =
+                Db_tx.transact_sync c (recycle_ops @ reverse_ops) []
+              in
+              let fixups = replayed_block_page_fixups report in
+              if fixups <> [] then ignore (Db_tx.transact_sync c fixups [])) ()
+      | _, _ -> exact_reverse ()
 
 let commit_history repo conn tx_id ~undo policy (kind, tx, reverse) =
   let kind = match kind with
@@ -1217,6 +1288,21 @@ let sync_fix_tx_meta () : tx_meta =
 
 exception Journal_missing_block of string
 
+(* A server retracts the empty placeholder even when a replica has
+   hydrated it. Use the actual pre-row value so the rollback ledger also
+   records that value. The object removal can arrive in a later chunk. *)
+let resolve_title_retraction db item =
+  match item with
+  | Wire.Array (Wire.Keyword "db/retract" :: e :: Wire.Keyword "block/title" :: Wire.String "" :: _)
+  | Wire.List (Wire.Keyword "db/retract" :: e :: Wire.Keyword "block/title" :: Wire.String "" :: _) ->
+      (match entity_of_wire_ref db e with
+       | Some block when Ldb.value block Sync_large_title.large_title_object_attr <> None ->
+           (match Ldb.string_value block "block/title" with
+            | Some title -> Sync_large_title.assoc_datom_value item (Wire.String title)
+            | None -> item)
+       | _ -> item)
+  | _ -> item
+
 let transact_remote_txs
     ?(repo : string = "") (conn : conn)
     (remote_txs : Wire.t list) () : (Wire.t list * tx_report option) list =
@@ -1249,11 +1335,11 @@ let transact_remote_txs
         (* Match master's post-decryption collision handling: different
            ciphertext facts can become the same plaintext fact. Keep its
            assertion even if the journal lists the retract after the add.
-           This normalization does not depend on the client's db state. *)
+           Translate any hydrated placeholder before comparing values. *)
         let tx_data =
           raw_tx_data
-          |> List.map (resolve_temp_id db)
-          |> List.map Ds_wire.value_of_transit
+          |> List.map (fun item ->
+              resolve_temp_id db item |> resolve_title_retraction db |> Ds_wire.value_of_transit)
           |> Db_sync_tx_sanitize.drop_conflicted_encrypted_retracts
           |> List.map Ds_wire.transit_of_value
         in
@@ -1346,19 +1432,21 @@ let pending_tx_unresolvable db ~created (items : Wire.t list) : bool =
     items
 
 let replay_pending_entry receipts repo (conn : conn)
-    (local_tx : Sync_client_op.pending_tx_row) : unit =
+    (local_tx : Sync_client_op.pending_tx_row) =
   let db = Conn.db conn in
   let unacknowledged = Sync_apply.unacknowledged_items receipts local_tx.tx_id in
-  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx) in
+  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx)
+              |> Sync_apply.skip_existing_journal_template_defaults db in
   match normalize_tx_data_for_rebase (Wire.Array items) with
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in
-      if pending_tx_unresolvable db ~created:replay_created tx_data then
+      if pending_tx_unresolvable db ~created:replay_created tx_data then begin
         Worker_log.info "db-sync/replay-deferred"
           [ "repo", repo
           ; "tx-id", local_tx.tx_id
-          ; "outliner-op", Option.value local_tx.outliner_op ~default:"" ]
-      else
+          ; "outliner-op", Option.value local_tx.outliner_op ~default:"" ];
+        `Deferred
+      end else
         let tx_data =
           List.map (resolve_temp_id ~replay_created db) tx_data
           |> drop_cycle_parent_edges db
@@ -1376,14 +1464,15 @@ let replay_pending_entry receipts repo (conn : conn)
           ; "db-sync/replayed-tx-data?", Bool true ]
           @ migration_flags
         in
-        ignore (Db_transact.transact conn tx_data tx_meta)
-  | [] -> ()
+        ignore (Db_transact.transact conn tx_data tx_meta);
+        `Applied
+  | [] -> `Applied
 
 (* Replays the pending queue verbatim, in order. An entry that can't
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
+let replay_pending_txs ?receipts ?tx_ids ?(require_complete = false) repo (conn : conn) : unit =
   let pending =
     match tx_ids with
     | Some ids -> Sync_client_op.get_pending_tx_rows_in repo ids
@@ -1401,13 +1490,20 @@ let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
     (try
        List.iter
          (fun (local_tx : Sync_client_op.pending_tx_row) ->
-            try replay_pending_entry receipts repo conn local_tx
-            with e ->
-              Worker_log.warn "db-sync/pending-replay-deferred"
-                [ "repo", repo
-                ; "tx-id", local_tx.tx_id
-                ; "outliner-op", Option.value local_tx.outliner_op ~default:""
-                ; "error", Printexc.to_string e ])
+            let outcome =
+              try replay_pending_entry receipts repo conn local_tx
+              with e ->
+                Worker_log.warn "db-sync/pending-replay-deferred"
+                  [ "repo", repo
+                  ; "tx-id", local_tx.tx_id
+                  ; "outliner-op", Option.value local_tx.outliner_op ~default:""
+                  ; "error", Printexc.to_string e ];
+                `Deferred
+            in
+            if require_complete && outcome = `Deferred then
+              failwith (Printf.sprintf
+                "Cannot migrate graph: pending transaction %s could not be replayed"
+                local_tx.tx_id))
          pending
      with e ->
        Sync_state.pending_replay := prev_replay;
@@ -1730,6 +1826,8 @@ let init () =
     (fun repo -> rebuild_display repo ~jump_tx_data:[])
 
 
+type unapply_result = { changed : bool; complete : bool }
+
 (* Pending entries may have their forward datoms persisted on the conn
    being split: pre-upgrade graphs wrote them under the old model, and a
    mid-session split still applies local ops directly to the only conn
@@ -1740,11 +1838,11 @@ let init () =
    reversed retracts miss absent datoms and re-adds of still-present
    originals dedup away. Per-row errors (e.g. a lookup-ref left dangling
    after a later row's un-apply) warn and move on to the next entry. *)
-let unapply_persisted_pending_txs repo (conn : conn) : unit =
-  if
-    Sync_state.has_client_ops_conn repo
-    && not (Sync_client_op.pending_unapply_done repo)
-  then begin
+let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
+  let changed = ref false in
+  let key = Datascript.listen conn "unapply-pending"
+      (fun report -> if report.tx_data <> [] then changed := true) in
+  Db_tx.with_temp_conn_cleanup conn key (fun () ->
     (* logseq.kv/* ident entities are graph bookkeeping (graph-uuid,
        graph-remote?, gc markers), not pending user data — pending rows
        can contain them (e.g. upload's identity write), and un-applying
@@ -1867,6 +1965,13 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
       let attr_key (e_w : Wire.t) (a : string) : string =
         Transit_codec.to_string (Wire.Array [ e_w; Wire.Keyword a ])
       in
+      (* A normalized delete uses [:block/uuid u]. Its inverse restores
+         the same entity using the string form of u as a tempid. *)
+      let deletion_target e =
+        match entity_pos_uuid e with
+        | Some uuid -> Wire.Uuid uuid
+        | None -> e
+      in
       let fw_retracts_ent_tbl = Hashtbl.create 8 in
       let fw_retracts_attr_tbl = Hashtbl.create 16 in
       let fw_vals_tbl = Hashtbl.create 16 in
@@ -1888,8 +1993,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
           | Wire.Array (op :: e' :: _) | Wire.List (op :: e' :: _)
             when op = Wire.keyword "db/retractEntity"
                  || op = Wire.keyword "db.fn/retractEntity" ->
-              Hashtbl.replace fw_retracts_ent_tbl
-                (Transit_codec.to_string e') ()
+              Hashtbl.replace fw_retracts_ent_tbl (deletion_target e') ()
           | Wire.Array (op :: e' :: a' :: _) | Wire.List (op :: e' :: a' :: _)
             when op = Wire.keyword "db/retract" -> (
               match a' with
@@ -1911,7 +2015,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
           | _ -> ())
         forward_items;
       let forward_retracts_entity (e_w : Wire.t) : bool =
-        Hashtbl.mem fw_retracts_ent_tbl (Transit_codec.to_string e_w)
+        Hashtbl.mem fw_retracts_ent_tbl (deletion_target e_w)
       in
       let forward_retracts_attr (e_w : Wire.t) (a : string) : bool =
         Hashtbl.mem fw_retracts_attr_tbl (attr_key e_w a)
@@ -1921,14 +2025,15 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
         | Some l -> l
         | None -> []
       in
-      let phantom_intact (e_w : Wire.t) (a : string) : bool =
+      let phantom_intact (e_w : Wire.t) (a : string) (v_w : Wire.t) : bool =
         match forward_vals e_w a with
         | [] ->
-            (* the forward removed (e,a) rather than writing it: the
-               phantom only survives while nothing confirmed wrote it
-               back — a still-empty attr is intact; any present value
-               means confirmed state drifted and wins *)
-            forward_retracts_attr e_w a
+            (* Restore only an empty slot. A normalized retractEntity
+               omits the individual retracts of incoming refs, so also
+               check for a deleted target that is still absent. *)
+            (forward_retracts_attr e_w a
+             || (fst (attr_class db a) && forward_retracts_entity v_w
+                 && entity_of_wire_ref db (deletion_target v_w) = None))
             && (match entity_of_wire_ref db e_w with
                 | None -> false
                 | Some ent -> Datascript.entity_attr ent a = None)
@@ -1998,8 +2103,8 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
       List.filter
         (fun item ->
           match item with
-          | Wire.Array (op :: e_w :: a_w :: _ :: _)
-          | Wire.List (op :: e_w :: a_w :: _ :: _)
+          | Wire.Array (op :: e_w :: a_w :: v_w :: _)
+          | Wire.List (op :: e_w :: a_w :: v_w :: _)
             when op = Wire.keyword "db/add" ->
               if
                 SSet.mem (Transit_codec.to_string e_w) poisoned
@@ -2012,7 +2117,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
                    datoms resurrects an entity the server dropped, and
                    the pending delete then fails replay as vacuous so
                    the resurrection never unwinds *)
-                entity_of_wire_ref db e_w = None
+                entity_of_wire_ref db (deletion_target e_w) = None
                 && (match Sync_apply.tx_item_block_uuid db e_w with
                     | Some u ->
                         not (SSet.mem u remote_deleted)
@@ -2021,7 +2126,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
                 match a_w with
                 | Wire.Keyword a | Wire.Symbol a
                   when not (snd (attr_class db a)) ->
-                    phantom_intact e_w a
+                    phantom_intact e_w a v_w
                 | _ -> true)
           | _ -> true)
         items
@@ -2058,16 +2163,10 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
             (uuids, stamps) (stored_items e.un_normalized_tx_data))
         ([], Int_set.empty) unconfirmed
     in
-    (* a reversed db/retract undoes the value this row's forward tx
-       added — but only while unconfirmed state still owns the live
-       datom. Two clients can create the same deterministic-uuid entity
-       (e.g. a property) while offline; the peer's confirmed tx then
-       lands the SAME (e,a,v) on this conn before the local row is
-       unapplied. The live datom carries a confirmed stamp: retracting
-       it strips state the server owns, collapsing the shared entity
-       to a shell. Skip the retract when the matching datom is
-       confirmed-owned; a still-unconfirmed datom belongs to pending
-       state and retracts normally *)
+    (* Undoing a later row can restore a pending value with a fresh
+       tx stamp. Only the original graph's stamps can tell us whether a
+       matching datom already belonged to a confirmed edit. *)
+    let original = Conn.db conn in
     let confirmed_owned_retract (db : db) (item : Wire.t) : bool =
       match item with
       | Wire.Array (op :: e_w :: a_w :: v_w :: _)
@@ -2104,7 +2203,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
                          d.a = a && value_eq v_w d.v
                          && not (Int_set.mem d.tx unconfirmed_tx_stamps))
                       (fun () ->
-                         Datascript.datoms db Datascript.Eavt ~e:ent.id
+                         Datascript.datoms original Datascript.Eavt ~e:ent.id
                            () ()))
           | _ -> false)
       | _ -> false
@@ -2254,11 +2353,48 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
     (* a skipped row keeps its phantom datoms on the conn — don't mark
        the pass done so the next open retries it (completed rows are
        idempotent: their phantom is already stripped) *)
-    if not !any_failed then Sync_client_op.mark_pending_unapply_done repo
-  end
+    { changed = !changed; complete = not !any_failed })
 
-(* Remote graphs keep two conns: the storage-backed conn registered at
-   open becomes the server conn holding only confirmed state (restored
+(* A legacy graph can hold its only complete view on disk. Prove the
+   pending queue can rebuild that view before publishing a new root.
+   Ordinary projection rebuilds may still defer rows to upload rebase. *)
+let prepare_pending_split repo conn =
+  let original = Conn.db conn in
+  let staged = display_conn_from_server original in
+  let { changed; complete } = unapply_persisted_pending_txs repo staged in
+  let durable = Option.is_some original.storage_ref in
+  if durable && not complete then
+    failwith "Cannot migrate graph: pending transactions could not be reversed";
+  let base = Conn.db staged in
+  let display = display_conn_from_server base in
+  try
+    replay_pending_txs ~require_complete:(durable && changed) repo display;
+    let server =
+      if not changed then conn
+      else begin
+        let checksum = Db_sync_checksum.recompute_checksum base in
+        (* Binding storage publishes the staged indexes and an empty tail
+           in one graph transaction. Only then advance client metadata. *)
+        let publish () =
+          Datascript.conn_from_db { base with storage_ref = original.storage_ref }
+        in
+        let server =
+          match Worker_state.sqlite_conn repo with
+          | Some db when durable -> Sync_journal_store.with_durable_write db publish
+          | _ -> publish ()
+        in
+        Sync_client_op.update_local_checksum repo checksum base.max_tx;
+        server
+      end
+    in
+    if complete then Sync_client_op.mark_pending_unapply_done repo;
+    server, display
+  with exn ->
+    Db_tx.release_flags display;
+    raise exn
+
+(* Remote graphs keep two conns: the storage-backed server conn
+   holds only confirmed state (restored
    snapshot + remote txs + acked local txs); datascript_conn becomes a
    storage-less display projection replaying the pending queue forward.
    The commit listener moves to the display conn — server-conn transacts
@@ -2288,30 +2424,38 @@ let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo :
            onto the display conn so local ops keep feeding it; the
            server conn must not take its writes *)
         let had_pipeline = Outliner_db_pipeline.has_listener conn in
+        let migrate =
+          unapply_pending && Sync_state.has_client_ops_conn repo
+          && not (Sync_client_op.pending_unapply_done repo)
+        in
+        let server, display =
+          if migrate then prepare_pending_split repo conn
+          else conn, display_conn_from_server db
+        in
         Datascript.unlisten conn "listen-db-changes!";
         Datascript.unlisten conn "pipeline-updates";
         (try
-           Sync_state.set_server_conn repo conn;
-           Db_listener.listen_db_checksum repo conn;
+           Sync_state.set_server_conn repo server;
+           Db_listener.listen_db_checksum repo server;
            (* the pre-split local view still carries ancestors a pending
               op's deleted target pointed at — the upload-time rebase
               climbs this chain *)
            Sync_state.set_rebase_base_db repo db;
-           if unapply_pending then unapply_persisted_pending_txs repo conn;
-           let display = display_conn_from_server (Conn.db conn) in
            Worker_state.set_datascript_conn repo display;
            if listen then Db_listener.listen_db_changes repo display;
            if had_pipeline then Outliner_db_pipeline.add_listener display;
-           replay_pending_txs repo display
+           if not migrate then replay_pending_txs repo display;
+           if server != conn then Db_tx.release_flags conn
          with exn ->
            (* a throw mid-split must not leave server_conn registered
               with no display conn — a retry would early-return into
               the half-state with the commit listener detached *)
            Sync_state.drop_server_conn repo;
-           Datascript.unlisten conn "listen-db-sync-checksum";
-           Worker_state.set_datascript_conn repo conn;
-           Db_listener.listen_db_changes repo conn;
-           if had_pipeline then Outliner_db_pipeline.add_listener conn;
+           Db_tx.release_flags display;
+           Datascript.unlisten server "listen-db-sync-checksum";
+           Worker_state.set_datascript_conn repo server;
+           Db_listener.listen_db_changes repo server;
+           if had_pipeline then Outliner_db_pipeline.add_listener server;
            raise exn)
       end
 
@@ -2332,7 +2476,7 @@ let tx_item_components (item : Wire.t) :
       | _ -> None)
   | _ -> None
 
-let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
+let tx_entity_uuid (db : db) (temp_id_uuid : (Wire.t, string) Hashtbl.t)
     (e : Wire.t) : string option =
   match e with
   | Wire.Uuid s -> Some s
@@ -2340,7 +2484,7 @@ let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
   | Wire.Array [ a; u ] | Wire.List [ a; u ] when a = Wire.keyword "block/uuid" ->
       uuid_str_of_wire u
   | Wire.Int _ -> (
-      match Hashtbl.find_opt temp_id_uuid (Transit_codec.to_string e) with
+      match Hashtbl.find_opt temp_id_uuid e with
       | Some u -> Some u
       | None -> tx_item_block_uuid db e)
   | _ -> tx_item_block_uuid db e
@@ -2467,9 +2611,6 @@ let report_apply_remote_txs_error (_error : exn) has_local_changes remote_count
     Worker_log.error "db-sync/report-apply-remote-txs-error-failed"
       [ "error", Printexc.to_string e ]
 
-let eager_remote_asset_download_owner () : bool =
-  Sync_util.cli_node_owner () || Runtime_env.electron_owner ()
-
 (* resolve a tx-item subject to a display eid: bare uuid strings and
    [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
 let subject_eid_of_item (db : db) (e : Wire.t) : int option =
@@ -2481,7 +2622,7 @@ let subject_eid_of_item (db : db) (e : Wire.t) : int option =
 let remote_asset_downloads_for_owner repo (client : Sync_state.client)
     (results : (Wire.t list * tx_report option) list) (recovered : Wire.t list) =
   match client.graph_id with
-  | Some graph_id when eager_remote_asset_download_owner () -> (
+  | Some graph_id when Sync_assets.eager_remote_asset_download_owner () -> (
       match Worker_state.datascript_conn repo with
       | Some conn ->
           let db = Conn.db conn in
@@ -2518,6 +2659,8 @@ let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
+  if title_items <> [] && Sync_state.with_graph_access is_current then
+    enqueue_flush_pending repo client;
   match asset_downloads with
   | Some (graph_id, candidates) when Sync_state.with_graph_access is_current ->
       Db_worker_effect.map (fun _ -> ())
@@ -2542,8 +2685,20 @@ let resume_journal_titles repo (client : Sync_state.client) =
          confirmed object remains enough to resume the download on hello. *)
       enqueue_journal_enrichment repo client (fun () ->
           Sync_state.with_graph_access (fun () ->
-              if is_current () then
-                rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+              if is_current () then begin
+                let flush_if_current () =
+                  if Sync_state.with_graph_access is_current then
+                    enqueue_flush_pending repo client
+                in
+                Db_worker_effect.catch
+                  (rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+                   >>= fun () ->
+                   flush_if_current ();
+                   Db_worker_effect.pure ())
+                  (fun error ->
+                     flush_if_current ();
+                     Db_worker_effect.error error)
+              end
               else Db_worker_effect.pure ()))
   | _ -> ()
 
@@ -2754,7 +2909,7 @@ let split_applied_journal journal remote_txs =
 (* Include recovered rows even if the graph committed before a crash.
    Temporary IDs are scoped to a single journal transaction. *)
 let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts local_txs remote_txs =
-  let touched = List.fold_left (fun acc row ->
+  let touched, overwrite_touched = List.fold_left (fun ((touched, overwrite_touched) as acc) row ->
       match Wire.get "tx-id" row with
       | Some (Wire.String id | Wire.Uuid id)
         when SSet.mem id confirmed_ids || SSet.mem id (Lazy.force receipts).Sync_client_op.fragment_ids
@@ -2762,9 +2917,16 @@ let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts
       | _ ->
           match Wire.get "tx-data" row with
           | Some data ->
-              List.fold_left (fun keys key -> SSet.add key keys) acc
-                (history_keys ~confirmed:(Conn.db conn) display_before Incoming (tx_items_of data))
-          | None -> acc) SSet.empty remote_txs in
+              let items = tx_items_of data in
+              let add_all keys new_keys =
+                List.fold_left (fun keys key -> SSet.add key keys) keys new_keys
+              in
+              ( add_all touched
+                  (history_keys ~confirmed:(Conn.db conn) display_before Incoming items)
+              , add_all overwrite_touched
+                  (history_keys ~confirmed:(Conn.db conn) ~for_overwrite:true
+                     display_before Incoming items) )
+          | None -> acc) (SSet.empty, SSet.empty) remote_txs in
   if not (SSet.is_empty touched) then begin
     let pending = Hashtbl.create 16 in
     List.iter (fun (row : Sync_client_op.pending_tx_row) ->
@@ -2776,8 +2938,9 @@ let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts
       | Some row ->
           tx_items_of row.tx
           |> unacknowledged_items receipts row.tx_id ~required:[]
-          |> history_keys display_before (Upload (original_upload_kind row))
-          |> List.exists (fun key -> SSet.mem key touched)
+          |> history_keys ~for_overwrite:true display_before
+               (Upload (original_upload_kind row))
+          |> List.exists (fun key -> SSet.mem key overwrite_touched)
     in
     (* Identical concurrent page creation needs no second upload.
        Still invalidate its inverse: neither creator exclusively

@@ -44,6 +44,11 @@ let cnt_el t = U.container_el t.viewer
 
 let colors = [ "yellow"; "red"; "green"; "blue"; "purple" ]
 
+let client_to_container_coords cnt x y =
+  let cr = D.el_bounding_rect cnt in
+  ( x -. D.rect_left cr +. Web_dom.el_scroll_left cnt
+  , y -. D.rect_top cr +. D.el_scroll_top cnt )
+
 let menu_li cls action text =
   let li = Web_dom.create_element "li" in
   Web_dom.el_set_class li cls;
@@ -104,12 +109,13 @@ and render_ctx_menu (t : t) (c : ctx) : unit =
     in
     let cnt = cnt_el t in
     let x, y = c.point in
+    let x, y = client_to_container_coords cnt x y in
     let ul = Web_dom.create_element "ul" in
     Web_dom.el_set_class ul "extensions__pdf-hls-ctx-menu";
     Web_dom.el_style_set_property ul "top"
-      (Printf.sprintf "%gpx" (y +. D.el_scroll_top cnt));
+      (Printf.sprintf "%gpx" y);
     Web_dom.el_style_set_property ul "left"
-      (Printf.sprintf "%gpx" (x +. Web_dom.el_scroll_left cnt));
+      (Printf.sprintf "%gpx" x);
     Web_dom.el_style_set_property ul "visibility" (if show then "visible" else "hidden");
     let li_colors = Web_dom.create_element "li" in
     Web_dom.el_set_class li_colors "item-colors";
@@ -486,24 +492,30 @@ let area_should_start (_t : t) (e : D.ev) : bool =
       && (D.ev_meta e || D.ev_shift e || !S.area_mode)
   | None -> false
 
-(* cljs calc-coords! — clamp pageX/Y into the page rect, then offset
-   by the container scroll *)
-let calc_coords (t : t) (page_x : float) (page_y : float) :
+(* cljs calc-coords! — clamp clientX/Y into the page rect, then convert
+   to the container's scrolling coordinate system *)
+let calc_coords (t : t) (client_x : float) (client_y : float) :
     float * float =
   let cnt = cnt_el t in
-  (match t.a_cnt_rect with
-   | Some _ -> ()
-   | None -> t.a_cnt_rect <- Some (D.el_bounding_rect cnt));
+  let cr =
+    match t.a_cnt_rect with
+    | Some cr -> cr
+    | None ->
+        let cr = D.el_bounding_rect cnt in
+        t.a_cnt_rect <- Some cr;
+        cr
+  in
   let x', y' =
     match t.a_page_rect, t.a_start_xy with
     | Some pr, Some (sx, sy) ->
-        ( (if sx > page_x then Float.max page_x (D.rect_left pr)
-           else Float.min page_x (D.rect_right pr))
-        , if sy > page_y then Float.max page_y (D.rect_top pr)
-          else Float.min page_y (D.rect_bottom pr) )
-    | _ -> page_x, page_y
+        ( (if sx > client_x then Float.max client_x (D.rect_left pr)
+           else Float.min client_x (D.rect_right pr))
+        , if sy > client_y then Float.max client_y (D.rect_top pr)
+          else Float.min client_y (D.rect_bottom pr) )
+    | _ -> client_x, client_y
   in
-  (x' +. Web_dom.el_scroll_left cnt, y' +. D.el_scroll_top cnt)
+  ( x' -. D.rect_left cr +. Web_dom.el_scroll_left cnt
+  , y' -. D.rect_top cr +. D.el_scroll_top cnt )
 
 (* cljs disable-text-selection! — toggles on viewer.viewer (.pdfViewer) *)
 let disable_text_selection (t : t) (on_ : bool) : unit =
@@ -541,7 +553,7 @@ let area_move (e : D.ev) : unit =
       match t.a_start_xy with
       | Some _ ->
           t.a_end <-
-            Some (calc_coords t (Web_dom.ev_page_x e) (Web_dom.ev_page_y e));
+            Some (calc_coords t (Web_dom.ev_client_x e) (Web_dom.ev_client_y e));
           draw_shadow t
       | None -> ())
   | None -> ()
@@ -569,7 +581,7 @@ let area_end (e : D.ev) : unit =
       match t.a_start_el, t.a_start with
       | Some start_el, Some start ->
           let end_ =
-            calc_coords t (Web_dom.ev_page_x e) (Web_dom.ev_page_y e)
+            calc_coords t (Web_dom.ev_client_x e) (Web_dom.ev_client_y e)
           in
           let w = Float.abs (fst end_ -. fst start) in
           let h = Float.abs (snd end_ -. snd start) in
@@ -714,7 +726,7 @@ let install ~(viewer : S.viewer) ~(el : D.el)
         | Some target -> (
             match el_in_page target with
             | Some page_el ->
-                let x = Web_dom.ev_page_x e and y = Web_dom.ev_page_y e in
+                let x = Web_dom.ev_client_x e and y = Web_dom.ev_client_y e in
                 t.a_start_el <- Some target;
                 t.a_start_xy <- Some (x, y);
                 t.a_page_el <- Some page_el;

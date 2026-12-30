@@ -2,9 +2,9 @@
 
 ## Production corpus
 
-- Treat `src/main`, `src/electron`, `deps/*/src`, `deps/*/worker`,
-  `static`, `resources`, runtime scripts, migrations, and package/build
-  metadata as production unless a narrower owner document proves otherwise.
+- Treat `deps/*/src`, `deps/*/worker`, `cli/lib`, `static`, `resources`,
+  runtime scripts, migrations, and package/build metadata as production unless
+  a narrower owner document proves otherwise.
 - Treat command-line entry points, worker resource renderers, IPC/event
   handlers, Datascript schemas, built-in properties/classes, migrations, and
   import/export formats as supported contracts.
@@ -31,7 +31,8 @@
 
 - Preserve persisted DB shape, Datascript schema semantics, sync/RTC
   protocols, render-resource envelopes, resource watch keys, import/export
-  output, CLI output/options, Electron IPC contracts, and i18n key semantics.
+  output, CLI output/options, native host/daemon protocols, and i18n key
+  semantics.
 - Preserve fail-fast behavior and one clear code path; do not replace explicit
   validation with silent defaults or compatibility fallbacks.
 

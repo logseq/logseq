@@ -73,6 +73,20 @@ let consume_click () =
   retire next;
   suppress
 
+(* Each journal day has its own first root. An enclosing embed owns its
+   displayed root's real children, but other embeds have separate scopes. *)
+let first_embed_host ~scope host =
+  let rec first_in = function
+    | [] -> false
+    | first :: _ as blocks ->
+        Model.block_has_uuid host first
+        || List.exists (fun (block : Model.block) ->
+          (block.block_link = None || block.block_original <> None)
+          && first_in (S.children_of block)) blocks in
+  match S.journals_in_scope scope with
+  | Some days -> List.exists (fun page -> first_in page.Model.page_blocks) days
+  | None -> first_in (S.blocks_in_scope scope)
+
 let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
   match row.Ui_services.attr "data-blockid" with
   | Some target when A.can_drop_dragged_block source.uuid target ->
@@ -93,15 +107,22 @@ let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
           | _ -> None in
         visible, true
       else
-        let left, top, width, height = row.Ui_services.rect () in
-        let left = Option.fold ~none:left ~some:(fun el ->
-          let content_left, _, _, _ = el.Ui_services.rect () in content_left) content in
+        let row_left, top, width, height = row.Ui_services.rect () in
+        let content_left = Option.fold ~none:row_left ~some:(fun el ->
+          let left, _, _, _ = el.Ui_services.rect () in left) content in
         if width <= 0. || height <= 0. then None, false
         else
-          let first =
-            match S.find_parent_in_scope ~scope target with
-            | Some (_, index) -> index = 0
-            | None -> false in
-          let zone = Block_drag.zone ~first ~left ~top ~x ~y in
+          (* The displayed root owns the preview, but only its host knows
+             where the embed sits among the surrounding siblings. *)
+          let host, host_scope = S.original_owner_in_scope ~scope target in
+          let first, nesting_start =
+            if host_scope <> scope then
+              first_embed_host ~scope:host_scope host, row_left +. 50.
+            else
+              let first = match S.find_parent_in_scope ~scope target with
+                | Some (_, 0) -> true
+                | _ -> false in
+              first, content_left +. 30. in
+          let zone = Block_drag.zone ~first ~nesting_start ~top ~x ~y in
           Some (owner, zone), false
   | _ -> None, false

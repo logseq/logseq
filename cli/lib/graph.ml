@@ -427,6 +427,13 @@ let tmp_sqlite_path dir =
     ^ string_of_int !tmp_sqlite_counter
     ^ ".tmp.sqlite")
 
+(* Backup names are direct child directory names. Generated names already
+   sanitize separators, but user-supplied restore/remove names must not be
+   able to escape the backup root. *)
+let valid_backup_name name =
+  name <> "" && name <> "." && name <> ".."
+  && not (String.contains name '/' || String.contains name '\\')
+
 let validate_graph_name graph =
   let graph_name = graph |> Cli_primitive.string_of_graph |> String.trim in
   if graph_name = "" || graph_name = "." || graph_name = ".." then
@@ -516,10 +523,14 @@ let build ?registry:_ config globals parsed =
                         Error
                           (Error.make Error.Missing_dst
                              "destination graph name is required")
+                      else if not (valid_backup_name src) then
+                        Error
+                          (Error.invalid_options
+                             "backup restore --src must be a backup directory name, not a path")
                       else
-                        let dst_graph = Cli_primitive.create_graph dst in
-                        let dst_repo = Cli_config.graph_to_repo dst_graph in
-                        Ok
+                        let dst_repo = Cli_config.graph_to_repo (Cli_primitive.create_graph dst) in
+                        Error.bind (validate_graph_name (Cli_config.repo_to_graph dst_repo))
+                          (fun dst_graph -> Ok
                           (Graph_backup_restore
                              {
                                source_repo;
@@ -528,7 +539,7 @@ let build ?registry:_ config globals parsed =
                                dst_graph;
                                src;
                                dst;
-                             })
+                             }))
                   | _ ->
                       Error
                         (Error.missing_repo
@@ -536,9 +547,13 @@ let build ?registry:_ config globals parsed =
               | Parsed_backup_remove opts -> (
                   match (selected_graph, selected_repo) with
                   | Some graph, Some repo ->
-                      Ok
-                        (Graph_backup_remove
-                           { graph; repo; src = String.trim opts.src })
+                      let src = String.trim opts.src in
+                      if not (valid_backup_name src) then
+                        Error
+                          (Error.invalid_options
+                             "backup remove --src must be a backup directory name, not a path")
+                      else
+                        Ok (Graph_backup_remove { graph; repo; src })
                   | _ ->
                       Error
                         (Error.missing_repo "repo is required for backup remove")
@@ -558,15 +573,14 @@ let build ?registry:_ config globals parsed =
               | Parsed_import opts -> (
                   match (selected_graph, selected_repo) with
                   | Some graph, Some repo ->
-                      Ok
-                        (Graph_import
-                           {
-                             graph;
-                             repo;
-                             opts;
-                             require_missing_graph =
-                               opts.import_type = Import_sqlite;
-                           })
+                      let require_missing_graph = opts.import_type = Import_sqlite in
+                      let destination =
+                        if require_missing_graph then
+                          validate_graph_name (Cli_config.repo_to_graph repo)
+                        else Ok graph
+                      in
+                      Error.bind destination (fun graph ->
+                          Ok (Graph_import { graph; repo; opts; require_missing_graph }))
                   | _ ->
                       Error (Error.missing_repo "repo is required for import")))))
 
@@ -596,6 +610,21 @@ let graph_path config graph =
 let graph_exists config graph =
   Cli_unix.file_exists (graph_path config graph)
   && Cli_unix.is_directory (graph_path config graph)
+
+let import_sqlite_file config invoke_config graph repo source =
+  let id = Cli_platform.Crypto.random_base64url 32 in
+  let dir = Filename.concat (graph_path config graph) (".sqlite-import-" ^ id) in
+  Cli_unix.mkdir dir 0o700;
+  let cleanup () = Cli_unix.remove_tree dir in
+  Cli_unix.with_rollback ~succeeded:(Fun.const true)
+    ~rollback:(fun () -> cleanup (); Cli_effect.pure ())
+    (fun () ->
+      let copy = Filename.concat dir "db.sqlite" in
+      Cli_unix.copy_file source copy;
+      Cli_unix.chmod copy 0o600;
+      Transport.thread_api_import_db_binary invoke_config ~repo
+        ~data:(Edn_util.sqlite_import_id id)
+      |> Cli_effect.map (fun result -> cleanup (); result))
 
 let graph_item_value (item : Graph_types.graph_item) =
   Edn_util.map_vec
@@ -630,6 +659,8 @@ let backup_root_path config graph =
   Filename.concat (graph_path config graph) "backup"
 
 let backup_dir_path config graph name =
+  if not (valid_backup_name name) then
+    invalid_arg ("invalid backup directory name: " ^ name);
   Filename.concat (backup_root_path config graph) name
 
 let backup_db_path backup_dir = Filename.concat backup_dir "db.sqlite"
@@ -668,8 +699,7 @@ let export_payload opts =
 
 let write_pretty_edn path data =
   try
-    Cli_unix.write_text_file path
-      Ustring.(of_string (Pretty_print.pprint_edn data) |> to_string);
+    Cli_unix.write_text_file path (Pretty_print.pprint_edn data);
     Cli_effect.pure (Ok ())
   with exn -> Cli_effect.pure (Error (Error.exception_error exn))
 
@@ -1150,17 +1180,43 @@ let graph_import_rejection result =
       Some (Error.make Error.Graph_validation_failed message)
   | _ -> None
 
+let absolute_input_path path =
+  if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path
+
+type prepared_import =
+  | Prepared_edn_data of Melange_edn_melange.any
+  | Prepared_sqlite_path of Cli_primitive.path
+
 let execute_graph_import mode graph repo opts config =
   let open Cli_effect in
   let new_graph = not (graph_exists config graph) in
-  bind
-    (Transport.read_input
-       ~format:(import_format opts.import_type)
-       ~path:opts.input)
-    (function
+  let input_path = absolute_input_path opts.input in
+  let prepare_import =
+    match opts.import_type with
+    | Import_sqlite ->
+        if not (Cli_unix.file_exists input_path) then
+          pure
+            (Error
+               (Error.invalid_options
+                  ("graph import --input does not exist: " ^ opts.input)))
+        else if Cli_unix.is_directory input_path then
+          pure
+            (Error
+               (Error.invalid_options
+                  ("graph import --input is a directory, not a SQLite file: "
+                  ^ opts.input)))
+        else pure (Ok (Prepared_sqlite_path input_path))
+    | Import_edn ->
+        Cli_effect.map
+          (Result.map (fun data -> Prepared_edn_data data))
+          (Transport.read_input
+             ~format:(import_format opts.import_type)
+             ~path:opts.input)
+  in
+  bind prepare_import (function
       | Error err ->
           pure (Cli_result.error ~command:Command_id.Graph_import mode err)
-      | Ok input_data ->
+      | Ok prepared_import ->
           let import_after_stop () =
             bind (Server_runtime.create_graph config repo) (function
               | Error err ->
@@ -1179,13 +1235,12 @@ let execute_graph_import mode graph repo opts config =
                              mode err)
                     | Ok invoke_config ->
                         bind
-                          (match opts.import_type with
-                          | Import_edn ->
+                          (match prepared_import with
+                          | Prepared_edn_data input_data ->
                               Transport.thread_api_import_edn invoke_config
                                 ~repo ~data:input_data
-                          | Import_sqlite ->
-                              Transport.thread_api_import_db_binary
-                                invoke_config ~repo ~data:input_data)
+                          | Prepared_sqlite_path source_path ->
+                              import_sqlite_file config invoke_config graph repo source_path)
                           (fun result ->
                             match graph_import_rejection result with
                             | Some err ->

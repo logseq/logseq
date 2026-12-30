@@ -1,5 +1,8 @@
 module T = I18n
 val repos : unit -> string list
+val snapshot : string -> string Js.Promise.t
+val zip_options : Wire.t
+val zip_asset_filter : Wire.t -> string -> bool
 type transfer = Downloading of string | Uploading of string
 val active_transfer : transfer option ref
 val transfer_signal :
@@ -9,6 +12,7 @@ val invalid_name : string -> bool
 val warn_invalid_name : string -> unit
 val is_demo : string -> bool
 val short_name : string -> string
+val resolve_link : uuid_of:(string -> string option) -> string list -> string -> string option
 val importing_file_graphs : (string, unit) Hashtbl.t
 type remote_graph = {
   name : string;
@@ -45,6 +49,9 @@ val navigate_journal : ?drain:bool -> string -> unit Js.Promise.t
 val create_remote : string -> bool -> string Js.Promise.t
 val download_remote : remote_graph -> unit Js.Promise.t
 val remember_open : string -> unit
+val register_pending_auto_open : string -> int
+val finish_pending_auto_open : string -> int -> unit
+val is_pending_auto_open : string -> int -> bool
 val delete_graph : string -> unit Js.Promise.t
 val ask_delete : string -> unit
 val ask_delete_remote :
@@ -58,3 +65,5 @@ val upload : graph_e2ee:bool -> string -> unit Js.Promise.t
 val remote_views : remote_graph list option Signal.state list ref
 val nav_req : int ref
 val with_transfer : transfer -> on_error:(Js.Promise.error -> unit) -> (unit -> unit Js.Promise.t) -> unit Js.Promise.t
+val remember_graph_uuid : string -> string -> unit
+val on_cloud_graph : (repo:string -> uuid:string -> unit) ref

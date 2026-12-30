@@ -6,7 +6,8 @@ type stop =
   | Control of { id : string; edit : bool }
 
 type section = Pills | Panel
-type owner = Jump_state.owner
+type owner = { scope : string; container : string }
+let owner ~scope ~container = { scope; container }
 
 let sections : (owner * section, unit -> stop list) Hashtbl.t = Hashtbl.create 16
 
@@ -16,6 +17,20 @@ let bind scope table key value =
     match Hashtbl.find_opt table key with
     | Some current when current == value -> Hashtbl.remove table key
     | _ -> ())
+
+(* Controls such as date pickers are activated by Enter on the surrounding
+   property row as well as by a direct click. *)
+let controls : (string, unit -> unit) Hashtbl.t = Hashtbl.create 16
+
+let control ~id ~activate child =
+  Lui_elements.scoped (fun context ->
+    bind context.ui_scope controls id activate;
+    child)
+
+let activate_property id =
+  match Hashtbl.find_opt controls id with
+  | Some activate -> activate (); true
+  | None -> false
 
 (* A zoom root can have the route's UUID too. Only a page panel
    connects its first value to the page title. *)
@@ -31,12 +46,14 @@ let section_stops owner section =
   | Some read -> read ()
   | None -> []
 
-(* The pill row is one vertical stop. Only horizontal movement enters it. *)
-let stops owner =
+(* Vertical navigation lands on the first visible pill in the row. *)
+let vertical_stops owner pills =
   let panel = section_stops owner Panel in
-  match section_stops owner Pills with
+  match pills with
   | first :: _ -> first :: panel
   | [] -> panel
+
+let stops owner = vertical_stops owner (section_stops owner Pills)
 
 (* Fitting alternatives stay mounted while the SDK hides the unselected
    ones. Resolve keyboard stops against the painted candidate at key time. *)
@@ -44,10 +61,8 @@ let control_visible id =
   match Ui_services.dom_by_id id with
   | None -> false
   | Some el ->
-      if not (el.Ui_services.connected ()) then false
-      else
-        let _, _, width, height = el.Ui_services.rect () in
-        width > 0.5 && height > 0.5
+      el.Ui_services.connected ()
+        && el.Ui_services.has_layout_box ()
         && el.Ui_services.closest "[inert]" = None
         && el.Ui_services.closest "[aria-hidden='true']" = None
         && (match el.Ui_services.style_prop "visibility" with
@@ -62,20 +77,29 @@ let edge owner ~up =
 
 let adjacent owner ~horizontal ~up matches =
   let pills = section_stops owner Pills in
-  let pills, matches = match pills with
-    | first :: _ when not horizontal ->
-        [first], (if List.exists matches pills then (( = ) first) else matches)
-    | _ -> pills, matches in
+  let in_pills = List.exists matches pills in
   let rec find = function
-    | [] -> None
+    | [] -> `Stay
     | current :: rest when matches current ->
-        Some (match rest with next :: _ -> Some next | [] -> None)
+        (match rest with
+         | next :: _ -> `Visit next
+         | [] when in_pills -> `Stay
+         | [] -> `Leave)
     | _ :: rest -> find rest in
-  let rows = pills @ section_stops owner Panel in
-  find (if up then List.rev rows else rows)
+  if in_pills && not horizontal then
+    if up then `Owner_end
+    else match section_stops owner Panel with
+      | first :: _ -> `Visit first
+      | [] -> `Leave
+  else
+    let rows = if in_pills then pills else vertical_stops owner pills in
+    find (if up then List.rev rows else rows)
 
-let field_owners : (string, owner) Hashtbl.t = Hashtbl.create 8
-let register_field lifetime scope owner =
-  bind lifetime field_owners scope owner
+type field = { owner : owner; many_property : string option; text_outline : bool }
+let fields : (string, field) Hashtbl.t = Hashtbl.create 8
+let register_field ?many_property ?(text_outline=false) lifetime scope owner =
+  bind lifetime fields scope { owner; many_property; text_outline }
 
-let field_owner scope = Hashtbl.find_opt field_owners scope
+let field_owner scope = Option.map (fun f -> f.owner) (Hashtbl.find_opt fields scope)
+let many_property scope = Option.bind (Hashtbl.find_opt fields scope) (fun f -> f.many_property)
+let is_text_outline scope = Option.exists (fun f -> f.text_outline) (Hashtbl.find_opt fields scope)

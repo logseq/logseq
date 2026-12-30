@@ -29,10 +29,14 @@ val prune_tokens : unit -> unit
 val clipboard_memory_file : name:string -> mime:string -> string -> Js.Json.t
 val text_clipboard_data : string -> Js.Json.t
 val ops : Ui_services.dom
+val has_pending_paint : unit -> bool
+val frame_painted : layout_current:bool -> unit
 val timers : Ui_services.timers
 val install_raw_inflater : (expected_size:int -> string -> string) -> unit
 val files : Ui_services.files
+val node_has_layout_box : (int -> bool) ref
 val el_of : Js.Json.t -> Ui_services.el
 val ev_of : Js.Json.t -> Ui_services.ev
 val mime_clipboard_data : ?files:Js.Json.t list -> (string * string) list -> Js.Json.t
 val tokens : Js.Json.t Element_handles.t
+val file_of_json : Js.Json.t -> Ui_services.file

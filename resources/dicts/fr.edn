@@ -176,7 +176,6 @@
  :cmdk.action/create "Créer"
  :cmdk.action/filter "Filtrer"
  :cmdk.action/open "Ouvrir"
- :cmdk.action/open-in-sidebar "Ouvrir dans la barre latérale"
  :cmdk.action/search "Rechercher"
  :cmdk.action/trigger "Exécuter"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Appuyez sur {1} pour effacer le filtre de recherche"
  :cmdk.tip/filter-results "Appuyez sur {1} pour filtrer les résultats de recherche"
  :cmdk.tip/label "Astuce :"
- :cmdk.tip/open-sidebar "Appuyez sur {1} pour ouvrir la recherche dans la barre latérale"
 
  :collaboration/email-address "Adresse e-mail"
  :collaboration/invite "Inviter"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Lien HTML"
  :command.editor/insert-youtube-timestamp "Insérer un horodatage YouTube"
  :command.editor/italics "Italique"
- :command.editor/jump "Aller à"
  :command.editor/kill-line-after "Effacer la ligne après la position du curseur"
  :command.editor/kill-line-before "Effacer la ligne avant la position du curseur"
  :command.editor/left "Déplacer le curseur à gauche / Ouvrir au début du bloc sélectionné"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Créer un nouveau bloc"
  :command.editor/new-line "Aller à la ligne dans un bloc"
  :command.editor/open-edit "Modifier le bloc sélectionné"
- :command.editor/open-link-in-sidebar "Ouvrir le lien dans la barre latérale"
- :command.editor/open-selected-blocks-in-sidebar "Ouvrir les blocs sélectionnés dans la barre latérale"
  :command.editor/outdent "Indenter un bloc vers la gauche"
  :command.editor/paste-text-in-one-block-at-point "Coller le texte dans un bloc"
  :command.editor/quick-add "Ajout rapide"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Lancer une commande Git"
 
- :command.sidebar/clear "Vider intégralement la barre latérale droite"
- :command.sidebar/close-top "Ferme l'élément supérieur dans la barre latérale droite"
- :command.sidebar/open-today-page "Ouvrir la page du jour dans la barre latérale droite"
 
  :command.ui/clear-all-notifications "Effacer toutes les notifications"
  :command.ui/customize-appearance "Personnaliser l'apparence"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Installer les extensions depuis plugins.edn"
  :command.ui/select-theme-color "Sélectionner les couleurs disponibles du thème"
  :command.ui/toggle-brackets "Basculer l'affichage des crochets"
- :command.ui/toggle-contents "Basculer l'affichage du contenu dans la barre latérale"
  :command.ui/toggle-document-mode "Intervertir le mode document"
  :command.ui/toggle-help "Afficher l'aide"
  :command.ui/toggle-left-sidebar "Basculer la barre latérale gauche"
- :command.ui/toggle-right-sidebar "Afficher/cacher la barre latérale"
  :command.ui/toggle-settings "Basculer l'affichage des réglages"
  :command.ui/toggle-theme "Intervertir le thème foncé/clair"
  :command.ui/toggle-wide-mode "Basculer la vue en pleine largeur"
@@ -728,8 +718,6 @@
  :help/handbook "Manuel"
  :help/learn-more "En savoir plus"
  :help/markdown-syntax "Syntaxe Markdown"
- :help/open-link-in-sidebar "Ouvrir le lien dans la barre latérale"
- :help/open-link-in-sidebar-action "Maj + clic sur la référence"
  :help/privacy "Politique de confidentialité"
  :help/reference-autocomplete "Autocomplétion des références à une page"
  :help/release-notes "Notes de version"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} ressources ignorées. Détails dans la console."
  :import/cannot-import-block-into-non-block-entity "Impossible d'importer un bloc dans une entité non-bloc."
  :import/db-edn-desc "Importer l'export EDN d'un graphe DB dans un nouveau graphe DB"
- :import/db-edn-title "EDN vers graphe DB"
  :import/debug-transit-desc "Importer un fichier transit de débogage dans un nouveau graphe DB"
- :import/debug-transit-title "Transit de débogage"
  :import/default-db-graph-behavior "Comportement par défaut du graphe de base de données"
  :import/empty-graph-name "Le nom du graphe ne peut pas être vide."
  :import/extract-inline-code-snippets "Extraire les extraits de code en ligne comme sous-blocs"
@@ -935,7 +921,6 @@
  :nav/graph "Graphe"
  :nav/help "Aide"
  :nav/home "Accueil"
- :nav/invalid-jump-error "Saut invalide"
  :nav/journals "Journaux"
  :nav/plugins "Extensions"
  :nav/search "Rechercher"
@@ -952,11 +937,6 @@
 
  :notification/copied "Copié"
 
- :onboarding.import/desc "S'ils sont au format EDN ou Markdown, Logseq peut les importer."
- :onboarding.import/sqlite-desc "Importer depuis une base SQLite"
- :onboarding.import/title "Avez-vous déjà des notes à importer ?"
-
- :onboarding.import-option/desc "Vous pouvez aussi faire ça plus tard dans l'appli."
  :onboarding.import-option/title "Importer les notes existantes"
 
  :onboarding.setup/desc "Vous devez d'abord choisir un dossier dans lequel Logseq stockera vos idées, pensées et notes."
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Mises à jour automatiques"
  :settings.advanced/developer-mode "Le mode développeur"
  :settings.advanced/developer-mode-desc "Le mode développeur aide les contributeurs et les développeurs d'extension à tester leur intégration avec Logseq."
- :settings.advanced/disable-sentry "Envoyer des données d'utilisation et de diagnostic à Logseq"
- :settings.advanced/disable-sentry-desc "Logseq ne collectera jamais votre base de données de graphes locale ni ne vendra vos données."
  :settings.advanced/network-proxy "Proxy réseau"
  :settings.advanced/server-url-warning "Vos jetons d'authentification Logseq seront envoyés à ce serveur, utilisez donc uniquement une URL de confiance."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigations"
  :sidebar.left/recent-pages "Récentes"
 
- :sidebar.right/close "Fermer"
- :sidebar.right/close-all "Tout fermer"
- :sidebar.right/close-others "Fermer les autres"
- :sidebar.right/collapse "Réduire"
- :sidebar.right/collapse-all "Tout réduire"
- :sidebar.right/collapse-others "Réduire les autres"
- :sidebar.right/expand "Étendre"
- :sidebar.right/expand-all "Tout étendre"
- :sidebar.right/more "Plus"
- :sidebar.right/open "Ouvrir dans la barre latérale"
- :sidebar.right/open-as-page "Ouvrir comme une page"
- :sidebar.right/resize-handle "Poignée de redimensionnement de la barre latérale droite"
- :sidebar.right/toggle "Activer le panneau latéral droit"
 
  :storage/invalid-data-writing "Écriture de données invalide."
  :storage/sqlitedb-error "Erreur SQLiteDB : {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Page supprimée {1}"
  :storage.recycle/readonly "Corbeille (lecture seule)"
  :storage.recycle/restore "Restaurer"
- :storage.recycle/retention-desc "Les pages et blocs supprimés restent ici jusqu'à leur restauration ou leur suppression automatique après 30 jours."
+ :storage.recycle/retention-desc "Les pages supprimées restent ici jusqu'à leur restauration ou leur suppression automatique après 30 jours. La suppression ordinaire d'un bloc est définitive."
  :storage.recycle/title "Corbeille"
 
  :sync/assets-downloading-count "Téléchargement des fichiers ({1})"

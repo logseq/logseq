@@ -34,6 +34,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     for (let i = lo; i < hi; i++) key('ArrowRight', {shiftKey: true});
     await pause(20);
   };
+  const openBeside = uuid => {
+    const link = document.createElement('a');
+    link.className = 'page-ref';
+    link.dataset.uuid = uuid;
+    document.body.append(link);
+    link.dispatchEvent(new MouseEvent('click', {shiftKey: true, bubbles: true, cancelable: true}));
+    link.remove();
+  };
   const fixture = async (titles, child = false) => {
     key('Escape');
     await pause(50);
@@ -191,10 +199,172 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     key('Escape'); await pause(450);
     assert(document.getElementById('block-content-' + blocks[0].uuid).querySelector('.katex'), {mode: 'read'});
   });
+  for (const [marker, type] of [['$$', 'math'], ['> ', 'quote']]) {
+    await test('Regression: leading ' + JSON.stringify(marker) + ' converts while typing', async () => {
+      const {blocks: [block]} = await fixture(['']);
+      for (const character of marker) insert(character);
+      assert(text() === '', {marker, value: text()});
+      insert('x');
+      await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === type && text() === 'x');
+      assert(text() === 'x' && document.activeElement === input(), {value: text(), type});
+      key('Escape');
+      await wait(async () => (await logseq.api.get_block(block.uuid)).content === 'x');
+      const saved = await logseq.api.get_block(block.uuid);
+      assert(saved[':logseq.property.node/display-type'] === type, {saved});
+    });
+  }
+  await test('Regression: leading greater-than converts to a quote immediately', async () => {
+    const {blocks: [block]} = await fixture(['']);
+    insert('>');
+    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'quote');
+    assert(text() === '', {value: text()});
+    insert(' '); insert('x'); key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === 'x');
+    const saved = await logseq.api.get_block(block.uuid);
+    assert(saved[':logseq.property.node/display-type'] === 'quote', {saved});
+  });
+  await test('Regression: inline math follows the caret without rewriting the formula', async () => {
+    const source = 'Energy $E=mc^2$ today';
+    const {blocks: [block]} = await fixture([source]);
+    key('End');
+    await wait(() => surface()?.querySelector('.ed-latex .katex'));
+    await select(10, 10);
+    assert(!surface().querySelector('.katex') && text() === source, {value: text()});
+    key('End');
+    await wait(() => surface()?.querySelector('.ed-latex .katex'));
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
+  });
+  for (const before of [false, true]) {
+    await test('Regression: math prefix preserves literal source typed ' + (before ? 'before' : 'after'), async () => {
+      const {blocks: [block]} = await fixture(['']);
+      const source = '# literal [[not a page]]';
+      if (before) {
+        insert(source); key('Home'); insert('$$');
+      } else {
+        insert('$'); insert('$'); insert(source);
+      }
+      await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
+      const saved = await logseq.api.get_block(block.uuid);
+      assert(saved[':logseq.property.node/display-type'] === 'math' && !saved[':logseq.property/heading'], {saved});
+    });
+  }
+  await test('Regression: a single leading dollar stays inline through autosave', async () => {
+    const {blocks: [block]} = await fixture(['']);
+    insert('$');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '$$');
+    assert(text() === '$$' && !surface().closest('[data-node-type]'), {value: text()});
+    insert('x'); insert('$'); insert('!');
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '$x$!');
+    const saved = await logseq.api.get_block(block.uuid);
+    assert(!saved[':logseq.property.node/display-type'], {saved});
+  });
+  await test('Regression: math prefix requires a fresh pair even after autosave', async () => {
+    const {blocks: [block]} = await fixture(['']);
+    insert('$');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '$$');
+    insert('$');
+    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'math');
+    assert(text() === '', {value: text()});
+  });
+  await test('Regression: math prefix ignores existing and revisited delimiters', async () => {
+    for (const source of ['$$x^2$$ tail', 'tail']) {
+      const {blocks: [block]} = await fixture([source]);
+      key('Home');
+      if (source === 'tail') insert('$');
+      await select(1, 1);
+      insert('$');
+      const expected = source === 'tail' ? '$$$$tail' : '$$$$x^2$$ tail';
+      assert(text() === expected, {source, value: text()});
+      key('Escape');
+      await wait(async () => (await logseq.api.get_block(block.uuid)).content === expected);
+      const saved = await logseq.api.get_block(block.uuid);
+      assert(!saved[':logseq.property.node/display-type'], {saved});
+    }
+  });
+  await test('Regression: Hide from node applies to blocks opened in a pane', async () => {
+    const {blocks} = await fixture(['x', 'y']);
+    key('Escape');
+    const tag = await logseq.api.get_tag('logseq.class/Math-block');
+    const hidden = 'logseq.property.class/hide-from-node';
+    try {
+      for (const [i, block] of blocks.entries()) {
+        if (i) await logseq.api.upsert_block_property(tag.uuid, hidden, false, {});
+        await logseq.api.add_block_tag(block.uuid, tag.uuid);
+        openBeside(block.uuid);
+        const row = () => document.querySelector('.ls-pane[data-active="true"] #ls-block-' + block.uuid);
+        await wait(() => row()?.querySelector('[data-node-type="math"]'));
+        const chip = row().querySelector('.block-tag[data-tag-uuid="' + tag.uuid + '"]');
+        assert(!!chip === (i === 1), {i, chip: chip?.textContent});
+      }
+    } finally {
+      await logseq.api.upsert_block_property(tag.uuid, hidden, true, {});
+    }
+  });
+  await test('Regression: inline markers keep dollar pairing and literal greater-than', async () => {
+    await fixture(['a']);
+    key('End'); insert('>'); insert('$'); insert('$'); insert('x');
+    assert(text() === 'a>$$x$$' && !surface().closest('[data-node-type]'), {value: text()});
+  });
+  await test('Regression: block prefixes preserve existing text and the caret', async () => {
+    for (const [marker, type] of [['$$', 'math'], ['> ', 'quote'], ['1. ', 'number']]) {
+      const {blocks: [block]} = await fixture(['中😀']);
+      key('Home');
+      for (const character of marker) insert(character);
+      await wait(() => type === 'number'
+        ? document.getElementById('dot-' + block.uuid)?.classList.contains('as-order-list')
+        : surface()?.closest('[data-node-type]')?.dataset.nodeType === type);
+      insert('x');
+      assert(text() === 'x中😀', {marker, value: text()});
+    }
+  });
+  await test('Regression: Hide from node preserves neighboring tag links on pages and blocks', async () => {
+    const {page, blocks: [block]} = await fixture(['text']);
+    key('Escape');
+    const visible = await logseq.api.create_tag('Visible ' + crypto.randomUUID(), {});
+    const other = await logseq.api.create_tag('Other ' + crypto.randomUUID(), {});
+    for (const target of [page, block]) {
+      await logseq.api.add_block_tag(target.uuid, visible.uuid);
+      await logseq.api.add_block_tag(target.uuid, other.uuid);
+    }
+    const count = tag => document.querySelectorAll('.block-tag[data-tag-uuid="' + tag.uuid + '"]').length;
+    await wait(() => count(visible) === 2 && count(other) === 2);
+    for (const hide of [true, false]) {
+      await logseq.api.upsert_block_property(other.uuid, 'logseq.property.class/hide-from-node', hide, {});
+      await wait(() => count(other) === (hide ? 0 : 2));
+      assert(count(visible) === 2, {hide, visible: count(visible)});
+    }
+  });
+  await test('Regression: Hide from node controls Math, Quote and Code tags', async () => {
+    const names = ['Math', 'Quote', 'Code'];
+    const {blocks} = await fixture(['x', 'words', 'source']);
+    key('Escape');
+    const tags = await Promise.all(names.map(name => logseq.api.get_tag('logseq.class/' + name + '-block')));
+    const hidden = 'logseq.property.class/hide-from-node';
+    const row = i => document.getElementById('ls-block-' + blocks[i].uuid);
+    const chip = (tag, i) => row(i)?.querySelector('.block-tag[data-tag-uuid="' + tag.uuid + '"]');
+    const setHidden = async value => {
+      for (const tag of tags) await logseq.api.upsert_block_property(tag.uuid, hidden, value, {});
+    };
+    for (const [i, tag] of tags.entries()) await logseq.api.add_block_tag(blocks[i].uuid, tag.uuid);
+    await wait(() => names.every((name, i) => row(i)?.querySelector('[data-node-type="' + name.toLowerCase() + '"]')));
+    assert(!tags.some(chip), {phase: 'default'});
+    try {
+      await setHidden(false);
+      await wait(() => tags.every(chip));
+    } finally {
+      await setHidden(true);
+    }
+    await wait(() => !tags.some(chip));
+  });
   await test('Regression: actual math block references render LaTeX', async () => {
     const {blocks: [target]} = await fixture(['']);
     insert('/'); insert('math'); await wait(() => document.querySelector('[role=dialog]'));
-    key('Enter'); await pause(450); key('a', {metaKey: true}); insert('x^2\nhidden line'); key('Escape'); await pause(450);
+    key('Enter');
+    await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
+    insert('x^2\nhidden line'); key('Escape');
+    await wait(async () => (await logseq.api.get_block(target.uuid)).content === 'x^2\nhidden line');
     const math = await logseq.api.get_block(target.uuid);
     assert(math[':logseq.property.node/display-type'] === 'math', {math});
     const {blocks} = await fixture(['[[' + target.uuid + ']]']);
@@ -314,13 +484,20 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   };
   await test('Regression: click entry preserves a deep line through typing and save', async () => {
     const lines = Array.from({length: 2500}, (_, i) => 'Row ' + String(i).padStart(4, '0') + ' 中文 🦉');
-    const {blocks: [block]} = await fixture([lines.join('\n')]);
-    key('Escape'); await pause(200);
-    await clickReadText(block.uuid, lines[1000], 5, true);
-    insert('X');
-    lines[1000] = 'Row 1X000 中文 🦉';
-    key('Escape');
-    await wait(async () => (await logseq.api.get_block(block.uuid)).content === lines.join('\n'));
+    const limit = 'block/title-max-length';
+    const prior = await logseq.api.get_current_graph_configs(limit);
+    try {
+      await logseq.api.set_current_graph_configs({[limit]: lines.join('\n').length + 1});
+      const {blocks: [block]} = await fixture([lines.join('\n')]);
+      key('Escape'); await pause(200);
+      await clickReadText(block.uuid, lines[1000], 5, true);
+      insert('X');
+      lines[1000] = 'Row 1X000 中文 🦉';
+      key('Escape');
+      await wait(async () => (await logseq.api.get_block(block.uuid)).content === lines.join('\n'));
+    } finally {
+      await logseq.api.set_current_graph_configs({[limit]: prior ?? 10000});
+    }
   });
   await test('Regression: Rename reveals a page title above the viewport', async () => {
     const {blocks: [block]} = await fixture(['line\n'.repeat(120) + 'end']);
@@ -392,6 +569,21 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
         {direction, value: text()});
     }
   });
+  for (const [direction, suffix] of [['ArrowRight', 'cd'], ['ArrowLeft', 'abcd']]) {
+    await test('Regression: undo restores the final keyboard selection after ' + direction, async () => {
+      await fixture(['abcd']);
+      key('Home');
+      key('ArrowRight', {shiftKey: true});
+      key(direction, {shiftKey: true});
+      insert('X');
+      await wait(() => text() === 'X' + suffix);
+      key('z', {metaKey: true});
+      await wait(() => text() === 'abcd');
+      insert('Y');
+      await pause(40);
+      assert(text() === 'Y' + suffix, {value: text()});
+    });
+  }
   await test('Regression: Chinese double click selects a word without punctuation or adjacent scripts', async () => {
     const source = '周末去西湖骑行，带上水壶。🦉Logseq';
     await fixture([source]);
@@ -653,7 +845,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       await fixture(['']); insert(opener);
       assert(text() === (pairWithoutSelection ? opener + closer : opener), {opener, value: text()});
       if (pairWithoutSelection) {
-        key('Backspace'); assert(text() === '', {opener, deleted: text()});
+        key('Backspace'); await wait(() => text() === '');
       }
       await fixture(['word']); await select(0, 4); insert(opener);
       assert(text() === opener + 'word' + closer, {opener, wrapped: text()});
@@ -664,7 +856,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['']); insert('['); insert('['); await pause(50);
     assert(text() === '[[]]' && input().__lsEd.caret_off === 2, {value: text(), offset: input().__lsEd.caret_off});
     key('Backspace'); assert(text() === '[]' && input().__lsEd.caret_off === 1, {value: text(), offset: input().__lsEd.caret_off});
-    key('Backspace'); assert(text() === '', {value: text()});
+    key('Backspace'); await wait(() => text() === '');
     insert('['); insert('['); insert(']'); insert(']');
     assert(text() === '[[]]' && input().__lsEd.caret_off === 4, {value: text(), offset: input().__lsEd.caret_off});
     await fixture(['abc']); key('End'); insert('(');
@@ -1196,6 +1388,19 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     target.dispatchEvent(event);
     return event;
   };
+  await test('Firefox HTML paste collapses soft line breaks', async () => {
+    const {blocks: [block]} = await fixture(['Notes:']);
+    key('End');
+    const data = new DataTransfer();
+    data.setData('text/plain', 'plain text fallback');
+    data.setData('text/html', "<meta charset='utf-8'><p>Delegated access\n management means you can select a subset of roles for a given project \nand allow the granted organization to self-manage those roles for their \nusers.</p>");
+    input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    await wait(() => text().includes('users.') || text().includes('fallback'));
+    const expected = 'Notes:Delegated access management means you can select a subset of roles for a given project and allow the granted organization to self-manage those roles for their users.';
+    assert(text() === expected, text());
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === expected);
+  });
   await test('Node embed: double parentheses stay literal after saving', async () => {
     const {blocks: [host, source]} = await fixture(['host', 'source']);
     const literal = '((' + source.uuid + '))';
@@ -1214,6 +1419,101 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       + ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
     input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
   };
+  await test('Property menu keeps the name inline and reveals clipped text on hover', async () => {
+    const name = 'ProjectDeliveryScheduleAndOwnership' + crypto.randomUUID().replaceAll('-', '');
+    const {blocks} = await fixture(['Release notes']);
+    key('Escape');
+    await logseq.api.upsert_property(name, {type: 'number'});
+    await logseq.api.upsert_block_property(blocks[0].uuid, name, 12, {});
+    const trigger = () => document.querySelector('#ls-block-' + blocks[0].uuid + ' .property-k');
+    await wait(trigger);
+    trigger().click();
+    const field = () => [...document.querySelectorAll('.ls-property-dropdown .lui-text')]
+      .find(el => el.textContent === name);
+    await wait(field);
+    const value = field();
+    const item = value.closest('[role="menuitem"]');
+    const label = item.querySelector('.lui-text');
+    try {
+      await wait(() => value.scrollWidth > value.clientWidth);
+      const a = label.getBoundingClientRect(), b = value.getBoundingClientRect();
+      assert(a.right <= b.left && Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 1
+        && getComputedStyle(value).textOverflow === 'ellipsis', {a, b});
+      item.dispatchEvent(new PointerEvent('pointerenter', {pointerType: 'mouse'}));
+      value.dispatchEvent(new PointerEvent('pointerenter', {pointerType: 'mouse'}));
+      const tip = () => document.querySelector('.lui-tooltip[data-open]');
+      await wait(() => tip()?.textContent === name && tip().clientWidth > 0);
+      assert(tip().scrollWidth <= tip().clientWidth && document.querySelector('[data-property-menu-part="nested"]'),
+        {width: tip().clientWidth, contentWidth: tip().scrollWidth});
+    } finally {
+      value.dispatchEvent(new PointerEvent('pointerleave', {pointerType: 'mouse'}));
+      item.dispatchEvent(new PointerEvent('pointerleave', {pointerType: 'mouse'}));
+      await pause(350);
+      key('Escape');
+    }
+  });
+  const blockMenu = () => document.getElementById('block-context-menu');
+  const menuKey = (key, options = {}) => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
+  await test('Alt+Enter keeps the normal block split without opening a menu', async () => {
+    const {page} = await fixture(['firstsecond']);
+    await select(5, 5);
+    key('Enter', {altKey: true});
+    await wait(() => text() === 'second');
+    await wait(async () => (await logseq.api.get_page_blocks_tree(page.uuid)).length === 2);
+    const rows = await logseq.api.get_page_blocks_tree(page.uuid);
+    assert(!blockMenu() && rows[0].content === 'first' && rows[1].content === 'second', {rows});
+  });
+  await test('Keyboard context menu ignores held Enter until a fresh press', async () => {
+    await fixture(['keep this text']);
+    await select(0, 4);
+    key('F10', {shiftKey: true});
+    await wait(() => blockMenu()?.contains(document.activeElement));
+    menuKey('Enter', {repeat: true});
+    await pause(50);
+    assert(blockMenu()?.contains(document.activeElement) && text() === 'keep this text', {text: text()});
+    menuKey('Enter', {altKey: true});
+    await wait(() => !blockMenu() && text() === ' this text');
+  });
+  await test('Keyboard context menu keeps the block selection on dismissal', async () => {
+    await fixture(['first', 'second']);
+    key('Escape');
+    await wait(() => !input());
+    key('ArrowDown', {shiftKey: true});
+    const selected = () => [...document.querySelectorAll('.ls-block.selected')].map(el => el.id);
+    await wait(() => selected().length === 2);
+    const original = selected();
+    for (const [name, shiftKey] of [['Tab', false], ['Tab', true], ['Escape', false]]) {
+      key('m');
+      await wait(() => blockMenu()?.contains(document.activeElement));
+      menuKey(name, {shiftKey});
+      await wait(() => !blockMenu());
+      assert(JSON.stringify(selected()) === JSON.stringify(original), {name, shiftKey, selected: selected()});
+    }
+  });
+  await test('Keyboard context menu anchors to the selected embed beside its source', async () => {
+    const {blocks: [source, host]} = await fixture(['source', 'host']);
+    document.getElementById('block-content-' + host.uuid).click();
+    await wait(() => text() === 'host');
+    key('End');
+    await pasteEmbed(source.uuid);
+    const row = () => document.querySelector('.embed-block.ls-block');
+    await wait(row);
+    row().querySelector('.block-content').click();
+    await wait(() => row().contains(input()));
+    key('Escape');
+    await wait(() => !input() && row().classList.contains('selected'));
+    key('m');
+    await wait(blockMenu);
+    await pause(200);
+    const bounds = blockMenu().getBoundingClientRect();
+    const anchor = row().getBoundingClientRect();
+    const beside = Math.abs(bounds.y + bounds.height / 2 - (anchor.y + anchor.height / 2)) < 2;
+    assert(beside || Math.abs(bounds.top - anchor.bottom) < 2 || Math.abs(bounds.bottom - anchor.top) < 2,
+      {bounds, anchor});
+    menuKey('Escape');
+    await wait(() => !blockMenu());
+  });
   await test('Node embed: Markdown bullets link only bracketed UUIDs', async () => {
     const {page, blocks: [, literal, target]} = await fixture(['host', 'literal', 'target']);
     key('End');
@@ -1393,6 +1693,53 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(saved === 'boundary' && !input(), {saved, editing: input()?.id});
     });
   }
+  const copyHeading = (start, end, expected) => {
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
+    const copied = new DataTransfer();
+    start.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
+    selection.removeAllRanges();
+    assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
+  };
+  await test('Regression: multiline heading separates the body and preserves Markdown on copy', async () => {
+    const link = '[site](https://example.org)';
+    const {blocks} = await fixture(['# Roses\n' + link + '\nNotes']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body a'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    const anchor = body.querySelector('a');
+    assert(heading.textContent === 'Roses' && body.textContent.includes('Notes'), {html: block.innerHTML});
+    copyHeading(body, body, link + '\nNotes');
+    copyHeading(anchor, anchor, link);
+    copyHeading(heading, heading, 'Roses');
+    copyHeading(heading, anchor, 'Roses\n' + link);
+  });
+
+  await test('Regression: multiline heading keeps bold across the first break', async () => {
+    const {blocks} = await fixture(['# **Meeting\nnotes**']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Meeting' && body.textContent === 'notes', {html: block.innerHTML});
+    assert(heading.querySelector('b') && body.querySelector('b'), {html: block.innerHTML});
+    copyHeading(heading, body, '**Meeting\nnotes**');
+  });
+
+  await test('Regression: multiline heading dollar prices do not swallow the body break', async () => {
+    const {blocks} = await fixture(['# Costs $10\nThen $20']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Costs $10' && body.textContent === 'Then $20',
+      {heading: heading.textContent, body: body.textContent, html: block.innerHTML});
+  });
+
   await test('Review follow-up: heading autosave retains trailing whitespace', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('## heading  '); await pause(650);
@@ -1438,31 +1785,82 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   }
   await test('Review follow-up: code source survives save, exit and remount verbatim', async () => {
     const {page, blocks} = await fixture(['']);
-    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'code-block', from: 0, to: 0}}));
+    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'code-block', block: blocks[0].uuid, from: 0, to: 0}}));
     await wait(() => document.querySelector('.CodeMirror')?.CodeMirror);
     const cm = document.querySelector('.CodeMirror').CodeMirror;
     const source = '  #literal [[not a page]]\n';
-    cm.focus(); cm.setValue(source); await pause(650);
+    cm.focus();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', source);
+    cm.getInputField().dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+    await wait(async () => (await logseq.api.get_block(blocks[0].uuid)).content === source);
     const saved = await logseq.api.get_block(blocks[0].uuid);
     assert(saved.content === source, {phase: 'autosave', saved, widget: cm.getValue()});
-    cm.getOption('extraKeys').Esc(cm); await pause(450);
+    const escape = editor => editor.getInputField().dispatchEvent(
+      new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true, cancelable: true}));
+    escape(cm); await pause(450);
     assert((await logseq.api.get_block(blocks[0].uuid)).content === source, {phase: 'exit'});
     await fixture(['temporary route']); location.hash = '#/page/' + page.uuid;
     await wait(() => document.querySelector('.CodeMirror')?.CodeMirror);
     const reopened = document.querySelector('.CodeMirror').CodeMirror;
     reopened.focus(); await pause(100);
     assert(reopened.getValue() === source, {phase: 'reopen', value: reopened.getValue()});
-    reopened.getOption('extraKeys').Esc(reopened); await pause(450);
+    escape(reopened); await pause(450);
+  });
+  const editMathBlock = async () => {
+    const {blocks: [block]} = await fixture(['']);
+    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', block: block.uuid, from: 0, to: 0}}));
+    await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
+    return block;
+  };
+  await test('Math keeps fullwidth brackets literal during selection and composition', async () => {
+    const block = await editMathBlock();
+    insert('x');
+    key('ArrowLeft', {shiftKey: true});
+    insert('【');
+    assert(text() === '【', {phase: 'replace selection', value: text()});
+    composition('start'); composition('update', '【'); composition('end', '【');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '【【');
+    assert(text() === '【【' && !document.querySelector('[role=dialog]'), {value: text()});
+    key('Escape');
   });
   await test('Review follow-up: math source preserves whitespace and literal references', async () => {
-    const {blocks} = await fixture(['']);
-    document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', from: 0, to: 0}}));
-    await pause(450); key('a', {metaKey: true}); insert('  #literal [[not a page]]\n'); await pause(650);
-    const source = '  #literal [[not a page]]\n';
-    const saved = await logseq.api.get_block(blocks[0].uuid);
+    const block = await editMathBlock();
+    const source = '# a [[not a page]] 中😀\n  #literal [[second ref]]\n';
+    insert(source);
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
+    const saved = await logseq.api.get_block(block.uuid);
     assert(saved.content === source, {phase: 'autosave', saved, value: text()});
-    key('Escape'); await pause(450);
-    assert((await logseq.api.get_block(blocks[0].uuid)).content === source, {phase: 'exit'});
+    assert(text() === source, {phase: 'raw source rendering', value: text()});
+    assert(!surface().querySelector('.ed-page-ref, .ed-tag-ref, .ed-block-ref'),
+      {phase: 'reference chrome', html: surface().innerHTML.slice(0, 500)});
+    assert(!surface().classList.contains('uniline-block') && !surface().classList.contains('h1'),
+      {phase: 'heading chrome', className: surface().className});
+    insert('/');
+    await pause(100);
+    assert(!document.querySelector('[role=dialog]'), {phase: 'slash autocomplete'});
+    key('Backspace');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
+    key('Escape');
+    await wait(() => {
+      const rendered = document.querySelector('#block-content-' + block.uuid + ' .latex');
+      return rendered && !rendered.querySelector('.opacity-0');
+    });
+    const rendered = document.querySelector('#block-content-' + block.uuid + ' .latex');
+    assert(!rendered.querySelector('.katex-error'),
+      {phase: 'invalid math fallback', html: rendered.innerHTML.slice(0, 500)});
+    assert(rendered.textContent === source,
+      {phase: 'invalid math raw source', text: rendered.textContent, source});
+    const blockEl = document.querySelector('.ls-block[data-blockid="' + block.uuid + '"]');
+    const bulletRect = blockEl.querySelector('.bullet-link-wrap').getBoundingClientRect();
+    const firstLine = document.createRange();
+    firstLine.setStart(rendered.firstChild, 0);
+    firstLine.setEnd(rendered.firstChild, Math.min(2, rendered.firstChild.textContent.length));
+    const firstLineRect = firstLine.getBoundingClientRect();
+    const bulletCenter = bulletRect.y + bulletRect.height / 2;
+    assert(bulletCenter >= firstLineRect.y && bulletCenter <= firstLineRect.y + firstLineRect.height,
+      {phase: 'invalid math bullet alignment', bulletCenter, firstLine: {y: firstLineRect.y, height: firstLineRect.height}});
+    assert((await logseq.api.get_block(block.uuid)).content === source, {phase: 'exit'});
   });
   await test('Review follow-up: search input owns copy and cut with block selection', async () => {
     const {blocks} = await fixture(['must remain']); key('Escape'); await pause(100);
@@ -1518,14 +1916,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       if (held && !released) Reflect.apply(original, held.worker, [held.message, ...held.rest]);
     }
   });
-  await test('Review follow-up: Enter reopens the selected sidebar occurrence', async () => {
+  await test('Review follow-up: Enter reopens the selected pane occurrence', async () => {
     const {page, blocks} = await fixture(['shared occurrence']); key('Escape'); await pause(100);
-    await logseq.api.open_in_right_sidebar(page.uuid);
-    const selector = '[data-cid="sidebar"] #block-content-' + blocks[0].uuid;
+    openBeside(page.uuid);
+    const selector = '[data-cid^="pane-"] #block-content-' + blocks[0].uuid;
+    const inPane = () => input()?.closest('[data-cid]')?.dataset.cid.startsWith('pane-');
     await wait(() => document.querySelector(selector));
-    document.querySelector(selector).click(); await wait(() => input()?.closest('[data-cid]')?.dataset.cid === 'sidebar');
+    document.querySelector(selector).click(); await wait(inPane);
     key('Escape'); await pause(100); key('Enter'); await pause(300);
-    assert(input()?.closest('[data-cid]')?.dataset.cid === 'sidebar', {scope: input()?.closest('[data-cid]')?.dataset.cid});
+    assert(inPane(), {scope: input()?.closest('[data-cid]')?.dataset.cid});
   });
   await test('Review follow-up: vertical navigation does bounded fragment discovery', async () => {
     await fixture([Array.from({length: 500}, (_, i) => 'Line ' + i + ' **bold** and `code` https://example.com').join('\n')]);
@@ -1609,13 +2008,13 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const titles = (await logseq.api.get_page_blocks_tree(page.uuid)).map(b => b.content);
     assert(titles.join('|') === 'internal original|external replacement', {titles});
   });
-  await test('Review: sidebar navigation and selection stay in their tree', async () => {
+  await test('Review: pane navigation and selection stay in their tree', async () => {
     await fixture(['main block']); key('Escape'); await pause(100);
-    const name = 'Sidebar review ' + crypto.randomUUID();
+    const name = 'Pane review ' + crypto.randomUUID();
     const page = await logseq.api.create_page(name, {}, {});
-    const first = await logseq.api.append_block_in_page(name, 'sidebar first', {});
-    const second = await logseq.api.append_block_in_page(name, 'sidebar second', {});
-    await logseq.api.open_in_right_sidebar(page.uuid);
+    const first = await logseq.api.append_block_in_page(name, 'pane first', {});
+    const second = await logseq.api.append_block_in_page(name, 'pane second', {});
+    openBeside(page.uuid);
     await wait(() => document.getElementById('block-content-' + first.uuid));
     const content = document.getElementById('block-content-' + first.uuid);
     content.scrollIntoView(); content.click(); await wait(() => input()?.id.endsWith(first.uuid));
@@ -1626,7 +2025,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     key('Escape'); await pause(100);
     const copied = new DataTransfer();
     document.body.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
-    assert(copied.getData('text/plain') === '- sidebar first\n', {copied: copied.getData('text/plain')});
+    assert(copied.getData('text/plain') === '- pane first\n', {copied: copied.getData('text/plain')});
   });
   await test('Review: navigation resets selection to the current page tree', async () => {
     const {blocks} = await fixture(['old zoom']); key('Escape'); await pause(100);

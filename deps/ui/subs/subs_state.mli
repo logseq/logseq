@@ -32,6 +32,8 @@ val watch_key : string -> Wire.t -> Wire.t
 val watch_key_uuid : string -> string -> Wire.t
 val key_tag : Wire.t -> string option
 val graph_changed_hook : (unit -> unit) ref
+val graph_config_dirty_gen : int ref
+val mark_graph_config_dirty : unit -> unit
 val run_sync_subs : Wire.t list -> unit
 val current_route : Model.route option ref
 val current_graph_uuid : string option ref
@@ -40,7 +42,7 @@ val sync_hash_graph_id : unit -> unit
 val nav_user_initiated : bool ref
 val mark_nav : unit -> unit
 val take_nav_mark : unit -> bool
-val on_navigate : (unit -> unit) ref
+val on_navigate : (Model.route option -> unit) ref
 type app_hooks = {
   mutable on_graph_opened : string -> unit;
   mutable rtc_graph_ready : string -> unit;

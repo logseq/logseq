@@ -42,14 +42,13 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
 
-let find_by_checksum ~repo checksum k =
+let find_by_checksum ~upload checksum k =
+  let repo = upload.Editor_actions.upload_repo in
   (let* w =
      Runtime.invoke2 "thread-api/q"
        (W.String repo)
        (W.Array
-          [ W.String
-              "[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
-               :where [?b :logseq.property.asset/checksum ?c]]"
+          [ Editor_actions.asset_checksum_query upload
           ; W.String checksum ])
    in
    let* v =
@@ -224,7 +223,9 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
           Editor_actions.check_asset_upload upload;
           if Hashtbl.mem seen checksum then
             Js.Promise.resolve (Some (`Duplicate checksum))
-          else find_by_checksum ~repo checksum (function
+          else find_by_checksum ~upload checksum (function
+            | Some (uuid, _) when Option.is_some upload.upload_property ->
+                Js.Promise.resolve (Some (`Existing uuid))
             | Some (uuid, previous_title) ->
                 if Editor_actions.asset_upload_current upload then
                   Toast.warning (I18n.asset_already_exists previous_title uuid);
@@ -242,7 +243,7 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
                   retain asset;
                   Js.Promise.resolve candidate)
                 else (asset.release (); Js.Promise.resolve None)
-            | Some (`Duplicate _) | None ->
+            | Some (`Duplicate _ | `Existing _) | None ->
                 asset.release ();
                 Js.Promise.resolve candidate)
           (fun error -> asset.release (); Js.Promise.reject error)
@@ -269,6 +270,7 @@ let upload_sources ?upload sources =
       let written = Hashtbl.create (Hashtbl.length seen) in
       let rec loop acc = function
         | [] -> Js.Promise.resolve (List.rev acc)
+        | `Existing uuid :: rest -> loop (W.Uuid uuid :: acc) rest
         | `Duplicate checksum :: rest ->
             let uuid, title = Hashtbl.find written checksum in
             Toast.warning (I18n.asset_already_exists title uuid);
@@ -302,8 +304,13 @@ let upload_sources ?upload sources =
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ())
       imported
+    |> Editor_actions.track_asset_upload upload
     |> ignore
   | _ -> ()
+
+let upload_png ~upload bytes =
+  let read () = Js.Promise.resolve (Some (Bytes.of_string bytes)) in
+  upload_sources ~upload ["image.png", prepare_bytes read]
 
 let open_regular_file path =
   try
@@ -381,7 +388,7 @@ let confirm_clipboard_paths ~upload ~prepare paths =
       ~title:(I18n.t "asset/paste-files-confirm-title")
       ~desc:(I18n.t "asset/paste-files-confirm-description")
       ~details:(String.concat "\n" (List.map display_clipboard_path paths))
-      ~autofocus_confirm:false
+      ~destructive:false ~autofocus_confirm:false
       ~on_confirm:(fun () -> upload_path_sources ~upload ~prepare paths) ()
 
 let upload_paths ?upload paths =
@@ -408,6 +415,10 @@ let upload_files ?upload files =
   if List.length paths <> Array.length files then
     Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:path-required")
   else upload_paths ?upload paths
+
+let pick_property_files ~multiple upload =
+  Browser_ui.open_file_picker ~multiple (fun files ->
+    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
 
 let pick_files () =
   Option.iter (fun upload -> Browser_ui.open_file_picker (fun files ->
@@ -453,13 +464,15 @@ let is_image ext =
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
 
+let image_height (b : Model.block) width =
+  max 1 (match b.block_asset_width, b.block_asset_height with
+    | Some w, Some h when w > 0 && h > 0 -> width * h / w
+    | _ -> width * 3 / 4)
+
 let image_block_dimensions (b : Model.block) =
   let natural_width = Option.value b.block_asset_width ~default:250 in
   let width = max 1 (Option.value b.block_asset_resize ~default:(min 250 natural_width)) in
-  let height = match b.block_asset_width, b.block_asset_height with
-    | Some w, Some h when w > 0 && h > 0 -> width * h / w
-    | _ -> width * 3 / 4 in
-  width, max 1 height
+  width, image_height b width
 
 type asset_measurement =
   { measure_node : int
@@ -1118,9 +1131,17 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
-let open_pdf_asset ~uuid ~ext ~b mod_click =
-  if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-  else Pdf_assets.open_pdf_file ~uuid ~ext ~b
+let pdf_requires_browser uuid url =
+  let file = uuid ^ ".pdf" in
+  http_media_url url &&
+  not (String.ends_with ~suffix:("/" ^ file) (Uri.path (Uri.of_string url))
+       && local_asset_exists (Runtime.repo ()) file)
+
+let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
+  match b.block_asset_url with
+  | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
+  | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+  | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
 let gallery_media_dimensions ~width ~height (block : Model.block) is_video =
   if not is_video then min width (media_width block false), min height 40
@@ -1444,188 +1465,7 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
       show_image_lightbox ~sources ~start:0 ~alt
   | None, _ -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
-let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
-  let block = Decode.block_of_wire value in
-  match block.Model.block_uuid, block.Model.block_asset_type with
-  | Some uuid, Some ext when ext <> "" ->
-      let file = uuid ^ "." ^ ext in
-      let source = match block.Model.block_asset_url with
-        | Some url when url <> "" -> url
-        | _ -> asset_source file in
-      let content =
-        if is_image ext then
-          Ui_parts.pressable
-            ~on_press:(fun _ ->
-              show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
-            (Lui_elements.row ~width ~height ~style_class:"asset-container"
-               [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-                  (Lui_elements.image ~url:source ~alt:""
-                    ~width ~height ~loading:`lazy_ [])])
-        else if audio_extension ext || video_extension ext then
-          let source = media_playback_source source in
-          let audio_webm =
-            ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
-            && Platform.is_mac ()
-            && (http_media_url source || Option.is_some (local_webm_path source))
-          in
-          let is_video = video_extension ext && not audio_webm in
-          let label = if is_video || block.Model.block_title = "" then file else block.Model.block_title in
-          let width, height = gallery_media_dimensions ~width ~height block is_video in
-          media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
-            ~ext:(Some ext) ~width ~height ()
-        else
-          let label = if captioned then String.uppercase_ascii ext
-            else Views_wire.asset_file_label ~title:block.Model.block_title ~uuid ~ext in
-          let label_text =
-            if ext = "pdf" then
-              Lui_elements.text ~value:label ~white_space:`nowrap
-                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
-                ~on_press_detail:(fun detail ->
-                  if detail.Lui_protocol.button = 0 then
-                    let mod_click =
-                      if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
-                      else detail.Lui_protocol.modifiers land 1 <> 0
-                    in
-                    open_pdf_asset ~uuid ~ext ~b:block mod_click)
-                []
-            else
-              Lui_elements.text ~value:label ~white_space:`nowrap
-                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
-          in
-          Ui_components.with_props
-            [ Ui_components.Prop.overflow `hidden
-            ; Ui_components.Prop.text_overflow `ellipsis ]
-            label_text
-      in
-      if is_image ext then content
-      else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
-  | _ -> Lui_elements.spacer []
-
-(* minimal asset render — the asset extension tag carries the block
-   uuid + stored file path so the Swift renderer can resolve it *)
-let block_view_content uuid (b : Model.block) : Lui_elements.t =
- Lui_elements.custom (fun context parent ->
-  let ext = Option.value b.Model.block_asset_type ~default:"" in
-  let is_pdf = ext = "pdf" in
-  let filename_attr = "data-pdf-asset-filename" in
-  let open_pdf mod_click = open_pdf_asset ~uuid ~ext ~b mod_click in
-  (* TODO(component): the logseq-div extension element + its
-     click event carry the native asset-resolution contract — the
-     attrs could ride ~data_attrs but the extension tag itself has no
-     kind equivalent *)
-  Lui_elements.mount context ?parent (Logseq_el.el ~tag:"div"
-    ~style_class:
-      "asset-container"
-    ~attrs:
-      ([ ("data-asset-uuid", uuid); ("data-asset-type", ext) ]
-       @ if is_pdf then [ ("data-keep-selection", "true") ] else [])
-    ~events:(if is_pdf then "click" else "")
-    ~on_dom_event:(fun name payload ->
-      if name = "click" && is_pdf then
-        let event = Option.fold ~none:Js.Json.null ~some:Js.Json.parseExn payload in
-        (* The native host also emits a DOM click after the filename press. *)
-        let filename_press =
-          Ui_dom_native.jnum "detail" event > 0.
-          && Option.is_some
-               (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
-                  Platform.get_attribute target filename_attr))
-        in
-        if not filename_press then
-          let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
-          open_pdf (Ui_dom_native.jbool modifier event))
-    [ (if is_pdf then
-         let is_open = function
-           | Some asset -> asset.Model.pdf_block_uuid = Some uuid
-           | None -> false
-         in
-         Lui_elements.text ~value:b.block_title
-           ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
-           ~background:(reactive (fun asset ->
-             if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
-             else "transparent") (Pdf_assets.current_asset_signal context))
-           ~corner_radius:4 ~padding_horizontal:3
-           ~data_attrs:[ filename_attr, "true" ]
-           ~on_press_detail:(fun detail ->
-             if detail.Lui_protocol.button = 0 then
-               let mod_click =
-                 if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
-                 else detail.Lui_protocol.modifiers land 1 <> 0
-               in
-               open_pdf mod_click)
-           []
-       else
-         let file = uuid ^ "." ^ ext in
-         let source =
-           match b.Model.block_asset_url with
-           | Some url when url <> "" -> url
-           | _ -> asset_source file
-         in
-         if is_image ext then begin
-           let clicked = ref None in
-           let open_ () =
-             open_image_lightbox ~numbering:`From_clicked
-               ~selector:".asset-container img"
-               ~clicked:!clicked ~source ~alt:file in
-           let width, height = image_block_dimensions b in
-           let image_node =
-             Lui_elements.custom (fun context parent ->
-               let node =
-                 Lui_elements.mount context ?parent
-                   (Lui_elements.image ~url:source
-                      ~accessibility_identifier:("asset-img-" ^ uuid)
-                      ~alt:file ~width ~height ~loading:`lazy_ [])
-               in
-               (match b.Model.block_asset_width, b.Model.block_asset_height with
-                | None, _ | _, None ->
-                    register_asset_measurement node uuid source;
-                    Signal.on_dispose context.Lui_ui.ui_scope
-                      (fun () -> finish_asset_measurement node)
-                | _ -> ());
-               clicked := Some node;
-               node)
-           in
-           let open_key nav =
-             match nav.Lui_elements.key with
-             | "Enter" | " " -> open_ ()
-             | _ -> ()
-           in
-           let container =
-             if width < 32 || height < 32 then
-               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
-                 ~min_height:32 ~cross:`center ~gap:8
-                 ~on_navigation_key:open_key
-                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
-                     ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
-                     ~background:"var(--lx-gray-02, var(--rx-gray-02))"
-                     ~border_width:1
-                     ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
-                     ~corner_radius:6
-                     [ image_node ]
-                 ; Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-                     ~value:(if b.Model.block_title = "" then file else b.Model.block_title)
-                     ~font_size:"0.8125rem"
-                     ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ]
-             else
-               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
-                 ~on_navigation_key:open_key
-                 [ image_node ]
-           in
-           Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container
-         end
-         else if audio_extension ext || video_extension ext then
-           let source = media_playback_source source in
-           let audio_webm =
-             ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-"
-             && Platform.is_mac ()
-             && (http_media_url source || Option.is_some (local_webm_path source))
-           in
-           let is_video = video_extension ext && not audio_webm in
-           let label = if is_video || b.Model.block_title = "" then file else b.Model.block_title in
-           media_player ~uuid ~source ~label ~is_video ~audio_webm b
-         else Lui_elements.text ~value:file []) ]))
-
-let block_view uuid (b : Model.block) : Lui_elements.t =
-  let content = block_view_content uuid b in
+let with_asset_file uuid (b : Model.block) ~pending content =
   match b.block_asset_type, b.block_asset_url with
   | Some ext, (None | Some "") when ext <> "" ->
       Lui_elements.scoped (fun ctx ->
@@ -1650,26 +1490,465 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
           if Option.is_none existing then request_asset_download repo uuid;
           reactive
             (fun ready ->
-              if ready then content
-              else
-                let message = Lui_elements.text
-                    ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
-                match preview_dimensions b with
-                | Some (width, height) ->
-                    (* A wrapped filename can be taller than the reserved media slot. *)
-                    Lui_elements.column ~width ~min_height:height [message]
-                | None -> message)
+              if ready then content else pending ext file)
             (Signal.value ready))
   | _ -> content
 
-let content_view = block_view
+let file_link ?(gallery = false) ~source ~label (block : Model.block) =
+  let white_space = if gallery then Some `nowrap else None in
+  match block.block_asset_url with
+  | Some url when url <> "" && not (http_media_url url) ->
+      Lui_elements.text ~value:label ?white_space []
+  | _ ->
+      let foreground = "var(--lx-accent-11, var(--ls-link-text-color))" in
+      let on_press () = Platform.open_url source in
+      Ui_components.with_props Render_inline.reference_hover @@
+      if gallery then Lui_elements.text ~value:label ?white_space ~foreground ~on_press []
+      else Lui_elements.link ~url:source ~style_class:"asset-container"
+          ~text:label ~foreground ~on_press []
+
+let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
+  let b = Decode.block_of_wire value in
+  let open_file () =
+    if ext = "pdf" then open_pdf_asset ~shift ~uuid ~ext ~b new_window
+    else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
+  match b.Model.block_asset_url with
+  | Some url when url <> "" ->
+      if ext = "pdf" && (http_media_url url || Option.is_some (Pdf_assets.external_pdf_path url))
+      then open_file ()
+      else if http_media_url url then Plugin_slots.open_link ~shift url
+  | _ ->
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_file ()
+      else request_asset_download (Runtime.repo ()) uuid
+
+let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
+  let block = Decode.block_of_wire value in
+  match block.Model.block_uuid, block.Model.block_asset_type with
+  | Some uuid, Some ext when ext <> "" ->
+      let file = uuid ^ "." ^ ext in
+      let source = match block.Model.block_asset_url with
+        | Some url when url <> "" -> url
+        | _ -> asset_source file in
+      let content =
+        if is_image ext then
+          let thumbnail = Lui_elements.row ~width ~height ~style_class:"asset-container"
+            [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+               (Lui_elements.image ~url:source ~alt:"" ~width ~height ~loading:`lazy_ [])] in
+          if not preview_image then thumbnail else
+          Ui_parts.pressable
+            ~on_press:(fun _ ->
+              show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
+            thumbnail
+        else if audio_extension ext || video_extension ext then
+          let source = media_playback_source source in
+          let audio_webm =
+            ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
+            && Platform.is_mac ()
+            && (http_media_url source || Option.is_some (local_webm_path source))
+          in
+          let is_video = video_extension ext && not audio_webm in
+          let label = if is_video || block.Model.block_title = "" then file else block.Model.block_title in
+          let width, height = gallery_media_dimensions ~width ~height block is_video in
+          media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
+            ~ext:(Some ext) ~width ~height ()
+        else
+          let label = if captioned then String.uppercase_ascii ext
+            else Views_wire.asset_file_label ~title:block.Model.block_title ~uuid ~ext in
+          let truncate = Ui_components.with_props
+            [ Ui_components.Prop.overflow `hidden
+            ; Ui_components.Prop.text_overflow `ellipsis ] in
+          if ext = "pdf" then
+            truncate (Lui_elements.text ~value:label ~white_space:`nowrap
+                ~data_attrs:[ "data-lp-ref", uuid ]
+                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+                ~on_press_detail:(fun detail ->
+                  if detail.Lui_protocol.button = 0 then
+                    let mod_click =
+                      if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                      else detail.Lui_protocol.modifiers land 1 <> 0
+                    in
+                    open_pdf_asset ~shift:(detail.modifiers land 2 <> 0) ~uuid ~ext ~b:block mod_click)
+                [])
+          else with_asset_file uuid block
+            ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
+            (truncate (file_link ~gallery:true ~source ~label block))
+      in
+      if is_image ext then content
+      else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
+  | _ -> Lui_elements.spacer []
+
+let delete_asset uuid =
+  (* Leave file lifetime to graph cleanup so undo can restore the image. *)
+  ignore (Outliner_ops.apply_and_refresh [Outliner_ops.delete_blocks [uuid]])
+
+let image_png : (int -> (unit -> string) option) ref = ref (fun _ -> None)
+
+let copy_image node source =
+  let missing () = Toast.warning (I18n.t1 "asset/missing-file" source) in
+  match Option.bind node !image_png with
+  | None -> missing ()
+  | Some encode ->
+      let copy =
+        let* payload = asset_io encode in
+        let* () = Subs_state.promise_of_task
+          (Platform.clipboard_write_image_png (Bytes.unsafe_of_string payload)) in
+        Toast.success (I18n.t "notification/copied");
+        Js.Promise.resolve () in
+      ignore (Js.Promise.catch (fun error ->
+        Ui_services.log_error ("Image copy failed", error);
+        missing ();
+        Js.Promise.resolve ()) copy)
+
+let show_image_file path =
+  if not (Sys.file_exists path) then Toast.warning (I18n.t1 "asset/missing-file" path)
+  else if not (Sys.win32 || Platform.is_mac ()) then
+    Platform.open_url (Platform.resource_url (Filename.dirname path))
+  else
+    let reveal = asset_io (fun () ->
+      if Sys.win32 then Platform_native.reveal_in_explorer path
+      else let pid = Unix.create_process "/usr/bin/open" [|"open"; "-R"; path|]
+          Unix.stdin Unix.stdout Unix.stderr in
+      if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then failwith "Finder reveal failed") in
+    ignore (Js.Promise.catch (fun error ->
+      Ui_services.log_error ("File reveal failed", error);
+      Toast.warning (I18n.t1 "asset/missing-file" path);
+      Js.Promise.resolve ()) reveal)
+
+let show_asset_in_folder uuid =
+  Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
+  |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
+
+let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
+  let repo = Runtime.repo () in
+  let item ?variant icon key action =
+    Ui_components.dropdown_menu_item ~key ~icon:(`app icon) ~text:(I18n.t key) ?variant
+      ~on_press:(fun _ -> action ()) [] in
+  let align value =
+    Ui_components.dropdown_menu_item ~key:value ~icon:(`app ("layout-align-" ^ value)) ~text:(I18n.t ("asset/align-" ^ value))
+      ~checked:(Option.value b.block_asset_align ~default:"left" = value)
+      ~selection_placement:`trailing ~on_press:(fun _ ->
+        ignore (Outliner_ops.apply_and_refresh
+          ~opts:(Outliner_ops.op_opts "set-block-property")
+          [Outliner_ops.set_block_property uuid "logseq.property.asset/align" (W.Keyword value)])) [] in
+  let open_source = match b.block_asset_url with
+    | None | Some "" ->
+        [item "folder-pin" "asset/show-file-in-folder" (fun () -> show_image_file (Asset_store.asset_path repo file))]
+    | Some url when http_media_url url -> [item "external-link" "asset/open-in-browser" (fun () -> Platform.open_url url)]
+    | Some _ -> [] in
+  let confirm_delete () =
+    Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image")
+      ~desc:(I18n.t "asset/confirm-delete-image-desc")
+      ~destructive:true ~confirm_label:(I18n.t "asset/delete")
+      ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
+  Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
+    ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
+    (Ui_components.dropdown_menu ~min_width:192
+      ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
+        item "copy" "asset/copy" (fun () -> copy_image (image_node ()) source)]
+       @ open_source
+       @ if allow_delete then
+           [ Menu_item.separator ~key:"separator" ()
+           ; item ~variant:`destructive "trash" "asset/delete" confirm_delete ]
+         else []))
+
+let image_alignment (b : Model.block) =
+  match b.block_asset_align with
+  | Some "center" -> `center | Some "right" -> `end_ | _ -> `start
+
+let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
+  let open Lui_elements in
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let width_s = Signal.value width_state in
+  let width = Runtime.signal_get width_state in
+  let grip_width = if width < 48 then 10 else 16 in
+  let main = image_alignment b in
+  (* When the user drags the aligned edge, hold the opposite edge still
+     until release. Centered images instead expand equally on both sides. *)
+  let offset active w =
+    match active, main with
+    | Some (_, `Left, _, start_width), `start -> float_of_int (start_width - w)
+    | Some (_, `Right, _, start_width), `end_ -> float_of_int (w - start_width)
+    | _ -> 0. in
+  let frame_width active w =
+    match active with
+    | Some (_, _, _, start_width) -> w + max 0 (32 - start_width)
+    | None -> max 32 w in
+  let grip_height w = max 30 (image_height b w * 15 / 100) in
+  let grip_y w = float_of_int ((max 32 (image_height b w) - grip_height w) / 2) in
+  let cancel _ =
+    Option.iter (fun (_, _, _, width) -> Runtime.signal_set width_state width)
+      (Runtime.signal_get drag);
+    Runtime.signal_set drag None in
+  let save width =
+    ignore (Outliner_ops.apply_and_refresh
+      ~opts:(Outliner_ops.op_opts "set-block-property")
+      [ Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
+          (W.Map [W.Keyword "width", W.Int width]) ]) in
+  let update finish (detail : Lui_protocol.pointer_detail) =
+    match Runtime.signal_get drag with
+    | None -> ()
+    | Some (origin, side, start_x, start_width) ->
+        if not (Runtime.reload_origin_current origin) || Ui_services.env_publishing () then cancel detail
+        else begin
+          let dx = int_of_float ((detail.x -. start_x) *. (if main = `center then 2. else 1.)) in
+          let minimum = min 60 start_width in
+          let width = max minimum (start_width + (if side = `Left then -dx else dx)) in
+          Runtime.signal_set width_state width;
+          if finish then begin
+            Runtime.signal_set drag None;
+            if width <> start_width then save width
+          end
+        end in
+  let handle side =
+    let name = if side = `Left then "left" else "right" in
+    let grip_x active w =
+      if side = `Left then 0. else float_of_int (frame_width active w - grip_width) in
+    let grip = box ~accessibility_identifier:("asset-resize-" ^ name ^ "-" ^ uuid)
+      ~style_class:"image-resize" ~width:grip_width ~padding_horizontal:((grip_width - 6) / 2)
+      ~opacity:(reactive (fun hover active -> if hover || Option.is_some active then 1. else 0.)
+        (Signal.value hovered) (Signal.value drag))
+      ~pointer_capture:true ~data_attrs:["data-no-dnd", "true"]
+      ~on_pointer_down:(fun detail ->
+        if detail.Lui_protocol.button = 0 then
+          Option.iter (fun origin -> Runtime.signal_set drag
+            (Some (origin, side, detail.x, Runtime.signal_get width_state))) (Runtime.capture_reload_origin ()))
+      ~on_pointer_move:(update false) ~on_pointer_up:(update true)
+      ~on_pointer_cancel:cancel
+      [ Ui_parts.int_prop Lui_protocol.HeightValue
+          ~value:(reactive grip_height width_s)
+          (box ~width:6 ~inert:true ~background:"rgba(0,0,0,0.3)"
+             ~border_color:"#e5e7eb" ~border_width:1 ~corner_radius:3 []) ] in
+    overlay_child ~x:(reactive grip_x (Signal.value drag) width_s) ~y:(reactive grip_y width_s) grip in
+  let preview = Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive frame_width (Signal.value drag) width_s)
+    (overlay [trigger; handle `Left; handle `Right]) in
+  let size = 24 in
+  let menu =
+    (* The native icon trigger has an intrinsic width of 32. Center its
+       glyph and clip both paint and hit testing to the compact frame. *)
+    let surface = "var(--ls-primary-background-color)" in
+    (* The native menu trigger reveals its icon on keyboard focus. *)
+    let icon = Ui_parts.float_prop Lui_protocol.IconOpacity
+      ~value:(reactive (fun hover -> if hover then 1. else 0.) (Signal.value hovered))
+      (Ui_components.with_props [Ui_components.Prop.background "transparent"] action_menu) in
+    Ui_components.with_props [Ui_components.Prop.overflow `hidden] @@
+    column ~main:`center ~cross:`center ~width:size ~height:size ~corner_radius:5
+      ~background:(reactive (fun hover -> if hover then surface else "transparent")
+        (Signal.value hovered))
+      [icon] in
+  let children =
+    if width < 64 || image_height b width < 48 then [preview; menu]
+    else [preview; Ui_components.with_props
+      [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
+       Ui_components.Prop.inset_right 4.] menu] in
+  let asset = Ui_components.with_props [Ui_components.Prop.position `relative] @@
+    row ~cross:`center ~gap:4
+      ~on_pointer_enter:(fun () -> Runtime.signal_set hovered true)
+      ~on_pointer_leave:(fun () -> Runtime.signal_set hovered false)
+      children in
+  Ui_parts.float_prop Lui_protocol.InsetLeft
+    ~value:(reactive offset (Signal.value drag) width_s)
+    (Ui_components.with_props [Ui_components.Prop.position `relative] @@
+     row ~main ~cross:`center [asset])
+
+let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
+ Lui_elements.custom (fun context parent ->
+  let ext = Option.value b.Model.block_asset_type ~default:"" in
+  let is_pdf = ext = "pdf" in
+  let file_title = not (is_pdf || is_media ext) in
+  let filename_attr = "data-pdf-asset-filename" in
+  let open_pdf = open_pdf_asset ~uuid ~ext ~b in
+  (* TODO(component): the logseq-div extension element + its
+     click event carry the native asset-resolution contract — the
+     attrs could ride ~data_attrs but the extension tag itself has no
+     kind equivalent *)
+  (* Title flow hit-tests wrapped links one line at a time. *)
+  Lui_elements.mount context ?parent (Logseq_el.el ~tag:(if file_title then "span" else "div")
+    ~style_class:(if file_title then "block-title-wrap" else "asset-container")
+    ~attrs:
+      ([ ("data-asset-uuid", uuid); ("data-asset-type", ext) ]
+       @ if is_pdf then [ ("data-keep-selection", "true") ] else [])
+    ~events:(if is_pdf then "click auxclick" else "")
+    ~on_dom_event:(fun name payload ->
+      if is_pdf then
+        let event = Option.fold ~none:Js.Json.null ~some:Js.Json.parseExn payload in
+        let filename_target =
+          Option.is_some
+            (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
+               Platform.get_attribute target filename_attr))
+        in
+        match name with
+        | "click" ->
+            (* The native host also emits a DOM click after the filename press. *)
+            let filename_press =
+              Ui_dom_native.jnum "detail" event > 0. && filename_target
+            in
+            if not filename_press then
+              let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
+              open_pdf ~shift:(Ui_dom_native.jbool "shiftKey" event) (Ui_dom_native.jbool modifier event)
+        | "auxclick" when Ui_dom_native.jnum "button" event = 1. && filename_target ->
+            Platform.request_prevent ();
+            Platform.request_stop ();
+            (match b.block_asset_url with
+             | Some url when pdf_requires_browser uuid url -> Platform.open_url url
+             | _ -> !Pdf_state.open_tab uuid)
+        | _ -> ())
+    [ (if is_pdf then
+         let is_open = function
+           | Some asset -> asset.Model.pdf_block_uuid = Some uuid
+           | None -> false
+         in
+         Ui_components.with_props (Ui_components.Prop.cursor `pointer :: Render_inline.reference_hover) @@
+         Lui_elements.text ~value:b.block_title
+           ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+           ~background:(reactive (fun asset ->
+             if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
+             else "transparent") (Pdf_assets.current_asset_signal context))
+           ~corner_radius:4 ~padding_horizontal:3
+           ~data_attrs:[ filename_attr, "true"; "data-lp-ref", uuid ]
+           ~on_press_detail:(fun detail ->
+             if detail.Lui_protocol.button = 0 then
+               let mod_click =
+                 if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                 else detail.Lui_protocol.modifiers land 1 <> 0
+               in
+               open_pdf ~shift:(detail.modifiers land 2 <> 0) mod_click)
+           []
+       else
+         let file = uuid ^ "." ^ ext in
+         let source =
+           match b.Model.block_asset_url with
+           | Some url when url <> "" -> url
+           | _ -> asset_source file
+         in
+         if is_image ext then begin
+           let clicked = ref None in
+           (* Reconciliation can retain the previous image instead of the
+              node allocated when its dimensions were updated. *)
+           let mounted_image () =
+             Option.map (Lui_runtime.canonical_node context.Lui_ui.ui_application) !clicked
+           in
+           let open_ () =
+             open_image_lightbox ~numbering:`From_clicked
+               ~selector:".asset-container img"
+               ~clicked:(mounted_image ()) ~source ~alt:file in
+           let width, height = image_block_dimensions b in
+           let width_state = Signal.state context.ui_scheduler width in
+           let drag = Signal.state context.ui_scheduler None in
+           let image_node =
+             Lui_elements.custom (fun context parent ->
+               let node =
+                 Lui_elements.mount context ?parent
+                   (Ui_components.with_props
+                      [ Ui_components.Prop.image_fit `fit
+                      ; Ui_components.Prop.accessibility_label
+                          (if b.block_title = "" then file else b.block_title) ] @@
+                    Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:(Signal.value width_state)
+                    (Ui_parts.int_prop Lui_protocol.HeightValue
+                      ~value:(reactive (image_height b) (Signal.value width_state))
+                    (Lui_elements.image ~url:source
+                      ~data_attrs:(reactive (function
+                        | None -> [] | Some _ -> ["data-asset-resizing", "true"]) (Signal.value drag))
+                      ~accessibility_identifier:("asset-img-" ^ uuid)
+                      ~corner_radius:4 ~background:Render_inline.image_backdrop
+                      ~alt:"" ~loading:`lazy_ [])))
+               in
+               (match b.Model.block_asset_width, b.Model.block_asset_height with
+                | None, _ | _, None ->
+                    register_asset_measurement node uuid source;
+                    Signal.on_dispose context.Lui_ui.ui_scope
+                      (fun () -> finish_asset_measurement node)
+                | _ -> ());
+               clicked := Some node;
+               node)
+           in
+           let open_key nav =
+             match nav.Lui_elements.key with
+             | "Enter" | " " -> open_ ()
+             | _ -> ()
+           in
+           let tiny = width < 32 || height < 32 in
+           let container =
+             if tiny then
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~min_height:32 ~cross:`center ~gap:8
+                 ~on_navigation_key:open_key
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                     ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
+                     ~background:"var(--lx-gray-02, var(--rx-gray-02))"
+                     ~border_width:1
+                     ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
+                     ~corner_radius:6
+                     [ image_node ] ]
+             else
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~on_navigation_key:open_key
+                 [ image_node ]
+           in
+           let lightbox_target child = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) child in
+           let preview = lightbox_target container in
+           if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
+           let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
+         end
+         else if audio_extension ext || video_extension ext then
+           let source = media_playback_source source in
+           let audio_webm =
+             ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-"
+             && Platform.is_mac ()
+             && (http_media_url source || Option.is_some (local_webm_path source))
+           in
+           let is_video = video_extension ext && not audio_webm in
+           let label = if is_video || b.Model.block_title = "" then file else b.Model.block_title in
+           media_player ~uuid ~source ~label ~is_video ~audio_webm b
+         else
+           let label = Views_wire.asset_file_label ~title:b.block_title ~uuid ~ext in
+           file_link ~source ~label b) ]))
+
+let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
+  let pending ext file =
+    let missing = I18n.t1 "asset/missing-file" ("assets/" ^ file) in
+    match preview_dimensions b with
+    | Some (width, height) when is_image ext ->
+        Lui_elements.row ~width:(max 32 width) ~height:(max 32 height)
+          ~background:Render_inline.image_backdrop ~corner_radius:4
+          ~main:`center ~cross:`center
+          [ Lui_elements.icon ~name:(`app "photo") ~point_size:16
+              ~foreground:"var(--ls-secondary-text-color)" ~tooltip:missing [] ]
+    | Some (width, height) ->
+        (* A wrapped filename can be taller than the reserved media slot. *)
+        Lui_elements.column ~width ~min_height:height [Lui_elements.text ~value:missing []]
+    | None -> Lui_elements.text ~value:missing []
+  in
+  let content = block_view_content ~image_mode uuid b in
+  (* Keep the edit-excluded asset container as narrow as the filename. *)
+  let content = match b.block_asset_type with
+    | Some ext when not (is_media ext) -> Lui_elements.column ~cross:`start [content]
+    | _ -> content
+  in
+  with_asset_file uuid b ~pending content
+
+let block_view = asset_view ~image_mode:`Editable
+let content_view = asset_view ~image_mode:`Read_only
+
+let reference_view kind uuid (b : Model.block) =
+  let preview = asset_view ~image_mode:(`Reference kind) uuid b in
+  match kind, b.block_asset_type with
+  | Render_inline.Editor_reference, Some ext when is_image ext ->
+      let title = if String.trim b.block_title = "" then uuid ^ "." ^ ext else b.block_title in
+      Lui_elements.text ~value:("[[" ^ title ^ "]]") []
+  | (Standalone_reference | Inline_reference), Some ext when is_image ext ->
+      (* Keep the image hit target tight and leave space to edit the block,
+         even when the image fills the available width. *)
+      Ui_components.with_props [Ui_components.Prop.padding_bottom 8] @@
+      Lui_elements.column ~container_relative_frame:`horizontal ~cross:(image_alignment b) [preview]
+  | _ -> preview
 
 let installed = ref false
 
 let install () =
   if not !installed then begin
     installed := true;
-    Render_inline.inline_asset_renderer := Some block_view;
+    Render_inline.inline_asset_renderer := Some reference_view;
     Editor_actions.upload_file_snapshots := upload_file_snapshots;
     (* "upload" is dispatched by the shared editor command dispatcher —
        Editor_cmds calls pick_files through the installed host *)
@@ -1696,15 +1975,3 @@ let install () =
             | _ -> ())
         | _ -> ())
   end
-
-let delete_asset uuid =
-  let ext =
-    match Editor_state.find uuid with
-    | Some b -> Option.value b.Model.block_asset_type ~default:""
-    | None -> ""
-  in
-  if ext <> "" then
-    ignore (Asset_store.delete_asset ~repo:(Runtime.repo ()) ~name:(uuid ^ "." ^ ext));
-  ignore
-    (Outliner_ops.apply_and_refresh
-       [ Outliner_ops.delete_blocks [ uuid ] ])

@@ -3,8 +3,8 @@ module S = String
 type 'a capability = Supported of 'a | Unavailable
 type host = {
   clipboard_write : string -> unit;
-  open_right_sidebar : string -> unit;
   pick_files : unit -> unit;
+  show_file_in_folder : (string -> unit) capability;
   exec_plugin_ctx :
     (uuid:string -> plugin:string -> key:string -> unit) capability;
   report_error : string -> string -> unit;
@@ -18,6 +18,7 @@ type outcome =
 val installed : host option ref
 val install_host : host -> unit
 val get_blocks : string -> string list -> W.t list Js.Promise.t
+val toggle_numbered_list : string list -> unit
 val cycle_todos : string list -> unit
 val run :
   scope:string ->

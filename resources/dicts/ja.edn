@@ -232,7 +232,6 @@
  :cmdk.action/create "作成"
  :cmdk.action/filter "フィルター"
  :cmdk.action/open "開く"
- :cmdk.action/open-in-sidebar "サイドバーで開く"
  :cmdk.action/search "検索"
  :cmdk.action/trigger "実行"
 
@@ -272,7 +271,6 @@
  :cmdk.tip/clear-filter "{1} を押して検索フィルターをクリア"
  :cmdk.tip/filter-results "{1} を押して検索結果をフィルター"
  :cmdk.tip/label "ヒント："
- :cmdk.tip/open-sidebar "{1} を押してサイドバーで検索を開く"
 
  :collaboration/email-address "メールアドレス"
  :collaboration/invite "招待"
@@ -339,7 +337,6 @@
  :command.editor/insert-link "リンク挿入"
  :command.editor/insert-youtube-timestamp "YouTubeのタイプスタンプを挿入"
  :command.editor/italics "斜体"
- :command.editor/jump "ブロックにジャンプ"
  :command.editor/kill-line-after "カーソルより後ろの行を削除"
  :command.editor/kill-line-before "カーソルより前の行を削除"
  :command.editor/left "カーソルを左へ"
@@ -349,8 +346,6 @@
  :command.editor/new-block "新しいブロック"
  :command.editor/new-line "新しい行"
  :command.editor/open-edit "選択したブロックを編集"
- :command.editor/open-link-in-sidebar "サイドバーでリンクを開く"
- :command.editor/open-selected-blocks-in-sidebar "選択したブロックをサイドバーで開く"
  :command.editor/outdent "アウトデント"
  :command.editor/paste-text-in-one-block-at-point "カーソル位置へ文字列として貼り付け"
  :command.editor/quick-add "クイック追加"
@@ -414,9 +409,6 @@
 
  :command.shell/run "Gitコマンドを実行"
 
- :command.sidebar/clear "右サイドバーの内容を全てクリア"
- :command.sidebar/close-top "右サイドバーの一番上の項目を閉じる"
- :command.sidebar/open-today-page "サイドバーで今日のページを開く"
 
  :command.ui/clear-all-notifications "すべての通知をクリア"
  :command.ui/customize-appearance "外観をカスタマイズ"
@@ -426,11 +418,9 @@
  :command.ui/install-plugins-from-file "プラグインをplugins.ednからインストール"
  :command.ui/select-theme-color "テーマカラーを選択"
  :command.ui/toggle-brackets "括弧の表示を切替"
- :command.ui/toggle-contents "目次の表示/非表示"
  :command.ui/toggle-document-mode "ドキュメントモードの切り替え"
  :command.ui/toggle-help "ヘルプの表示／非表示"
  :command.ui/toggle-left-sidebar "左サイドバーを開閉"
- :command.ui/toggle-right-sidebar "右サイドバーを開閉"
  :command.ui/toggle-settings "設定を開く"
  :command.ui/toggle-theme "テーマの切り替え"
  :command.ui/toggle-wide-mode "ワイドモードの切り替え"
@@ -810,8 +800,6 @@
  :help/inline-math-example-prefix "インライン"
  :help/learn-more "詳しく見る"
  :help/markdown-syntax "マークダウン文法"
- :help/open-link-in-sidebar "サイドバーでリンクを開く"
- :help/open-link-in-sidebar-action "Shift+参照をクリック"
  :help/privacy "プライバシーポリシー"
  :help/reference-autocomplete "ページ参照の自動補完"
  :help/release-notes "リリースノート"
@@ -873,9 +861,7 @@
  :import/cannot-import-block-into-non-block-entity "ブロック以外のエンティティにブロックをインポートできません。他の場所にインポートしてください。"
  :import/copying-assets "アセットをコピー中"
  :import/db-edn-desc "DBグラフのEDNエクスポートを新しいDBグラフにインポート"
- :import/db-edn-title "EDNからDBグラフ"
  :import/debug-transit-desc "デバッグ用transitファイルを新しいDBグラフにインポート"
- :import/debug-transit-title "デバッグTransit"
  :import/default-db-graph-behavior "データベースグラフのデフォルト動作"
  :import/empty-graph-name "グラフ名を空にすることはできません。"
  :import/error-block-location "{1}（ブロック：{2}）"
@@ -917,7 +903,6 @@
  :import/report-title "インポートレポート"
  :import/report-truncated (fn [shown total] (str "全" total "件中、最初の" shown "件を表示しています。完全なリストはレポートをダウンロードしてください。"))
  :import/report-validation-errors "無効なブロック"
- :import/scan-empty "対応が必要な項目はありません。このフォルダはすべてインポートできそうです。"
  :import/scan-failed "フォルダのスキャンに失敗しました"
  :import/scan-org-notice "{1}個のorgファイルをMarkdownとしてインポートします"
  :import/scan-summary "{1}ページ、{2}ブロック、{3}件の日誌が見つかりました"
@@ -1062,7 +1047,6 @@
  :nav/graph "グラフ"
  :nav/help "ヘルプ"
  :nav/home "ホーム"
- :nav/invalid-jump-error "無効なジャンプ"
  :nav/journals "日誌"
  :nav/plugins "プラグイン"
  :nav/search "検索"
@@ -1079,11 +1063,6 @@
 
  :notification/copied "コピーしました"
 
- :onboarding.import/desc "EDN、Markdown形式のいずれかであればLogseqはうまく処理できます。"
- :onboarding.import/sqlite-desc "SQLiteデータベースからインポート"
- :onboarding.import/title "既に持っている読み込みたいノートはありますか？"
-
- :onboarding.import-option/desc "これは後にアプリ内で行うこともできます。"
  :onboarding.import-option/title "既に存在するノートを読み込む"
 
  :onboarding.setup/desc "はじめに、あなたの考えやアイデア、ノートを保存しておくためのフォルダを選択する必要があります。"
@@ -1690,8 +1669,6 @@
  :settings.advanced/auto-updater "自動更新"
  :settings.advanced/developer-mode "開発者モード"
  :settings.advanced/developer-mode-desc "開発者モードはコントリビューターと機能拡張の開発者がLogseqとの統合をより効率的にテストする助けになります。"
- :settings.advanced/disable-sentry "使用状況データと診断内容をLogseqへ送信します。"
- :settings.advanced/disable-sentry-desc "Logseqはあなたのローカルなグラフを決して取得しませんし、あなたのデータを売ることも決してありません。 "
  :settings.advanced/network-proxy "ネットワークプロキシ"
  :settings.advanced/server-url-warning "Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。"
 
@@ -1787,19 +1764,6 @@
  :sidebar.left/navigations "ナビゲーション"
  :sidebar.left/recent-pages "最近のページ"
 
- :sidebar.right/close "閉じる"
- :sidebar.right/close-all "全て閉じる"
- :sidebar.right/close-others "他を全て閉じる"
- :sidebar.right/collapse "折り畳む"
- :sidebar.right/collapse-all "全て折り畳む"
- :sidebar.right/collapse-others "他を全て折り畳む"
- :sidebar.right/expand "展開する"
- :sidebar.right/expand-all "全て展開する"
- :sidebar.right/more "もっと"
- :sidebar.right/open "サイドバーで開く"
- :sidebar.right/open-as-page "ページとして開く"
- :sidebar.right/resize-handle "右サイドバーのサイズ変更"
- :sidebar.right/toggle "右サイドバーを開閉"
 
  :storage/invalid-data-writing "無効なデータの書き込みです。"
  :storage/sqlitedb-error "SQLiteDB エラー: {1}"
@@ -1811,7 +1775,7 @@
  :storage.recycle/page-deleted-at "ページが削除されました {1}"
  :storage.recycle/readonly "ごみ箱（読み取り専用）"
  :storage.recycle/restore "復元"
- :storage.recycle/retention-desc "削除されたページとブロックは、復元されるか、30 日後に自動でガベージコレクトされるまでここに残ります。"
+ :storage.recycle/retention-desc "削除されたページは、復元されるか 30 日後に自動でガベージコレクトされるまでここに残ります。通常のブロック削除は元に戻せません。"
  :storage.recycle/title "ごみ箱"
 
  :sync/assets-downloading "アセットをダウンロード中"

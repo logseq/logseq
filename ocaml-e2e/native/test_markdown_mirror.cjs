@@ -70,7 +70,7 @@ test('native snapshots and Markdown Mirror survive restart', () => withHost(asyn
   await openFeatures();
   await click({ identifier: 'markdown-mirror-regenerate' });
   await until(() => existsSync(join(mirror, 'pages', 'Contents.md')));
-  await fixture.restart();
+  await fixture.restart({ expectedRoute: '/settings' });
   await edit(11);
   await until(() => existsSync(journal(11)) && readFileSync(journal(11), 'utf8').includes('mirror text 11'));
   assert.deepEqual(snapshots(), first);

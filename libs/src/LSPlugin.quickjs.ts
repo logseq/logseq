@@ -1,3 +1,5 @@
+import type { LayoutProvider, SidebarProvider } from './LSPlugin.workspace'
+export type { LayoutProvider, SidebarProvider, TabViewport, TabWindow } from './LSPlugin.workspace'
 import type { BlockEntity, PageEntity } from './LSPlugin.entities'
 export type {
   EntityID,
@@ -112,7 +114,8 @@ export interface QuickjsConsole {
 }
 
 declare global {
-  const console: QuickjsConsole
+  interface Console extends QuickjsConsole {}
+  var console: Console
 }
 
 const capabilityNames = [
@@ -121,7 +124,9 @@ const capabilityNames = [
   'graph_read',
   'db_query',
   'graph_write',
+  'assets',
   'network',
+  'local_services',
 ] as const
 
 export type QuickjsCapability = (typeof capabilityNames)[number]
@@ -147,6 +152,11 @@ export interface PortablePluginInfo {
   readonly id: string
   readonly runtime: 'quickjs'
   readonly grantedCapabilities: readonly QuickjsCapability[]
+  readonly workspace?: {
+    readonly version: number
+    readonly operations: readonly string[]
+    readonly granted: boolean
+  }
 }
 
 export interface PortablePageMetadata {
@@ -172,6 +182,46 @@ export interface DBChange {
   txData: IDatom[]
   txMeta?: TransactionMeta
   truncated?: boolean
+}
+
+export interface WorkspaceTab {
+  readonly id: number
+  readonly index: number
+  readonly active: boolean
+  readonly split: boolean
+  readonly closable: boolean
+}
+export type Rating = 'again' | 'hard' | 'good' | 'easy'
+export interface AnswerFooter {
+  readonly ratings: readonly Rating[]
+  readonly split: boolean
+}
+export interface FooterPresentation {
+  readonly ratings: readonly Rating[]
+  readonly showIntervals: boolean
+}
+
+export interface LayoutSize { readonly width: number; readonly height: number }
+export interface LayoutFrame extends LayoutSize { readonly x: number; readonly y: number }
+/** Pure synchronous callbacks. Coordinates are logical units in child order. */
+export interface ColumnLayout {
+  widths(input: { width: number; count: number }): readonly number[]
+  layout(input: { width: number; sizes: readonly LayoutSize[] }): {
+    height: number
+    frames: readonly LayoutFrame[]
+  }
+}
+
+type WorkspaceRequests = {
+  'ui.layout': {
+    [K in keyof ColumnLayout]: { method: K; input: Parameters<ColumnLayout[K]>[0] }
+  }[keyof ColumnLayout]
+  layout: {
+    [K in keyof LayoutProvider]: { method: K; input: Parameters<LayoutProvider[K]>[0] }
+  }[keyof LayoutProvider]
+  sidebar: { method: 'sections'; input: Record<string, never> }
+  'workspace.tab': { method: 'badge'; input: WorkspaceTab }
+  'flashcards.answer.footer': { method: 'ratings'; input: AnswerFooter }
 }
 
 export interface QuickjsHost {
@@ -246,6 +296,7 @@ export interface QuickjsHost {
     identity: Identity
   ): Promise<BlockEntity | null>
   datascriptQuery(query: string, inputs: Data[]): Promise<Data>
+  queryWindow(request: Data[]): Promise<Data>
   querySimple(request: Data): Promise<Data>
   log(level: LogLevel, text: string): Promise<void>
   registerEditorCommand(
@@ -267,12 +318,21 @@ export interface QuickjsHost {
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
   navigate(target: Data): Promise<void>
-  openInSidebar(target: Data): Promise<void>
   navigateBack(): Promise<void>
   navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
+  workspace(op: string, id: string, before: string): Promise<Data>
+  registerWorkspaceProvider<K extends keyof WorkspaceRequests>(
+    kind: K, key: string, project: (request: WorkspaceRequests[K]) => unknown
+  ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  processExec(command: string, args: string[]): Promise<Data>
+  processSpawn(command: string, args: string[]): Promise<Data>
+  socketConnect(url: string): Promise<Data>
+  channelWrite(id: number, binary: boolean, data: string): Promise<void>
+  channelTimer(ms: number): Promise<Data>
+  channelClose(id: number): Promise<void>
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
   networkCancelStream(streamId: number): Promise<Data>
@@ -289,6 +349,27 @@ export interface SettingSchemaEntry {
   readonly choices?: readonly string[]
 }
 
+export interface PaneDescriptor {
+  readonly key: string
+  readonly title: string
+  /** Allow a scoped caller to discover and open this pane. */
+  readonly agentOpen?: boolean
+}
+export interface PaneView {
+  readonly visible: boolean
+  readonly focused: boolean
+  /** The native content area, in logical pixels. Null until the first frame. */
+  readonly size: { readonly width: number; readonly height: number } | null
+}
+export interface PaneInstance {
+  /** Opaque and unique within this plugin activation. */
+  readonly id: string
+  /** Workspace pane ID for this opening on v3 hosts. */
+  readonly paneId?: string
+  onViewChange(listener: (view: PaneView) => void): () => void
+  onClose(dispose: () => void): void
+}
+
 export interface UiSurfaceDescriptor {
   readonly key: string
   readonly title: string
@@ -303,6 +384,7 @@ export interface UiSurfaceDescriptor {
   readonly chrome?: 'framed' | 'frameless'
 }
 
+export type UiView = () => UiTree | Promise<UiTree>
 export type UiEventHandler = (args: Data) => unknown
 export interface UiKeyEvent {
   readonly key: string
@@ -370,6 +452,78 @@ export interface UiDragEvent {
   readonly targetWidth?: number | null
   readonly targetHeight?: number | null
 }
+const buttonVariants = [
+  'default', 'primary', 'secondary', 'outline', 'ghost', 'destructive',
+  'accent', 'danger', 'warning', 'info', 'success',
+] as const
+export type ButtonVariant = typeof buttonVariants[number]
+
+type ReactiveValue<T> = T | StateRef<T>
+
+export type StackProps = {
+  gap?: ReactiveValue<number>
+  padding?: ReactiveValue<number>
+  paddingHorizontal?: ReactiveValue<number>
+  paddingVertical?: ReactiveValue<number>
+  main?: ReactiveValue<'start' | 'center' | 'end' | 'space-between'>
+  cross?: ReactiveValue<'start' | 'center' | 'end'>
+  background?: ReactiveValue<string>
+  borderColor?: ReactiveValue<string>
+  borderWidth?: ReactiveValue<number>
+  cornerRadius?: ReactiveValue<number>
+  shadow?: ReactiveValue<boolean>
+  /** Omit dimensions to fit the parent. Explicit sizes are integer pixels. */
+  width?: ReactiveValue<number>
+  maxWidth?: ReactiveValue<number>
+  height?: ReactiveValue<number>
+  widthViewport?: ReactiveValue<number>
+  heightViewport?: ReactiveValue<number>
+  shrink?: ReactiveValue<number>
+  children?: UiTree[]
+}
+export type RowProps = StackProps & { flexWrap?: ReactiveValue<boolean> }
+
+export type TextProps = {
+  content: ReactiveValue<string>
+  size?: ReactiveValue<number>
+  weight?: ReactiveValue<number>
+  /** Absolute line height in pixels. Omit for the theme default. */
+  lineHeight?: ReactiveValue<number>
+  color?: ReactiveValue<string>
+  mono?: ReactiveValue<boolean>
+  align?: ReactiveValue<'start' | 'center' | 'end'>
+}
+
+export type ActionCardProps = {
+  title: string
+  body?: string
+  actions?: readonly { label: string; variant?: ButtonVariant; onPress: () => unknown }[]
+}
+
+export type NavigationItem = {
+  /** Stable across selection, filtering and reordering. */
+  readonly id: string
+  readonly label: string
+  readonly icon?: string
+}
+
+export type ShortcutDockProps = {
+  items: readonly NavigationItem[]
+  onSelect: (id: string) => unknown
+}
+
+export type TabListProps = ShortcutDockProps & {
+  selected?: string
+  /** Displayed as supplied. Include a count here if useful. */
+  heading?: string
+  /** Up to three icon buttons beside the collapsible heading. Labels are also tooltips. */
+  headingActions?: readonly { label: string; icon: string; onPress: () => unknown }[]
+  emptyLabel?: string
+  onClose?: (id: string) => unknown
+  /** Move id to the position occupied by targetId before the move. */
+  onReorder?: (id: string, targetId: string) => unknown
+}
+
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -389,8 +543,8 @@ export type UiPathCommand =
     }
 
 export class PluginError extends Error {
-  constructor(readonly code: ErrorCode) {
-    super(code)
+  constructor(readonly code: ErrorCode, detail?: string) {
+    super(detail ? code + ': ' + detail : code)
     this.name = 'PluginError'
   }
 }
@@ -710,7 +864,18 @@ function pluginInfo(value: PortablePluginInfo): Readonly<PortablePluginInfo> {
   ) {
     failure('Invalid_request')
   }
+  const workspace = value.workspace
+  if (workspace !== undefined && (
+    !Number.isSafeInteger(workspace?.version) || workspace.version < 1 ||
+    !Array.isArray(workspace.operations) ||
+    workspace.operations.some(name => typeof name !== 'string') ||
+    workspace.granted !== grants.includes('editor_command')
+  )) failure('Invalid_request')
   return surface({
+    workspace: workspace && Object.freeze({
+      version: workspace.version, granted: workspace.granted,
+      operations: Object.freeze([...workspace.operations]),
+    }),
     id: value.id,
     runtime: value.runtime,
     grantedCapabilities: Object.freeze([...grants]),
@@ -761,9 +926,35 @@ function call<T>(action: (host: QuickjsHost) => Promise<T>): Promise<T> {
   return track(task)
 }
 
+type ExternalModel = Record<string, (payload: string | null) => unknown>
+type CommandContext = { pid: string; key: string; args: [string | null] }
+const models = new Map<string, ExternalModel[string]>()
+
+function subscribeModels() {
+  return onHostEvent('external-model', ({ key, payload }) => {
+    if (typeof key === 'string' && (typeof payload === 'string' || payload === null))
+      return models.get(key)?.(payload)
+  })
+}
+
+function provideModel(model: ExternalModel) {
+  const first = !models.size
+  for (const [key, handler] of Object.entries(model)) {
+    if (typeof handler === 'function') models.set(key, handler)
+  }
+  if (first && models.size && initialized && !activating) void subscribeModels()
+  return logseq
+}
+
 function ready(
+  modelOrCallback?: ExternalModel | ((info: PortablePluginInfo) => unknown),
   callback?: (info: PortablePluginInfo) => unknown
 ): Promise<void> {
+  if (typeof modelOrCallback === 'function') callback = modelOrCallback
+  else if (modelOrCallback && typeof modelOrCallback === 'object')
+    provideModel(modelOrCallback)
+  else if (modelOrCallback !== undefined)
+    return Promise.reject(new PluginError('Unsupported'))
   if (callback !== undefined && typeof callback !== 'function') {
     return Promise.reject(new PluginError('Unsupported'))
   }
@@ -990,21 +1181,41 @@ function commitHandlers(
   releaseSlots(released)
 }
 
+// The host can queue edits while an earlier event publishes a new tree.
+// Keep live fields addressable across updates, but never recycle a retired
+// ID into a different control or a later mount.
+type PaneActions = { actions: Map<number, UiEventHandler>; fields: Map<string, number> }
+let nextPaneAction = 0
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
   path: string[],
-  pending: Map<string, UiEventHandler>
+  pending: Map<string, UiEventHandler> | PaneActions,
+  reads: Set<object>
 ): Promise<Data> {
   if (depth > 64) failure('Resource_limit')
   if (
     node !== null &&
     typeof node === 'object' &&
     stateRefs.has(node as object)
-  )
-    return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
-  if (typeof node === 'function')
+  ) {
+    reads.add(node)
+    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending, reads)
+  }
+  if (typeof node === 'function') {
+    if ('actions' in pending) {
+      if (pending.actions.size >= 1024)
+        throw new RangeError('A pane can have at most 1024 actions. Render fewer rows at once.')
+      const key = slotKey(path)
+      if (pending.fields.has(key)) throw new RangeError('Duplicate button actionKey in one surface.')
+      const slot = panelBindings.get(path[0])?.pane?.fields.get(key) ?? ++nextPaneAction
+      pending.fields.set(key, slot)
+      pending.actions.set(slot, node as UiEventHandler)
+      return { slot }
+    }
     return { slot: await slotFor(path, node as UiEventHandler, pending) }
+  }
   if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
@@ -1018,7 +1229,7 @@ async function serializeUiTree(
     if (node.length > 512) failure('Resource_limit')
     const out: Data[] = []
     for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending))
+      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending, reads))
     return out
   }
   if (typeof node === 'object') {
@@ -1031,7 +1242,17 @@ async function serializeUiTree(
       /* Optional props authored as undefined are omitted, matching data(). */
       const value = (node as { [key: string]: unknown })[key]
       if (value === undefined) continue
-      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending)
+      if (key === 'actionKey' && (node as UiProps).type === 'button') continue
+      let child = [...path, key]
+      // Only an explicit target can keep a press live across list edits.
+      // Continuous input events retain their path.
+      if (key === 'onPress') {
+        const target = (node as UiProps).actionKey
+        child = typeof target === 'string'
+          ? [path[0], 'button', target]
+          : [path[0], 'press', String(++nextPaneAction)]
+      }
+      out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
     }
     return out
   }
@@ -1046,25 +1267,17 @@ export interface StateRef<T> {
   value: T
 }
 
-const panelBindings = new Map<string, () => unknown>()
+type Binding = { build: () => unknown; reads: Set<object> | null; pane?: PaneActions }
+const panelBindings = new Map<string, Binding>()
+const dirtySurfaces = new Set<string>()
+let currentReads: Set<object> | undefined
+let revision = 0
+const stateRefs = new WeakMap<object, number>()
 let renderQueued = false
-/* Set when a state write lands during a pass: the pass re-runs instead of a
-   second pass racing it. Two passes in flight could deliver an older tree after
-   a newer one and leave the host showing stale content. */
-let renderDirty = false
-/* A state write outside a host invocation has no turn to serialize in: the
-   runtime only executes while the host drives it. Remember the write and push
-   it at the end of the next invocation instead of dropping the render. */
-let renderDeferred = false
 
 function scheduleRender(): void {
-  if (panelBindings.size === 0) return
-  if (!activeHost) {
-    renderDeferred = true
-    return
-  }
-  renderDirty = true
-  if (renderQueued) return
+  // Writes outside a host invocation remain queued until the next turn.
+  if (!activeHost || renderQueued || !dirtySurfaces.size) return
   renderQueued = true
   track(Promise.resolve().then(runRender))
 }
@@ -1074,51 +1287,88 @@ function scheduleRender(): void {
    initial, explicit and reactive updates share one cleanup path. */
 async function publishTree(
   surface: string,
-  build: () => unknown | Promise<unknown>
+  build: () => unknown,
+  reactive = false,
+  dispatched = false
 ): Promise<void> {
-  const pending = new Map<string, UiEventHandler>()
+  const pending = dispatched
+    ? { actions: new Map<number, UiEventHandler>(), fields: new Map<string, number>() }
+    : new Map<string, UiEventHandler>()
+  const reads = new Set<object>()
+  const started = revision
   try {
-    const tree = await serializeUiTree(await build(), 0, [surface], pending)
+    let result: unknown
+    currentReads = reads
+    try {
+      result = build()
+    } finally {
+      currentReads = undefined
+    }
+    // Reads after an await cannot be attributed to a single concurrent view.
+    const asyncView = typeof (result as PromiseLike<unknown> | null)?.then === 'function'
+    const tree = await serializeUiTree(await result, 0, [surface], pending, reads)
     await call((host) => host.setUiTree(surface, tree))
-    commitHandlers(surface, pending)
+    if (!('actions' in pending)) commitHandlers(surface, pending)
+    else if (!reactive) {
+      const binding = panelBindings.get(surface)
+      if (binding) binding.pane = pending
+    }
+    if (reactive) {
+      const pane = 'actions' in pending ? pending : undefined
+      panelBindings.set(surface, { build, reads: asyncView ? null : reads, pane })
+      // A write can land before the first binding exists, or while the next
+      // tree is switching to a previously unread state ref.
+      if (revision !== started && (asyncView || [...reads].some(ref => stateRefs.get(ref)! > started))) {
+        dirtySurfaces.add(surface)
+        scheduleRender()
+      }
+    }
   } catch (error) {
-    rollbackHandlers(surface, pending)
+    if (!('actions' in pending)) rollbackHandlers(surface, pending)
+    // The native Resource_limit code retires the entire runtime. A rejected
+    // view is recoverable and should leave its siblings running.
+    else if (error instanceof PluginError && error.code === 'Resource_limit')
+      throw new RangeError('Pane tree exceeds the size or depth limit.')
     throw error
   }
 }
 
 /* One pass at a time, repeated until the tree stops changing. */
 async function runRender(): Promise<void> {
-  while (renderDirty) {
-    renderDirty = false
-    for (const [key, view] of panelBindings) {
-      try {
-        await publishTree(key, view)
-      } catch (error) {
-        /* A rejected render (malformed tree, host-side rejection) must be
-           visible: the surface keeps showing the previous tree. */
-        diagnostic('error', [error instanceof Error ? error : String(error)])
-      }
+  while (dirtySurfaces.size) {
+    const key = dirtySurfaces.values().next().value!
+    dirtySurfaces.delete(key)
+    const binding = panelBindings.get(key)!
+    try {
+      await publishTree(key, binding.build, true, !!binding.pane)
+    } catch (error) {
+      // Keep the accepted tree. A later write can repair a failed branch.
+      binding.reads = null
+      diagnostic('error', [error instanceof Error ? error : String(error)])
     }
   }
   renderQueued = false
 }
 
-const stateRefs = new WeakSet<object>()
 
 export function state<T>(initial: T): StateRef<T> {
   let current = initial
   const ref = {
     get value() {
+      currentReads?.add(ref)
       return current
     },
     set value(next: T) {
       if (Object.is(next, current)) return
       current = next
+      stateRefs.set(ref, ++revision)
+      for (const [key, binding] of panelBindings) {
+        if (!binding.reads || binding.reads.has(ref)) dirtySurfaces.add(key)
+      }
       scheduleRender()
     },
   }
-  stateRefs.add(ref)
+  stateRefs.set(ref, revision)
   return ref
 }
 
@@ -1137,7 +1387,8 @@ type UiProps = Record<string, unknown>
 
 function checkedKeys(props: UiProps, allowed: string[]): void {
   for (const key of Object.keys(props)) {
-    if (!allowed.includes(key)) failure('Invalid_request')
+    if (!allowed.includes(key))
+      throw new PluginError('Invalid_request', 'Unknown UI prop ' + key + '. Expected ' + allowed.join(', '))
   }
 }
 
@@ -1145,10 +1396,110 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
+const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
+  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
+  'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
+const rowKeys = [...stackKeys, 'flexWrap']
+const columnKeys = [...stackKeys, 'layout']
+
+function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
+  if (Array.isArray(props)) return frozenNode(kind, { children: props })
+  checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
+  if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
+    throw new TypeError('row.flexWrap must be a boolean')
+  for (const key of ['width', 'maxWidth', 'height'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && stateRefs.has(value))) continue
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 4096)
+      throw new TypeError(kind + '.' + key + ' must be an integer from 1 to 4096. Omit it to fit the parent.')
+  }
+  return frozenNode(kind, { ...props, children: children ?? props.children })
+}
+
+function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): UiTree {
+  const tabs = kind === 'tab-list'
+  checkedKeys(props, tabs
+    ? ['items', 'onSelect', 'selected', 'heading', 'headingActions', 'emptyLabel', 'onClose', 'onReorder']
+    : ['items', 'onSelect'])
+  if (!Array.isArray(props.items)) throw new TypeError(kind + '.items must be an array')
+  if (props.items.length > 512) throw new PluginError('Resource_limit', kind + ' accepts at most 512 items')
+  if (typeof props.onSelect !== 'function') throw new TypeError(kind + '.onSelect must be a function')
+  for (const key of ['onClose', 'onReorder'] as const) {
+    if (props[key] !== undefined && typeof props[key] !== 'function')
+      throw new TypeError(kind + '.' + key + ' must be a function')
+  }
+  for (const key of ['selected', 'heading', 'emptyLabel'] as const) {
+    if (props[key] !== undefined && typeof props[key] !== 'string')
+      throw new TypeError(kind + '.' + key + ' must be a string')
+  }
+  if (props.headingActions !== undefined) {
+    if (!props.heading || !Array.isArray(props.headingActions) || props.headingActions.length > 3)
+      throw new TypeError('tab-list.headingActions requires a heading and at most three actions')
+    for (const action of props.headingActions) {
+      if (!action || typeof action.label !== 'string' || !action.label ||
+          typeof action.icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(action.icon) ||
+          typeof action.onPress !== 'function')
+        throw new TypeError('A heading action requires a label, icon and onPress')
+      checkedKeys(action, ['label', 'icon', 'onPress'])
+    }
+  }
+  const ids = new Set<string>()
+  const items = props.items.map((item, index) => {
+    const path = kind + '.items[' + index + ']'
+    if (!item || typeof item.id !== 'string' || !item.id || bytes(item.id) > 256 || ids.has(item.id))
+      throw new TypeError(path + '.id must be a unique nonempty string of at most 256 bytes')
+    const { id, label, icon } = item
+    if (typeof label !== 'string' || !label) throw new TypeError(path + '.label must be a nonempty string')
+    if (icon !== undefined && (typeof icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(icon)))
+      throw new TypeError(path + '.icon must be a lowercase app icon name such as book-2')
+    ids.add(id)
+    return { id, label, icon }
+  })
+  const { onSelect, onClose, onReorder } = props
+  return frozenNode(kind, {
+    ...props, items,
+    onSelect: ({ id }: { id: string }) => onSelect(id),
+    onClose: onClose && (({ id }: { id: string }) => onClose(id)),
+    onReorder: onReorder && (({ id, targetId }: { id: string; targetId: string }) => onReorder(id, targetId)),
+  })
+}
+
 export const ui = surface({
-  text(
-    props: string | { content: unknown; size?: unknown; weight?: unknown; lineHeight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
-  ): UiTree {
+  /** Use for a flashcard question and answer, or details of a selected result.
+   * A single action is emphasized. Multiple actions share a two-column grid. */
+  actionCard(props: ActionCardProps): UiTree {
+    checkedKeys(props, ['title', 'body', 'actions'])
+    const { title, body, actions = [] } = props
+    if (typeof title !== 'string' || !title) throw new TypeError('actionCard.title must be a nonempty string')
+    if (body !== undefined && typeof body !== 'string') throw new TypeError('actionCard.body must be a string')
+    if (!Array.isArray(actions)) throw new TypeError('actionCard.actions must be an array')
+    const children = [ui.text({ content: title, weight: 600 })]
+    if (body) children.push(ui.text(body))
+    if (actions.length) {
+      const buttons = actions.map(({ label, variant, onPress }, i) => {
+        if (typeof label !== 'string' || !label || typeof onPress !== 'function')
+          throw new TypeError('actionCard.actions[' + i + '] requires a label and an onPress function')
+        return ui.button({ label, onPress, variant: variant ?? (actions.length === 1 ? 'accent' : 'default') })
+      })
+      children.push(buttons.length === 1 ? buttons[0] : ui.grid({ columns: 2, gap: 6 }, buttons))
+    }
+    return ui.column({ gap: 12, padding: 8 }, children)
+  },
+  shortcutDock(props: ShortcutDockProps): UiTree {
+    return navigation('shortcut-dock', props)
+  },
+  /** Use for vertical tabs or selectable search results. Supply emptyLabel for no matches. */
+  tabList(props: TabListProps): UiTree {
+    return navigation('tab-list', props)
+  },
+  /** Root for registerSidebar views. Handles spacing and scrolling, including long results. */
+  sidebar(props: { search?: UiTree; shortcuts?: UiTree; content: UiTree }): UiTree {
+    checkedKeys(props, ['search', 'shortcuts', 'content'])
+    if (!props.content) throw new TypeError('sidebar.content requires a UI node')
+    const children = [props.search, props.shortcuts, props.content].filter(child => child !== undefined)
+    return ui.scroll(ui.column({ paddingHorizontal: 12, paddingVertical: 10, gap: 12 }, children))
+  },
+  text(props: string | TextProps): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
     checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
     return frozenNode('text', props as UiProps)
@@ -1156,28 +1507,48 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
-    variant?: unknown
+    /** Unique within this surface. Combine the action name with its target ID. */
+    actionKey?: string
+    variant?: ButtonVariant | StateRef<ButtonVariant>
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['label', 'onPress', 'actionKey', 'variant', 'icon', 'children'])
+    if (props.actionKey !== undefined &&
+        (typeof props.actionKey !== 'string' || !props.actionKey || bytes(props.actionKey) > 256))
+      failure('Invalid_request')
     if (typeof props.onPress !== 'function') failure('Invalid_request')
     /* state refs unwrap at serialization time, so only validate plain
        strings here; resolved values are still validated host-side */
     if (
       typeof props.variant === 'string' &&
-      !['default', 'primary', 'outline', 'ghost', 'destructive'].includes(props.variant)
+      !buttonVariants.includes(props.variant)
     )
-      failure('Invalid_request')
+      throw new PluginError('Invalid_request', 'button.variant must be one of ' + buttonVariants.join(', '))
     return frozenNode('button', props as UiProps)
+  },
+  searchField(props: {
+    value?: string | StateRef<string>
+    placeholder?: string
+    onChange: (event: { value: string }) => unknown
+    onSubmit?: () => unknown
+  }): UiTree {
+    checkedKeys(props, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    if (typeof props.onChange !== 'function') throw new TypeError('searchField.onChange must be a function')
+    if (props.onSubmit !== undefined && typeof props.onSubmit !== 'function')
+      throw new TypeError('searchField.onSubmit must be a function')
+    return frozenNode('search-field', props)
   },
   input(props: {
     value?: unknown
     placeholder?: unknown
-    onChange: UiEventHandler
+    onChange: (event: { value: string }) => unknown
     onSubmit?: UiEventHandler
+    /** Grow up to five lines. With onSubmit, Enter submits and Shift+Enter inserts a newline. */
+    multiline?: boolean
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit', 'multiline'])
+    if (props.multiline !== undefined && typeof props.multiline !== 'boolean') failure('Invalid_request')
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('text-input', props as UiProps)
   },
@@ -1194,16 +1565,11 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
-    if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'children'])
-    return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  column(props: (StackProps & { layout?: string }) | UiTree[], children?: UiTree[]): UiTree {
+    return stack('column', props, children)
   },
-  row(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown; flexWrap?: unknown } | unknown[], children?: unknown[]): UiTree {
-    if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'flexWrap', 'children'])
-    if (props && typeof props === 'object' && 'flexWrap' in props && typeof (props as UiProps).flexWrap !== 'boolean' && !(stateRefs.has((props as UiProps).flexWrap as object))) failure('Invalid_request')
-    return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  row(props: RowProps | UiTree[], children?: UiTree[]): UiTree {
+    return stack('row', props, children)
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
@@ -1258,6 +1624,16 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'])
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
+  },
+  /** Keep sibling controls mounted as content changes. An end-anchored viewport
+   * follows new output until scrolled away. Change resetToken to return to the anchor. */
+  viewport(child: unknown, props: { anchor: 'start' | 'end'; resetToken: number }): UiTree {
+    checkedKeys(props, ['anchor', 'resetToken'])
+    const { anchor, resetToken } = props
+    if ((anchor !== 'start' && anchor !== 'end') ||
+        !Number.isInteger(resetToken) || resetToken < 0 || resetToken > 0x7fffffff)
+      failure('Invalid_request')
+    return frozenNode('scroll', { child, anchor, resetToken })
   },
   scroll(child: unknown, orientation?: unknown): UiTree {
     if (
@@ -1438,7 +1814,7 @@ function registerChromeContribution(
     !copy.key.length ||
     !copy.label.length ||
     copy.key.length > 64 ||
-    copy.label.length > 128 ||
+    bytes(copy.label) > 128 ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key)
   )
     failure('Invalid_request')
@@ -1450,8 +1826,10 @@ function registerChromeContribution(
     label: copy.label,
   }
   if (typeof copy.icon === 'string') wire.icon = copy.icon
-  if (typeof copy.text === 'string' && copy.text.length > 0 && copy.text.length <= 8)
+  if (typeof copy.text === 'string' && copy.text.length > 0) {
+    if (bytes(copy.text) > 8) failure('Invalid_request')
     wire.text = copy.text
+  }
   if (copy.flip === true) wire.flip = true
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
@@ -1507,58 +1885,120 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
-const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
-  db: [],
-  settings: [],
-  theme: [],
-  graph: [],
-  key: [],
-  network: [],
-  'link-hover': [],
-  'macro-render': [],
-}
-const eventSubscribed: Record<EventKind, boolean> = {
-  db: false,
-  settings: false,
-  theme: false,
-  graph: false,
-  key: false,
-  network: false,
-  'link-hover': false,
-  'macro-render': false,
-}
+type EventKind = 'query' | 'workspace' | 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'channel' | 'link-hover' | 'macro-render' | 'external-model'
+type HostEventHandler = (payload: Record<string, unknown>) => unknown
+const eventSubscriptions = new Map<EventKind, { ready: Promise<void>; handlers: HostEventHandler[] }>()
 
-/* A rejected subscription must leave no trace: the handler would otherwise
-   stay bound, and a later retry for the same kind would subscribe once but
-   dispatch every event to both the failed and the successful handler. */
-function onHostEvent(
-  kind: EventKind,
-  handler: (payload: Record<string, unknown>) => unknown
-): Promise<void> {
+function onHostEvent(kind: EventKind, handler: HostEventHandler): Promise<void> {
   if (typeof handler !== 'function') failure('Invalid_request')
-  eventHandlers[kind].push(handler)
-  if (eventSubscribed[kind]) return Promise.resolve()
-  return call((host) =>
+  const existing = eventSubscriptions.get(kind)
+  if (existing) {
+    existing.handlers.push(handler)
+    return existing.ready
+  }
+  const handlers = [handler]
+  const ready = call(host =>
     host.subscribeEvent(kind, (current: QuickjsHost, args: Data) =>
       withHost(current, async () => {
         const payload = data(args) as Record<string, unknown>
-        for (const fn of eventHandlers[kind]) await fn(payload)
+        for (const fn of handlers) await fn(payload)
         return []
       })
     )
-  ).then(
-    () => {
-      eventSubscribed[kind] = true
-    },
-    (error: unknown) => {
-      const index = eventHandlers[kind].indexOf(handler)
-      if (index >= 0) eventHandlers[kind].splice(index, 1)
-      throw error
-    }
-  )
+  ).catch((error: unknown) => {
+    eventSubscriptions.delete(kind)
+    throw error
+  })
+  eventSubscriptions.set(kind, { ready, handlers })
+  return ready
 }
 
+// These host callbacks already multiplex their own listeners.
+function ensureDispatcher(
+  kind: 'channel' | 'network' | 'query' | 'workspace',
+  dispatch: HostEventHandler
+): Promise<void> {
+  return eventSubscriptions.get(kind)?.ready ?? onHostEvent(kind, dispatch)
+}
+
+export interface ProcessHandlers {
+  onStdout?: (chunk: string) => void
+  onStderr?: (chunk: string) => void
+  onExit?: (code: number) => void
+  onError?: (error: Error) => void
+}
+export interface SocketHandlers {
+  onOpen?: () => void
+  onMessage: (data: Uint8Array | string) => void
+  onClose?: () => void
+  onError?: (error: Error) => void
+}
+
+// QuickJS has no browser base64 codec. Only binary frames use this encoding.
+const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+function encodeFrame(frame: Uint8Array): string {
+  if (frame.length > 24576) failure('Resource_limit')
+  let out = ''
+  for (let i = 0; i < frame.length; i += 3) {
+    const n = (frame[i] << 16) | (frame[i + 1] << 8) | frame[i + 2]
+    out += alphabet[n >>> 18] + alphabet[(n >>> 12) & 63] +
+      (i + 1 < frame.length ? alphabet[(n >>> 6) & 63] : '=') +
+      (i + 2 < frame.length ? alphabet[n & 63] : '=')
+  }
+  return out
+}
+
+function decodeFrame(text: string): Uint8Array {
+  if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) failure('Invalid_request')
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0
+  const output = new Uint8Array(text.length / 4 * 3 - padding)
+  let bits = 0, count = 0, next = 0
+  for (let i = 0; i < text.length - padding; i++) {
+    bits = (bits << 6) | alphabet.indexOf(text[i])
+    count += 6
+    if (count >= 8) {
+      count -= 8
+      output[next++] = bits >>> count
+    }
+  }
+  return output
+}
+
+type ChannelEvent = Record<string, unknown>
+const channels = new Map<number, (event: ChannelEvent) => unknown>()
+async function openChannel(open: (host: QuickjsHost) => Promise<Data>, receive: (event: ChannelEvent) => unknown) {
+  await ensureDispatcher('channel', event => {
+    if (typeof event.channelId !== 'number') failure('Invalid_request')
+    const handler = channels.get(event.channelId)
+    if (event.type === 'exit' || event.type === 'error') channels.delete(event.channelId)
+    return handler?.(event)
+  })
+  const response = data(await call(open))
+  if (!response || typeof response !== 'object' || Array.isArray(response)) failure('Invalid_request')
+  const id = response.channelId
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id === 0 || channels.has(id)) failure('Invalid_request')
+  channels.set(id, receive)
+  return {
+    async write(payload: string | Uint8Array) {
+      if (!channels.has(id)) failure('Cancelled')
+      const binary = typeof payload !== 'string'
+      if (binary && !(payload instanceof Uint8Array)) failure('Invalid_request')
+      const frame = binary ? encodeFrame(payload) : payload
+      if (bytes(frame) > 32768) failure('Resource_limit')
+      await call(host => host.channelWrite(id, binary, frame))
+    },
+    async close() {
+      if (channels.delete(id)) await call(host => host.channelClose(id))
+    },
+  }
+}
+
+function processArgs(command: string, args: readonly string[]) {
+  if (typeof command !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(command) ||
+      !Array.isArray(args) || args.length > 64 ||
+      args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) failure('Invalid_request')
+  return [...args]
+}
 
 const networkMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']
 const forbiddenNetworkHeaders = new Set([
@@ -1657,7 +2097,6 @@ type NetworkStreamHandlerCopy = {
   onError?: NetworkStreamHandlers['onError']
 }
 const networkStreams = new Map<number, NetworkStreamHandlerCopy>()
-let networkEventsReady: Promise<void> | null = null
 
 function networkStreamHandlers(value: unknown): NetworkStreamHandlerCopy {
   if (value === undefined) return {}
@@ -1714,30 +2153,14 @@ async function dispatchNetworkStreamEvent(
   }
 }
 
-function ensureNetworkEvents(): Promise<void> {
-  if (!networkEventsReady) {
-    /* A transient subscription failure (stale context, retired invocation)
-       must not cache a rejected promise and disable streaming for the rest of
-       the session. */
-    const attempt = onHostEvent('network', (payload) =>
-      dispatchNetworkStreamEvent(payload)
-    )
-    networkEventsReady = attempt
-    void attempt.catch(() => {
-      if (networkEventsReady === attempt) networkEventsReady = null
-    })
-  }
-  return networkEventsReady
-}
+type SurfaceKind = 'popup' | 'pane' | 'sidebar' | 'sidebar-widget' | 'review-widget'
 
-/* One descriptor vocabulary for every surface entry point: registerPanel,
-   panel and popup accept the same fields, limits and lifecycle. */
 function surfaceDescriptor(
-  kind: 'panel' | 'popup',
-  descriptor: UiSurfaceDescriptor
+  descriptor: UiSurfaceDescriptor, kind: SurfaceKind
 ): UiSurfaceDescriptor {
   const copy = data(descriptor)
-  const allowedKeys = ['key', 'title', 'width', 'height', 'chrome']
+  const allowedKeys = kind === 'popup' ? ['key', 'title', 'width', 'height', 'chrome']
+    : kind === 'pane' ? ['key', 'title', 'agentOpen'] : ['key', 'title']
   if (
     !copy ||
     typeof copy !== 'object' ||
@@ -1745,6 +2168,7 @@ function surfaceDescriptor(
     Object.keys(copy).some((key) => !allowedKeys.includes(key)) ||
     typeof copy.key !== 'string' ||
     typeof copy.title !== 'string' ||
+    (copy.agentOpen !== undefined && typeof copy.agentOpen !== 'boolean') ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
     !copy.title.length ||
     (copy.width !== undefined &&
@@ -1764,25 +2188,138 @@ function surfaceDescriptor(
     height?: number
     chrome?: string
   }
+  if (typeof copy.agentOpen === 'boolean') Object.assign(surface, { agentOpen: copy.agentOpen })
   if (typeof copy.width === 'number') surface.width = copy.width
   if (typeof copy.height === 'number') surface.height = copy.height
   if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
   return surface as unknown as UiSurfaceDescriptor
 }
 
-async function registerSurfaceWithKind(
-  kind: 'panel' | 'popup',
+async function registerSurface(
   descriptor: UiSurfaceDescriptor,
-  view?: () => unknown
+  view: () => unknown,
+  kind: SurfaceKind
 ): Promise<void> {
-  if (view !== undefined && typeof view !== 'function')
+  if (typeof view !== 'function')
     failure('Invalid_request')
-  const surface = surfaceDescriptor(kind, descriptor)
+  const surface = surfaceDescriptor(descriptor, kind)
   const key = surface.key
-  await call((host) => host.registerSurface(surface))
-  if (view === undefined) return
-  await publishTree(key, view)
-  panelBindings.set(key, view)
+  const dispatched = info?.workspace?.operations.includes('UI.surfaceActions') ?? false
+  const actionSlot = dispatched ? await allocateUiCallback(async event => {
+    if (!event || typeof event !== 'object' || Array.isArray(event) ||
+        event.key !== key || typeof event.action !== 'number') failure('Invalid_request')
+    await panelBindings.get(key)?.pane?.actions.get(event.action)?.(event.args)
+  }) : undefined
+  try {
+    const registration = actionSlot === undefined ? surface : { ...surface, actionSlot }
+    await call(host => host.registerSurface(registration))
+  } catch (error) {
+    if (actionSlot !== undefined) releaseSlots([Promise.resolve(actionSlot)])
+    throw error
+  }
+  await publishTree(key, view, true, dispatched)
+}
+
+async function registerPaneFactory(
+  descriptor: PaneDescriptor,
+  create: (instance: PaneInstance) => UiView
+): Promise<void> {
+  const surface = surfaceDescriptor(descriptor, 'pane')
+  if (typeof create !== 'function') failure('Invalid_request')
+  const dispatched = info?.workspace?.operations.includes('UI.paneFactory.v2') ?? false
+  // The factory closure outlives its visible tree, subscriptions and handlers.
+  const frames = info?.workspace?.operations.includes('UI.paneFactory.v3') ?? false
+  const instances = new Map<string, {
+    build: UiView
+    handlers: Set<() => void>
+    update: (visible: boolean, frame?: Data) => void
+  }>()
+  const disposeAll = async (handlers: Set<() => void>) => {
+    for (const dispose of handlers) {
+      try { await dispose() } catch (error) { diagnostic('error', [error]) }
+    }
+    handlers.clear()
+  }
+  const instanceSlot = await allocateUiCallback(async event => {
+    if (!event || typeof event !== 'object' || Array.isArray(event) ||
+        typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key)) failure('Invalid_request')
+    const id = event.key
+    const instance = instances.get(id)
+    if (dispatched && typeof event.action === 'number') {
+      if (instance && panelBindings.has(id)) {
+        if (frames && event.action === 0) instance.update(true, event.args)
+        else await panelBindings.get(id)?.pane?.actions.get(event.action)?.(event.args)
+      }
+      return
+    }
+    if (typeof event.opened !== 'boolean') failure('Invalid_request')
+    const unmount = () => {
+      panelBindings.delete(id)
+      dirtySurfaces.delete(id)
+      if (!dispatched) commitHandlers(id, new Map())
+    }
+    if (!event.opened) {
+      unmount()
+      instances.delete(id)
+      if (instance) await disposeAll(instance.handlers)
+      return
+    }
+    const resume = typeof event.visible === 'boolean'
+    if (resume) {
+      if (!instance) return
+      if (!event.visible) {
+        unmount()
+        instance.update(false)
+        return
+      }
+    } else if (instance && panelBindings.has(id)) failure('Invalid_request')
+    const handlers = instance?.handlers ?? new Set<() => void>()
+    try {
+      let opening = instance
+      if (!opening) {
+        const listeners = new Set<(view: PaneView) => void>()
+        let current: PaneView = { visible: true, focused: false, size: null }
+        const build = create({
+          id,
+          paneId: typeof event.paneId === 'string' ? event.paneId : undefined,
+          onClose: dispose => { handlers.add(dispose) },
+          onViewChange(listener) {
+            if (!frames) failure('Unsupported')
+            listener(current)
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+          },
+        })
+        if (typeof build !== 'function') failure('Invalid_request')
+        opening = { build, handlers, update(visible, frame) {
+          if (frame && typeof frame === 'object' && !Array.isArray(frame) &&
+              typeof frame.focused === 'boolean' && typeof frame.width === 'number' &&
+              typeof frame.height === 'number') {
+            current = { visible, focused: frame.focused, size: { width: frame.width, height: frame.height } }
+          } else {
+            if (visible === current.visible) return
+            current = { visible, focused: false, size: null }
+          }
+          for (const listener of listeners) {
+            try { listener(current) } catch (error) { diagnostic('error', [error]) }
+          }
+        } }
+      } else opening.update(true)
+      await publishTree(id, opening.build, true, dispatched)
+      instances.set(id, opening)
+    } catch (error) {
+      // Retry a failed reveal with the original state and disposers.
+      if (!instance) await disposeAll(handlers)
+      throw error
+    }
+  })
+  try {
+    const registration = { ...surface, instanceSlot, ...(dispatched ? { instanceVersion: frames ? 3 : 2 } : {}) }
+    await call(host => host.registerSurface(registration))
+  } catch (error) {
+    releaseSlots([Promise.resolve(instanceSlot)])
+    throw error
+  }
 }
 
 function graphSchema<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -1797,7 +2334,7 @@ function subscribeDB(handler: (event: DBChange) => unknown): () => void {
   if (typeof handler !== 'function') failure('Invalid_request')
   if (!info?.grantedCapabilities.includes('graph_read') ||
       !info.grantedCapabilities.includes('db_query')) failure('Permission_denied')
-  if (!eventHandlers.db.length) {
+  if (!eventSubscriptions.has('db')) {
     void onHostEvent('db', async (payload) => {
       for (const listener of [...dbListeners]) {
         if (dbListeners.has(listener)) await listener(payload as unknown as DBChange)
@@ -1809,12 +2346,167 @@ function subscribeDB(handler: (event: DBChange) => unknown): () => void {
   return () => { dbListeners.delete(listener) }
 }
 
+export type QueryKey = string | number
+export type QueryRow = [QueryKey, ...Data[]]
+export interface QueryUpdate<Row extends QueryRow = QueryRow> {
+  readonly revision: number
+  readonly reset: boolean
+  readonly rows: readonly Row[]
+  readonly removed: readonly Row[0][]
+  readonly order: readonly Row[0][] | null
+}
+
+let nextQuery = 0
+const queryObservers = new Set<(reset: boolean) => Promise<void>>()
+
+async function watchQuery<Row extends QueryRow = QueryRow>(
+  options: { query: string; inputs?: Data[]; limit?: number },
+  onChange: (update: QueryUpdate<Row>) => unknown
+): Promise<() => Promise<void>> {
+  const { query, limit = 64 } = options
+  const inputs = data(options.inputs ?? [])
+  if (!query || typeof query !== 'string' || !Array.isArray(inputs) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 128 || typeof onChange !== 'function')
+    failure('Invalid_request')
+  await ensureDispatcher('query', async event => {
+    for (const notify of [...queryObservers]) {
+      if (!queryObservers.has(notify)) continue
+      try { await notify(event.reset === true) }
+      catch (error) { diagnostic('error', [error]) }
+    }
+  })
+  const id = ++nextQuery
+  let revision = 0
+  let disposed = false
+  const refresh = async (reset: boolean) => {
+    const delta = await call(host => host.queryWindow([id, reset ? 0 : revision, limit, query, inputs]))
+    if (disposed || delta === null) return
+    const update = delta as unknown as QueryUpdate<Row>
+    await onChange(update)
+    revision = update.revision
+  }
+  const stop = async () => {
+    if (disposed) return
+    disposed = true
+    queryObservers.delete(refresh)
+    await call(host => host.queryWindow([id]))
+  }
+  try {
+    await refresh(true)
+    queryObservers.add(refresh)
+    return stop
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
+export interface WorkspacePane {
+  readonly id: string
+  readonly title?: string
+  readonly focused: boolean
+  readonly minimized: boolean
+}
+export interface WorkspaceSnapshot {
+  readonly tabs: readonly {
+    readonly id: string
+    readonly active: boolean
+    readonly panes: readonly WorkspacePane[]
+  }[]
+}
+
+async function workspaceCommand(op: string, id: string, before = ''): Promise<void> {
+  if (typeof id !== 'string' || !id || typeof before !== 'string') failure('Invalid_request')
+  await call(host => host.workspace(op, id, before))
+}
+
+async function workspaceSnapshot(): Promise<WorkspaceSnapshot> {
+  const result = await call(host => host.workspace('snapshot', '', ''))
+  return result as unknown as WorkspaceSnapshot
+}
+
+const workspaceObservers = new Set<(snapshot: WorkspaceSnapshot) => unknown>()
+async function observeWorkspace(fn: (snapshot: WorkspaceSnapshot) => unknown): Promise<() => void> {
+  if (typeof fn !== 'function') failure('Invalid_request')
+  await ensureDispatcher('workspace', async () => {
+    if (!workspaceObservers.size) return
+    const snapshot = await workspaceSnapshot()
+    for (const observer of workspaceObservers) {
+      try { await observer(snapshot) } catch (error) { diagnostic('error', [error]) }
+    }
+  })
+  let previous: string | undefined
+  const notify = async (snapshot: WorkspaceSnapshot) => {
+    const key = JSON.stringify(snapshot)
+    if (key === previous) return
+    await fn(snapshot)
+    previous = key
+  }
+  await notify(await workspaceSnapshot())
+  workspaceObservers.add(notify)
+  return () => { workspaceObservers.delete(notify) }
+}
+
 export const logseq = surface({
   ready,
+  provideModel,
   get baseInfo(): Readonly<PortablePluginInfo> {
     if (!info) failure('Invalid_request')
     return info
   },
+  Workspace: surface({
+    snapshot: workspaceSnapshot,
+    /** Delivers an initial snapshot. Dispose when the owning view closes. */
+    onChanged: observeWorkspace,
+    activateTab: (id: string) => workspaceCommand('activateTab', id),
+    closeTab: (id: string) => workspaceCommand('closeTab', id),
+    moveTab: (id: string, before?: string) => workspaceCommand('moveTab', id, before),
+    newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
+    focusPane: (id: string) => workspaceCommand('focusPane', id),
+    closePane: (id: string) => workspaceCommand('closePane', id),
+    split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
+    addSidebarWidget(key: string, view: UiView): Promise<void> {
+      return track(registerSurface({ key, title: key }, view, 'sidebar-widget'))
+    },
+    /** Supply ordered built-in sections or replace the entire sidebar content
+     * with a reactive view. The host keeps the window controls and resize handle. */
+    registerSidebar(key: string, provider: SidebarProvider | UiView): Promise<void> {
+      // Activation needs both the descriptor and the first tree. A view can
+      // yield between host calls even when its registration is fire-and-forget.
+      if (typeof provider === 'function')
+        return track(registerSurface({ key, title: key }, provider, 'sidebar'))
+      return call((host) => host.registerWorkspaceProvider('sidebar', surfaceKey(key), () => provider))
+    },
+    /** Add a short label to each visible tab. The host handles focus, drag and close. */
+    registerTabBadge(key: string, badge: (tab: WorkspaceTab) => string | null): Promise<void> {
+      if (typeof badge !== 'function') failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('workspace.tab', surfaceKey(key),
+        ({ input }) => ({ badge: badge(input) })))
+    },
+    registerLayout(key: string, provider: LayoutProvider): Promise<void> {
+      if (!provider || typeof provider.tabs !== 'function' ||
+          typeof provider.arrange !== 'function' || typeof provider.canvas !== 'function')
+        failure('Invalid_request')
+      return call((host) => host.registerWorkspaceProvider('layout', surfaceKey(key), (request) => {
+        switch (request.method) {
+          case 'tabs': return provider.tabs(request.input)
+          case 'arrange': return provider.arrange(request.input)
+          case 'canvas': return provider.canvas(request.input)
+        }
+      }))
+    },
+  }),
+  Flashcards: surface({
+    addReviewWidget(key: string, view: UiView): Promise<void> {
+      return track(registerSurface({ key, title: key }, view, 'review-widget'))
+    },
+    /** Reorder the native controls without access to the card or its schedule. */
+    registerAnswerFooter(key: string, present: (footer: AnswerFooter) => FooterPresentation): Promise<void> {
+      if (typeof present !== 'function') failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('flashcards.answer.footer', surfaceKey(key),
+        ({ input }) => present(input)))
+    },
+  }),
   Editor: surface({
     getAllTags: () => graphSchema<PageEntity[]>('getAllTags'),
     getAllProperties: () => graphSchema<PageEntity[]>('getAllProperties'),
@@ -2152,6 +2844,7 @@ export const logseq = surface({
     },
   }),
   DB: surface({
+    watchQuery,
     onChanged: subscribeDB,
     onBlockChanged(uuid: string, callback: (
       block: BlockEntity, txData: IDatom[], txMeta?: TransactionMeta
@@ -2215,7 +2908,40 @@ export const logseq = surface({
       return call((host) => host.updateSetting(key, copy))
     },
   }),
+  Process: surface({
+    async exec(command: string, args: readonly string[]) {
+      const argv = processArgs(command, args)
+      const reply = data(await call(host => host.processExec(command, argv)))
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
+          typeof reply.stdout !== 'string' || typeof reply.stderr !== 'string' ||
+          typeof reply.code !== 'number' || !Number.isInteger(reply.code)) failure('Invalid_request')
+      return { stdout: reply.stdout, stderr: reply.stderr, code: reply.code }
+    },
+    async spawn(command: string, args: readonly string[], handlers: ProcessHandlers = {}) {
+      const argv = processArgs(command, args)
+      const { onStdout, onStderr, onExit, onError } = handlers
+      const handle = await openChannel(host => host.processSpawn(command, argv), event => {
+        if (event.type === 'stdout' && typeof event.data === 'string') return onStdout?.(event.data)
+        else if (event.type === 'stderr' && typeof event.data === 'string') return onStderr?.(event.data)
+        else if (event.type === 'exit' && typeof event.code === 'number') return onExit?.(event.code)
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
+      })
+      return surface({ write: (text: string) => handle.write(text), close: handle.close })
+    },
+  }),
   Network: surface({
+    async connectWebSocket(url: string, handlers: SocketHandlers) {
+      if (typeof url !== 'string' || typeof handlers?.onMessage !== 'function') failure('Invalid_request')
+      const { onOpen, onMessage, onClose, onError } = handlers
+      const handle = await openChannel(host => host.socketConnect(url), event => {
+        if (event.type === 'open') return onOpen?.()
+        else if (event.type === 'text' && typeof event.data === 'string') return onMessage(event.data)
+        else if (event.type === 'binary' && typeof event.data === 'string') return onMessage(decodeFrame(event.data))
+        else if (event.type === 'exit') return onClose?.()
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
+      })
+      return surface({ send: handle.write, close: handle.close })
+    },
     /* Host-mediated non-streaming fetch. The request is performed inside the
        current invocation and is therefore intentionally short-timeout and
        small-response; use fetchStream for LLM-length or incremental output. */
@@ -2233,7 +2959,7 @@ export const logseq = surface({
     ): Promise<NetworkStreamHandle> {
       const wire = networkRequest(request)
       const callbacks = networkStreamHandlers(handlers)
-      await ensureNetworkEvents()
+      await ensureDispatcher('network', dispatchNetworkStreamEvent)
       const reply = data(await call((host) => host.networkFetchStream(wire)))
       if (
         !reply ||
@@ -2257,6 +2983,13 @@ export const logseq = surface({
     },
   }),
   UI: surface({
+    /** Register before publishing a column with this key. Requires editor-command. */
+    registerLayout(key: string, provider: ColumnLayout): Promise<void> {
+      if (!provider || typeof provider.widths !== 'function' || typeof provider.layout !== 'function')
+        failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('ui.layout', surfaceKey(key), request =>
+        request.method === 'widths' ? provider.widths(request.input) : provider.layout(request.input)))
+    },
     /* Write plain text to the host clipboard. The host owns clipboard
        permission/policy; the plugin only supplies text. */
     async writeClipboardText(text: string): Promise<void> {
@@ -2280,36 +3013,34 @@ export const logseq = surface({
       const copy = data(value) as Record<string, unknown>
       return typeof copy.key === 'string' ? copy.key : ''
     },
-    /* Legacy panel entry point, unified with panel/popup: the same
-       descriptor vocabulary and lifecycle. Passing a view binds it like
-       panel(); omitting it leaves the surface for explicit setTree pushes. */
-    registerPanel(
-      descriptor: UiSurfaceDescriptor,
-      view?: () => unknown
-    ): Promise<void> {
-      return registerSurfaceWithKind('panel', descriptor, view)
-    },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      await publishTree(surface, () => tree)
+      const binding = panelBindings.get(surface)
+      await publishTree(surface, () => tree, false, !!binding?.pane)
     },
-    async panel(
-      descriptor: UiSurfaceDescriptor,
-      view: () => unknown
-    ): Promise<void> {
-      if (typeof view !== 'function') failure('Invalid_request')
-      return registerSurfaceWithKind('panel', descriptor, view)
-    },
-    /* a popup surface floats anchored below the toolbar instead of
-       living in the sidebar — visibility toggles when any toolbar item
+    /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
        of the owning plugin is pressed, mirroring the original
        journals-calendar interaction */
-    async popup(
+    popup(
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
-      if (typeof view !== 'function') failure('Invalid_request')
-      return registerSurfaceWithKind('popup', descriptor, view)
+      return track(registerSurface(descriptor, view, 'popup'))
+    },
+    /** Add a searchable, restorable destination to the workspace. All
+     * openings of this surface share its reactive state. */
+    pane(
+      descriptor: PaneDescriptor,
+      view: UiView
+    ): Promise<void> {
+      return track(registerSurface(descriptor, view, 'pane'))
+    },
+    /** Create state once per opening. Switching tabs does not close the pane. */
+    paneFactory(
+      descriptor: PaneDescriptor,
+      create: (instance: PaneInstance) => UiView
+    ): Promise<void> {
+      return track(registerPaneFactory(descriptor, create))
     },
     /* plugin-controlled popup visibility: close after selection, open
        from a command, etc. Toolbar toggling stays host-driven. */
@@ -2343,7 +3074,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )
@@ -2358,7 +3089,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )
@@ -2374,11 +3105,15 @@ export const logseq = surface({
     },
   }),
   App: surface({
+    async onInterval(ms: number, tick: () => void) {
+      if (!Number.isInteger(ms) || ms < 500 || ms > 60000 || typeof tick !== 'function') failure('Invalid_request')
+      const handle = await openChannel(host => host.channelTimer(ms), event => {
+        if (event.type === 'tick') return tick()
+      })
+      return handle.close
+    },
     navigate(target: unknown): Promise<void> {
       return call((host) => host.navigate(navigationTarget(target) as Data))
-    },
-    openInSidebar(target: unknown): Promise<void> {
-      return call((host) => host.openInSidebar(navigationTarget(target) as Data))
     },
     /* Browser-style navigation history. These are the portable equivalent
        of Logseq's go/backward and go/forward command invocations. */
@@ -2405,7 +3140,7 @@ export const logseq = surface({
     },
     registerShortcut(
       descriptor: { key: string; label: string; binding: string },
-      handler: () => unknown
+      handler: (context?: CommandContext) => unknown
     ): Promise<void> {
       return registerChromeContribution('shortcut', descriptor, handler)
     },
@@ -2414,7 +3149,7 @@ export const logseq = surface({
        host-reserved keybindings are a separate shortcut contribution. */
     registerCommandPalette(
       descriptor: { key: string; label: string },
-      handler: () => unknown
+      handler: (context?: CommandContext) => unknown
     ): Promise<void> {
       return registerChromeContribution('command-palette', descriptor, handler)
     },
@@ -2535,10 +3270,7 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
-    if (renderDeferred) {
-      renderDeferred = false
-      scheduleRender()
-    }
+    scheduleRender()
     await drainHostContinuations()
     return result
   } finally {
@@ -2593,6 +3325,7 @@ export async function activate(host: QuickjsHost): Promise<[]> {
         )
       }
       await Promise.all(initializers)
+      if (models.size) await subscribeModels()
       await drainHostContinuations()
       return []
     })

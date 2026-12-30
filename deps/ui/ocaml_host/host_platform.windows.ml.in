@@ -2,6 +2,20 @@
 let is_macos = false
 let platform_code = 5
 
+type selection_menu_start =
+  | Selection_menu_unavailable
+  | Selection_menu_started
+  | Selection_menu_chosen of int
+
+let start_selection_menu ~appkit:_ items =
+  let open Lui_shell_windows in
+  let menu = menu (List.map (fun (id, label) ->
+      Item {id; label; enabled = true; checked = false}) items) in
+  Selection_menu_chosen (max 0 (popup_menu menu))
+
+let poll_selection_menu () = -1
+let cancel_selection_menu () = false
+
 module Text = Lui_text_dwrite
 
 type display_coverage = Grayscale | ClearType of Text.subpixel_order
@@ -76,6 +90,8 @@ module Shell = struct
       write_block_formats (clipboard_unicode_text text) html "" false
     | _ -> invalid_arg "Incomplete block clipboard formats"
   let clipboard_read_format name = Option.map Bytes.to_string (Lui_shell_windows.clipboard_read_format name)
+  let open_dialog_async ?dirs:_ ?files:_ ?multi:_ ?filters:_ _callback = false
+
   let pump () = ignore (Lui_shell_windows.pump_pending ())
 end
 

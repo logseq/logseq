@@ -100,11 +100,21 @@ let string_setting w key fallback =
   | Some (Wire.String value) -> value
   | Some _ -> invalid_arg (key ^ " must be a string")
 
+let parse_decimal_int value =
+  let trimmed = String.trim value in
+  if trimmed = "" || not (String.for_all (function '0' .. '9' -> true | _ -> false) trimmed)
+  then None
+  else int_of_string_opt trimmed
+
 let int_setting w key fallback =
   match Wire.get w key with
   | None -> fallback
   | Some (Wire.Int value) -> value
   | Some (Wire.Int64 value) -> Int64.to_int value
+  | Some (Wire.String value) -> (
+      match parse_decimal_int value with
+      | Some parsed -> parsed
+      | None -> invalid_arg (key ^ " must be an integer"))
   | Some _ -> invalid_arg (key ^ " must be an integer")
 
 let bool_setting w key fallback =
@@ -228,3 +238,10 @@ let validate_auth_token ~tokens authorization =
   match bearer_token authorization with
   | Some token -> List.exists (fun entry -> String.equal token entry.server_token_value) tokens
   | None -> false
+
+let random_hex count =
+  let bytes = Mirage_crypto_rng_unix.getrandom count in
+  let hex = "0123456789abcdef" in
+  String.init (count * 2) (fun n ->
+    let byte = Char.code bytes.[n / 2] in
+    hex.[if n mod 2 = 0 then byte lsr 4 else byte land 15])

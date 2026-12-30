@@ -176,7 +176,6 @@
  :cmdk.action/create "Vytvořit"
  :cmdk.action/filter "Filtr"
  :cmdk.action/open "Otevřít"
- :cmdk.action/open-in-sidebar "Otevřít v postranním panelu"
  :cmdk.action/search "Hledat"
  :cmdk.action/trigger "Spustit"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Stiskněte {1} pro vymazání filtru hledání"
  :cmdk.tip/filter-results "Stiskněte {1} pro filtrování výsledků hledání"
  :cmdk.tip/label "Tip:"
- :cmdk.tip/open-sidebar "Stiskněte {1} pro otevření hledání v postranním panelu"
 
  :collaboration/email-address "E-mailová adresa"
  :collaboration/invite "Pozvat"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "HTML odkaz"
  :command.editor/insert-youtube-timestamp "Vložit časové razítko z YouTube"
  :command.editor/italics "Kurzíva"
- :command.editor/jump "Přejít"
  :command.editor/kill-line-after "Odstranit řádek za pozicí kurzoru"
  :command.editor/kill-line-before "Odstranit řádek před pozicí kurzoru"
  :command.editor/left "Posunout kurzor doleva/otevřít vybraný blok na začátku"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Vytvořit nový blok"
  :command.editor/new-line "Nový řádek v aktuálním bloku"
  :command.editor/open-edit "Upravit vybraný blok"
- :command.editor/open-link-in-sidebar "Otevřít odkaz v postranním panelu"
- :command.editor/open-selected-blocks-in-sidebar "Otevřít vybrané bloky v panelu"
  :command.editor/outdent "Zrušit odsazení bloku"
  :command.editor/paste-text-in-one-block-at-point "Vložit text do jednoho bloku na daném místě"
  :command.editor/quick-add "Rychle přidat"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Spustiť příkaz GIT"
 
- :command.sidebar/clear "Vymazat vše v pravém postranním panelu"
- :command.sidebar/close-top "Zavřít horní položku v pravém postranním panelu"
- :command.sidebar/open-today-page "Otevřít dnešní stránku v pravém postranním panelu"
 
  :command.ui/clear-all-notifications "Vymazat všechna oznámení"
  :command.ui/customize-appearance "Přizpůsobit vzhled"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Nainstalovat zásuvné moduly ze souboru plugins.edn“"
  :command.ui/select-theme-color "Vybrat dostupné barvy motivu"
  :command.ui/toggle-brackets "Přepnout zobrazení závorek"
- :command.ui/toggle-contents "Zobrazit/Skrýt obsah na postranním panelu"
  :command.ui/toggle-document-mode "Zobrazit/Skrýt režim dokumentu"
  :command.ui/toggle-help "Zobrazit/Skrýt nápovědu"
  :command.ui/toggle-left-sidebar "Zobrazit/Skrýt levý postranní panel"
- :command.ui/toggle-right-sidebar "Zobrazit/Skrýt pravý postranní panel"
  :command.ui/toggle-settings "Přepnout nastavení"
  :command.ui/toggle-theme "Přepínání mezi tmavým/světlým motivem"
  :command.ui/toggle-wide-mode "Přepnout širokouhlý režim"
@@ -728,8 +718,6 @@
  :help/handbook "Příručka"
  :help/learn-more "Zjistit více"
  :help/markdown-syntax "Markdown syntaxe"
- :help/open-link-in-sidebar "Otevřít odkaz v postranním panelu"
- :help/open-link-in-sidebar-action "Shift+klik na odkaz"
  :help/privacy "Zásady ochrany osobních údajů"
  :help/reference-autocomplete "Automatické dokončování odkazů na stránky"
  :help/release-notes "Poznámky k vydání"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} souborů přeskočeno. Podrobnosti v konzoli."
  :import/cannot-import-block-into-non-block-entity "Nelze importovat blok do entity, která není blokem."
  :import/db-edn-desc "Importovat EDN export DB grafu do nového DB grafu"
- :import/db-edn-title "EDN do DB grafu"
  :import/debug-transit-desc "Importovat ladicí transit soubor do nového DB grafu"
- :import/debug-transit-title "Ladicí Transit"
  :import/default-db-graph-behavior "Výchozí chování DB grafu"
  :import/empty-graph-name "Název grafu nemůže být prázdný."
  :import/extract-inline-code-snippets "Extrahovat inline kód jako podbloky"
@@ -935,7 +921,6 @@
  :nav/graph "Graf"
  :nav/help "Nápověda"
  :nav/home "Domů"
- :nav/invalid-jump-error "Neplatný skok"
  :nav/journals "Deníky"
  :nav/plugins "Pluginy"
  :nav/search "Hledat"
@@ -952,11 +937,6 @@
 
  :notification/copied "Zkopírováno"
 
- :onboarding.import/desc "Popis importu"
- :onboarding.import/sqlite-desc "Import z databáze SQLite"
- :onboarding.import/title "Import"
-
- :onboarding.import-option/desc "Můžete importovat data z jiných aplikací"
  :onboarding.import-option/title "Import dat"
 
  :onboarding.setup/desc "Pracovní prostor pro vaše znalosti"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Automatická aktualizace"
  :settings.advanced/developer-mode "Vývojářský režim"
  :settings.advanced/developer-mode-desc "Vývojářský režim pomáhá přispěvatelům a vývojářům rozšíření efektivněji testovat jejich integrace se službou Logseq."
- :settings.advanced/disable-sentry "Odesílání dat o používání a diagnostiky do systému Logseq"
- :settings.advanced/disable-sentry-desc "Společnost Logseq nikdy nebude shromažďovat vaši místní databázi grafů ani prodávat vaše data."
  :settings.advanced/network-proxy "Síťový proxy server"
  :settings.advanced/server-url-warning "Vaše ověřovací tokeny Logseq budou odesílány na tento server, proto používejte pouze důvěryhodnou URL."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navigace"
  :sidebar.left/recent-pages "Nedávné"
 
- :sidebar.right/close "Zavřít panel"
- :sidebar.right/close-all "Zavřít všechny panely"
- :sidebar.right/close-others "Zavřít ostatní panely"
- :sidebar.right/collapse "Sbalit panel"
- :sidebar.right/collapse-all "Sbalit všechny panely"
- :sidebar.right/collapse-others "Sbalit ostatní panely"
- :sidebar.right/expand "Rozbalit panel"
- :sidebar.right/expand-all "Rozbalit všechny panely"
- :sidebar.right/more "Více"
- :sidebar.right/open "Otevřít v postranním panelu"
- :sidebar.right/open-as-page "Otevřít jako stránku"
- :sidebar.right/resize-handle "Nástroj na změnu velikosti pravého postranního panelu"
- :sidebar.right/toggle "Přepnout pravý panel"
 
  :storage/invalid-data-writing "Neplatný zápis dat."
  :storage/sqlitedb-error "Chyba SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Stránka smazána {1}"
  :storage.recycle/readonly "Koš (pouze pro čtení)"
  :storage.recycle/restore "Obnovit"
- :storage.recycle/retention-desc "Smazané stránky a bloky zde zůstávají, dokud nejsou obnoveny nebo automaticky odstraněny po 30 dnech."
+ :storage.recycle/retention-desc "Smazané stránky zde zůstávají, dokud nejsou obnoveny nebo automaticky odstraněny po 30 dnech. Běžné smazání bloku je trvalé."
  :storage.recycle/title "Koš"
 
  :sync/assets-downloading-count "Stahování prostředků ({1})"

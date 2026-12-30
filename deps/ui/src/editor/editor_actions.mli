@@ -1,5 +1,7 @@
 module S = Editor_state
 module Ops = Outliner_ops
+val code_document : Model.block -> string * (string -> string)
+val code_source : string -> string -> string
 val live_buffer : string -> string
 val edit_model : string -> Edit_model.t option
 val update_model : string -> (Edit_model.t -> Edit_model.t) -> unit
@@ -65,6 +67,7 @@ val run_structure :
   ?current_guard:structure_guard ->
   restore:S.editing option -> unit Js.Promise.t -> (unit -> unit) -> unit
 val with_focus_after :
+  ?recover:(bool -> S.editing option) ->
   restore:S.editing option -> string -> int -> unit Js.Promise.t -> unit
 val model_title : String.t -> string
 val display_title : String.t -> string
@@ -75,17 +78,28 @@ val save_if_dirty : String.t -> unit
 val pending_blur_uuid : string option ref
 val clear_pending_blur : unit -> unit
 val scope_of_el : Ui_services.el -> string
+val scope_of_uuid : string -> string
 val drain_navigation_input : (unit -> unit) ref
 val enter_edit :
-  ?scope:string -> ?submit_on_enter:bool -> String.t -> int -> unit
-val focus_or_enter_edit : scope:string -> String.t -> int -> unit
+  ?scope:string ->
+  ?submit_on_enter:bool ->
+  ?reopen:(int -> unit) -> String.t -> int -> unit
+val focus_or_enter_edit :
+  ?submit_on_enter:bool ->
+  ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
+val committed_caret : S.editing -> int
+val restore_editing_session : S.editing -> unit
+val restore_selection_snapshot : S.selection_snapshot -> unit
 val last_edit_uuid : string option ref
 val library_context : scope:string -> unit -> bool
+val with_escape_edit_exit : (unit -> 'a) -> 'a
+val escape_edit_exit_in_progress : unit -> bool
 val exit_edit : select:bool -> unit
+val exit_editing_session : Editor_state.editing -> (unit -> unit) -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
 val after_pending_input :
-  ?dismiss_drafts:bool -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
+  ?dismiss_drafts:bool -> ?keep_editor:(unit -> bool) -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
 val enter_draft :
   uuid:string -> scope:string -> buffer:string -> owner:S.draft_owner -> unit
 val schedule_blur_commit : ?keep:(unit -> bool) -> unit -> unit
@@ -120,11 +134,12 @@ type selected_snapshot = {
   roots : Model.block list;
   unresolved : S.String_set.t;
 }
-val selected_snapshot : unit -> selected_snapshot
+val selected_snapshot : ?for_delete:bool -> unit -> selected_snapshot
 val selected_uuids : unit -> string list
 val open_selected_block : at_end:bool -> unit -> unit
 val index_of : 'a list -> 'a -> int
 val anchor_is_page_title : string -> bool
+val selection_range : ?head_scope:string -> ?head_owner:(string * string) -> string -> string -> (string * (string * string)) list
 val range_between : string -> string -> string list
 val extend_selection : bool -> unit
 val select_single_in : scope:string -> S.String_set.elt -> unit
@@ -135,7 +150,9 @@ val show_action_bar : unit -> unit
 val hide_action_bar : unit -> unit
 val shift_arrow_select : bool -> unit
 val select_parent : unit -> unit
+val initial_selection_available : unit -> bool
 val move_selection_focus : bool -> unit
+val select_footer : scope:string -> string -> unit
 val indent_or_outdent : indent:bool -> unit
 val move_blocks_up_down : ?uuid:String.t -> bool -> unit
 val delete_selection : unit -> unit
@@ -183,9 +200,9 @@ val paste_session_current : unit -> unit -> bool
 val insert_embed : target_id:int -> unit
 val paste_clipboard_text : String.t -> unit Ui_task.t
 val paste_clipboard_structured : string -> unit Ui_task.t
-val paste_focus : unit -> Wire.t option -> unit
+val paste_focus : ?scope:string -> unit -> Wire.t option -> unit
 val paste_copied_blocks :
-  bool * Wire.t list ->
+  ?scope:string -> bool * Wire.t list ->
   string -> sibling:bool -> replace_empty:bool -> Wire.t option Js.Promise.t
 val splice_clipboard_text : String.t -> string -> unit
 val paste_into_editor :
@@ -204,18 +221,13 @@ val toggle_open_blocks : unit -> unit
 module History_ui :
   sig
     val map : (string * Wire.t) list -> Wire.t
-    val sidebar_snapshot : (unit -> (string * Wire.t) list) ref
-    val restore_sidebar : (Wire.t -> unit Js.Promise.t) ref
-    val paused : bool ref
-    val restore_task : unit Js.Promise.t ref
-    val restore_epoch : int ref
+    val route_for_snapshot : (unit -> Model.route) ref
     val snapshot : Model.route -> Wire.t
+    val current_snapshot : unit -> Wire.t
     val href : Wire.t -> string option
     val restoring : string option ref
     val record_states : Wire.t -> Wire.t -> unit
     val record_navigation : before:Model.route -> after:Model.route -> unit
-    val record_sidebar :
-      before:(string * Wire.t) list -> after:(string * Wire.t) list -> unit
     val restore : Wire.t -> bool
   end
 val restore_history : Wire.t -> unit Js.Promise.t
@@ -229,15 +241,16 @@ val measure_lines :
 val refresh_lines : Edit_model.t -> Edit_input.conduit -> Edit_model.t
 val page_title_focusable : unit -> bool
 type arrow_nav_target = Arrow_nav_block of string | Arrow_nav_title of string
+val title_target : horizontal:bool -> Property_navigation.owner -> Property_navigation.stop option
+val move_from_title : horizontal:bool -> Property_navigation.owner -> Edit_model.t -> arrow_nav_target option
 val move_boundary :
   horizontal:bool ->
   up:bool ->
   caret:int ->
   [< `Block of string * String.t
-   | `Control of Jump_state.owner * string
-   | `Page of Jump_state.owner ] ->
+   | `Control of Property_navigation.owner * string ] ->
   arrow_nav_target option
-val arrow_nav : String.t -> bool -> arrow_nav_target option
+val arrow_nav : ?model:Edit_model.t -> String.t -> bool -> arrow_nav_target option
 val arrow_edge : String.t -> bool -> unit
 val append_block :
   ?for_page:string -> ?scope:string -> ?library:bool -> unit -> unit
@@ -248,7 +261,9 @@ val quick_add_busy : bool ref
 val quick_add_blocks_to_today : unit -> unit
 val quick_add : unit -> unit
 val zoom_to : string -> unit
-val consume_pending_zoom : unit -> string option
+val edit_after_navigation : ?scope:string -> ?caret:int -> string -> unit
+val has_pending_zoom : unit -> bool
+val consume_pending_zoom : unit -> (string * int * string option) option
 val zoom_out : unit -> unit
 val trigger_asset_upload : unit -> unit
 type asset_upload = {
@@ -259,7 +274,11 @@ type asset_upload = {
   upload_sibling : bool;
   upload_empty : bool;
   upload_confirmed : bool;
+  upload_property : ((string list -> unit Js.Promise.t) * (bool -> unit)) option;
 }
+val active_asset_clauses : string
+val track_asset_upload : asset_upload -> unit Js.Promise.t -> unit Js.Promise.t
+val asset_checksum_query : asset_upload -> Wire.t
 val capture_asset_upload :
   ?drop_target:String.t -> unit -> asset_upload option
 val asset_upload_current : asset_upload -> bool

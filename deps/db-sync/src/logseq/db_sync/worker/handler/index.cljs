@@ -98,9 +98,9 @@
 
 (defn- <reserved-graph-id [owner creation-id ready?]
   (let [prefix (if ready? "logseq/empty-graph:" "logseq/initial-snapshot:")]
-    (p/let [hash (auth/<sha-256-hex (str prefix owner ":" creation-id))]
-    (str (subs hash 0 8) "-" (subs hash 8 12) "-8" (subs hash 13 16)
-         "-a" (subs hash 17 20) "-" (subs hash 20 32)))))
+    (p/let [hex-digest (auth/<sha-256-hex (str prefix owner ":" creation-id))]
+      (str (subs hex-digest 0 8) "-" (subs hex-digest 8 12) "-8" (subs hex-digest 13 16)
+           "-a" (subs hex-digest 17 20) "-" (subs hex-digest 20 32)))))
 
 (defn ^:large-vars/cleanup-todo handle [{:keys [db ^js env request url claims route]}]
   (let [path-params (:path-params route)
@@ -149,13 +149,14 @@
               (p/let [graph-id (if creation-id
                                  (<reserved-graph-id user-id creation-id graph-ready-for-use?)
                                  (str (random-uuid)))
-                      created? (index/<create-graph! db graph-id graph-name user-id schema-version
-                                                       graph-e2ee? graph-ready-for-use?)]
-                (if created?
-                  (http/json-response :graphs/create {:graph-id graph-id
-                                                      :graph-e2ee? graph-e2ee?
-                                                      :graph-ready-for-use? graph-ready-for-use?})
-                  (http/bad-request "duplicate graph name")))))))
+                      graph (index/<create-graph! db graph-id graph-name user-id schema-version
+                                                  graph-e2ee? graph-ready-for-use?)
+                      retired? (when (and creation-id (nil? graph))
+                                 (index/<retired-reservation? db graph-id))]
+                (cond
+                  graph (http/json-response :graphs/create graph)
+                  retired? (http/error-response "graph reservation retired" 410)
+                  :else (http/bad-request "duplicate graph name")))))))
 
       :graphs/access
       (cond

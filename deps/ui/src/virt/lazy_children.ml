@@ -182,12 +182,12 @@ let lazy_children ~key ~uuid:(_ : string) ~min_height ~render : t =
    Only the native twin gates rows (native first-frame cost). *)
 let lazy_rows ?on_end:(_ : (unit -> unit) option) ?initial_rows:(_ : int option)
     ?on_scroll_target:(_ : (Lui_ui.ui_context -> string -> (unit -> unit) -> unit) option)
-    ~active_key ~key ~cmp ~mount
+    ?editor_key:_ ~active_key ~key ~cmp ~mount
     ~estimate_height:_ source : t =
   ignore active_key;
   Lui_elements.keyed ~source ~key ~cmp ~mount
 
-let main_rows ~preview:_ ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
+let main_rows ?can_preview_page:_ ?can_preview_journal:_ ?can_preview_measured:_ ~preview:_ ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
     ~on_window_target:_ ~on_end source =
  Lui_elements.scoped (fun ctx ->
   let rows = Logseq_el.own ctx (Signal.map Outliner_projection.rows source) in

@@ -29,6 +29,126 @@ let await task =
   | Some (Error e) -> raise e
   | None -> failwith "task still pending"
 
+let valid_utf8 s =
+  let rec loop idx =
+    if idx >= String.length s then true
+    else
+      let decoded = String.get_utf_8_uchar s idx in
+      Uchar.utf_decode_is_valid decoded
+      && loop (idx + Uchar.utf_decode_length decoded)
+  in
+  loop 0
+
+let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
+
+let archive_digest title =
+  Db_sync_checksum.checksum_of_state
+    (Db_sync_checksum.digest_string
+       (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
+       title)
+
+let markdown_archive_filename_tests () =
+  let open Datascript in
+  let exact_title = repeat_text 84 "日" in
+  let bmp_title = repeat_text 85 "日" in
+  let percent_title = repeat_text 100 "%" in
+  let astral_title = repeat_text 130 "😀" in
+  let combining_title = repeat_text 120 ("e" ^ "\204\129") in
+  let titles =
+    [ exact_title; bmp_title; percent_title; astral_title; combining_title ]
+  in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  let scalar a v = a, One_value v in
+  ignore
+    (transact_conn conn
+       (List.mapi
+          (fun index title ->
+             let id = index + 1 in
+             Entity
+               { db_id = Some (Entity_id id)
+               ; attrs =
+                   [ scalar "block/uuid"
+                       (Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" id))
+                   ; scalar "block/name" (String title)
+                   ; scalar "block/title" (String title) ]
+               })
+          titles));
+  let repo = "test/native-markdown-archive-filenames" in
+  Worker_state.set_datascript_conn repo conn;
+  let exported =
+    await
+      (Dispatcher.invoke "thread-api/export-get-all-markdown-files"
+         [ Wire.String repo; Wire.Map [] ])
+  in
+  Worker_state.drop_datascript_conn repo;
+  let files =
+    match exported with
+    | Wire.Array items ->
+        List.filter_map
+          (function
+            | Wire.Array [ Wire.String path; Wire.String content ] ->
+                Some (path, content)
+            | _ -> None)
+          items
+    | _ -> []
+  in
+  check "native markdown archive exports every filename fixture"
+    (List.length files = List.length titles);
+  List.iter
+    (fun (path, _) ->
+       let component_len = String.length path - String.length "pages/" in
+       check "native markdown archive filename stays within UTF-8 budget"
+         (component_len <= 255);
+       check "native markdown archive filename remains valid UTF-8"
+         (valid_utf8 path))
+    files;
+  let carried_title content =
+    if String.length content >= 8 && String.sub content 0 8 = "title:: " then
+      match String.index_opt content '\n' with
+      | Some newline when newline >= 8 ->
+          Some (String.sub content 8 (newline - 8))
+      | _ -> None
+    else None
+  in
+  let digest_suffix path =
+    let len = String.length path in
+    if len >= 22 && String.sub path (len - 22) 3 = "%2D" then String.sub path (len - 19) 16
+    else ""
+  in
+  List.iter
+    (fun title ->
+       match
+         List.find_opt
+           (fun (_, content) -> carried_title content = Some title)
+           files
+       with
+       | Some (path, _) ->
+           check "native markdown archive digest covers the full title"
+             (match digest_suffix path with
+              | exception Invalid_argument _ -> false
+              | digest -> digest = archive_digest title)
+       | None -> check "native markdown archive carries the over-budget title" false)
+    [ bmp_title; percent_title; astral_title; combining_title ];
+  check "native markdown archive preserves exact-boundary reversible filename"
+    (List.exists
+       (fun (path, content) ->
+         path = "pages/" ^ exact_title ^ ".md" && content = "")
+       files)
+
+let sync_crypt_surrogate_text_tests () =
+  let key = Wire.Binary (String.make 32 'k') in
+  let decrypt payload =
+    let encrypted = await (Sync_crypt.encrypt_uint8array_impl key payload) in
+    await (Sync_crypt.decrypt_text_impl key encrypted)
+  in
+  let paired_surrogates = "\xED\xA0\xBD\xED\xB8\x80" in
+  let lone_surrogate = "\xED\xA0\xBD" in
+  let canonical_emoji = "\xF0\x9F\x98\x80" in
+  let replacement = "\xEF\xBF\xBD" in
+  check "encrypted text decoder preserves surrogate pairs and canonical UTF-8"
+    (decrypt (paired_surrogates ^ lone_surrogate ^ canonical_emoji ^ "x")
+     = canonical_emoji ^ replacement ^ canonical_emoji ^ "x")
+
 let graph_store_durability_tests () =
   let open Datascript in
   let exec db sql = Sqlite.exec db ~sql ~bind:[||] in
@@ -144,6 +264,58 @@ let graph_store_durability_tests () =
   check "delete failure fences cached reads" (fenced (fun () -> ignore (storage.storage_restore "1")));
   check "delete failure preserves durable row" (Graph_store.restore sql "1" <> None);
   Sqlite.close sql;
+  Sys.remove path;
+  (* Immutable index nodes must remain readable while a later commit is
+     flushing. Search rebuilds read an older snapshot concurrently with
+     foreground writes; only the mutable root and tail need the commit fence. *)
+  let path = Filename.temp_file "graph_store_commit_read" ".sqlite" in
+  let sql = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sql;
+  let storage = Graph_store.storage sql in
+  let node = Storage_node (Persistent_sorted_set.Leaf [||]) in
+  storage.storage_store [ "7654321", node; "1", Storage_tail [] ];
+  exec sql
+    "create trigger slow_node_commit after insert on kvs \
+     when (new.addr - 8000000) % 300 = 0 begin \
+       with recursive cnt(x) as (select 1 union all select x + 1 from cnt where x < 100000) \
+       select sum(x) from cnt; end";
+  let writer_error = ref None in
+  let writer_done = ref false in
+  let writer =
+    Thread.create
+      (fun () ->
+         (try
+            let nodes =
+              List.init 3000 (fun i -> string_of_int (8000000 + i), node)
+            in
+            storage.storage_store (nodes @ [ "1", Storage_tail [] ])
+          with e -> writer_error := Some (Printexc.to_string e));
+         writer_done := true)
+      ()
+  in
+  let commit_in_progress () =
+    try
+      ignore (storage.storage_restore "0");
+      false
+    with e ->
+      string_contains (Printexc.to_string e) "commit in progress"
+  in
+  let deadline = Unix.gettimeofday () +. 4. in
+  let rec readable_during_commit () =
+    if !writer_done || Unix.gettimeofday () > deadline then false
+    else if not (commit_in_progress ()) then begin
+      Thread.yield ();
+      readable_during_commit ()
+    end
+    else
+      (* A serialized SQLite read may finish after the writer commits. *)
+      storage.storage_restore "7654321" = Some node
+  in
+  let observed = readable_during_commit () in
+  Thread.join writer;
+  check "commit writer succeeds" (!writer_error = None);
+  check "immutable node readable during graph commit" observed;
+  Sqlite.close sql;
   Sys.remove path
 
 let graph_store_batch_listener_tests () =
@@ -205,6 +377,112 @@ let search_normalization_memory_tests () =
          (String.length normalized > 0))
     [ String.make 10000 'x'
     ; String.concat "" (List.init 1000 (fun _ -> "A̋ café 中文 😀 ")) ]
+
+let agent_transaction_tests repo =
+  let open Wire in
+  let conn = Option.get (Worker_state.datascript_conn repo) in
+  let snapshot () = Datascript.Conn.db conn in
+  let revision () = (snapshot ()).max_tx in
+  let target = Uuid "00000000-0000-0000-0000-000000000099" in
+  let block = Uuid "ad000000-0000-4000-8000-000000000001" in
+  let exists () =
+    let result = Endpoint_cli.agent_read (snapshot ()) Nil "getBlock" block in
+    match result with Array [_;Nil;Array [_]] -> true | _ -> false in
+  let apply expected =
+    let info = Map [Keyword "block/uuid", block; Keyword "block/title",String "Study plan";
+                    Keyword "block/level",Int 1] in
+    let insert = Array [Keyword "insert-blocks"; Array [Array [info];target;
+      Map [Keyword "keep-uuid?",Bool true; Keyword "relative-position",String "last-child"]]] in
+    let opts = Map [Keyword "outliner/expected-tx",Int expected;
+                    Keyword "outliner-op",Keyword "insert-blocks";
+                    Keyword "gen-undo-ops?",Bool true] in
+    let response = await (Endpoint_transaction.apply_outliner_ops [String repo; Array [insert]; opts]) in
+    Option.get (get "result" response) in
+  let before = revision () in
+  let history () = History_stack.referenced_history_tx_ids repo in
+  let prior = history () in
+  let stale = apply (before - 1) in
+  check "stale approval has no graph or history effect"
+    (get "conflict" stale = Some (Bool true) && revision () = before && history () = prior && not (exists ()));
+  let result = apply before in
+  check "approved write reports the committed revision"
+    (get "revision" result = Some (Int (revision ())) && revision () > before && exists ());
+  let entries = List.filter (fun id -> not (List.mem id prior)) (history ()) in
+  check "approved write creates one undo record" (List.length entries = 1);
+  check "approved write enters the ordinary local sync history"
+    (List.exists (fun id -> Option.is_some (Sync_client_op.get_local_tx_entry repo id)) entries);
+  ignore (Undo_redo.undo repo);
+  check "undo removes the approved block" (not (exists ()));
+  ignore (Undo_redo.redo repo);
+  check "redo restores the planned UUID" (exists ());
+  ignore (Undo_redo.undo repo)
+
+let agent_read_tests () =
+  let open Datascript in
+  let uuid n = Printf.sprintf "aaa00000-0000-4000-8000-%012d" n in
+  let row ?parent ?(hidden=false) id title =
+    Entity { db_id = Some (Entity_id id); attrs =
+      [ "block/uuid", One_value (Uuid (uuid id))
+      ; "block/title", One_value (String title) ]
+      @ (if hidden then ["logseq.property/hide?", One_value (Bool true)] else [])
+      @ (match parent with Some p -> ["block/parent", One_value (Ref p)] | None -> []) } in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  ignore (transact_conn conn
+    ([ row 1 "Notes"; row 2 "Different source"; row ~hidden:true ~parent:1 3 "Hidden";
+       row ~parent:3 4 "Hidden child"; row 5 (String.make 65536 'x'); row 6 "Deep" ]
+     @ List.init 12 (fun i -> row ~parent:(6+i) (7+i) "Child")
+     @ List.init 8000 (fun i -> row ~parent:1 (20+i) "Recall")
+     @ [row ~parent:1 8020 "Last sibling";
+        Entity { db_id = Some (Entity_id 8021); attrs =
+          [ "db/ident", One_value (Keyword "logseq.class/Page") ] };
+        row 8022 "Practice notes";
+        Add (Entity_id 8022, "block/tags", Ref 8021);
+        row ~parent:8022 8023 "Practice"]));
+  let db = Conn.db conn in
+  let id n = Wire.Uuid (uuid n) in
+  let read root op selector =
+    let before = Sys.time () and initial = Gc.allocated_bytes () in
+    let result = Endpoint_cli.agent_read db root op selector in
+    let elapsed = Sys.time () -. before and allocated = Gc.allocated_bytes () -. initial in
+    match result with
+    | Wire.Array [Wire.Int tx; status; Wire.Array rows] when tx = db.max_tx ->
+        Printf.printf "agent %s rows=%d cpu_ms=%.2f allocated_bytes=%.0f\n%!"
+          op (List.length rows) (elapsed *. 1000.) allocated;
+        status, rows
+    | _ -> failwith "Unexpected bounded agent read response" in
+  let search s = read Wire.Nil "searchBlocks" (Wire.String s) in
+  check "global block search excludes pages"
+    (search "Practice" = (Wire.Nil, [Wire.Array [id 8023; Wire.String "Practice"; Wire.Int 0]]));
+  check "page-scoped block search still traverses the page"
+    (read (id 8022) "searchBlocks" (Wire.String "Practice") =
+      (Wire.Nil, [Wire.Array [id 8023; Wire.String "Practice"; Wire.Int 1]]));
+  check "hidden ancestors excluded from global results" (search "Hidden" = (Wire.Nil, []));
+  let status, rows = search "RECALL" in
+  check "large search is bounded" (status = Wire.String "rows" && List.length rows = 100);
+  let status, rows = read (id 1) "getBlock" (id 1) in
+  check "large outline is bounded in document order"
+    (status = Wire.String "rows" && List.length rows = 100 &&
+     List.nth rows 1 = Wire.Array [id 20; Wire.String "Recall"; Wire.Int 1]);
+  check "late scoped match survives a wide sibling list"
+    (read (id 1) "searchBlocks" (Wire.String "Last sibling") =
+      (Wire.Nil, [Wire.Array [id 8020; Wire.String "Last sibling"; Wire.Int 1]]));
+  check "sparse search completes without truncation"
+    (read (id 1) "searchBlocks" (Wire.String "nonexistent") = (Wire.Nil, []));
+  let move items = fst (read Wire.Nil "inspectMove" (Wire.Array (List.map id items))) in
+  check "move rejects nonadjacent descendant and ancestor" (move [2; 10; 7] = Wire.String "denied");
+  check "move rejects a destination under a source" (move [10; 7] = Wire.String "denied");
+  check "move accepts sibling roots" (move [2; 20; 21] = Wire.Nil);
+  check "selection contains authorized descendants only"
+    (read (id 1) "selection" (Wire.Array [id 2;id 4;id 20]) = (Wire.Nil, [id 20]));
+  check "a move cannot target another subtree"
+    (fst (read (id 1) "inspect" (Wire.Array [id 20;id 2])) = Wire.String "denied");
+  check "a read cannot escape its subtree"
+    (read (id 1) "getBlock" (id 2) = (Wire.String "denied", []));
+  check "oversized rows are omitted without splitting text"
+    (read Wire.Nil "getBlock" (id 5) = (Wire.String "bytes", []));
+  let status, rows = read Wire.Nil "getBlock" (id 6) in
+  check "deep graph stops at the advertised depth"
+    (status = Wire.String "depth" && List.length rows = 9)
 
 let search_build_memory_tests () =
   let open Datascript in
@@ -377,6 +655,41 @@ let graph_store_memory_tests () =
   Sqlite.close sql;
   Sys.remove path
 
+let graph_store_bulk_retract_test () =
+  let open Datascript in
+  let sql = Sqlite.open_db ~path:":memory:" in
+  Graph_store.create_kvs_table sql;
+  let reopen () = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  let conn = reopen () in
+  (* Unapplying a large pending queue can shrink a multi-level index to a
+     single leaf. A CLJS reader expects the root to have no redundant level
+     when it rebalances the next deletion. *)
+  ignore (transact_conn conn (List.init 2048 (fun i ->
+      Add (Entity_id (i + 1), "probe/value", Int64 (Int64.of_int i)))));
+  ignore (transact_conn conn (List.init 2047 (fun i ->
+      Retract (Entity_id (i + 1), "probe/value", None))));
+  let root = match Graph_store.restore sql "0" with
+    | Some (Storage_root root) -> root
+    | _ -> failwith "missing graph root"
+  in
+  List.iter (fun (name, address) ->
+      check ("bulk retraction promotes the remaining " ^ name ^ " leaf")
+        (match Graph_store.restore sql address with
+         | Some (Storage_node (Persistent_sorted_set.Leaf [| d |])) -> d.e = 2048
+         | _ -> false))
+    [ "EAVT", root.storage_eavt; "AEVT", root.storage_aevt ];
+  let reduced = reopen () in
+  check "remaining value survives reopening the reduced graph"
+    (datoms (db reduced) Eavt ~e:2048 ~a:"probe/value" ()
+     |> Seq.exists (fun d -> d.v = Int64 2047L));
+  ignore (transact_conn reduced [Retract (Entity_id 2048, "probe/value", None)]);
+  let empty = db (reopen ()) in
+  check "final retraction survives reopen in EAVT"
+    (Seq.is_empty (datoms empty Eavt ~e:2048 ()));
+  check "final retraction survives reopen in AEVT"
+    (Seq.is_empty (datoms empty Aevt ~a:"probe/value" ()));
+  Sqlite.close sql
+
 let graph_store_cache_policy_restore_test () =
   let open Datascript in
   let path = Filename.temp_file "graph_store_reference_policy" ".sqlite" in
@@ -531,6 +844,26 @@ let sqlite_check_reusable db =
   if result <> "committed" then failwith "lost transaction result";
   sqlite_check_rows db "parent" [[| Sqlite.Integer 99L |]]
 
+let test_sqlite_parameterized_query_after_alter_table () =
+  let db = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      sqlite_exec db "CREATE TABLE t(x)";
+      sqlite_exec db "INSERT INTO t VALUES (1)";
+      let select () =
+        Sqlite.query db ~sql:"SELECT * FROM t WHERE x = ?"
+          ~bind:[| Sqlite.Integer 1L |]
+      in
+      let before = select () in
+      sqlite_exec db "ALTER TABLE t ADD COLUMN y DEFAULT 2";
+      let first_after = select () in
+      let second_after = select () in
+      let expected_before = [ [| Sqlite.Integer 1L |] ] in
+      let expected_after = [ [| Sqlite.Integer 1L; Sqlite.Integer 2L |] ] in
+      check "sqlite parameterized query follows schema after ALTER TABLE"
+        (before = expected_before
+         && first_after = expected_after
+         && second_after = expected_after))
+
 let sqlite_transaction_cases =
   [ "sqlite nested transaction commits and returns result", (fun () ->
         with_sqlite_transaction_db (fun db ->
@@ -624,8 +957,113 @@ let () =
      && Common_util.str_index_of title "" = Some 0
      && Common_util.str_last_index_of title "" = Some (String.length title)
      && Common_util.str_index_of "aaab" "aab" = Some 1);
+  let event_type = "edit\n\"" in
+  let test_event payload =
+    let event =
+      Json.stringify
+        (Wire.Map
+           [ Wire.String "type", Wire.String event_type
+           ; Wire.String "payload", Wire.String payload ])
+    in
+    Db_worker_node.sse_event_message event_type payload = "data: " ^ event ^ "\n\n"
+  in
+  check "SSE frames preserve JSON escaping and payload bytes"
+    (List.for_all test_event
+       [ ""; "A😀中Z"; String.init 256 Char.chr; String.make 100_000 'a' ])
+
+let () =
+  let text = "A😀中Z" in
+  check "truncation respects both UTF-8 and UTF-16 limits"
+    (Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
+     && Worker_text.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
+     && Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
+     && Worker_text.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
+  check "truncated invalid input uses replacement characters"
+    (Worker_text.truncate_utf8 ~max_bytes:3 "\255x" = "�");
+  let long_text = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let short = Worker_text.truncate_utf8 ~max_bytes:4 long_text in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "native truncation avoids allocating the full input"
+    (short = "aaaa" && allocated < 4096.);
+  let malformed = "\255" ^ long_text in
+  let before = Gc.allocated_bytes () in
+  let short = Worker_text.truncate_utf8 ~max_bytes:3 malformed in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "malformed prefix does not force decoding the discarded suffix"
+    (short = "�" && allocated < 4096.);
+  let title = String.make 256 'a' in
+  let query = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let found = String_scan.contains title query in
+  let index = String_scan.index_of title query in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "oversized queries skip the substring failure table"
+    (not found && index = None && allocated < 4096.);
+  check "equal-length queries still match" (String_scan.index_of title title = Some 0);
+  let key = "~E4~B8~AD~F0~9F~98~80" in
+  let allocation count =
+    let input = String.concat " 中😀 " (List.init count (fun _ -> "[[Note]]")) in
+    let before = Gc.allocated_bytes () in
+    let refs = Sqlite_build.extract_basic_content_refs input in
+    let used = Gc.allocated_bytes () -. before in
+    check "import extracts each reference" (List.length refs = count && List.for_all ((=) "Note") refs);
+    used in
+  let small = allocation 128 in
+  let large = allocation 256 in
+  Printf.printf "Reference scan allocations: %.0f -> %.0f\n" small large;
+  check "doubling text and references keeps import allocation subquadratic"
+    (large < 3. *. small);
+  check "page identity distinguishes long s under Unicode matching"
+    (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
+     = "[[id1]] [[Noteſ]] [[id1]]");
+  check "page names normalize accents and trim one slash per boundary"
+    (Common_util.page_name_sanity "/Café/中😀/" = "Café/中😀"
+     && Ldb.page_name_sanity_lc "/Café/中😀/" = "café/中😀"
+     && Common_util.page_name_sanity "//Notes//" = "/Notes/");
+  check "graph keys use UTF-8 and round trip"
+    (Graph_dir.encode_graph_dir_name "中😀" = key
+     && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"
+     && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
+  check "URL components encode bytes and decode exactly once"
+    (Common_util.encode_uri_component "中😀" = "%E4%B8%AD%F0%9F%98%80"
+     && Common_util.decode_uri_component "中%F0%9F%98%80%2520" = Some "中😀%20"
+     && Common_util.decode_uri_component "%ED%A0%80" = None
+     && Common_util.decode_uri_component "%2" = None);
+  check "joining a URL preserves escaped separators and encoded names"
+    (Common_path.url_join "file:///a%23b/%2F/%2520" ["中😀.pdf"]
+     = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
+  check "file graph import decodes complete scalars and keeps malformed escapes"
+    (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = "中%FF😀");
+  let replace pattern input =
+    Regexp.replace_all (Regexp.compile pattern) input
+      ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
+  check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
+    (replace "^." "中A" = "|A"
+     && replace "[中]" "中😀" = "|😀"
+     && replace "[一-龥]+" "中山😀" = "|😀"
+     && replace "." "中😀" = "||"
+     && replace "\\ud83d\\ude00" "😀x" = "|x"
+     && replace "\\s" "a b" = "a|b"
+     && replace "(?:)" "中😀x" = "|中|😀|x|");
+  check "PDF annotation names preserve Unicode and remove control characters"
+    (Gp_exporter.pdf_annotation_md_name "assets/中文😀.pdf" = "hls__中文😀.md");
+  check "split preserves the text after a matched scalar"
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "中A" #"^."))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "A" ]
+     && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+          {expr|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|expr} []
+        = Wire.Array [ Wire.String "😀"; Wire.String "A" ]);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
+  check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
+    (Unicode.nfc "Cafe\u{301} 각" = "Café 각");
+  check "search distinguishes canonical and compatibility normalization"
+    (Unicode.nfc "Ａﬁ" = "Ａﬁ" && Unicode.nfkc "Ａﬁ" = "Afi"
+     && Unicode.nfd "é각" = "e\u{301}각");
+  check "malformed input after stable text still produces replacement characters"
+    (Unicode.nfkc "Notes中\xff" = "Notes中\u{fffd}");
   check "page keys apply contextual final sigma"
     (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
   check "page lookup validates legacy sigma keys against the stored title"
@@ -639,13 +1077,25 @@ let () =
      Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
      && Ldb.first_page_by_name (db conn) "ας" = None
      && Option.is_some (Ldb.get_page (db conn) (String "ΟΣ/Notes"))
-     && Option.is_some (Outliner_page.get_page_by_parent_name (db conn) "ΟΣ" "Notes" false));
+     && (match Ldb.get_page (db conn) (String "ΟΣ") with
+         | Some parent ->
+             Option.is_some (Outliner_page.get_page_by_parent (db conn) parent "Notes" false)
+         | None -> false));
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
   check "limited empty-pattern split keeps the suffix after an astral character"
-    (Edn_eval.split_regex "😀ab" "" 3 =
-     Datascript.[String ""; String "😀"; String "ab"]);
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "😀ab" #"" 3))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "😀"; Wire.String "ab" ]);
+  test_sqlite_parameterized_query_after_alter_table ();
+  List.iter
+    (fun (input, expected) ->
+       check ("IPv6 URL literal " ^ input)
+         (Ns_util.url_parses input = expected))
+    [ "http://[192.0.2.1::1]/", false
+    ; "http://[192.0.2.1::]/", false
+    ; "http://[::ffff:192.0.2.1]/", true ];
   List.iter
     (fun (name, f) ->
        try f (); check name true
@@ -694,15 +1144,31 @@ let () =
   (* --- dispatcher --- *)
   Worker_core.init ();
   let _worker_db_dir = setup () in
+  markdown_archive_filename_tests ();
+  sync_crypt_surrogate_text_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
+  agent_read_tests ();
   search_dirty_rebuild_test ();
+  graph_store_bulk_retract_test ();
   graph_store_durability_tests ();
   graph_store_batch_listener_tests ();
   graph_store_memory_tests ();
   graph_store_cache_policy_restore_test ();
   graph_close_recovery_tests ();
   service_retry_tests ();
+  let log_rebase_error code =
+    let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+    Db_tx.log_transact_failed
+      [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+  in
+  let before = Worker_log.entries () in
+  log_rebase_error "entity-id/missing";
+  check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+  log_rebase_error "transact/unique";
+  let after = Worker_log.entries () in
+  check "stale rebase logs other errors"
+    (after <> before && (List.hd (List.rev after)).message = "transact-failed");
   check "registered q" (Dispatcher.registered "thread-api/q");
   check "not registered" (not (Dispatcher.registered "thread-api/nope"));
   (* cljs (throw (ex-info "not found thread-api: ...")) — a synchronous
@@ -795,6 +1261,7 @@ let () =
          ])
   in
   let tx_res = await (Worker_core.invoke "thread-api/transact" tx_args) in
+  agent_transaction_tests repo;
   check "transact ok" (not (string_contains tx_res "error"));
 
   let q_args =

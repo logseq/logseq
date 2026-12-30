@@ -102,23 +102,25 @@ let color_of_uncached s =
 
 (* Paint resolves the same small set of theme tokens once per node. Keep
    only the current mode/resolution and bound extension-controlled keys. *)
-let color_cache = Hashtbl.create 256
+module String_tbl = Hashtbl.Make (String)
+
+let color_cache : Lui_theme.color option String_tbl.t = String_tbl.create 256
 let color_cache_revision = ref (-1)
 let color_cache_mode = ref Lui_theme.Light
 let color_cache_limit = 1024
 
 let color_of s =
   if !color_cache_revision <> !resolution_revision || !color_cache_mode <> !mode then begin
-    Hashtbl.reset color_cache;
+    String_tbl.reset color_cache;
     color_cache_revision := !resolution_revision;
     color_cache_mode := !mode
   end;
-  match Hashtbl.find color_cache s with
+  match String_tbl.find color_cache s with
   | color -> color
   | exception Not_found ->
     let color = color_of_uncached s in
-    if Hashtbl.length color_cache < color_cache_limit then
-      Hashtbl.replace color_cache s color;
+    if String_tbl.length color_cache < color_cache_limit then
+      String_tbl.replace color_cache s color;
     color
 
 let count_of_mode m = Hashtbl.length (vars_of_mode m)

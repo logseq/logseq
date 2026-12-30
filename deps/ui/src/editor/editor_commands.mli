@@ -65,6 +65,8 @@ val popup_key :
 val click_guard : unit -> bool
 val cycle_todo : string -> unit
 val toggle_own_list : String.t -> int -> unit
+val upsert_type_block :
+  ?lang:string -> ?exit:bool -> caret:int -> string -> string -> unit
 val run_editor_cmd : String.t -> string -> int -> int -> unit
 val on_command : Ui_services.ev -> unit
 val install : unit -> unit

@@ -82,20 +82,20 @@ let row_type row =
   getk (row_prop row) "logseq.property/type"
   |> Option.value ~default:"default"
 
+let value_type_icon = function
+  | "number" -> Some "number"
+  | "date" | "datetime" -> Some "calendar"
+  | "checkbox" -> Some "checkbox"
+  | "url" -> Some "link"
+  | "property" -> Some "letter-p"
+  | "page" -> Some "page"
+  | "node" -> Some "point-filled"
+  | "asset" -> Some "letter-a"
+  | _ -> None
 let property_type_icon ident typ =
-    if ident = "block/tags" then Some "hash"
-    else if Str_util.starts_with ident "plugin." then Some "puzzle"
-    else
-      match typ with
-      | "number" -> Some "number"
-      | "date" | "datetime" -> Some "calendar"
-      | "checkbox" -> Some "checkbox"
-      | "url" -> Some "link"
-      | "property" -> Some "letter-p"
-      | "page" -> Some "page"
-      | "node" -> Some "point-filled"
-      | "asset" -> Some "letter-a"
-      | _ -> None
+  if ident = "block/tags" then Some "hash"
+  else if Str_util.starts_with ident "plugin." then Some "puzzle"
+  else value_type_icon typ
 
 let row_many row =
   match getk (row_prop row) "db/cardinality" with
@@ -229,6 +229,11 @@ let number_of_text text =
   | Some n when Float.is_finite n -> Some n
   | _ -> None
 
+let display_float f =
+  if Float.is_integer f && f >= float_of_int min_int && f < -. (float_of_int min_int)
+  then string_of_int (int_of_float f)
+  else string_of_float f
+
 let rec ref_title w =
   let w = untag w in
   let fallback =
@@ -247,9 +252,7 @@ and value_display w =
   | W.Bool b -> if b then "true" else "false"
   | W.Int n -> string_of_int n
   | W.Int64 n -> Int64.to_string n
-  | W.Float f ->
-      if Float.is_integer f then string_of_int (int_of_float f)
-      else string_of_float f
+  | W.Float f -> display_float f
   | W.String s -> s
   | W.Keyword s -> s
   | W.Map _ ->
@@ -261,9 +264,7 @@ and value_display w =
           | W.Bool b -> if b then "true" else "false"
           | W.Int n -> string_of_int n
           | W.Int64 n -> Int64.to_string n
-          | W.Float f ->
-              if Float.is_integer f then string_of_int (int_of_float f)
-              else string_of_float f
+          | W.Float f -> display_float f
           | W.String s -> s
           | W.Keyword s -> ":" ^ s
           | W.Map entries ->
@@ -282,6 +283,13 @@ and value_display w =
       List.map value_display l |> String.concat ", "
   | W.Tagged (_, inner) -> value_display inner
   | other -> Option.value ~default:"" (W.as_string other)
+
+let choice_label choice =
+  let title = match untag choice with
+    | W.Map _ -> ref_title choice
+    | value -> value_display value
+  in
+  if String.trim title = "" then I18n.t "ui/empty" else title
 
 let property_value_options values =
   List.filter_map (fun option ->
@@ -318,25 +326,29 @@ let text_value_blocks value =
 let invoke name args =
   Runtime.invoke ("thread-api/" ^ name) args
 
+let hide_empty_properties (model : Model.t) =
+  W.get model.graph_config "ui/hide-empty-properties?" = Some (W.Bool true)
+
+let hide_empty_option () =
+  W.Keyword "state-hide-empty-properties?", W.Bool (hide_empty_properties (Runtime.model ()))
+
 (* opts map for get-display-properties. *)
-let display_opts ~page_title ~tag_dialog ~sidebar =
+let display_opts ~page_title ~tag_dialog =
   W.Map
     [ (W.Keyword "gallery-view?", W.Bool false)
     ; (W.Keyword "page-title?", W.Bool page_title)
-    ; (W.Keyword "sidebar-properties?", W.Bool sidebar)
     ; (W.Keyword "tag-dialog?", W.Bool tag_dialog)
     ; (W.Keyword "publishing?", W.Bool (Ui_services.env_publishing ()))
-    ; (W.Keyword "state-hide-empty-properties?", W.Bool false)
+    ; hide_empty_option ()
     ]
 
-let display_props ?(page_title = false) ?(tag_dialog = false)
-    ?(sidebar = false) ~show_hidden block_ref =
+let display_props ?(page_title = false) ?(tag_dialog = false) ~show_hidden block_ref =
   invoke "get-display-properties"
     [ repo ()
     ; W.Map
         [ (W.Keyword "block", block_ref)
         ; ( W.Keyword "opts"
-          , display_opts ~page_title ~tag_dialog ~sidebar )
+          , display_opts ~page_title ~tag_dialog )
         ; ( W.Keyword "show-empty-and-hidden-properties?"
           , W.Bool show_hidden )
         ]
@@ -489,6 +501,26 @@ let entity ref_wire = invoke "entity" [ repo (); ref_wire ]
 
 let entity_by_uuid uuid = entity (uuid_ref uuid)
 
+let displays_checkbox owner property_id =
+  match getf (untag owner) "logseq.property/checkbox-display-properties" with
+  | None -> false
+  | Some refs -> List.exists (fun entry ->
+      match untag entry with
+      | W.Int id -> id = property_id
+      | ref_map -> entity_id_of ref_map = Some property_id) (W.elems refs)
+
+let choice_checkbox_scope block_uuid property_id =
+  let selector = W.String
+    "[:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:block/tags [:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:logseq.property/choice-exclusions [:db/id]}]}]" in
+  let* block = invoke "pull" [repo (); selector; uuid_ref block_uuid] in
+  let tags = Option.fold ~none:[] ~some:W.elems (getf block "block/tags") in
+  if not (List.exists (fun owner -> displays_checkbox owner property_id) (block :: tags)) then
+    Js.Promise.resolve None
+  else
+    let exclusions = List.concat_map (fun tag ->
+      Option.fold ~none:[] ~some:W.elems (getf tag "logseq.property/choice-exclusions")) tags in
+    Js.Promise.resolve (Some (List.filter_map entity_id_of (block :: tags), List.filter_map entity_id_of exclusions))
+
 (* Journal pages arrive in separate batches. Share identical definitions
    across them, but always use the incoming data when a definition changes. *)
 let shared_definition =
@@ -546,12 +578,17 @@ let unpack_property_areas wire =
       | _ -> invalid_arg "Invalid block property area")
     (fields "areas" wire)
 
+let show_task_history () =
+  W.get (Runtime.model ()).Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+
 (* Both route priming and mounted rows use the same compact reply. Each
    distinct property definition travels only once per batch. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
+      let include_task_history = show_task_history () in
+      let hide_empty = hide_empty_option () in
       (try
          (let* w =
             invoke "get-block-property-areas"
@@ -564,7 +601,10 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          ; ( W.String "opts"
                            , W.Map
                                [ ( W.Keyword "show-empty-and-hidden-properties?"
-                                 , W.Bool (show_hidden_for u) ) ]
+                                 , W.Bool (show_hidden_for u) )
+                               ; hide_empty
+                               ; ( W.Keyword "include-task-spent-time?"
+                                 , W.Bool include_task_history ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]
@@ -686,7 +726,7 @@ let class_add_property ~class_uuid ~ident =
 let class_remove_property ~class_uuid ~ident =
   apply "class-remove-property" [ W.Uuid class_uuid; W.Keyword ident ]
 
-let upsert_closed_value ~ident ?choice_id ~value ?description
+let upsert_closed_value ~ident ?choice_id ~value ?icon ?description
     ?scoped_class_id () =
   let kv acc k v = (W.Keyword k, v) :: acc in
   let opts =
@@ -696,6 +736,7 @@ let upsert_closed_value ~ident ?choice_id ~value ?description
          | Some id -> kv acc "id" (W.Uuid id)
          | None -> acc)
     |> (fun acc -> kv acc "value" (W.String value))
+    |> (fun acc -> Option.fold ~none:acc ~some:(kv acc "icon") icon)
     |> (fun acc ->
          match description with
          | Some d -> kv acc "description" (W.String d)

@@ -235,9 +235,13 @@ let test_shell () =
   has "prop:background=\"var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))\"";
   has "prop:accessibility-identifier=\"head\"";
   has "prop:accessibility-identifier=\"search-button\"";
+  (match first "prop:accessibility-identifier=\"search-button\"" with
+   | Some search_button ->
+       check "search trigger preserves logical block selection"
+         (attr_val search_button "data-keep-selection" = Some "true")
+   | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
-  has "prop:accessibility-identifier=\"right-sidebar\"";
   has "prop:accessibility-identifier=\"main-container\"";
   has "prop:accessibility-identifier=\"main-content-container\"";
   (match first "prop:accessibility-identifier=\"left-sidebar\"" with
@@ -291,8 +295,7 @@ let test_leading_toolbar_ownership () =
             let split = List.find (fun n -> has_tok n cls) (M.all_nodes (tree ())) in
             check (cls ^ " keeps its resize handle outside layout flow")
               (Hashtbl.find_opt split.M.props "gap" = Some (Wv.IntValue expected)))
-            ["cp__left-split", 0;
-             "cp__right-split", 0];
+            ["cp__left-split", 0];
           List.iter (fun id ->
             let found = controls id in
             eqi (id ^ " has one mounted interactive occurrence") 1 (List.length found);
@@ -307,6 +310,8 @@ let test_leading_toolbar_ownership () =
                | None -> Hashtbl.replace control_ids id control.M.id);
               check (id ^ " belongs to the fixed leading overlay")
                 (inside_fixed_leading_overlay control);
+              check (id ^ " exposes the leading toolbar focus scope")
+                (inside "cp__leading-toolbar" control);
               check (id ^ " is absent from the header and sidebar toolbars")
                 (not (inside "cp__header" control)
                  && not (inside "left-sidebar-top" control))) found)
@@ -394,9 +399,209 @@ let test_block_edit () =
          (subtree_contains b1 (fun n -> has_tok n "block-content-wrapper"))
    | None -> check "row b1" false)
 
+let pointer_event ?(ctrl = false) ?(shift = false) ?(meta = false)
+    ?(alt = false) ~target ~x ~y () : Ui_services.ev =
+  { Ui_services.x; y; shift; meta; ctrl; alt; composing = false
+  ; key = None; key_char = None; buttons = 0; button = 0; repeat = false
+  ; movement_x = 0.; movement_y = 0.; default_prevented = false
+  ; target = Some target; touches = []
+  ; detail = (fun _ -> None); detail_json = (fun _ -> None)
+  ; clipboard_get = (fun _ -> "")
+  ; clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot)
+  ; clipboard_set = (fun _ _ -> ())
+  ; data_transfer_get = (fun _ -> "")
+  ; files = []; has_files = false
+  ; prevent_default = (fun () -> ())
+  ; stop_propagation = (fun () -> ())
+  ; stop_immediate = (fun () -> ()) }
+
+let capture_window_open : (string -> unit) -> (unit -> unit) =
+  [%mel.raw {|function(open) {
+    const previous = window.open;
+    window.open = open;
+    return () => { window.open = previous; };
+  }|}]
+
+let test_link_new_window_gesture () =
+  let module L = Layout_model in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  let previous_sidebar = !Sidebar_state.st_ref in
+  let state v = Signal.state (Signal.scheduler ()) v in
+  let sidebar : Sidebar_state.t =
+    { favorites = state []; home_page = state None
+    ; favorite_drop = state None; recents = state []
+    ; nav_checked = state []; nav_tag_uuids = state []
+    ; open_menu = state ""; groups_collapsed = state []
+    ; left_width = state 246.
+    ; viewport_w = state 1280. }
+  in
+  Sidebar_state.st_ref := Some sidebar;
+  let opened = ref [] in
+  let restore_open = capture_window_open (fun url -> opened := url :: !opened) in
+  Fun.protect ~finally:(fun () ->
+    restore_open ();
+    Sidebar_state.st_ref := previous_sidebar;
+    Runtime.signal_set st.layout saved;
+    flush ()) (fun () ->
+    Runtime.signal_set st.layout (L.of_page (L.Page "gesture-source"));
+    flush ();
+    let ctrl, meta =
+      if Ui_services.env_is_mac () then false, true else true, false
+    in
+    let target = "New Window Target" in
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta target;
+    check "mod+shift click on a page reference opens the page in a new browser window"
+      (!opened = [ Runtime.nav_hash "#/page/New%20Window%20Target" ]);
+    check "mod+shift click does not consume the new-workspace gesture"
+      (List.length (Runtime.signal_get st.layout).L.workspaces = 1);
+    opened := [];
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta target;
+    check "mod click still opens the reference in a workspace tab"
+      (!opened = []
+       && List.length (Runtime.signal_get st.layout).L.workspaces = 2);
+    Runtime.signal_set st.layout (L.of_page (L.Page "gesture-source"));
+    let prepare = !Layout_state.prepare in
+    Layout_state.prepare := (fun _ ready -> ready ());
+    Fun.protect ~finally:(fun () -> Layout_state.prepare := prepare) (fun () ->
+      !Render_inline.page_ref_gesture_press ~ctrl:false ~shift:true ~meta:false target);
+    check "shift click opens the reference beside the current page"
+      (List.map (fun leaf -> leaf.L.payload)
+         (L.all_leaves (Runtime.signal_get st.layout))
+       = [ L.Page "gesture-source"; L.Page target ]))
+
+let test_link_context_menu () =
+  let st = Option.get !Popups_state.active in
+  Popups_state.close_cm st;
+  Popups_state.open_cm_link st ~scope:"main" ~ax:40. ~atop:50. ~abot:50.
+    ~block_id:"b-link" ~target:"Context Target";
+  (match (Popups_state.get st).Popups_state.cm with
+   | Some cm ->
+       check "link context menu exposes the new-window action"
+         (List.exists
+            (function
+              | Popups_state.Ci_item (_, _, "open-link-in-new-window") -> true
+              | _ -> false)
+            cm.Popups_state.entries)
+   | None -> check "link context menu opens" false);
+  Popups_state.close_cm st;
+  flush ()
+
+let test_workspace_tab_active_style () =
+  let module L = Layout_model in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  Fun.protect ~finally:(fun () ->
+    Runtime.signal_set st.layout saved;
+    flush ()) (fun () ->
+    let first = L.of_page (L.Page "active-tab") in
+    let first_id = first.L.active_ws in
+    let opened = L.open_workspace first (L.Page "inactive-tab") in
+    let inactive_id = opened.L.active_ws in
+    let layout = L.switch_workspace opened first_id in
+    Runtime.signal_set st.layout layout;
+    flush ();
+    (* Before measurement only the current tab is mounted. *)
+    List.iter (fun mode ->
+      let snap = Ui_theme.base_snapshot mode in
+      let tab_bg = List.assoc "--lx-active-tab-bg" snap.vars in
+      let tab_border = List.assoc "--lx-active-tab-border" snap.vars in
+      let ok min a b =
+        match Ui_theme.Contrast.contrast_ratio_css a b with
+        | Some r -> r >= min -. 0.01
+        | None -> false
+      in
+      check "Active tabs use theme-harmonized calibrated fill and border in both themes"
+        (ok Ui_theme.Contrast.wcag_surface_step tab_bg snap.colors.background &&
+         ok Ui_theme.Contrast.wcag_tab_border tab_border snap.colors.background &&
+         ok Ui_theme.Contrast.wcag_tab_border tab_border tab_bg))
+      [Ui_theme.Light; Ui_theme.Dark];
+    let check_active id =
+      match find_attr "data-workspace-id" (string_of_int id) with
+      | active :: _ ->
+          check "active workspace tab has a persistent border"
+            (M.string_prop active "border-color" = Some "var(--lx-active-tab-border)");
+          check "active workspace tab has a persistent fill"
+            (M.string_prop active "background" = Some "var(--lx-active-tab-bg)")
+      | [] -> check "active tab renders" false
+    in
+    check_active first_id;
+    Runtime.signal_set st.layout opened;
+    flush ();
+    check_active inactive_id)
+
+let test_workspace_page_title () =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and model = !drive_model in
+  let uuid = "ab000000-0000-4000-8000-000000000005" in
+  let title = "Current workspace page" in
+  let current = { (page []) with page_uuid = Some uuid; page_title = title } in
+  Fun.protect ~finally:(fun () ->
+    drive_model := model;
+    Runtime.signal_set layout saved;
+    flush ()) (fun () ->
+    drive_model := { model with route_page = Some current; route = Model.Page uuid };
+    Runtime.signal_set layout (L.of_page (L.Page uuid));
+    flush ();
+    check "UUID tab has its loaded title before any worker response"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" title));
+    Runtime.signal_set layout (L.of_page (L.Page "Another page"));
+    flush ();
+    check "A different workspace keeps its own title"
+      (List.exists (fun n -> Option.is_some (attr_val n "data-workspace-id"))
+         (find_attr "data-tooltip" "Another page")))
+
 (* ---------------- cmdk ---------------- *)
 
 let cmdk_items () = find_attr "data-cmdk-item" "true"
+
+let test_cmdk_restored_split search =
+  let module L = Layout_model in
+  let layout = (Layout_state.get ()).layout in
+  let saved = Runtime.signal_get layout and hash = Platform.location_hash () in
+  Fun.protect ~finally:(fun () ->
+    Runtime.signal_set layout saved;
+    Platform.set_location_hash hash) (fun () ->
+    let tab = L.of_page (L.Page "previous") in
+    let main = (L.active tab).focus in
+    let tab = L.navigate tab main (L.Page "start") in
+    Runtime.signal_set layout tab;
+    Cmdk_state.dispatch_id "go/backward";
+    eqs "Back follows the visible tab history" (Runtime.nav_hash "#/page/previous")
+      (Platform.location_hash ());
+    Cmdk_state.dispatch_id "go/forward";
+    eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
+      (Platform.location_hash ());
+    let split = L.split_leaf tab main L.H (L.Page "right") in
+    let right = (L.active split).focus in
+    let both = L.navigate split right (L.Page "other") in
+    Runtime.signal_set layout both;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back follows the focused right pane and preserves the left visit"
+      (Runtime.signal_get layout = L.go_back both right
+       && Platform.location_hash () = Runtime.nav_hash "#/page/right");
+    (* Minimizing the focused pane hands Back to the visible one. *)
+    let restored = L.minimize_leaf both right in
+    Runtime.signal_set layout restored;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back traverses only the visible pane beside a minimized one"
+      (Runtime.signal_get layout = L.go_back restored main);
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back stops at the start of the visible pane"
+      (Runtime.signal_get layout = L.go_back restored main);
+    Shared_scenarios_cmdk.open_palette (shared_host ());
+    let row = Wire.Map [ Wire.kw "block/uuid", Wire.Uuid "target";
+                         Wire.kw "block/title", Wire.String "Target";
+                         Wire.kw "page?", Wire.Bool true ] in
+    Cmdk_state.on_input search "Target";
+    Cmdk_state.apply_results search "Target" false [] [Cmdk_state.item_of_row row 0] 1;
+    Stub_dom.keydown ~meta:false "Enter";
+    flush ();
+    check "Enter closes search and opens the page in the visible tab"
+      (not (Cmdk_state.get search).open_
+       && Platform.location_hash () = Runtime.nav_hash "#/page/target"))
 
 let test_cmdk () =
   Shared_scenarios.palette (shared_host ());
@@ -407,9 +612,27 @@ let test_cmdk () =
   check "Property picker is open before opening search"
     (mounted && Properties_state.view_overlay_open ());
   let previous_model = !drive_model in
+  (* Use a clean block: earlier editing scenarios can legitimately leave b1
+     with an autosave transaction in flight, making its modal commit
+     asynchronous even when the visible title is unchanged. *)
+  send (Action.Navigate_to (Model.Page "cmdk-edit-check"));
+  send (Action.Page_loaded (page [ block "cmdk-edit-block" "Search edit context" ]));
   drive_model := Lui_app.model (s ()).S.app;
-  let title = Editor_actions.model_title "b1" in
-  let editing = Editor_state.mk_editing ~uuid:"b1" ~scope:"main"
+  Editor_actions.select_single_in ~scope:"main" "cmdk-edit-block";
+  Cmdk_state.open_palette search;
+  flush ();
+  let restore = Option.get (Cmdk_state.get search).Cmdk_state.restore_selection_at_open in
+  Cmdk_state.close search;
+  Editor_actions.clear_selection ();
+  restore ();
+  check "Cancelling search restores the selection and its anchor"
+    (Editor_actions.selected_uuids () = ["cmdk-edit-block"]
+     && Editor_state.selection_scope () = "main"
+     && Editor_state.anchor () = Some "cmdk-edit-block");
+  Editor_actions.clear_selection ();
+  flush ();
+  let title = Editor_actions.model_title "cmdk-edit-block" in
+  let editing = Editor_state.mk_editing ~uuid:"cmdk-edit-block" ~scope:"main"
       ~buffer:title ~base:title () in
   Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
   flush ();
@@ -418,10 +641,17 @@ let test_cmdk () =
   flush ();
   check "Opening search dismisses the property picker"
     ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
-  check "Opening search ends block editing" (Editor_state.editing () = None);
-  drive_model := previous_model;
+  check "Opening search captures block editing for cancel restoration"
+    (match (Cmdk_state.get search).Cmdk_state.restore_edit_at_open with
+     | Some target -> target.Cmdk_services.target_uuid = "cmdk-edit-block"
+     | None -> false);
+  (* The recording host has no browser focus/blur channel for the artificial
+     editing record. Retire it here; real modal focus commits it in the client. *)
+  Editor_state.set (fun st -> { st with Editor_state.editing = None });
   Cmdk_state.close search;
-  flush ()
+  flush ();
+  test_cmdk_restored_split search;
+  drive_model := previous_model
 
 (* the native host can report a shift-held keystroke with the flag
    folded into the
@@ -451,6 +681,48 @@ let test_key_leaks () =
   Stub_dom.keydown "Escape";
   Stub_dom.keydown "Escape";
   flush ()
+
+let test_initial_arrow_selection_after_navigation () =
+  let module E = Editor_state in
+  let saved_editor = E.value () in
+  let saved_model = Lui_app.model (s ()).S.app in
+  let saved_reader = !Runtime.read_model in
+  let saved_focus = !E.pending_focus in
+  let document = Stub_dom.rec_r (Stub_dom.document ()) in
+  let saved_listeners = document.listeners in
+  Fun.protect
+    ~finally:(fun () ->
+      document.listeners <- saved_listeners;
+      send (Action.Navigate_to saved_model.Model.route);
+      Option.iter (fun p -> send (Action.Page_loaded p)) saved_model.Model.route_page;
+      E.set (fun _ -> saved_editor);
+      E.pending_focus := saved_focus;
+      Runtime.read_model := saved_reader)
+    (fun () ->
+      Ui_services.dom_on_document_event ~capture:true "keydown" Editor_keys.on_global_key;
+      Ui_services.dom_on_document_event ~capture:false "keydown" Editor_keys.on_keydown;
+      Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
+      send (Action.Navigate_to (Model.Page "source"));
+      send (Action.Page_loaded (page [block "source-block" "Source"]));
+      send (Action.Navigate_to (Model.Page "destination"));
+      send (Action.Page_loaded (page
+        [block "alpha" "Alpha"; block "beta" "Beta";
+         block "gamma" "Gamma"; block "delta" "Delta"]));
+      E.pending_focus := None;
+      E.set (fun st -> { st with E.editing = None; selected = E.String_set.empty; anchor = None });
+      let press key =
+        Stub_dom.keydown key;
+        flush ()
+      in
+      press "ArrowDown";
+      check "ArrowDown after navigation selects the first block"
+        (E.String_set.equal (E.selected ()) (E.String_set.singleton "alpha")
+         && E.selection_scope () = "main" && E.editing () = None);
+      Editor_actions.clear_selection ();
+      press "ArrowUp";
+      check "ArrowUp after navigation selects the last block"
+        (E.String_set.equal (E.selected ()) (E.String_set.singleton "delta")
+         && E.selection_scope () = "main" && E.editing () = None))
 
 (* Master keeps extending the range after the selection toolbar gains focus.
    Only its buttons lend Shift+Up/Down back to the selected block container. *)
@@ -508,6 +780,21 @@ let test_selection_bar_arrows () =
         find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar")
       in
       check "selection action bar is mounted after the first arrow" (toolbars () <> []);
+      let pointer_fields =
+        ["shiftKey", Js.Json.boolean false;
+         "metaKey", Js.Json.boolean false;
+         "ctrlKey", Js.Json.boolean false]
+      in
+      let outside_input = Web_dom.create_element "input" in
+      Stub_dom.fire_on outside_input "pointerdown" ~fields:pointer_fields;
+      check "ordinary outside input presses hide the selection action bar"
+        (not (E.read ()).E.action_bar);
+      Editor_actions.show_action_bar ();
+      let keep_trigger = Web_dom.create_element "button" in
+      Web_dom.el_set_attr keep_trigger "data-keep-selection" "true";
+      Stub_dom.fire_on keep_trigger "pointerdown" ~fields:pointer_fields;
+      check "selection-preserving triggers keep the action bar armed"
+        (E.read ()).E.action_bar;
       let original_bar = List.map (fun n -> n.M.id) (toolbars ()) in
       let refresh_page () =
         Option.iter (fun page -> send (Action.Page_loaded page)) (Runtime.model ()).Model.route_page
@@ -557,21 +844,6 @@ let sidebar_st () = Sidebar_state.ensure (Option.get !ms_ref)
 
 let sidebar_page ?(uuid = "uuid-x") title : Model.page =
   { (page []) with Model.page_title = title; page_uuid = Some uuid }
-
-let sidebar_item key kind title : Sidebar_state.item =
-  { Sidebar_state.key
-  ; kind
-  ; uuid = None
-  ; title
-  ; icon = None
-  ; breadcrumb = []
-  ; blocks = []
-  ; linked_refs = []
-  ; page_ref = Some title
-  ; page = None
-  ; props_collapsed = true
-  ; collapsed = false
-  }
 
 let test_left_sidebar () =
   let st = sidebar_st () in
@@ -658,50 +930,13 @@ let test_left_sidebar () =
   Runtime.signal_set st.favorites favorites;
   Runtime.signal_set st.recents recents
 
-(* ---------------- right sidebar ---------------- *)
-
-let test_right_sidebar () =
-  let st = sidebar_st () in
-  Sidebar_state.push_item st
-    { (sidebar_item "pg-x" "page" "Right Page") with uuid = Some "uuid-x" };
-  send Action.Toggle_right_sidebar;
-  let items =
-    find_where (fun n ->
-        has_tok n "sidebar-item" && has_tok n "item-type-page")
-  in
-  check "right sidebar page item" (items <> []);
-  (match items with
-   | n :: _ ->
-       check "sidebar item header"
-         (subtree_contains n (fun c -> has_tok c "sidebar-item-header"));
-       check "sidebar item title text"
-         (subtree_contains n (fun c ->
-              match M.string_prop c "text" with
-              | Some t -> t = "Right Page"
-              | None -> false))
-   | [] -> check "right sidebar item" false);
-  let original = List.find (fun (item : Sidebar_state.item) -> item.key = "pg-x")
-      (Runtime.signal_get st.items) in
-  Sidebar_state.toggle_collapsed st original.key;
-  Sidebar_state.push_item st (sidebar_item "pg-after" "page" "Other Page");
-  Sidebar_state.push_item st { original with title = "Replacement" };
-  check "reopening a sidebar UUID promotes and expands its retained pane without duplicates"
-    (match Runtime.signal_get st.items with
-     | reopened :: next :: rest ->
-         reopened.key = original.key && not reopened.collapsed
-         && { reopened with collapsed = original.collapsed } = original
-         && next.key = "pg-after"
-         && not (List.exists (fun (item : Sidebar_state.item) -> item.key = original.key) rest)
-     | _ -> false);
-  Sidebar_state.remove_item st "pg-after"
-
 (* ---------------- context menu (popups layer) ---------------- *)
 
 let test_context_menu () =
   (match !Popups_state.active with
    | Some t ->
        Popups_state.open_cm ~scope:"main" t ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
-       Editor_state.notify_edit_exit "b1";
+       Editor_state.notify_edit_exit ~scope:"main" "b1";
        flush ();
        let menu =
          find_where (fun n -> has_tok n "ls-context-menu-content")
@@ -722,7 +957,7 @@ let test_dialogs () =
   Shared_scenarios.themes (shared_host ());
   Shared_scenarios.routes (shared_host ());
   (* confirm layer: div[role=alertdialog] *)
-  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~on_confirm:(fun () ->
+  Dialogs_state.ask ~title:"Delete it?" ~desc:"no undo" ~destructive:true ~on_confirm:(fun () ->
       Js.log "confirm-firing")
     ();
   flush ();
@@ -804,7 +1039,7 @@ let test_page_menu () =
 
 let test_confirm () =
   Dialogs_state.ask ~title:"Delete page" ~desc:"- P Title"
-    ~on_confirm:(fun () -> ()) ();
+    ~destructive:true ~on_confirm:(fun () -> ()) ();
   check "alertdialog layer"
     (find_where (fun n -> has_tok n "ui__alert-dialog-content") <> []);
   has "text:\"Confirm\"";
@@ -820,56 +1055,43 @@ let test_toasts () =
        ; toast_key = None; toast_code = None; toast_duration = None });
   (match find_where (fun n -> n.M.kind = "toast") with
    | [] -> check "toast node" false
-   | t :: _ ->
+   | toasts ->
        check "toast text"
-         (subtree_contains t (fun n ->
+         (List.exists
+            (fun toast ->
+              subtree_contains toast (fun n ->
+                match M.string_prop n "text" with
+                | Some "Saved" -> true
+                | _ -> false))
+            toasts));
+  let toast_id =
+    match (Lui_app.model (s ()).S.app).Model.toasts with
+    | toast :: _ -> toast.Model.toast_id
+    | [] -> -1
+  in
+  send (Action.Toast_dismiss toast_id);
+  check "toast dismissed"
+    (not
+       (List.exists
+          (fun toast ->
+            subtree_contains toast (fun n ->
               match M.string_prop n "text" with
               | Some "Saved" -> true
-              | _ -> false)));
-  (* Toast_push allocates the id from toast_next, ignoring the pushed
-     record's own toast_id -- the first toast is always id 0 *)
-  send (Action.Toast_dismiss 0);
-  check "toast dismissed"
-    (find_where (fun n -> n.M.kind = "toast") = [])
+              | _ -> false))
+          (find_where (fun n -> n.M.kind = "toast"))))
 
 let test_help () =
   let ms=Option.get !ms_ref in
-  let st=Sidebar_state.ensure ms in
-  let saved=Runtime.signal_get st.Sidebar_state.items in
-  let was_open=(Signal.get ms).Model.right_sidebar_open in
   let previous_read= !Runtime.read_model in
   Runtime.read_model:=(fun () -> Signal.get ms);
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
-    Sidebar_state.set_items st saved;
-    if (Signal.get ms).Model.help_open then send Action.Help_toggle;
-    if (Signal.get ms).Model.right_sidebar_open<>was_open then send Action.Toggle_right_sidebar;
+    Dialogs_state.close_named "shortcuts";
     Runtime.flush ()) (fun () ->
-    Sidebar_state.set_items st [];
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
-    let trigger=List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")
-      (M.all_nodes (tree ())) in
-    check "Floating Help is a labelled standard button"
-      (trigger.M.kind="button" && M.string_prop trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    click_node trigger; Runtime.flush ();
-    check "The standard Help button opens its popup" (Signal.get ms).Model.help_open;
-    if (Signal.get ms).Model.help_open then (click_node trigger; Runtime.flush ());
-    check "The standard Help button closes its popup" (not (Signal.get ms).Model.help_open);
-    let open_shortcuts () =
-      send Action.Help_toggle;
-      let popup=List.find (fun n -> n.M.kind="popover" && has_tok n "cp__sidebar-help-menu-popup") (M.all_nodes (tree ())) in
-      check "Help menu uses its retained trigger instead of an empty parent anchor"
-        (M.string_prop popup "anchor-target"=Some "help-menu-trigger");
-      let target=List.find (fun n -> Hashtbl.find_opt n.M.props "press-enabled"=Some (Wv.BoolValue true)
-        && subtree_contains n (fun child -> M.string_prop child "text"=Some (I18n.t "help.shortcuts/label")))
-        (M.all_nodes (tree ())) in
-      click_node target; Runtime.flush () in
-    open_shortcuts ();
-    check "Help shortcut action opens the right dock" (Signal.get ms).Model.right_sidebar_open;
-    check "Help shortcut action closes its popup" (not (Signal.get ms).Model.help_open);
-    let items=Runtime.signal_get st.items in
-    check "Help shortcut action creates one real shortcut panel"
-      (List.exists (fun (it : Sidebar_state.item) -> it.kind="shortcut-settings") items);
+    check "Help leaves the bottom corner free for minimized panes"
+      (find_where (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")=[]);
+    Help_view.open_shortcuts ();Runtime.flush ();
+    check "Help shortcut action opens the shortcuts dialog" (Dialogs_state.is_open "shortcuts");
     check "Shortcut help contains the trigger and Markdown tables"
       (List.length (find_where (fun n -> n.M.kind="table"))=2);
     has "text:\"Triggers\"";
@@ -877,14 +1099,7 @@ let test_help () =
     check "Shortcut help uses a portable Unicode arrow"
       (find_where (fun n -> M.string_prop n "text"=Some (I18n.t "help/learn-more" ^ {js| →|js}))<>[]);
     check "Shortcut help includes the existing keymap search"
-      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]);
-    Sidebar_state.set_items st (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) items);
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
-    open_shortcuts ();
-    check "Reopening shortcut help expands the retained item without duplicates"
-      (match Runtime.signal_get st.items with
-       | [{Sidebar_state.kind="shortcut-settings";collapsed=false;_}] -> true | _ -> false);
-    check "Reopening shortcut help opens a closed dock" (Signal.get ms).Model.right_sidebar_open)
+      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]))
 
 let test_appearance () =
   let previous_accent = Ui_services.storage_get "radix-color" in
@@ -1553,6 +1768,69 @@ let test_readonly_block_interaction () =
        true,"main",true; true,"main",false;
        true,"sidebar",true; true,"sidebar",false]
 
+let test_comments_area_click_interaction () =
+  let previous_reader = !Runtime.read_model
+  and previous_page = !Runtime.current_page
+  and previous_editor = Editor_state.read ()
+  and previous_click = !Editor_state.click_point
+  and previous_down = !Editor_keys.last_block_mousedown in
+  let area_uuid = "comments-click-area" in
+  let area = {(block area_uuid "Comments") with Model.block_is_comments_area = true} in
+  let model = { Model.initial with repo = Some "comments-click-fixture";
+    route = Model.Page "comments-click"; route_page = Some (page [area]) } in
+  Runtime.read_model := (fun () -> model);
+  Runtime.current_page := None;
+  let rec settle n =
+    if n = 0 then Js.Promise.resolve ()
+    else Js.Promise.then_ (fun () -> settle (n - 1)) (Js.Promise.resolve ())
+  in
+  let host () =
+    let host = Web_dom.create_element "div" in
+    Web_dom.el_set_class host "ls-block";
+    Web_dom.el_set_attr host "id" ("ls-block-" ^ area_uuid);
+    Web_dom.el_set_attr host "data-cid" "main";
+    Web_dom.el_set_attr host "data-blockid" area_uuid;
+    host
+  in
+  let click target =
+    Editor_state.set (fun st -> { st with Editor_state.editing = None });
+    let down = Ui_dom_web.ev_of (Stub_dom.make_event ~target "mousedown") in
+    Editor_keys.on_mousedown down;
+    Editor_keys.on_click (Ui_dom_web.ev_of (Stub_dom.make_event ~target "click"))
+  in
+  let row_host = host () in
+  let row_padding = Web_dom.create_element "div" in
+  Web_dom.el_set_class row_padding "block-main-container";
+  Web_dom.el_append_child row_host row_padding;
+  click row_padding;
+  Js.Promise.then_ (fun () ->
+    check "generic row fallback never edits a comments-area backing block"
+      (Editor_state.editing () = None);
+    let panel_host = host () in
+    let main = Web_dom.create_element "div" in
+    let panel = Web_dom.create_element "div"
+    and count = Web_dom.create_element "span" in
+    Web_dom.el_set_class main "block-main-container";
+    Web_dom.el_set_class panel "ls-comments-area";
+    Web_dom.el_set_class count "ls-comments-count";
+    Web_dom.el_append_child panel count;
+    Web_dom.el_append_child main panel;
+    Web_dom.el_append_child panel_host main;
+    click count;
+    Js.Promise.then_ (fun () ->
+      check "clicking comments panel chrome never edits the backing block"
+        (Editor_state.editing () = None);
+      Editor_actions.cancel_pending_focus ();
+      Editor_actions.clear_pending_blur ();
+      Runtime.read_model := previous_reader;
+      Runtime.current_page := previous_page;
+      Editor_state.set (fun _ -> previous_editor);
+      Editor_state.click_point := previous_click;
+      Editor_keys.last_block_mousedown := previous_down;
+      Js.Promise.resolve ())
+      (settle 20))
+    (settle 20)
+
 let test_delayed_field_press () =
   let previous_reader = !Runtime.read_model
   and previous_editor = Editor_state.read ()
@@ -1597,9 +1875,6 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  let st = sidebar_st () in
-  let items = Signal.get_state st.Sidebar_state.items in
-  check "right sidebar items non-empty" (items <> []);
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with
@@ -1705,6 +1980,36 @@ let test_virtualizer_signal_splices () =
         check "an empty window retires every row" (id "Last" = None));
     resolve ()))
 
+let test_journal_spacing () =
+  let module P = Outliner_projection in
+  let section = {P.section_key="short"; repository=Some "test"; scope="main";
+                 page=page []; is_last=false} in
+  let header = P.Header section and footer = P.Footer section in
+  let key = P.key header in
+  let measured = ref None in
+  let session = S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ~initial:() ~reducer:(fun () () -> ())
+    ~view:(fun ctx _ _ ->
+      let rows = lazy (Signal.constant ctx.Lui_ui.ui_scheduler [header; footer]) in
+      let spacing = Virt_list.section_spacings ctx ~minimum:P.journal_min_height ~rows in
+      measured := Some (spacing, spacing.spacing_for key);
+      Lui_elements.column []) () in
+  let spacing, gap = Option.get !measured in
+  let open Promise_ext in
+  let check_height height expected =
+    spacing.on_row_measure (P.key footer) key "footer" height;
+    let* () = Js.Promise.resolve () in
+    S.flush session;
+    check "The next date has its final offset before the next browser task"
+      (106. +. height +. Signal.get gap = expected);
+    Js.Promise.resolve () in
+  spacing.on_row_measure key key "header" 106.;
+  let* () = check_height 245. 500. in
+  let* () = check_height 440. 546. in
+  let* () = check_height 245. 500. in
+  ignore (Lui_app.dispose session.S.app);
+  Js.Promise.resolve ()
+
 let test_virtualizer_first_window () =
   let run ~dispose =
     let scroll_id = "virtualizer-first-window-scroll" in
@@ -1729,6 +2034,7 @@ let test_virtualizer_first_window () =
   in
   Js.Promise.then_ (fun () -> run ~dispose:true) (run ~dispose:false)
   |> Js.Promise.then_ test_virtualizer_signal_splices
+  |> Js.Promise.then_ test_journal_spacing
 
 let test_virtualizer_measurements () =
   let open Outline_motion in
@@ -1752,7 +2058,7 @@ let test_virtualizer_measurements () =
   let day1 = page [block "a" "first"] in
   let day2 = page [block ~children:[block "c" "nested"] "b" "second"] in
   let rows, footers = Outliner_projection.initial_journal_window ~height:625. [day1; day2] in
-  check "short journals share one viewport and skipped children and footers stay cold"
+  check "short journals share one query preload window"
     (List.map (fun b -> b.Model.block_uuid) rows = [Some "a"; Some "b"]
      && footers = [day1]);
   let rows, footers = Outliner_projection.initial_journal_window ~height:400. [day1; day2] in
@@ -2171,6 +2477,21 @@ let sdk_expect_reject name p =
 let sdk_json_get j k =
   Option.bind (Js.Json.decodeObject j) (fun o -> Js.Dict.get o k)
 
+
+let test_sdk_page_navigation_encoding () =
+  let previous_hash = Ui_services.nav_hash () in
+  let page_name = "What? Why & How" in
+  let payload = Js.Json.object_ (Js.Dict.fromList [ "name", Js.Json.string page_name ]) in
+  let expected = Runtime.nav_hash "#/page/What%3F%20Why%20%26%20How" in
+  List.iter
+    (fun (label, navigate) ->
+      Ui_services.nav_set_hash "#/";
+      ignore (navigate (Js.Json.string "page") payload Js.Json.null Js.Json.null);
+      check label (Ui_services.nav_hash () = expected))
+    [ "sdk push_state URI-encodes page names", Sdk_ui.push_state
+    ; "sdk replace_state URI-encodes page names", Sdk_ui.replace_state ];
+  Ui_services.nav_set_hash previous_hash
+
 let test_sdk_api () =
   let jstr s = Js.Json.string s in
   let null = Js.Json.null in
@@ -2407,7 +2728,10 @@ let test_sdk_api () =
   sdk_expect "sdk get_today_page returns entity"
     (Sdk_read.get_today_page null null null null)
     (fun j -> Js.Json.decodeObject j <> None);
-  (* editor / ui state *)
+  (* editor / ui state: earlier overlay scenarios can leave a logical editor
+     behind in the synchronous recording host; the SDK assertion is about the
+     clean baseline it creates here, not overlay restoration. *)
+  Editor_state.set (fun st -> { st with Editor_state.editing = None });
   sdk_expect "sdk check_editing false"
     (Sdk_ui.check_editing null null null null)
     (fun j -> Js.Json.decodeBoolean j = Some false);
@@ -2439,27 +2763,6 @@ let test_sdk_api () =
   sdk_expect "sdk set_left_sidebar_visible resolves"
     (Sdk_ui.set_left_sidebar_visible (Js.Json.boolean false) null null null)
     (fun _ -> true);
-  sdk_expect "sdk set_right_sidebar_visible resolves"
-    (Sdk_ui.set_right_sidebar_visible (Js.Json.boolean false) null null null)
-    (fun _ -> true);
-  (* restore sidebar items so async_checks still finds them *)
-  let saved_items =
-    match Sidebar_state.current () with
-    | Some st -> Signal.get_state st.Sidebar_state.items
-    | None -> []
-  in
-  sdk_expect "sdk clear_right_sidebar_blocks clears items"
-    (Sdk_ui.clear_right_sidebar_blocks (jobj []) null null null)
-    (fun _ ->
-      let cleared =
-        match Sidebar_state.current () with
-        | Some st -> Signal.get_state st.Sidebar_state.items = []
-        | None -> true
-      in
-      (match Sidebar_state.current () with
-       | Some st -> Sidebar_state.set_items st saved_items
-       | None -> ());
-      cleared);
   sdk_expect "sdk get_current_page_blocks_tree null without page"
     (Sdk_read.get_current_page_blocks_tree null null null null)
     (fun j -> j == Js.Json.null);
@@ -2477,7 +2780,7 @@ let props_mount_cell ~block_uuid ~row =
   let s_ref = ref None in
   let ctx : Properties_value.ctx =
     { owner_key = "property-cell-fixture"
-    ; jump_owner = Jump_state.owner ~scope:"main" ~container:block_uuid
+    ; navigation_owner = Property_navigation.owner ~scope:"main" ~container:block_uuid
     ; block_uuid
     ; block_id = None
     ; refresh =
@@ -2519,7 +2822,7 @@ let props_host () : (Model.t, Action.t) Shared_scenarios_props.host =
       (fun ~ident ~is_datetime ~text ->
         Properties_value.commit_date_text
           { Properties_value.owner_key = "property-fixture"
-          ; jump_owner = Jump_state.owner ~scope:"main" ~container:"b1"
+          ; navigation_owner = Property_navigation.owner ~scope:"main" ~container:"b1"
           ; block_uuid = "b1"
           ; block_id = None
           ; refresh = (fun () -> ())
@@ -2585,7 +2888,7 @@ let when_done (t : unit Ui_task.t option) (f : unit -> unit) : unit =
   | Some t -> ignore (Ui_task.bind t (fun () -> f (); Ui_task.resolve ()))
   | None -> f ()
 
-let install_subs_stubs () =
+let install_subs_stubs ?(publish = fun _ -> ()) ?(refetch = fun _ -> !subs_refetch) () =
   let parked_t, parked_res, _ = Ui_task.pending () in
   subs_parked := Some parked_t;
   subs_parked_resolve := parked_res;
@@ -2614,9 +2917,9 @@ let install_subs_stubs () =
     ; (* the debounce timer is wall-clock — the test invokes
          apply_pending directly, so the armed fire_reload is dropped *)
       schedule = (fun _ -> ())
-    ; publish_page = (fun p -> subs_publishes := !subs_publishes @ [ p ])
+    ; publish_page = (fun p -> publish p; subs_publishes := !subs_publishes @ [ p ])
     ; publish_journals = (fun _ -> incr subs_journal_publishes)
-    ; refetch_page = (fun _ -> Ui_task.resolve !subs_refetch)
+    ; refetch_page = (fun p -> Ui_task.resolve (refetch p))
     ; resync_editing = (fun () -> incr subs_editor_resyncs) }
 
 let subs_canon uuid title =
@@ -2636,6 +2939,72 @@ let subs_delta ?(children = W.Map []) ?(affected = []) rev canon =
 let subs_crossed : int list ref = ref []
 let subs_order : [ `First | `Second | `Third | `Fourth ] list ref =
   ref []
+
+let test_busy_echo route_page =
+  let hooks = Option.get !Subs.hooks in
+  let timer = ref None and observed = ref [] in
+  let reloaded = ref false and published = ref false and resynced = ref false in
+  Subs.install_hooks
+    { hooks with
+      ui_busy = (fun ~now:_ ~last_fire:_ -> true)
+    ; schedule = (fun f -> timer := Some f)
+    ; reload = (fun () -> reloaded := true)
+    ; publish_page = (fun _ -> published := true)
+    ; resync_editing = (fun () -> resynced := true) };
+  let fire () =
+    let f = Option.get !timer in
+    timer := None;
+    Subs.reload_first_ms := Float.neg_infinity;
+    f ()
+  in
+  let subscription = Subs_state.on_sync (fun keys -> observed := keys :: !observed) in
+  let key = Subs_state.watch_key_uuid "entity" "d1" in
+  let echo = subs_delta ~affected:[key] 42 [subs_canon "d1" "old"] in
+  let broadcast delta = Subs.on_db_changes (W.Map [W.Keyword "delta", delta]) in
+  let journals = !Subs_state.current_journals in
+  Subs_state.current_page := None;
+  Subs_state.current_journals := [];
+  Page_delta.note_applied 42;
+  broadcast echo;
+  fire ();
+  check "a busy echo without a mounted route only invalidates subscribers"
+    (!observed = [[key]] && not !reloaded && not !resynced);
+  observed := [];
+  reloaded := false;
+  let waits name add =
+    broadcast echo;
+    add ();
+    fire ();
+    check name (Option.is_some !timer && !observed = [] && not !reloaded);
+    Subs.clear_pending_deltas ()
+  in
+  waits "a mixed batch waits for the editor" (fun () -> broadcast (subs_delta 43 []));
+  waits "an incomplete echo waits for the editor"
+    (fun () -> broadcast (W.Map [W.Keyword "rev", W.Int 42]));
+  waits "a missing delta keeps the reload behind the editor guard"
+    (fun () -> Subs.on_db_changes (W.Map []));
+  waits "a template echo waits for editor resync"
+    (fun () -> Subs.on_db_changes
+      (W.Map [W.Keyword "delta", echo;
+              W.Keyword "tx-meta", W.Map [W.Keyword "outliner-op", W.Keyword "apply-template"]]));
+  waits "a deferred save keeps its echo behind the editor guard"
+    (fun () -> Page_delta.stash_deferred (subs_delta 43 []));
+  ignore (Page_delta.drain_deferred ());
+  (* A full load clears the applied revisions before the held queue opens. *)
+  Subs_state.current_page := Some (page [block "d1" "old"]);
+  broadcast echo;
+  fire ();
+  check "an undo echo refreshes subscribers without waiting for the apply queue"
+    (!observed = [[key]] && Option.is_none !timer);
+  Page_delta.reset ();
+  Subs_state.current_page := Some route_page;
+  ignore
+    (Page_delta.with_apply_queue (fun () ->
+         check "a queued echo cannot overwrite a freshly loaded page" (not !published);
+         Ui_task.resolve ()));
+  Subs_state.current_journals := journals;
+  Subs_state.off_sync subscription;
+  Subs.install_hooks hooks
 
 let test_subs_pipeline_setup () =
   subs_publishes := [];
@@ -2679,10 +3048,11 @@ let test_subs_pipeline_setup () =
     (Page_delta.with_apply_queue (fun () ->
          subs_order := !subs_order @ [ `Fourth ];
          Ui_task.resolve ()));
+  let route_page = page [ block "d1" "first"; block "d2" "second" ] in
+  test_busy_echo route_page;
   release_gate ();
   (* The route has already applied a local save. Its broadcast still
      invalidates another mounted view that watches the updated block. *)
-  let route_page = page [ block "d1" "first"; block "d2" "second" ] in
   Subs_state.current_page := Some route_page;
   let key = Subs_state.watch_key_uuid "entity" "d1" in
   let echo = subs_delta ~affected:[key] 1 [subs_canon "d1" "first"] in
@@ -2710,10 +3080,46 @@ let test_subs_pipeline_setup () =
       Subs_state.current_page := Some route_page;
       check "a local journal echo refreshes only independent mounted views"
         (!observed = [key] && !subs_journal_publishes = 0 && !subs_editor_resyncs = 0);
+      (* Simulate a full page load, then a local capture into a blank row.
+         Two older broadcasts arrive in separate batches before its echo. *)
+      let fresh = page [block "d1" "first"; block "d2" "concurrent"] in
+      let fetches = ref 0 in
+      let refetch p =
+        incr fetches;
+        if !fetches = 1 then (
+          (* A local write republishes this page before the fetch returns. *)
+          Subs_state.current_page := Some (page [block "d1" "first"; block "d2" "second"]);
+          Some p)
+        else Some fresh in
+      install_subs_stubs ~refetch ~publish:(fun p ->
+        Page_delta.reset ();
+        Subs_state.current_page := Some p) ();
+      let saved = subs_delta 12 [subs_canon "d1" "first"] in
+      Page_delta.note_applied_of_delta saved;
+      let broadcast delta = Subs.on_db_changes (W.Map [W.Keyword "delta", delta]) in
+      broadcast (subs_delta 10 [subs_canon "d2" "concurrent"]);
+      let ( let* ) = Ui_task.bind in
+      let* () = Subs.apply_pending () in
+      check "a concurrent local publish retries the refetch on the same page"
+        (!fetches = 2 && !Subs_state.current_page = Some fresh);
+      check "refetch preserves the revision of a newer local capture"
+        (Page_delta.delta_already_applied saved);
+      broadcast (subs_delta 11 [subs_canon "d1" ""]);
+      broadcast saved;
+      let* () = Subs.apply_pending () in
+      check "a late blank row cannot rewind a filled value or discard another update"
+        (match !subs_publishes with
+         | [p; q] -> titles p = ["first"; "concurrent"] && titles q = titles p
+         | _ -> false);
+      eqi "the editor resyncs only with the refreshed pages" 2 !subs_editor_resyncs;
+      Page_delta.reset ();
+      install_subs_stubs ();
+      Subs_state.current_page := Some route_page;
+      subs_refetch := None;
+      subs_publishes := [];
+      subs_editor_resyncs := 0;
       (* A remote canonical change still updates the current route. *)
-      Subs.on_db_changes
-        (W.Map
-           [ W.Keyword "delta", subs_delta 2 [ subs_canon "d1" "first EDITED" ] ]);
+      broadcast (subs_delta 2 [subs_canon "d1" "first EDITED"]);
       Subs.apply_pending ())))
 
 let subs_stage_a () =
@@ -2819,22 +3225,6 @@ let edit_flow_host () : Edit_flow_test.host =
   ; native = false
   }
 
-let test_fsrs_timestamp_roundtrip ~check =
-  List.iter (fun now ->
-    List.iter (fun rating ->
-      let card = Fsrs_sched.next_card ~now (Fsrs_sched.new_card ~now) rating in
-      let state = Fsrs_sched.state_wire ~rating card in
-      let restored = Fsrs_sched.card_of_property_wire state (Some card.due)
-        ~created_at:None ~now in
-      check
-        ("FSRS rating state preserves epoch milliseconds: " ^ Int64.to_string now
-         ^ " " ^ Fsrs_sched.string_of_rating rating)
-        (Wire.get state "due" = Some (Wire.Int64 card.due)
-         && Wire.get state "last-repeat" = Some (Wire.Int64 now)
-         && restored = Some card))
-      Fsrs_sched.[Again; Hard; Good; Easy])
-    [1793824014528L; 2208988800000L]
-
 let test_journal_reference_remount () =
   let open Promise_ext in
   let repo = "logseq_db_journal_reference_remount" in
@@ -2842,7 +3232,7 @@ let test_journal_reference_remount () =
   Runtime.read_model := (fun () ->
     { Model.initial with repo = Some repo; route = Model.Journals });
   let owner = W.Uuid sdk_page_u and kind = Views_state.KLinkedRefs in
-  let calls = ref [] in
+  let calls = ref [] and lookups = ref 0 and areas = ref [] in
   ignore (Fake_worker.install (fun method_ args ->
     calls := method_ :: !calls;
     match method_, args with
@@ -2851,32 +3241,79 @@ let test_journal_reference_remount () =
         W.Map [W.kw "slots", W.Map (List.map (fun key ->
           let value = match W.elems key with
             | W.Keyword "views" :: _ -> W.Array []
-            | [W.Keyword "block-ref-count"; _] -> W.Int 0
+            | [W.Keyword "block-ref-count"; W.Uuid uuid] -> W.Int (if uuid = sdk_u1 then 1 else 0)
+            | [W.Keyword "page-identity"; W.String "$$$views"] -> incr lookups; W.Nil
             | _ -> W.Nil in
           W.Array [W.kw "resource"; key], W.Map [W.kw "value", value])
           (W.elems resources))]
+    | "thread-api/get-block-property-areas", [_; W.Array requests] ->
+        areas := List.filter_map (fun request -> W.get request "id") requests;
+        Fake_worker.empty_property_areas
+    | "thread-api/pull", _ -> W.Map [W.kw "db/id", W.Int 42]
+    | "thread-api/get-view-data", [_; W.Nil; ctx] ->
+        check "Unpersisted references use the default page grouping"
+          (W.get ctx "view-for-id" = Some (W.Int 42)
+           && W.get ctx "group-by-property-ident" = Some (W.kw "block/page"));
+        W.Map [W.kw "count", W.Int 1; W.kw "rows", W.Array [W.Uuid row_uuid_1]]
+    | "thread-api/get-blocks", _ -> blocks_response (List.nth_opt args 1)
     | _ -> W.Nil));
-  let mount () =
+  let mount owner =
     S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
       ~initial:() ~reducer:(fun () () -> ())
       ~view:(fun _ _ _ -> Views_view.route_view ~virtualize:false ~kind ~owner) () in
   let operation =
-    let* _ = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
+    let* prepared = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~kind ~owner in
     check "empty journal references need no empty block fetch"
       (!calls = ["thread-api/get-render-snapshots"; "thread-api/get-render-snapshots"]);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     check "remounting confirmed empty journal references makes no worker calls" (!calls = []);
     ignore (Lui_app.dispose session.S.app);
     let module Refs = Views_db.Journal_refs in
+    let publish views = Views_view.publish_prepared ~repo ~route:Model.Journals views in
+    let block uuid = Model.empty_block ~uuid ~title:"" ~is_page:false in
+    let rich = {(block sdk_u1) with block_db_collapsable=true} in
+    let embed = {(block sdk_page_u) with block_link=Some 42; block_embed_children=[rich]} in
+    let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
+    check "Embedded journal children are primed before they first appear"
+      (!areas = [W.Uuid sdk_u1]);
+    let linked = W.Uuid sdk_u1 in
+    let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
+    check "A journal prepares backlinks without starting default view creation"
+      (!lookups = 0 && unsaved.create_on_mount && unsaved.state.items_count = 1
+       && not unsaved.state.loading);
+    publish [unsaved];
+    let mounted = mount linked in
+    let* () = (edit_flow_host ()).wait_ms 0 in
+    check "Only mounting a journal starts default view creation" (!lookups = 1);
+    ignore (Lui_app.dispose mounted.S.app);
+    let first = {prepared with owner = W.Uuid "previous-day"} in
+    publish [first];
+    publish [prepared];
+    calls := [];
+    let previous_day = mount first.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "Appending journals keeps an unmounted day's prepared references" (!calls = []);
+    ignore (Lui_app.dispose previous_day.S.app);
+    let failed = {first with state={first.state with view_error=Some "Unavailable"}} in
+    publish [failed];
+    calls := [];
+    let retry = mount failed.owner in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "A failed preparation lets the journal request references again"
+      (List.mem "thread-api/get-render-snapshots" !calls);
+    ignore (Lui_app.dispose retry.S.app);
     let stale = Refs.table repo in
     Subs_state.run_sync_subs [Subs_state.watch_key_uuid "refs" sdk_page_u];
+    publish [prepared];
     Refs.remember stale sdk_page_u Empty_catalog_and_no_refs;
     check "a stale reference response cannot undo sync invalidation"
       (Refs.find (Refs.table repo) sdk_page_u = None);
     calls := [];
-    let session = mount () in
+    let session = mount owner in
     let* () = Js.Promise.resolve () in
     let* () = Js.Promise.resolve () in
     check "a journal remount after sync requests current references"
@@ -3009,6 +3446,196 @@ let test_title_refs_class_identity () =
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
 
+let test_split_local_refresh (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let original = host.snapshot () and worker = !Runtime.worker in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  let parent = block "parent" "Parent" in
+  let tree = ref (page [parent]) in
+  let fake = Fake_worker.install (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [_; target] ->
+        let id = if target = W.page_ref "p" then "p" else "other" in
+        W.Map [W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String id]
+    | "thread-api/get-page-blocks-tree", [_; target; _] ->
+        Edit_flow_test.page_w (if target = W.page_ref "p" then !tree else page [block "other-row" "Other"])
+    | _ -> host.base_handler name args) in
+  (* The route and pane can have the same rows but different lookup data. *)
+  Edit_flow_test.stage_page host [{parent with block_page_name = Some "p";
+    block_page_uuid = Some "p"; block_reactions_loaded = true}];
+  let tab = L.of_page (L.Page "p") in
+  let first = (L.active tab).focus in
+  let split = L.split_leaf tab first L.H (L.Page "other") in
+  let other = (L.active split).focus in
+  let split = L.split_leaf split first L.V (L.Page "p") in
+  let second = (L.active split).focus in
+  Runtime.signal_set st.layout split;
+  let* () = host.wait_ms 0 in
+  let rows id = Signal.get (Option.get (Pane_items.blocks_signal id)) in
+  let unrelated = rows other in
+  let children id = match rows id with
+    | [root] -> List.map (fun b -> b.Model.block_title) root.block_children
+    | _ -> failwith "Expected one root in the split pane" in
+  check "Both panes start without children" (children first = [] && children second = []);
+  let child = block "child" "Pasted" in
+  let patch = W.Map [W.kw "base-rev", W.Int 19; W.kw "remove", W.Array [];
+    W.kw "upsert", W.Array [W.Array [W.Uuid "child"; W.String "a0"]]] in
+  let delta = W.Map [W.kw "rev", W.Int 20; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w (block "child" "Initial")];
+    W.kw "children", W.Map [W.Uuid "parent", patch]] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", delta])) in
+  check "A local insertion updates only the focused pane before paint"
+    (children second = ["Initial"] && children first = [] && rows other == unrelated);
+  let next = W.Map [W.kw "rev", W.Int 21; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w child]; W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", next])) in
+  check "Consecutive edits before paint only reach the focused pane"
+    (children second = ["Pasted"] && children first = []);
+  let after_paint () =
+    let painted, finish, _ = Ui_task.pending () in
+    Ui_services.after_paint finish;
+    Subs_state.promise_of_task painted in
+  let* () = after_paint () in
+  check "The second view receives both changes without a worker echo"
+    (children first = ["Pasted"] && rows other == unrelated);
+  (* Hold a refresh that started before the quote edit, then release it
+     after both views have consumed the accepted edit. *)
+  let hold_tree () =
+    let read, release, _ = Ui_task.pending () in
+    Runtime.worker := Some {fake with invoke_fn = (fun name args ->
+      if name = "thread-api/get-page-blocks-tree" then Subs_state.promise_of_task read
+      else fake.invoke_fn name args)};
+    release in
+  let old_read = hold_tree () in
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  Editor_state.notify_committed_title "child" "Saved";
+  let saved_title = W.Map [W.kw "rev", W.Int 22; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w (block "child" "Saved")];
+    W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", saved_title])) in
+  let* () = after_paint () in
+  Runtime.worker := Some fake;
+  tree := page [{parent with block_children = [block "child" "Saved"]}];
+  old_read (Edit_flow_test.page_w (page [{parent with block_children = [child]}]));
+  let* () = host.wait_ms 0 in
+  check "An earlier read cannot revert an already mirrored committed title"
+    (children first = ["Saved"] && children second = ["Saved"]);
+  let release = hold_tree () in
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "Both panes containing the child are refreshing"
+    (Pane_items.is_loading second && Pane_items.is_loading first);
+  let quote = W.Map [W.kw "block/uuid", W.Uuid "child"; W.kw "block/title", W.String "Pasted";
+    W.kw "logseq.property.node/display-type", W.kw "quote"] in
+  let change = W.Map [W.kw "rev", W.Int 23; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", quote]; W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", change])) in
+  let quoted id = match rows id with
+    | [{block_children = [{block_display_type = Some "quote"; _}]; _}] -> true
+    | _ -> false in
+  check "The focused pane shows the new quote before the worker echo"
+    (quoted second && not (quoted first) && rows other == unrelated);
+  let* () = after_paint () in
+  check "The second view receives the quote after paint without another read"
+    (quoted first && quoted second && rows other == unrelated);
+  let reconcile = hold_tree () in
+  release (Edit_flow_test.page_w (page [{parent with block_children = [child]}]));
+  let* () = host.wait_ms 0 in
+  check "A stale response cannot rewind either pane while it reconciles"
+    (quoted first && quoted second && Pane_items.is_loading first && Pane_items.is_loading second);
+  Runtime.worker := Some fake;
+  reconcile (W.List [W.Map [W.kw "block/uuid", W.Uuid "parent";
+    W.kw "block/title", W.String "Parent"; W.kw "block/children", W.List [quote]]]);
+  let* () = host.wait_ms 0 in
+  check "The pending read completes without losing the quote"
+    (quoted first && quoted second && not (Pane_items.is_loading first || Pane_items.is_loading second));
+  tree := page [{parent with block_children = [child]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent pane picks up the inserted child through its subscription"
+    (children first = ["Pasted"] && children second = ["Pasted"] && rows other == unrelated);
+  tree := page [{parent with block_children = [block "child" "Remote"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "A later remote edit still reaches the inserted row in both panes"
+    (children first = ["Remote"] && children second = ["Remote"] && rows other == unrelated);
+  (* The pane read can see a newer transaction before the route receives
+     its broadcast. A local edit to the parent must keep that child. *)
+  let renamed = {parent with block_title = "Renamed"} in
+  tree := page [{renamed with block_children = [block "child" "Remote"]}];
+  let rename = W.Map [W.kw "rev", W.Int 24; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "parent", Edit_flow_test.block_w renamed];
+    W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", rename])) in
+  let* () = host.wait_ms 0 in
+  check "A local parent edit preserves newer child data in the focused pane"
+    ((List.hd (rows second)).block_title = "Renamed" && children second = ["Remote"]
+     && children first = ["Remote"] && rows other == unrelated);
+  let* () = after_paint () in
+  check "A divergent second view reconciles the parent and preserves the remote child"
+    ((List.hd (rows first)).block_title = "Renamed" && children first = ["Remote"]);
+  tree := page [parent];
+  let* () = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
+  check "A full editor refresh only updates the focused pane before the echo"
+    (children second = [] && children first = ["Remote"] && rows other == unrelated);
+  let finish_read = hold_tree () in
+  let refresh = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
+  Runtime.worker := Some fake;
+  tree := page [{parent with block_children = [block "new" "Newer"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent read reaches the focused pane first" (children second = ["Newer"]);
+  finish_read (Edit_flow_test.page_w (page [parent]));
+  let* () = refresh in
+  let* () = host.wait_ms 0 in
+  check "A full refresh cannot roll back a newer pane read"
+    (children second = ["Newer"] && children first = ["Newer"] && rows other == unrelated);
+  Runtime.signal_set st.layout saved;
+  Runtime.worker := worker;
+  host.restore original;
+  Js.Promise.resolve ()
+
+let test_split_draft_focus (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let st = Layout_state.get () and model = Runtime.model () in
+  let saved = Runtime.signal_get st.layout and hash = Ui_services.nav_hash () in
+  let reader = !Runtime.read_model and commit = !Editor_state.commit_route_draft in
+  let config = Sdk_config.config_path in
+  let tab = L.of_page (L.Page "Contents") in
+  let split = L.split_leaf tab (L.active tab).focus L.H (L.File config) in
+  let main = Web_dom.create_element "div" and editor = Web_dom.create_element "textarea" in
+  Web_dom.el_set_attr main "id" "main-content-container";
+  Web_dom.el_append_child Web_dom.document_body main;
+  Web_dom.el_append_child main editor;
+  Web_dom.el_focus editor;
+  Runtime.read_model := (fun () -> { model with route = Model.File config });
+  Runtime.signal_set st.layout split;
+  Editor_state.commit_route_draft := (fun () ->
+    let* _ = host.reject_promise "Invalid configuration" in Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  check "A rejected config save keeps the split and editor focus"
+    (Runtime.signal_get st.layout = split && Option.get (Web_dom.active_element ()) == editor);
+  Editor_state.commit_route_draft := (fun () -> Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  let* () = host.wait_ms 0 in
+  check "Closing the saved config pane focuses the surviving page"
+    (L.leaf_count (Runtime.signal_get st.layout) = 1 && Option.get (Web_dom.active_element ()) == main);
+  Web_dom.el_blur main;
+  Web_dom.el_remove main;
+  Editor_state.commit_route_draft := commit;
+  Runtime.read_model := reader;
+  Runtime.signal_set st.layout saved;
+  Ui_services.nav_replace_hash hash;
+  Js.Promise.resolve ()
+
 let test_empty_published_home (host : Edit_flow_test.host) =
   let original = host.snapshot () in
   let original_worker = !Runtime.worker in
@@ -3097,6 +3724,22 @@ let test_upload_encryption_choice (host : Edit_flow_test.host) =
        in
        Js.Promise.catch (fun _ -> cleanup (); result) result)
 
+let test_zip_size () =
+  let open Promise_ext in
+  (* A raw DEFLATE stream containing "Notes". *)
+  let read expected_size = Web_dom.inflate_raw ~expected_size "\243\203\047\073\045\006\000" in
+  let* text = read 5 in
+  check "ZIP inflation accepts the exact entry size" (text = "Notes");
+  let rejects size =
+    read size
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let* small = rejects 4 in
+  let* large = rejects 6 in
+  check "ZIP inflation rejects both size mismatches" (small && large);
+  Js.Promise.resolve ()
+
 let test_directory_import_preview (host : Edit_flow_test.host) =
   let read () = Ui_task.resolve "- A note" in
   let file path : Ui_services.file =
@@ -3105,6 +3748,15 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
     ; file_fs_path = Some ("/picked-root/" ^ path)
     ; file_text = read; file_binary = read }
   in
+  List.iter (fun (kind, name, expected) ->
+      Importer.run_files kind [file name];
+      check ("Import keeps the literal file stem of " ^ name)
+        (Option.exists (fun (prompt : Dialogs_state.prompt) ->
+             prompt.default_value = expected) (Dialogs_state.value ()).prompt);
+      Dialogs_state.dismiss_prompt ())
+    ["import-sqlite-db", "Research~2026_123.sqlite", "Research~2026_123";
+     "import-sqlite-zip", "logseq_db_Test%20v2.zip", "Test%20v2";
+     "import-db-edn", "A+B.edn", ""];
   let original_worker = !Runtime.worker in
   let worker = Option.get original_worker in
   let requests = ref [] in
@@ -3119,26 +3771,250 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
     Importer.run_files "import-file-graph" [file "notes.md"; file ".git/config"];
     Js.Promise.then_ (fun () ->
         let dialogs = Dialogs_state.value () in
-        check "Directory import scans a plain folder before asking to create a graph"
+        check "Directory import scans a plain folder before creating a graph"
           (match !requests with
-           | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
-             Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
-             && dialogs.prompt = None
+           | [[Wire.Nil; Wire.Array [entry]; options]] ->
+             let user = Option.get (Wire.get options "user-options") in
+             Wire.get user "convert-all-tags?" = Some (Wire.Bool false)
+             && Wire.get user "remove-inline-tags?" = Some (Wire.Bool true)
+             && Wire.get user "extract-code-snippets" = Some (Wire.Bool false)
+             && Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
+             && dialogs.confirm = None
            | _ -> false);
         check "Import preview shows ignored paths"
-          (Option.exists (fun (preview : Dialogs_state.confirm) ->
-              I18n.contains preview.details ".git/config") dialogs.confirm);
-        Dialogs_state.close_confirm ();
-        check "Canceling the directory preview leaves graph creation unopened"
+          (Option.exists (fun (prompt : Dialogs_state.prompt) ->
+              prompt.default_value = "picked-root"
+              && Option.exists (fun (preview : Dialogs_state.prompt_preview) ->
+                  I18n.contains preview.details ".git/config"
+                  && I18n.contains preview.details (I18n.t "import/plain-markdown-notice"))
+                prompt.preview) dialogs.prompt);
+        Dialogs_state.dismiss_prompt ();
+        check "Canceling the directory preview dismisses the import prompt"
           ((Dialogs_state.value ()).prompt = None);
-        Dialogs_state.close_prompt ();
+        let open Promise_ext in
+        let choose_during_scan () =
+          Importer.run_files "import-file-graph" [file "notes.md"];
+          Importer.run_files "import-db-edn" [file "newer.edn"] in
+        choose_during_scan ();
+        let newer = (Dialogs_state.value ()).prompt in
+        let* () = host.wait_ms 30 in
+        check "An earlier folder scan cannot replace the selected EDN prompt"
+          (Option.is_some newer && (Dialogs_state.value ()).prompt == newer);
+        Dialogs_state.dismiss_prompt ();
+        choose_during_scan ();
+        Dialogs_state.dismiss_prompt ();
+        let* () = host.wait_ms 30 in
+        check "A superseded folder preview stays closed after dismissing the file prompt"
+          (List.length !requests = 3 && (Dialogs_state.value ()).prompt = None);
         Runtime.worker := original_worker;
         Js.Promise.resolve ()) (host.wait_ms 30)
   in
   Js.Promise.catch (fun _ -> Runtime.worker := original_worker; task) task
 
+let test_directory_import_create_failure_recovery (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_create-failure-recovery" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/create-or-open-db"
+            && args <> [] && List.hd args = Wire.String target then
+      (* Native transports report worker failures as resolved tagged errors,
+         not promise rejections — exercise that path. *)
+      Js.Promise.resolve
+        (Wire.Tagged
+           ( "js/Error"
+           , Wire.Map [ Wire.kw "message", Wire.String "Import target is already in use" ] ))
+    else worker.invoke_fn name args) };
+  let current = (host.snapshot ()).Model.repo in
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    check "Create-failure fixture reaches the import name prompt"
+      ((Dialogs_state.value ()).prompt <> None);
+    Dialogs_state.submit_prompt "create-failure-recovery";
+    let* () = host.wait_ms 80 in
+    let has event = List.mem event !events in
+    check "A rejected creation never unlinks the target, which this import did not create"
+      (not (has ("thread-api/unsafe-unlink-db:" ^ target)));
+    check "A graph creation failure reopens the previously open graph"
+      (match current with
+       | Some repo -> has ("thread-api/create-or-open-db:" ^ repo)
+       | None -> false);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_failure_after_creation_rolls_back (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let events = ref [] in
+  let target = "logseq_db_import-failure-rollback" in
+  let remember name args =
+    let repo = match args with Wire.String repo :: _ -> repo | _ -> "" in
+    events := (name ^ ":" ^ repo) :: !events
+  in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    remember name args;
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      host.reject_promise "simulated import failure"
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "import-failure-rollback";
+    let* () = host.wait_ms 80 in
+    check "A failure after successful creation unlinks the graph this import created"
+      (List.mem ("thread-api/unsafe-unlink-db:" ^ target) !events);
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; operation) operation
+
+let test_directory_import_validation_failure_details (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    if name = "thread-api/scan-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    else if name = "thread-api/import-file-graph" then
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "status", Wire.kw "completed-with-errors"
+        ; Wire.kw "validation-error-count", Wire.Int 1
+        ; ( Wire.kw "validation-errors-detail"
+          , Wire.Array
+              [ Wire.Map
+                  [ Wire.kw "entity", Wire.Map [ Wire.kw "block/title", Wire.String "notes.md" ]
+                  ; Wire.kw "errors", Wire.Map
+                      [ Wire.kw "block/tags", Wire.Array [ Wire.String "invalid imported block" ] ] ] ] )
+        ; Wire.kw "persisted?", Wire.Bool true
+        ; Wire.kw "issue-count", Wire.Int 1
+        ; ( Wire.kw "validation"
+          , Wire.Map [ Wire.kw "status", Wire.kw "failed"; Wire.kw "error-count", Wire.Int 1 ] ) ])
+    else worker.invoke_fn name args) };
+  let operation =
+    Importer.run_files "import-file-graph" [file "notes.md"];
+    let* () = host.wait_ms 30 in
+    Dialogs_state.submit_prompt "validation-failure-details";
+    let* () = host.wait_ms 80 in
+    check "Validation failures open a dialog with the validation details"
+      (match (Dialogs_state.value ()).Dialogs_state.confirm with
+       | Some confirm -> Str_util.contains confirm.Dialogs_state.details "invalid imported block"
+       | None -> false);
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    Js.Promise.resolve ()
+  in
+  Js.Promise.catch (fun _ ->
+    Dialogs_state.close_all ();
+    Runtime.worker := original_worker;
+    operation) operation
+
+let test_directory_import_empty_selection (host : Edit_flow_test.host) =
+  Importer.run_files "import-file-graph" [];
+  check "An empty directory selection explains that nothing can be imported"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "warning"
+         && toast.toast_text = I18n.t "import/empty-directory")
+       (host.snapshot ()).Model.toasts);
+  check "An empty directory selection does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_duplicate_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{}" in
+  let file suffix : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 2.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ suffix ^ "/logseq/config.edn")
+    ; file_text = read; file_binary = read }
+  in
+  Importer.run_files "import-file-graph" [file "one"; file "two"];
+  let* () = host.wait_ms 30 in
+  check "A duplicate logseq/config.edn explains the actual problem"
+    (List.exists
+       (fun (toast : Model.toast) ->
+         toast.toast_kind = "error"
+         && toast.toast_text = I18n.t "import/duplicate-config")
+       (host.snapshot ()).Model.toasts);
+  check "A duplicate logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
+let test_directory_import_malformed_config_message (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let read () = Ui_task.resolve "{ not valid edn" in
+  let file : Ui_services.file =
+    { file_name = "config.edn"; file_parent_name = Some "logseq"
+    ; file_size = 14.; file_relative_path = Some "logseq/config.edn"; file_last_modified = None
+    ; file_fs_path = Some "/picked-root/logseq/config.edn"
+    ; file_text = read; file_binary = read }
+  in
+  let invalid_edn_toasts () =
+    List.filter
+      (fun (toast : Model.toast) ->
+        toast.toast_kind = "error"
+        && toast.toast_text = I18n.t "import/invalid-edn-file")
+      (host.snapshot ()).Model.toasts
+    |> List.length
+  in
+  let before = invalid_edn_toasts () in
+  Importer.run_files "import-file-graph" [file];
+  let* () = host.wait_ms 30 in
+  check "A malformed logseq/config.edn explains that the EDN file is invalid"
+    (invalid_edn_toasts () > before);
+  check "A malformed logseq/config.edn does not open the import name prompt"
+    ((Dialogs_state.value ()).prompt = None);
+  Js.Promise.resolve ()
+
 let run ~finish =
-  test_fsrs_timestamp_roundtrip ~check;
+  (* The recording host cannot model browser focus ownership faithfully.
+     Exercise session restoration as a pure editor action in the regression
+     fixture instead of letting queued synthetic dialog captures overwrite
+     later drive scenarios. *)
+  Dialogs_state.set_editing_restore_hook (fun _ -> ());
   ignore (Fake_worker.install worker_handler);
   ignore (mount ());
   let install_emoji_fixture : unit -> unit = [%mel.raw
@@ -3162,11 +4038,15 @@ let run ~finish =
   Web_dom.el_append_child popup target;
   Shared_ui_regression_test.popup_press
     (Ui_dom_web.ev_of (Js.Json.object_ (Js.Dict.fromList [ "target", target ])));
+  test_workspace_page_title ();
+  test_link_new_window_gesture ();
+  test_link_context_menu ();
+  test_workspace_tab_active_style ();
   test_cmdk ();
   test_key_leaks ();
+  test_initial_arrow_selection_after_navigation ();
   test_selection_bar_arrows ();
   test_left_sidebar ();
-  test_right_sidebar ();
   test_context_menu ();
   test_dialogs ();
   test_property_dialog_target ();
@@ -3191,6 +4071,7 @@ let run ~finish =
   test_page_splice_row_level ();
   test_journal_reorder_move_collapse ();
   test_custom_macro_page ();
+  test_sdk_page_navigation_encoding ();
   test_sdk_api ();
   Shared_scenarios_props.all (props_host ());
   (* the graph-switch scenario leaves props_repo at "graph-b"; restore
@@ -3224,9 +4105,18 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_local_refresh host)
+                            |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
+                            |> Js.Promise.then_ test_zip_size
                             |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_create_failure_recovery host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_failure_after_creation_rolls_back host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_validation_failure_details host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_empty_selection host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_duplicate_config_message host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_malformed_config_message host)
                         with error -> cleanup (); raise error
                       in
                       let settled =
@@ -3245,6 +4135,7 @@ let run ~finish =
                                   (Js.Promise.then_
                                      (fun () ->
                                        test_readonly_block_interaction ()
+                                       |> Js.Promise.then_ test_comments_area_click_interaction
                                        |> Js.Promise.then_ test_delayed_field_press)
                                      (test_virtualizer_first_window ()))))
                            settled)))))))

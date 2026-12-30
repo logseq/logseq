@@ -176,7 +176,6 @@
  :cmdk.action/create "ایجاد"
  :cmdk.action/filter "فیلتر"
  :cmdk.action/open "باز کردن"
- :cmdk.action/open-in-sidebar "باز کردن در نوار کناری"
  :cmdk.action/search "جستجو"
  :cmdk.action/trigger "اجرا"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "{1} را فشار دهید تا فیلتر جستجو پاک شود"
  :cmdk.tip/filter-results "{1} را فشار دهید تا نتایج جستجو فیلتر شوند"
  :cmdk.tip/label "نکته:"
- :cmdk.tip/open-sidebar "{1} را فشار دهید تا جستجو در نوار کناری باز شود"
 
  :collaboration/email-address "آدرس ایمیل"
  :collaboration/invite "دعوت"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "درج پیوند"
  :command.editor/insert-youtube-timestamp "درج زمان YouTube"
  :command.editor/italics "کج"
- :command.editor/jump "پرش"
  :command.editor/kill-line-after "حذف خط بعد از مکان‌نما"
  :command.editor/kill-line-before "حذف خط قبل از مکان‌نما"
  :command.editor/left "چپ"
@@ -292,8 +289,6 @@
  :command.editor/new-block "بلوک جدید"
  :command.editor/new-line "خط جدید"
  :command.editor/open-edit "باز کردن ویرایش"
- :command.editor/open-link-in-sidebar "باز کردن پیوند در نوار کناری"
- :command.editor/open-selected-blocks-in-sidebar "باز کردن بلوک‌های انتخاب‌شده در نوار کناری"
  :command.editor/outdent "برون‌رفتگی"
  :command.editor/paste-text-in-one-block-at-point "جای‌گذاری متن در یک بلوک"
  :command.editor/quick-add "افزودن سریع"
@@ -357,9 +352,6 @@
 
  :command.shell/run "اجرا"
 
- :command.sidebar/clear "پاک کردن نوار کناری"
- :command.sidebar/close-top "بستن پنل بالایی"
- :command.sidebar/open-today-page "باز کردن صفحه امروز"
 
  :command.ui/clear-all-notifications "پاک کردن همه اعلان‌ها"
  :command.ui/customize-appearance "سفارشی‌سازی ظاهر"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "نصب افزونه‌ها از فایل"
  :command.ui/select-theme-color "انتخاب رنگ پوسته"
  :command.ui/toggle-brackets "تغییر نمایش کروشه"
- :command.ui/toggle-contents "تغییر نمایش محتوا"
  :command.ui/toggle-document-mode "تغییر حالت سند"
  :command.ui/toggle-help "تغییر نمایش راهنما"
  :command.ui/toggle-left-sidebar "تغییر نوار کناری چپ"
- :command.ui/toggle-right-sidebar "تغییر نوار کناری راست"
  :command.ui/toggle-settings "تغییر نمایش تنظیمات"
  :command.ui/toggle-theme "تغییر پوسته"
  :command.ui/toggle-wide-mode "تغییر حالت عریض"
@@ -728,8 +718,6 @@
  :help/handbook "کتابچه راهنما"
  :help/learn-more "بیشتر بدانید"
  :help/markdown-syntax "نحو Markdown"
- :help/open-link-in-sidebar "باز کردن پیوند در نوار کناری"
- :help/open-link-in-sidebar-action "Shift+کلیک روی ارجاع"
  :help/privacy "سیاست حریم شخصی"
  :help/reference-autocomplete "[[ارجاع]] برای تکمیل خودکار صفحه"
  :help/release-notes "یادداشت‌های انتشار"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} فایل نادیده گرفته شد. جزئیات در کنسول."
  :import/cannot-import-block-into-non-block-entity "نمی‌توان بلوک را به موجودیت غیربلوکی وارد کرد."
  :import/db-edn-desc "وارد کردن صادرات EDN یک گراف DB به گراف DB جدید"
- :import/db-edn-title "EDN به گراف DB"
  :import/debug-transit-desc "وارد کردن فایل transit اشکال‌زدایی به گراف DB جدید"
- :import/debug-transit-title "Transit اشکال‌زدایی"
  :import/default-db-graph-behavior "رفتار پیش‌فرض گراف DB"
  :import/empty-graph-name "نام گراف نمی‌تواند خالی باشد."
  :import/extract-inline-code-snippets "استخراج قطعه‌کدهای درون‌خطی به عنوان زیرمجموعه"
@@ -935,7 +921,6 @@
  :nav/graph "گراف"
  :nav/help "راهنما"
  :nav/home "خانه"
- :nav/invalid-jump-error "پرش نامعتبر"
  :nav/journals "روزنامه‌ها"
  :nav/plugins "افزونه‌ها"
  :nav/search "جستجو"
@@ -952,11 +937,6 @@
 
  :notification/copied "کپی شد"
 
- :onboarding.import/desc "توضیحات وارد کردن"
- :onboarding.import/sqlite-desc "وارد کردن از پایگاه داده SQLite"
- :onboarding.import/title "وارد کردن"
-
- :onboarding.import-option/desc "وارد کردن داده‌ها از برنامه‌های دیگر"
  :onboarding.import-option/title "وارد کردن داده‌ها"
 
  :onboarding.setup/desc "فضای کاری برای دانش شما"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "به‌روزرسانی خودکار"
  :settings.advanced/developer-mode "حالت توسعه‌دهنده"
  :settings.advanced/developer-mode-desc "حالت توسعه‌دهنده به مشارکت‌کنندگان و توسعه‌دهندگان افزونه‌ها امکان می‌دهد تا به شکل مؤثرتری بتوانند یکپارچگی کارشان با لاگ‌سیک را به آزمون بگذارند."
- :settings.advanced/disable-sentry "غیرفعال‌سازی Sentry"
- :settings.advanced/disable-sentry-desc "غیرفعال‌سازی گزارش خرابی"
  :settings.advanced/network-proxy "پروکسی شبکه"
  :settings.advanced/server-url-warning "توکن‌های احراز هویت Logseq شما به این سرور ارسال می‌شوند، پس فقط از URL قابل اعتماد استفاده کنید."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "ناوبری"
  :sidebar.left/recent-pages "صفحات اخیر"
 
- :sidebar.right/close "بستن پنل"
- :sidebar.right/close-all "بستن همه پنل‌ها"
- :sidebar.right/close-others "بستن پنل‌های دیگر"
- :sidebar.right/collapse "جمع کردن پنل"
- :sidebar.right/collapse-all "جمع کردن همه پنل‌ها"
- :sidebar.right/collapse-others "جمع کردن پنل‌های دیگر"
- :sidebar.right/expand "باز کردن پنل"
- :sidebar.right/expand-all "باز کردن همه پنل‌ها"
- :sidebar.right/more "بیشتر"
- :sidebar.right/open "باز کردن در نوار کناری"
- :sidebar.right/open-as-page "باز کردن به عنوان صفحه"
- :sidebar.right/resize-handle "جداکننده"
- :sidebar.right/toggle "تغییر نوار کناری راست"
 
  :storage/invalid-data-writing "نوشتن داده نامعتبر."
  :storage/sqlitedb-error "خطای SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "صفحه «{1}» حذف شد"
  :storage.recycle/readonly "سطل بازیافت (فقط خواندنی)"
  :storage.recycle/restore "بازیابی"
- :storage.recycle/retention-desc "صفحه‌ها و بلوک‌های حذف‌شده تا زمانی که بازیابی شوند یا پس از ۳۰ روز به‌طور خودکار پاک‌سازی شوند، اینجا می‌مانند。"
+ :storage.recycle/retention-desc "صفحه‌های حذف‌شده تا زمانی که بازیابی شوند یا پس از ۳۰ روز به‌طور خودکار پاک‌سازی شوند اینجا می‌مانند. حذف عادی بلوک‌ها دائمی است."
  :storage.recycle/title "سطل بازیافت"
 
  :sync/assets-downloading-count "دانلود دارایی‌ها ({1})"

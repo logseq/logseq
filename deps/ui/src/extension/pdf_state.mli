@@ -23,3 +23,5 @@ val set_viewer_theme : string -> unit
 val stored_scale : repo:string -> string option -> string
 val set_stored_scale : repo:string -> string option -> string -> unit
 val hls_interactables : Js.Json.t list ref
+
+val open_tab : (string -> unit) ref

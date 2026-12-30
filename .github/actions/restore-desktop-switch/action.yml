@@ -1,61 +1,78 @@
 name: Restore desktop OCaml switch
-description: Prefer a same-branch toolchain artifact on slow runners, then the shared Actions cache.
+description: Prefer a same-branch toolchain artifact, then the shared Actions cache.
 inputs:
   key:
     description: Full dependency key
     required: true
   prefix:
-    description: Compatible artifact prefix for slow runners
+    description: Optional prefix for compatible switches
     default: ''
   family:
     description: Compiler and SDK compatibility fingerprint
     default: ''
   root:
-    description: Global opam root
-    required: true
+    description: Global opam root for the project cache
+    default: ''
+  compiler-source:
+    description: Look up only an exact compiler archive from ci or desktop
+    default: ''
   restore-keys:
     description: Compatible cache keys
     default: ''
 outputs:
   cache-matched-key:
     description: Key of the restored switch
-    value: ${{ steps.find.outputs.key || steps.cache.outputs.cache-matched-key }}
+    value: ${{ steps.unpack.outputs.key || steps.cache.outputs.cache-matched-key }}
   cache-hit:
     description: Exact dependency match
-    value: ${{ steps.find.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
+    value: ${{ steps.unpack.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
-    value: ${{ inputs.prefix != '' && steps.find.outputs.key != inputs.key }}
+    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != inputs.key }}
 runs:
   using: composite
   steps:
     - id: find
-      if: inputs.prefix != ''
+      continue-on-error: true
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}
-      run: python .github/scripts/desktop_toolchain.py
-    - if: steps.find.outputs.artifact
-      uses: actions/download-artifact@v4
+        COMPILER_SOURCE: ${{ inputs.compiler-source }}
+      run: |
+        case "$COMPILER_SOURCE" in
+          ci) python3 .github/scripts/desktop_toolchain.py --ci --compiler ;;
+          desktop) python3 .github/scripts/desktop_toolchain.py --compiler ;;
+          '') python3 .github/scripts/desktop_toolchain.py ;;
+          *) exit 1 ;;
+        esac
+    - id: download
+      if: steps.find.outcome == 'success' && steps.find.outputs.artifact
+      continue-on-error: true
+      uses: actions/download-artifact@v7
       with:
         artifact-ids: ${{ steps.find.outputs.artifact }}
         run-id: ${{ steps.find.outputs.run }}
         github-token: ${{ github.token }}
         path: ${{ runner.temp }}/desktop-switch
         merge-multiple: true
-    - if: steps.find.outputs.artifact
+    - id: unpack
+      if: steps.download.outcome == 'success'
+      continue-on-error: true
       shell: bash
       env:
+        SWITCH_KEY: ${{ steps.find.outputs.key }}
         # Match actions/cache. Git Bash otherwise copies link targets that
         # may appear later in the Cygwin archive.
         MSYS: winsymlinks:nativestrict
-      run: bash .github/scripts/desktop-switch-archive.sh restore
+      run: |
+        bash .github/scripts/desktop-switch-archive.sh restore
+        echo "key=$SWITCH_KEY" >> "$GITHUB_OUTPUT"
     - id: cache
-      if: "!steps.find.outputs.artifact"
-      uses: actions/cache/restore@v4
+      if: inputs.compiler-source == '' && steps.unpack.outcome != 'success'
+      uses: actions/cache/restore@v5
       with:
         path: |
           ${{ inputs.root }}

@@ -1,7 +1,6 @@
 (* logseq.common.util — misc shared helpers used by the graph-parser port.
    1:1 ports of the corresponding cljs fns; several delegate to the platform
-   spec or to already-ported modules (Ldb.page_name_sanity_lc,
-   Date_time_util.time_ms). *)
+   spec or to already-ported modules (Date_time_util.time_ms). *)
 
 open Datascript
 
@@ -9,11 +8,8 @@ open Datascript
 
 (* char-wise compare — melange String.sub materializes the whole source
    per call, so substring-equality scans go quadratic on long strings *)
-let rec match_chars s i pattern j =
-  j = String.length pattern
-  || (s.[i] = pattern.[j] && match_chars s (i + 1) pattern (j + 1))
-
-let str_match_at s i pattern = match_chars s i pattern 0
+let str_match_at (s : string) (i : int) (pattern : string) : bool =
+  String_scan.match_at s i pattern
 
 let str_index_of (s : string) (pattern : string) : int option =
   let n = String.length s and m = String.length pattern in
@@ -85,50 +81,8 @@ let timestamp_ms (v : value) : int64 option =
 
 (* ---- uri ---- *)
 
-let hex_val c =
-  match c with
-  | '0' .. '9' -> Char.code c - Char.code '0'
-  | 'a' .. 'f' -> Char.code c - Char.code 'a' + 10
-  | 'A' .. 'F' -> Char.code c - Char.code 'A' + 10
-  | _ -> -1
-
-(* JS decodeURIComponent: percent-decodes %XX byte sequences (UTF-8). *)
-let decode_uri_component (s : string) : string option =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let ok = ref true in
-  let rec go i =
-    if i < n then
-      match s.[i] with
-      | '%' when i + 2 < n ->
-        let hi = hex_val s.[i + 1] and lo = hex_val s.[i + 2] in
-        if hi < 0 || lo < 0 then ok := false
-        else begin
-          Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
-          go (i + 3)
-        end
-      | c ->
-        Buffer.add_char buf c;
-        go (i + 1)
-  in
-  (try go 0 with _ -> ok := false);
-  if !ok then Some (Buffer.contents buf) else None
-
-(* JS encodeURIComponent *)
-let encode_uri_component (s : string) : string =
-  let unreserved c =
-    match c with
-    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9'
-    | '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' -> true
-    | _ -> false
-  in
-  let buf = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      if unreserved c then Buffer.add_char buf c
-      else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents buf
+let decode_uri_component = Uri_codec.decode_component
+let encode_uri_component = Uri_codec.encode_component
 
 (* common-util/safe-decode-uri-component *)
 let safe_decode_uri_component (uri : string) : string =
@@ -161,12 +115,10 @@ let split_last (pattern : string) (s : string) : (string * string) option =
           (String.length s - i - String.length pattern))
 
 let str_starts_with (s : string) (prefix : string) : bool =
-  let n = String.length s and m = String.length prefix in
-  n >= m && String.sub s 0 m = prefix
+  String_scan.starts_with s prefix
 
 let str_ends_with (s : string) (suffix : string) : bool =
-  let n = String.length s and m = String.length suffix in
-  n >= m && String.sub s (n - m) m = suffix
+  String_scan.ends_with s suffix
 
 let str_includes (s : string) (needle : string) : bool =
   str_index_of s needle <> None
@@ -398,6 +350,8 @@ let js_string_of_float (f : float) : string =
       Printf.sprintf "%s%s%s%d" sign m2
         (if exp < 0 then "e-" else "e+") (abs exp)
 
+let ideographic_comma = Unicode.of_utf16_units [| 0x3001 |]
+
 (* common-util/tag-valid? *)
 let tag_valid_re = Regexp.compile "[#\t\r\n]+"
 let tag_valid (tag_name : string) : bool = not (Regexp.test tag_valid_re tag_name)
@@ -420,7 +374,10 @@ let wrapped_by_parens (v : string) : bool =
 let zero_pad (n : int) : string = if n < 10 then "0" ^ string_of_int n else string_of_int n
 
 (* common-util/remove-boundary-slashes *)
-let remove_boundary_slashes (s : string) : string = Ldb.remove_boundary_slashes s
+let remove_boundary_slashes s =
+  let s = if String.length s > 0 && s.[0] = '/' then String.sub s 1 (String.length s - 1) else s in
+  let n = String.length s in
+  if n > 0 && s.[n - 1] = '/' then String.sub s 0 (n - 1) else s
 
 (* common-util/split-namespace-pages *)
 let split_namespace_pages (title : string) : string list =
@@ -435,11 +392,23 @@ let split_namespace_pages (title : string) : string list =
     in
     List.map Unicode.trim (loop [ first ] first others)
 
-(* cljs #"(?i)%[0-9a-f]{2}" *)
-let url_encoded_pattern = Regexp.compile ~caseless:true "%[0-9a-f]{2}"
+(* decode-file-url-pathname — decode one UTF-8 character at a time so
+   malformed legacy percent escapes remain literal. *)
+let file_url_encoded_char_re =
+  Regexp.compile ~caseless:true
+    "%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}"
 
-let page_name_sanity (s : string) : string = Ldb.page_name_sanity s
-let page_name_sanity_lc (s : string) : string = Ldb.page_name_sanity_lc s
+let decode_url_escapes (pathname : string) : string =
+  Regexp.replace_all file_url_encoded_char_re
+    ~f:(fun ~match_:encoded ~groups:_ ~offset:_ ~input:_ ->
+      match decode_uri_component encoded with
+      | Some decoded -> decoded
+      | None -> encoded)
+    pathname
+
+(* common-util/page-name-sanity: boundary slashes + NFC. *)
+let page_name_sanity s = Unicode.nfc (remove_boundary_slashes s)
+let page_name_sanity_lc s = page_name_sanity (Unicode.lowercase s)
 let safe_page_name_sanity_lc (s : string) : string = page_name_sanity_lc s
 
 (* common-util/capitalize-all *)

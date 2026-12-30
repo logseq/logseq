@@ -24,6 +24,13 @@ let model_signal () =
 
 let repo () = Option.value (model ()).Model.repo ~default:""
 
+let short_graph_name repo =
+  let prefix = "logseq_db_" in
+  let len = String.length prefix in
+  if String.length repo > len && String.starts_with ~prefix repo then
+    String.sub repo len (String.length repo - len)
+  else repo
+
 let route () = (model ()).Model.route
 
 (* mirrors of model fields for non-view consumers (sdk bridge, events) *)
@@ -195,6 +202,20 @@ let clear_journal_items = Subs_state.clear_journal_items
 
 let after_page_load = Subs_state.after_page_load
 let on_page_loaded = Subs_state.on_page_loaded
+
+let nav_load_done_seq = ref 0
+let nav_load_done_listeners : (int * (unit -> unit)) list ref = ref []
+
+let add_nav_load_done_listener listener =
+  incr nav_load_done_seq;
+  let id = !nav_load_done_seq in
+  nav_load_done_listeners := (id, listener) :: !nav_load_done_listeners;
+  fun () ->
+    nav_load_done_listeners :=
+      List.filter (fun (listener_id, _) -> listener_id <> id) !nav_load_done_listeners
+
+let notify_nav_load_done () =
+  List.iter (fun (_, listener) -> listener ()) !nav_load_done_listeners
 
 
 (* async flush coalescing: worker-response and sync-sub callbacks each

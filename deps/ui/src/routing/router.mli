@@ -50,6 +50,9 @@ module SSet :
 val parse_path : string -> Model.route
 val parse_hash : unit -> Model.route
 val repo : unit -> string
+val fetch_block_zoom :
+  ?publish_collapsed:(current:(unit -> bool) -> Editor_state.String_set.t -> unit) ->
+  current:(unit -> bool) -> source_repo:string -> string -> Model.page option Js.Promise.t
 val jump_to_anchor : string -> unit
 val fetch_refs_blocks :
   ?source_repo:string -> Model.page -> Model.block list Js.Promise.t
@@ -59,10 +62,12 @@ val prepare_views :
    Model.route -> Model.page list -> (unit -> unit) Js.Promise.t)
   ref
 type journal_request = { origin : Runtime.reload_origin; generation : int; }
+val pane_journals : source_repo:string -> current:(unit -> bool) -> unit Js.Promise.t
 val journal_summaries : Wire.t -> Model.page list
 val load_journal_outline : Model.page -> unit Js.Promise.t
 val go_to_journals_target : unit -> string Js.Promise.t
 val loaded_route : Model.route option ref
+val navigation_pending : unit -> bool
 val load_page_ref :
   ?accept_missing:bool -> Model.route -> Wire.t -> unit Js.Promise.t
 val open_sidebar_page : string -> Wire.t option -> unit
@@ -74,6 +79,7 @@ val resolve :
   ?sidebar_page:Wire.t option -> ?record_history:bool -> unit -> unit
 val leave_recycled_page : unit -> unit
 val canonicalize_page : string -> unit
+val saved_destination : unit -> string option
 val resolve_initial :
   config:Wire.t -> on_ready:(unit -> unit) -> unit -> unit
 val reload_timer : int ref
@@ -87,5 +93,6 @@ val fetch_blocks :
   ?source_repo:string ->
   ?current:(unit -> bool) ->
   ?initial_viewport:bool ->
+  ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> SSet.t -> unit) ->
   Model.page -> Model.page Js.Promise.t

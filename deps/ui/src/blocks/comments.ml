@@ -36,7 +36,9 @@ let ensure_for uuids = Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids
    block or the current selection *)
 let add_comment () =
   match S.editing () with
-  | Some e when String.trim e.S.buffer = "" ->
+  | Some e when String.trim e.S.buffer = ""
+                && Option.is_none (!S.code_buffer_of e.S.uuid)
+                && not (Option.exists Outliner_ops.is_source_block (S.find e.S.uuid)) ->
       let repo = Runtime.repo () in
       ignore
         (let* () =
@@ -57,60 +59,32 @@ let add_comment () =
            Comments_ops.reveal_if_requested e.S.uuid
          end;
          Js.Promise.resolve ())
-  | _ -> (
+  | Some e ->
+      let repo = Runtime.repo () in
+      Editor_actions.exit_editing_session e (fun () ->
+          if Runtime.repo () = repo && S.editing () = None then ensure_for [ e.S.uuid ])
+  | None ->
       Editor_actions.exit_edit ~select:false;
       let uuids =
-        match S.editing_uuid () with
-        | Some u -> [ u ]
-        | None -> (
-            match Editor_actions.selected_uuids () with
-            | [] -> (
-                (* cmdk opens after the editor already blur-committed;
-                   cljs still sees the edit block as the context *)
-                match !(Editor_actions.last_edit_uuid) with
-                | Some u -> [ u ]
-                | None -> [])
-            | sel -> sel)
+        match Editor_actions.selected_uuids () with
+        | [] when (S.selection_state ()).selected_footer <> None -> []
+        | [] -> (
+            (* cmdk opens after the editor already blur-committed;
+               cljs still sees the edit block as the context *)
+            match !(Editor_actions.last_edit_uuid) with
+            | Some u -> [ u ]
+            | None -> [])
+        | sel -> sel
       in
-      match uuids with [] -> () | _ -> ensure_for uuids)
+      (match uuids with [] -> () | _ -> ensure_for uuids)
 
 (* ---- view ---- *)
 
-(* the editing session scope follows the tree the click happened in
-   (scope_of_uuid) — "main" or "sidebar" — and the surface mount must
-   follow it: a hardcoded scope is rejected by Editor_surface's accepts
-   and the editor paints blank *)
-let editing_scope_sig uuid =
-  Signal.map
-    (fun e ->
-      match e with
-      | Some e when e.S.uuid = uuid -> Some e.S.scope
-      | _ -> None)
-    (S.editing_sig ())
-
-(* cljs comments-area-title-view: the label swaps for the block editor
-   while the area's title is being edited *)
-let title_cell uuid (b : Model.block) : t =
- Lui_elements.scoped (fun ctx ->
-  (reactive
-    (fun editing_scope ->
-      match editing_scope with
-      | Some scope ->
-        box ~key:("cte-" ^ scope ^ "-" ^ uuid) ~style_class:"ls-comments-title-editor"
-          [ Editor_surface.mount uuid scope ]
-      | None ->
-        (* data-area-uuid dropped — the direct on_press below covers the
-           action; the delegated editor_keys lookup now no-ops *)
-        Ui_components.button ~variant:`ghost ~key:("clab-" ^ uuid)
-          ~style_class:"ls-comments-label"
-          ~label:(U.t "editor/click-to-edit")
-          ~text:(S.title_for uuid b.Model.block_title)
-          ~on_press:(fun _ ->
-            (* cljs edit-comments-area-title! → edit-block! on the area
-               block; the standard editor machinery mounts the surface *)
-            Editor_actions.enter_edit uuid 0)
-          [])
-    (Logseq_el.own ctx (editing_scope_sig uuid))))
+(* The comments title is product chrome, not a rendering of the area
+   block's stored title. Keep it static and localized in every host. *)
+let title_cell uuid : t =
+  text ~key:("clab-" ^ uuid) ~style_class:"ls-comments-label"
+    ~value:(U.t "block.comments/label") []
 
 let comment_row uuid (b : Model.block) : t =
   box ~key:("crw-" ^ uuid) ~style_class:"ls-comment-row"
@@ -162,7 +136,7 @@ let add_box uuid : t =
 let area_view uuid (b : Model.block) : t =
   box ~key:("cav-" ^ uuid) ~style_class:"ls-comments-area"
     [ box ~key:("cah-" ^ uuid) 
-        [ title_cell uuid b
+        [ title_cell uuid
         ; text ~key:("cac-" ^ uuid)
             ~value:(string_of_int (List.length b.Model.block_children))
             []

@@ -580,6 +580,16 @@ let distinct_ids ids =
        else begin Hashtbl.replace seen id (); true end)
     ids
 
+(* Test instrumentation: cljs property_1522_test counts
+   db-class/get-structured-children queries via with-redefs; the picker
+   must not run one per class of the graph. Counts only the queries this
+   endpoint issues (db_class.ml itself is not instrumented). *)
+let structured_children_queries = ref 0
+
+let count_structured_children db id =
+  incr structured_children_queries;
+  Db_class.get_structured_children db id
+
 let int_child_map db class_ids =
   Wire.Map
     (List.map
@@ -587,7 +597,7 @@ let int_child_map db class_ids =
           ( Wire.Int cid
           , Wire.Array
               (List.map (fun i -> Wire.Int i)
-                 (Db_class.get_structured_children db cid)) ))
+                 (count_structured_children db cid)) ))
        class_ids)
 
 let class_selector_data db (property : prop_view) (block : entity option)
@@ -698,7 +708,7 @@ let scoped_node_data db (property : prop_view) (block : entity option)
   let roots = List.map (fun (c : entity) -> c.id) classes in
   let children_list =
     List.map
-      (fun id -> (id, Db_class.get_structured_children db id))
+      (fun id -> (id, count_structured_children db id))
       roots
   in
   let children_of id =
@@ -972,14 +982,27 @@ let get_all_properties db (opts : Wire.t) : Wire.t =
     | Some b -> entity_of_arg db b
     | None -> None
   in
-  let property_tag =
-    match Ldb.ent_of_ref db (Ident "logseq.class/Property") with
-    | Some e -> e.id
-    | None -> -1
+  let properties =
+    match Wire.get "idents" opts with
+    | Some (Wire.Array idents) ->
+        List.filter_map
+          (function
+            | Wire.Keyword ident -> Ldb.ent_of_ref db (Ident ident)
+            | _ -> invalid_arg "get-all-properties idents must be keywords")
+          idents
+        |> List.filter Ldb.is_property
+    | Some _ -> invalid_arg "get-all-properties idents must be an array"
+    | None ->
+        let property_tag =
+          match Ldb.ent_of_ref db (Ident "logseq.class/Property") with
+          | Some e -> e.id
+          | None -> -1
+        in
+        List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref property_tag) ())
+        |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
   in
-  List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref property_tag) ())
-  |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
-  |> List.filter (fun (p : entity) -> not (Ldb.recycled p))
+  let cache = Render_snapshot.new_batch_cache () in
+  List.filter (fun (p : entity) -> not (Ldb.recycled p)) properties
   (* sort key computed once per property — the comparator would otherwise
      re-read idents/attrs per comparison (O(n log n) seeks) *)
   |> List.map (fun (p : entity) ->
@@ -1009,7 +1032,7 @@ let get_all_properties db (opts : Wire.t) : Wire.t =
          (not remove_ui_non_suitable)
          || not (ui_non_suitable_property block p ~class_schema))
   |> List.map (fun (p : entity) ->
-         let m = display_property_map db p in
+         let m = Render_snapshot.display_property_map_of ~cache db p in
          let raw_title =
            match Ldb.raw_title db p with
            | Some v -> Some (Ds_wire.transit_of_value v)
@@ -1324,7 +1347,6 @@ let get_display_properties_endpoint args =
              Display_properties.display_properties ~cache db block
                ~gallery_view:(opt_bool opts "gallery-view?" ~default:false)
                ~page_title:(opt_bool opts "page-title?" ~default:false)
-               ~sidebar_properties:(opt_bool opts "sidebar-properties?" ~default:false)
                ~tag_dialog:(opt_bool opts "tag-dialog?" ~default:false)
                ~publishing:(opt_bool opts "publishing?" ~default:false)
                ~state_hide_empty_properties:

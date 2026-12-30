@@ -850,6 +850,25 @@ let test_between_queries () =
         new_journal "10000000-0000-4000-8000-000000000020" "Nov 20th, 2026"]]
     Outliner_core.default_save_opts []);
   let range_db = Datascript.db range_conn in
+  let today_day = Option.get (Time.local_date_of_journal_day Time.utc 20261118) in
+  let opts = exec_opts ~today_day () in
+  List.iter (fun upper ->
+    expect ("relative journal end " ^ upper) ["Between83Marker 19"]
+      (titles (dsl_rows ~opts range_db
+        ("(between <% today %> <% " ^ upper ^ " %>)"))))
+    ["tomorrow"; "in 1 day"; "IN 2 DAYS"; "this Friday"];
+  let resolve day source =
+    Db_query_dsl.resolve_dynamic_template source ~current_page_title:None
+      ~today_day:(Time.local_date_of_journal_day Time.utc day)
+  in
+  expect "next Friday is in the following calendar week" ["[[Nov 27th, 2026]]"]
+    [resolve 20261118 "<% next Friday %>"];
+  expect "relative dates follow the supplied calendar"
+    ["[[Feb 29th, 2024]] [[Feb 21st, 2024]]"; "[[Jan 1st, 2025]]"; "in 1000000 days"; "Unknown"]
+    [resolve 20240228 "<% in 1 day %> <% last week %>";
+     resolve 20241231 "<% in 1 day %>";
+     resolve 20241231 "<% in 1000000 days %>";
+     resolve 20241231 "<% Unknown %>"];
   let stored_source = Option.get (Option.bind
     (entity range_db (Lookup_ref ("block/uuid",Uuid "10000000-0000-4000-8000-000000000083")))
     (fun e -> Ldb.string_value e "block/title")) in

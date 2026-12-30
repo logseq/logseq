@@ -68,7 +68,142 @@ let view_type_icon v =
 let view_tab_anchor_id inst (v : Wr.view_ent) =
   "view-tab-" ^ string_of_int inst.V.id ^ "-" ^ v.Wr.vu
 
-let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
+let tab_gap = 4
+
+type tab_drag = {
+  scope : Signal.scope;
+  uuid : string;
+  source : int;
+  order : string list;
+  origin_x : float;
+  mutable x : float;
+  mutable y : float;
+  mutable slots : Tab_reorder.rect array option;
+}
+
+type tab_gestures = {
+  preview : Tab_reorder.preview option Signal.signal;
+  down : Wr.view_ent -> pointer_detail -> unit;
+  (* wraps a tab's press so a press that became a drag does nothing *)
+  press : (unit -> unit) -> unit;
+  check_views : Wr.view_ent list -> unit;
+}
+
+let view_uuids views = List.map (fun v -> v.Wr.vu) views
+
+(* Same feel as the header workspace tabs: the grabbed tab follows the
+   pointer and the tabs it crosses make room. The tab stays a button, so
+   window listeners follow the drag (as for sidebar favorites): a press
+   that travels less than five pixels is still a click, and Escape, a
+   release far above or below the strip, or a catalog change cancels
+   without moving anything. The gesture lives on the strip because the
+   drop republishes the views and every tab's index changes. *)
+let tab_gestures context inst =
+  let scope = context.Lui_ui.ui_scope in
+  let pointer = Drag_drop.Pointer.create () in
+  let drag = ref None in
+  let preview = Signal.state context.Lui_ui.ui_scheduler None in
+  let publish p = if Runtime.signal_get preview <> p then Runtime.signal_set preview p in
+  let clear () =
+    Option.iter (fun d -> Signal.dispose_scope d.scope) !drag;
+    drag := None;
+    publish None in
+  let cancel () = Drag_drop.Pointer.cancel pointer; clear () in
+  Signal.on_dispose scope cancel;
+  let placement d =
+    match d.slots with
+    | Some slots when Drag_drop.Pointer.dragged pointer ->
+        let _, top, _, height = slots.(d.source) in
+        if d.y < top -. height || d.y > top +. 2. *. height then None
+        else Some (Tab_reorder.preview ~gap:(float tab_gap) ~source:d.source
+                     ~delta:(d.x -. d.origin_x) slots)
+    | _ -> None in
+  let follow d (ev : Ui_services.ev) =
+    d.x <- ev.x;
+    d.y <- ev.y in
+  let down (v : Wr.view_ent) (p : pointer_detail) =
+    if p.button = 0 then begin
+      cancel ();
+      let views = (V.get inst).V.views in
+      let source = Option.get (List.find_index (fun x -> x.Wr.vu = v.Wr.vu) views) in
+      let d = { scope = Signal.child_scope "view-tab-drag" scope; uuid = v.Wr.vu; source;
+                order = view_uuids views; origin_x = p.x; x = p.x; y = p.y; slots = None } in
+      drag := Some d;
+      let measure (v : Wr.view_ent) =
+        Ui_services.dom_measure_rect (view_tab_anchor_id inst v) in
+      Ui_effect.task ~scope:d.scope (Ui_task.all (Array.of_list (List.map measure views)))
+        ~ok:(fun slots ->
+          d.slots <- Some slots;
+          publish (placement d))
+        ~error:(fun _ -> cancel ());
+      Drag_drop.Pointer.start pointer ~ghost:false ~distance:5. ~x:p.x ~y:p.y ~label:""
+        ~move:(fun ev -> follow d ev; publish (placement d))
+        ~drop:(fun ev ->
+          follow d ev;
+          let target = placement d in
+          clear ();
+          Option.iter (fun (t : Tab_reorder.preview) ->
+            if t.from_index <> t.to_index then
+              (V.ops ()).V.o_move_view inst d.uuid t.to_index) target)
+        ~on_cancel:clear
+    end in
+  (* The native host queues window events but dispatches typed presses
+     synchronously; take the same queue so a press cannot overtake the
+     motion that turned it into a drag. *)
+  let press action =
+    let decide () = if not (Drag_drop.Pointer.dragged pointer) then action () in
+    if Ui_services.env_native_block_controls () then
+      Ui_services.timers_later ~ms:0 (fun () ->
+        if not (Signal.scope_is_disposed scope) then decide ())
+    else decide () in
+  let check_views views =
+    match !drag with
+    | Some d when d.order <> view_uuids views -> cancel ()
+    | _ -> () in
+  { preview = Signal.value preview; down; press; check_views }
+
+let view_tab_menu inst (v : Wr.view_ent) anchor =
+  let views = (V.get inst).V.views in
+  let index = Option.get (List.find_index (fun x -> x.Wr.vu = v.Wr.vu) views) in
+  let last = List.length views - 1 in
+  let move label step =
+    P.MItem (label, fun () ->
+      let current = (V.get inst).V.views in
+      match List.find_index (fun x -> x.Wr.vu = v.Wr.vu) current with
+      | Some i when i + step >= 0 && i + step < List.length current ->
+          (V.ops ()).V.o_move_view inst v.Wr.vu (i + step)
+      | _ -> ()) in
+  let editor, has_edits = (V.ops ()).V.o_rename_box inst v in
+  P.show_menu ~anchor
+    ((* cljs Rename is a dropdown-menu-sub with an inline block-container
+        editor, not a flat item *)
+     P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", editor, has_edits) ])
+     :: (if index > 0 then [ move (I18n.t "view/move-left") (-1) ] else [])
+     @ (if index < last then [ move (I18n.t "view/move-right") 1 ] else [])
+     @ (* cljs only offers Delete when >1 view exists *)
+       (if last > 0 then
+          [ P.MItem
+              ( (I.t "ui/delete")
+              , fun () ->
+                  Views_db.delete_blocks [ v.Wr.vu ] (fun () ->
+                      let next =
+                        List.filter (fun x -> x.Wr.vu <> v.Wr.vu) (V.get inst).V.views
+                      in
+                      V.update inst (fun s -> { s with V.views = next });
+                      match next with
+                      | n :: _ -> (V.ops ()).V.o_select_view inst n
+                      | [] -> ())) ]
+        else []))
+
+(* "+" names the new view right away: the rename editor opens on its tab.
+   Enter keeps the typed name; Escape keeps the default title. *)
+let rename_new_view inst (v : Wr.view_ent) =
+  Ui_services.timers_later ~ms:0 (fun () ->
+    Option.iter (fun anchor ->
+      P.show_custom ~anchor ~cls:"" (fst ((V.ops ()).V.o_rename_box inst v)))
+      (Ui_services.dom_by_id (view_tab_anchor_id inst v)))
+
+let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   (* icon/title/count ride v_sig — a rename or retype republishes the
      same keyed item, and a mount-time snapshot froze the tab until the
@@ -79,72 +214,48 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
     Logseq_el.own ctx
       (Signal.map (fun (s : V.vstate) -> s.V.view_uuid = v0.Wr.vu) isig)
   in
+  (* A leaving tab can see one last catalog without itself before it
+     unmounts; it never carries a preview offset then. *)
+  let index_sig =
+    Logseq_el.own ctx
+      (Signal.map (fun (s : V.vstate) ->
+         Option.value ~default:(-1)
+           (List.find_index (fun x -> x.Wr.vu = v0.Wr.vu) s.V.views)) isig)
+  in
+  let press () =
+    let v = Signal.get v_sig in
+    if (V.get inst).V.view_uuid = v.Wr.vu
+       && not (Option.exists (V.fetch_fresh inst) !(inst.V.pending_selection))
+    then Option.iter (view_tab_menu inst v)
+        (Ui_services.dom_by_id (view_tab_anchor_id inst v))
+    else (V.ops ()).V.o_select_view inst v
+  in
   (* data-view-tab-id is a DOM marker with no component prop —
      accessibility_identifier carries the stable anchor *)
   (* cljs view-tab-button is text-sm (14px), not the LUI button
      size-sm default 16px; .ls-dim (opacity-75 when not current) is the
      opacity signal *)
-  (Ui_parts.float_prop Lui_protocol.Opacity
+  let button =
+   (* the accessible label follows a rename like the visible title *)
+   Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+    ~value:(reactive V.display_title v_sig)
+   (Ui_parts.float_prop Lui_protocol.Opacity
     ~value:(reactive (fun cur -> if cur then 1. else 0.75) current_sig)
     (Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
-    (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(V.display_title v0)
-       ~style_class:"ls-view-tab"
-       ~height:24 ~min_height:24
-       ~padding_horizontal:0 ~padding_vertical:0
+    (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm
+       ~style_class:"ls-view-tab" ~gap:5 ~corner_radius:7
+       ~height:24 ~min_height:24 ~selected_signal:current_sig
+       ~background:(reactive (fun current -> if current then "var(--lx-gray-03, hsl(var(--muted)))"
+         else "transparent") current_sig)
+       ~padding_horizontal:7 ~padding_vertical:0
        ~accessibility_identifier:(view_tab_anchor_id inst v0)
-       ~on_press:(fun _ ->
-         let v = Signal.get v_sig in
-         if (V.get inst).V.view_uuid = v.Wr.vu
-            && not (Option.exists (V.fetch_fresh inst) !(inst.V.pending_selection))
-         then
-           match Ui_services.dom_by_id (view_tab_anchor_id inst v) with
-           | Some b ->
-               ignore
-                 (P.show_menu ~anchor:b
-                    ((* cljs Rename is a dropdown-menu-sub with an inline
-                        block-container editor, not a flat item *)
-                     P.MSub
-                       ( (I.t "view/rename")
-                       , [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ] )
-                     :: (* cljs only offers Delete when >1 view exists *)
-                        (if List.length (V.get inst).V.views > 1 then
-                           [ P.MItem
-                               ( (I.t "ui/delete")
-                               , fun () ->
-                                   Views_db.delete_blocks [ v.Wr.vu ] (fun () ->
-                                       let next =
-                                         List.filter
-                                           (fun x -> x.Wr.vu <> v.Wr.vu)
-                                           (V.get inst).V.views
-                                       in
-                                       V.update inst (fun s -> { s with V.views = next });
-                                       match next with
-                                       | n :: _ -> (V.ops ()).V.o_select_view inst n
-                                       | [] -> ())) ]
-                         else [])))
-           | None -> ()
-         else (V.ops ()).V.o_select_view inst v)
-       [ (* cljs view-tab-button: (when-not references? icon) — the refs
-            sections show the bare title *)
-         if_
-           ~test:
-             (Logseq_el.own ctx
-                (Signal.map
-                   (fun (_ : V.vstate) ->
-                     match inst.V.kind with
-                     | V.KLinkedRefs | V.KUnlinkedRefs -> false
-                     | _ -> true)
-                   isig))
-           (row ~cross:`center ~style_class:"ls-icon-color-wrap"
-              [ icon ~point_size:15 ~name:(Icons.name_ref (view_type_icon v0))
-                  ~style_class:("ls-icon-" ^ view_type_icon v0)
-                  ~name_signal:
-                    (Logseq_el.own ctx
-                       (Signal.map
-                          (fun (v : Wr.view_ent) ->
-                            Icons.name_ref (view_type_icon v))
-                          v_sig))
-                  [] ])
+       ~on_pointer_down:(gestures.down v0)
+       ~on_press:(fun _ -> gestures.press press)
+       [ (if Views_table.ref_view inst then D.nothing else
+           icon ~point_size:15
+             ~name:(reactive (fun v -> Icons.name_ref (view_type_icon v)) v_sig)
+             ~foreground:(reactive (fun active -> if active then "var(--lx-gray-12, var(--ls-secondary-text-color))"
+               else "hsl(var(--muted-foreground))") current_sig) [])
        ; text
            ~value:(reactive V.display_title v_sig)
            []
@@ -175,30 +286,42 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                         then Printf.sprintf "%d/%d" n s.V.refs_total
                         else string_of_int n)
                       isig))
-              []) ]))))
+              []) ])))
+  in
+  Ui_components.with_props [ Ui_components.Prop.position `relative ] button
+  |> Tab_reorder.motion ~animate_idle_layout:false index_sig gestures.preview)
 
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:
    Signal.state + ~opacity, no hover primitive) *)
 let tabs_el inst ~op ~show_actions : t =
  Lui_elements.scoped (fun ctx ->
-  (row ~style_class:"views" ~cross:`center ~gap:8 ~min_width:0
+  let gestures = tab_gestures ctx inst in
+  (row ~style_class:"views" ~cross:`center ~gap:tab_gap ~min_width:0
     [ Lui_elements.keyed
         ~source:
           (Logseq_el.own ctx
-             (Signal.map (fun (s : V.vstate) -> s.V.views) (sig_of inst)))
+             (Signal.map (fun (s : V.vstate) ->
+                gestures.check_views s.V.views;
+                s.V.views) (sig_of inst)))
         ~key:(fun (v : Wr.view_ent) -> v.Wr.vu)
         ~cmp:String.compare
-        ~mount:(view_tab inst)
+        ~mount:(view_tab inst gestures)
     ; show_actions @@ Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
         (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(I.t "view/add-new-view")
            ~style_class:"ls-add-view"
+           (* Prepared tables can render before their default view is persisted.
+              Its pending reload invalidates an overlapping create request. *)
+           ~disabled:(reactive (fun (s : V.vstate) ->
+             match inst.V.kind with
+             | V.KTagPage _ | V.KPropertyPage _ -> s.views = []
+             | _ -> false) (sig_of inst))
            ~transition:"opacity 300ms ease-in"
            ~height:28 ~min_height:28 ~padding_horizontal:4 ~padding_vertical:2
            ~margin_left:(-4)
            ~foreground:
              "hsl(var(--muted-foreground))"
-           ~on_press:(fun _ -> (V.ops ()).V.o_create_view inst)
+           ~on_press:(fun _ -> (V.ops ()).V.o_create_view inst ~on_created:(rename_new_view inst))
            [ icon ~name:(`app "plus") ~point_size:15 [] ]) ]))
 
 (* ---------- sorting popup ---------- *)
@@ -451,7 +574,7 @@ let filter_options inst fields =
 
 (* Shared value phase for new clauses and indexed edits. The picker owns
    one clause and preserves its current operator and selection. *)
-let filter_value_phase inst ~anchor ?index (c : V.column) =
+let filter_value_phase inst ~anchor ?align_end ?index (c : V.column) =
   let current = V.current_view inst in
   let state = V.get inst in
   let filters = state.V.filters in
@@ -492,6 +615,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
             List.mapi
               (fun index it ->
                 { P.si_label = (match W.get it "label" with
+                    | Some (W.String lang) when ident = "logseq.property.code/lang" ->
+                        Code_mirror.language_label lang
                     | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
@@ -513,10 +638,16 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         let initial_values=match initial with
           | Some {V.c_val=Some (W.Set values | W.Array values | W.List values);_} -> values
           | _ -> [] in
+        let matches item selected =
+          match value item, selected with
+          | W.String a, W.String b when ident = "logseq.property.code/lang" ->
+              let key s = Ui_text.of_string_lossy s |> Moji.Case.lowercase |> Ui_text.to_string in
+              key a = key b
+          | a, b -> a = b in
         let selected_values=List.filter_map (fun item ->
-          if List.mem (value item) initial_values then Some item.P.si_value else None) items in
+          if List.exists (matches item) initial_values then Some item.P.si_value else None) items in
         let unlisted_values=List.filter (fun selected ->
-          not (List.exists (fun item -> value item=selected) items)) initial_values in
+          not (List.exists (fun item -> matches item selected) items)) initial_values in
         let position=ref index in
         let set_clause clause =
           let state=V.get inst in
@@ -555,7 +686,7 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               (if initial<>None then [I.t "view.filter/empty",operator]
                else [I.t "view.filter/is-empty","is";I.t "view.filter/is-not-empty","is-not"])
         in
-        P.show_select ~anchor ~align_end:(initial=None) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
+        P.show_select ~anchor ~align_end:(Option.value align_end ~default:(initial=None)) ~items:(P.fixed_items items) ~placeholder:c.V.c_name ~multiple ~selected_values
           ~input_padding_horizontal:(if initial=None then 8 else 12)
           ~footer:ops ~custom_content
           ~on_chosen:(fun item _ selected ->
@@ -579,7 +710,9 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
                   {item with si_label = Option.value ~default:item.si_label (Hashtbl.find_opt labels uuid)}
               | _ -> item) items)))
 
-let filter_popup inst anchor =
+let filter_popup ?(align_end=true) inst anchor =
+  (* Keep the row in sight while its filters are being edited. *)
+  V.update inst (fun s -> { s with V.filters_open = Some true });
   let items context =
     Logseq_el.own context
       (Signal.map (fun state ->
@@ -588,7 +721,7 @@ let filter_popup inst anchor =
           (filterable_columns state)) (sig_of inst))
   in
   ignore
-    (P.show_select ~anchor ~align_end:true ~toggle:true ~items ~placeholder:(I.t "view.filter/filter")
+    (P.show_select ~anchor ~align_end ~toggle:true ~items ~placeholder:(I.t "view.filter/filter")
        ~on_chosen:(fun it _ _ ->
          let s = V.get inst in
          match
@@ -600,7 +733,7 @@ let filter_popup inst anchor =
                 is not :string; only unresolved :string columns go
                 straight to a text-contains filter *)
              (if c.V.c_prop <> None || c.V.c_many || c.V.c_type <> "string"
-              then filter_value_phase inst ~anchor c
+              then filter_value_phase inst ~anchor ~align_end c
               else
                 set_filters inst
                   (s.V.filters
@@ -643,20 +776,33 @@ let groupable_columns inst =
   then (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
-  let width, height = Wr.gallery_dimensions view in
+let update_gallery inst current change () =
+  if current () then begin
+    V.update inst (fun state ->
+      let update view = if view.Wr.vu = state.V.view_uuid then change view else view in
+      { state with
+        V.view_ent = Option.map update state.V.view_ent
+      ; V.views = List.map update state.V.views });
+    refresh inst
+  end
+
+let gallery_custom_size inst cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
+  let current = V.current_view inst in
+  let s = V.get inst in
+  let width, height = Views_table.gallery_dimensions s (Views_table.gallery_configuration inst s) in
   let width = Signal.state ctx.Lui_ui.ui_scheduler width in
-  let height = Signal.state ctx.Lui_ui.ui_scheduler height in
-  let view_uuid = (V.get inst).V.view_uuid in
   let min_dimension = 100 in
+  let height = Signal.state ctx.Lui_ui.ui_scheduler (max min_dimension height) in
   let max_dimension = 1024 in
   let clamp value = max min_dimension (min max_dimension value) in
   let dimension value = clamp (int_of_float (Float.round value)) in
   let persist () =
-    if (V.get inst).V.view_uuid = view_uuid then
-      Views_db.set_gallery_dimensions view_uuid
-        (Signal.get_state width) (Signal.get_state height)
-        (fun () -> refresh inst)
+    if current () then
+      let w = Signal.get_state width and h = Signal.get_state height in
+      Views_db.set_gallery_dimensions s.V.view_uuid w h
+        (update_gallery inst current (fun view ->
+           { view with Wr.vgallery_size = Some "custom";
+             vgallery_width = Some w; vgallery_height = Some h }))
   in
   let pending_persist = ref None in
   let cancel_persist () =
@@ -697,83 +843,69 @@ let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (
         [ slider_row "view.gallery/width" width
         ; slider_row "view.gallery/height" height ] ])
 
-let gallery_menu_items inst =
+let gallery_request current request =
+  let ticket = Ui_effect.issue request in
+  fun () -> current () && Ui_effect.is_current request ticket
+
+let gallery_display_items inst =
   let s = V.get inst in
   let current = V.current_view inst in
-  let request_current request =
-    let ticket = Ui_effect.issue request in
-    fun () -> current () && Ui_effect.is_current request ticket
-  in
+  let cover, display = Views_table.gallery_configuration inst s in
+  let columns = List.filter
+    (fun c -> Wr.gallery_display_property ~asset_ident:cover c.V.c_id) s.V.columns in
+  let display_selection = ref display in
+  let after_display selected =
+    update_gallery inst current (fun view -> { view with Wr.vgallery_display = selected }) in
+  List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
+    fun checked ->
+      if current () then begin
+      let selected = if checked then c.V.c_id :: !display_selection
+        else List.filter ((<>) c.V.c_id) !display_selection in
+      display_selection := selected;
+      let ordered =
+        List.filter_map (fun c ->
+          if List.mem c.V.c_id selected then Some c.V.c_id else None) columns
+      in
+      Views_db.set_gallery_display_properties s.V.view_uuid
+        ~current:(gallery_request current inst.V.gallery_display_request)
+        ordered (after_display ordered) end)) columns
+
+let gallery_menu_items inst =
+  let s = V.get inst in
   if s.V.display_type <> "gallery" then []
   else
+    let current = V.current_view inst in
     let cover_columns = List.filter
       (fun c -> List.mem c.V.c_type ["asset"; "url"]) s.V.columns in
-    let cover = Wr.gallery_asset_ident ~asset_class:s.V.asset_class
-      ~infer:(List.mem inst.V.feature ["class-objects"; "query-result"])
-      ~cover_idents:(List.map (fun c -> c.V.c_id) cover_columns) s.V.view_ent in
-    let columns = List.filter (fun c -> c.V.c_id <> "select" && c.V.c_id <> "id"
-      && Some c.V.c_id <> cover) s.V.columns in
-    let display = Wr.gallery_display_idents
-      ~column_idents:(List.map (fun c -> c.V.c_id) columns)
-      ~asset_ident:cover s.V.view_ent in
-    let display_selection = ref display in
-    let publish_display selected =
-      V.update inst (fun state ->
-          if state.V.view_uuid <> s.V.view_uuid then state
-          else
-            let update view =
-              if view.Wr.vu = s.V.view_uuid then
-                { view with Wr.vgallery_display = selected }
-              else view
-            in
-            { state with
-              V.view_ent = Option.map update state.V.view_ent
-            ; V.views = List.map update state.V.views
-            })
-    in
-    let after () = if current () then refresh inst in
-    let after_display selected () =
-      if current () then begin
-        publish_display selected;
-        refresh inst
-      end
-    in
+    let cover, _ = Views_table.gallery_configuration inst s in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
     let cancel_custom_size_persist = ref (fun () -> ()) in
-    [ P.MSub (I.t "view.gallery/display-properties",
-        List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
-          fun checked ->
-            if current () then begin
-            let selected = if checked then c.V.c_id :: !display_selection
-              else List.filter ((<>) c.V.c_id) !display_selection in
-            display_selection := selected;
-            let ordered =
-              List.filter_map (fun c ->
-                if List.mem c.V.c_id selected then Some c.V.c_id else None) columns
-            in
-            Views_db.set_gallery_display_properties s.V.view_uuid
-              ~current:(request_current inst.V.gallery_display_request)
-              ordered (after_display ordered) end)) columns) ]
+    let preset value label =
+      P.MCheckGroup ("gallery-card-size", label, Option.value size ~default:"default" = value,
+        fun checked -> if checked && current () then begin
+          !cancel_custom_size_persist ();
+          Views_db.set_gallery_card_size s.V.view_uuid value
+            (update_gallery inst current (fun view -> { view with Wr.vgallery_size = Some value }))
+        end) in
+    [ P.MSub (I.t "view.gallery/display-properties", gallery_display_items inst) ]
     @ (if cover_columns = [] then [] else
         [ P.MSub (I.t "view.gallery/cover-property",
             List.map (fun c -> P.MCheck (c.V.c_name, cover = Some c.V.c_id,
               fun checked -> if checked && current () then
                 Views_db.set_gallery_asset_property s.V.view_uuid c.V.c_id
-                  ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
+                  ~current:(gallery_request current inst.V.gallery_asset_request)
+                  (update_gallery inst current (fun view ->
+                     { view with Wr.vgallery_asset = Some c.V.c_id })))) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
-        [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
-            fun checked -> if checked then begin
-              !cancel_custom_size_persist ();
-              Views_db.set_gallery_card_size s.V.view_uuid "default" after end)
-        ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
-            fun checked -> if checked then begin
-              !cancel_custom_size_persist ();
-              Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
+        [ preset "default" (I.t "view.gallery/default-size")
+        ; preset "compact" (I.t "view.gallery/compact-size")
         ; P.MCustom (I.t "view.gallery/custom-size",
-            gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
+            gallery_custom_size inst cancel_custom_size_persist, (fun () -> false)) ]) ]
+
+let more_actions_anchor_id inst = "vmore-" ^ inst.V.collapse_scope
 
 let rec show_more_menu inst =
-  match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
+  match Ui_services.dom_by_id (more_actions_anchor_id inst) with
   | None -> ()
   | Some anchor ->
           let s = V.get inst in
@@ -844,42 +976,38 @@ and mk_group_sort inst ident label =
 let more_actions_el inst : toolbar_el =
   toolbar_action_button
     ~label:(I.t "ui/show-more")
-    ~accessibility_identifier:("vmore-" ^ string_of_int inst.V.id)
+    ~accessibility_identifier:(more_actions_anchor_id inst)
     ~on_press:(fun _ -> show_more_menu inst)
     [ icon ~name:(`app "dots") ~point_size:18 [] ]
 
 (* ---------- display type ---------- *)
 
-(* toolbar-legal: one ghost button whose icon follows display_type —
-   the old jtrigger/select-item box stack wasn't a control kind *)
+let display_type_anchor_id inst = "vtype-" ^ inst.V.collapse_scope
+
 let display_type_el inst : toolbar_el =
-  let wrap_id = "vtype-" ^ string_of_int inst.V.id in
-  toolbar_action_button
-    ~accessibility_identifier:wrap_id
-    ~label:(I.t "property.built-in/view-type")
-    ~on_press:(fun _ ->
-      match Ui_services.dom_by_id wrap_id with
-      | Some anchor ->
-          let set dt =
-            (V.ops ()).V.o_reconfigure inst
-              (V.configure_display_type inst dt) V.persist_display_type
-          in
-          ignore
-            (P.show_select ~anchor ~surface:`popover ~toggle:true
-               ~placeholder:(I.tf "property/set-placeholder" [ I.t "property.built-in/view-type" ])
-               ~show_check:true ~selected_values:[(V.get inst).V.display_type]
-               ~item_icon:(fun item -> Some (Icons.name_ref (match item.P.si_value with
-                 | "list" -> "list" | "gallery" -> "layout-grid" | _ -> "table")))
-               ~items:(P.fixed_items (List.map (fun kind ->
-                 {P.si_label=I.t ("property.view-type/" ^ kind);
-                  si_value=kind;si_extra=None}) ["table";"list";"gallery"]))
-               ~on_chosen:(fun item _ _ -> set item.P.si_value) ())
-      | None -> ())
-    [ icon ~point_size:18
-        ~name:(reactive (fun (s : V.vstate) ->
-          Icons.name_ref (match s.V.display_type with
-            | "list" -> "list" | "gallery" -> "layout-grid" | _ -> "table"))
-          (sig_of inst)) [] ]
+  let layouts = ["table", "table"; "list", "list"; "gallery", "layout-grid"] in
+  let label kind = I.t ("property.view-type/" ^ kind) in
+  let id = display_type_anchor_id inst in
+  let change kind =
+    if (V.get inst).V.display_type <> kind then
+      (V.ops ()).V.o_reconfigure inst
+        (V.configure_display_type inst kind) V.persist_display_type
+  in
+  let open_menu () =
+    Option.iter (fun anchor ->
+      ignore (P.show_select ~anchor ~surface:`popover ~toggle:true
+        ~placeholder:(I.tf "property/set-placeholder" [ I.t "property.built-in/view-type" ])
+        ~show_check:true ~selected_values:[(V.get inst).V.display_type]
+        ~item_icon:(fun item -> Some (Icons.name_ref (List.assoc item.P.si_value layouts)))
+        ~items:(P.fixed_items (List.map (fun (kind, _) ->
+          {P.si_label=label kind; si_value=kind; si_extra=None}) layouts))
+        ~on_chosen:(fun item _ _ -> change item.P.si_value) ()))
+      (Ui_services.dom_by_id id)
+  in
+  toolbar_action_button ~accessibility_identifier:id
+    ~label:(I.t "property.built-in/view-type") ~on_press:open_menu
+    [ icon ~point_size:18 ~name:(reactive (fun (s : V.vstate) ->
+        Icons.name_ref (List.assoc s.V.display_type layouts)) (sig_of inst)) [] ]
 
 (* ---------- search ---------- *)
 
@@ -984,6 +1112,9 @@ let filter_value_label inst (f : V.filter_clause) =
           Printf.sprintf "%04d-%02d-%02d" f.year f.month f.day
       | W.Map _ -> Option.value (Wr.ref_title v) ~default:""
       | W.Uuid u -> title_of u
+      | (W.Array xs | W.Set xs | W.List xs) when f.c_prop = "logseq.property.code/lang" ->
+          List.map (fun x -> Code_mirror.language_label (Wr.prop_text x)) xs
+          |> List.sort_uniq String.compare |> String.concat ", "
       | W.Array xs | W.Set xs | W.List xs ->
           String.concat ", "
             (List.map
@@ -1190,7 +1321,7 @@ let filters_row ?(margin_bottom=0) inst : t =
     refresh inst
   in
   if Ui_services.env_publishing () then Lui_elements.mount ctx ?parent Logseq_el.nothing else
-  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
+  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (V.filters_shown inst) (sig_of inst))
          (row ~style_class:"filters-row" ~cross:`center
              ~main:`space_between ~gap:16 ~padding_vertical:8 ~min_width:0 ~margin_bottom
              ~flex_wrap:`wrap
@@ -1199,7 +1330,14 @@ let filters_row ?(margin_bottom=0) inst : t =
                ~data_attrs:[ ("style", "max-width:100%") ]
                [keyed ~source:(reactive (fun state -> List.mapi (fun index clause -> (state.V.view_uuid,index),clause) state.V.filters) (sig_of inst))
                   ~key:(fun (index,clause) -> index,clause.V.c_prop) ~cmp:Stdlib.compare
-                  ~mount:(filter_chip inst)]
+                  ~mount:(filter_chip inst)
+               ; (if V.filters_collapsible inst then
+                    let id = "vfadd-" ^ string_of_int inst.V.id in
+                    action_button ~label:(I.t "view.filter/add") ~accessibility_identifier:id
+                      ~on_press:(fun _ ->
+                        Option.iter (filter_popup ~align_end:false inst) (Ui_services.dom_by_id id))
+                      [ icon ~name:(`app "plus") ~point_size:15 [] ]
+                  else D.nothing)]
            ; if_ ~test:(reactive (fun state -> List.length state.V.filters>1) (sig_of inst))
                 (* ls-vf-logic keeps its class for the .75->1 opacity
                    hooks; the box chrome migrated to props *)
@@ -1462,6 +1600,34 @@ let refs_filter_btn inst : t =
          | None -> ())
        [ icon ~name:(Icons.name_ref "filter-cog") ~point_size:18 [] ])))
 
+(* While the view has filters the button carries their count and folds the
+   filter row, so a collapsed row never hides that rows are filtered out. *)
+let filter_button inst : toolbar_el =
+  let id = "vfilter-" ^ string_of_int inst.V.id in
+  let counted (s : V.vstate) = V.filters_collapsible inst && s.V.filters <> [] in
+  Ui_components.toolbar_button ~text:"" ~variant:`ghost ~size:`sm
+    ~label:(reactive (fun s ->
+      if counted s then I.t1 "view.filter/filter-count" (string_of_int (List.length s.V.filters))
+      else I.t "view.filter/filter") (sig_of inst))
+    ~accessibility_identifier:id
+    ~data_attrs:(reactive (fun s ->
+      ("data-tooltip", "")
+      :: (if counted s then ["aria-expanded", string_of_bool (V.filters_shown inst s)] else []))
+      (sig_of inst))
+    ~min_width:24 ~height:24 ~min_height:24 ~padding:0 ~gap:2 ~main:`center ~cross:`center
+    ~foreground:(reactive (fun s ->
+      if counted s then Ui_theme.Semantic.accent else Ui_theme.Semantic.text_muted) (sig_of inst))
+    ~on_press:(fun _ ->
+      if not (P.close_if_anchor_open id) then
+        if counted (V.get inst) then
+          V.update inst (fun s -> { s with V.filters_open = Some (not (V.filters_shown inst s)) })
+        else Option.iter (filter_popup inst) (Ui_services.dom_by_id id))
+    [ icon ~name:(Icons.name_ref "filter") ~point_size:18 []
+    ; if_ ~test:(reactive counted (sig_of inst))
+        (text ~font_size:"0.75rem" ~font_weight:500
+           ~value:(reactive (fun (s : V.vstate) -> string_of_int (List.length s.V.filters))
+             (sig_of inst)) []) ]
+
 (* ---------- head ---------- *)
 
 (* cljs view-head fades actions/tabs to opacity-75, lit on hover —
@@ -1505,8 +1671,9 @@ let render_head inst : t =
     | _ -> false
   in
   let popup_open = Logseq_el.own ctx (P.open_for_anchors sched
-    (List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
-      ["vsort"; "vfilter"; "vtype"; "vmore"; "vrefcog"])) in
+    (display_type_anchor_id inst :: more_actions_anchor_id inst ::
+     List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
+       ["vsort"; "vfilter"; "vrefcog"])) in
   (* Views_popup's cells are memoized per scheduler, so popup_open and
      every input derived in this head live on this ctx's scheduler *)
   let hover = Signal.state (Signal.signal_owner popup_open) false in
@@ -1519,7 +1686,7 @@ let render_head inst : t =
            let lit = h || open_ in
            if is_refs then if lit then 1. else 0.
            else if lit then 1.
-           else 0.75)
+           else 0.9)
          (Signal.value (hover)) popup_open)
   in
   Lui_elements.mount ctx ?parent (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
@@ -1584,23 +1751,11 @@ let render_head inst : t =
                     | Some a -> sorting_popup inst a
                     | None -> ())
                   [ icon ~name:(Icons.name_ref "arrows-up-down") ~point_size:18 [] ])
-           ; toolbar_action_button ~label:(I.t "view.filter/filter")
-               ~accessibility_identifier:
-                 ("vfilter-" ^ string_of_int inst.V.id)
-               ~on_press:(fun _ ->
-                 match
-                   Ui_services.dom_by_id
-                     ("vfilter-" ^ string_of_int inst.V.id)
-                 with
-                 | Some a -> filter_popup inst a
-                 | None -> ())
-               [ icon ~name:(Icons.name_ref "filter") ~point_size:18 [] ]
+           ; filter_button inst
+           ; toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst
+           ; display_type_el inst
+           ; more_actions_el inst
            ]
-         @ [ toolbar_search_el ~owner_scope:ctx.Lui_ui.ui_scope inst ]
-         @ (* master view-head mounts the view-action-type control
-              unconditionally, references included *)
-           [ display_type_el inst ]
-         @ [ more_actions_el inst ]
          @ (if has_add_object then
               [ toolbar_ghost_btn "plus" ~title_:(I.t "node/new")
                   ~on_click:(fun () -> (V.ops ()).V.o_add_object inst) ]

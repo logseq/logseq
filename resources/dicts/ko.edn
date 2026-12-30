@@ -176,7 +176,6 @@
  :cmdk.action/create "만들기"
  :cmdk.action/filter "필터"
  :cmdk.action/open "열기"
- :cmdk.action/open-in-sidebar "사이드바에서 열기"
  :cmdk.action/search "검색"
  :cmdk.action/trigger "실행"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "{1}을 눌러 검색 필터 지우기"
  :cmdk.tip/filter-results "{1}을 눌러 검색 결과 필터링"
  :cmdk.tip/label "팁:"
- :cmdk.tip/open-sidebar "{1}을 눌러 사이드바에서 검색 열기"
 
  :collaboration/email-address "이메일 주소"
  :collaboration/invite "초대"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "HTML 링크"
  :command.editor/insert-youtube-timestamp "YouTube 타임스탬프 삽입"
  :command.editor/italics "기울임"
- :command.editor/jump "블록으로 이동"
  :command.editor/kill-line-after "커서 오른쪽 줄 삭제"
  :command.editor/kill-line-before "커서 왼쪽 줄 삭제"
  :command.editor/left "왼쪽으로 이동"
@@ -292,8 +289,6 @@
  :command.editor/new-block "블록 만들기"
  :command.editor/new-line "블록 내 줄바꿈"
  :command.editor/open-edit "선택한 블록 편집"
- :command.editor/open-link-in-sidebar "사이드바에서 열기"
- :command.editor/open-selected-blocks-in-sidebar "선택한 블록을 사이드바에서 열기"
  :command.editor/outdent "내어쓰기"
  :command.editor/paste-text-in-one-block-at-point "블록의 지점에 텍스트 붙여넣기"
  :command.editor/quick-add "빠른 추가"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Git 명령 실행"
 
- :command.sidebar/clear "사이드바 비우기"
- :command.sidebar/close-top "상단 사이드바 패널 닫기"
- :command.sidebar/open-today-page "사이드바에서 오늘 페이지 열기"
 
  :command.ui/clear-all-notifications "모든 알림 지우기"
  :command.ui/customize-appearance "외관 사용자 정의"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "파일에서 플러그인 설치"
  :command.ui/select-theme-color "테마 색상 선택"
  :command.ui/toggle-brackets "괄호 표시 전환"
- :command.ui/toggle-contents "목차 표시/숨기기"
  :command.ui/toggle-document-mode "문서 모드 전환"
  :command.ui/toggle-help "도움말 표시/숨기기"
  :command.ui/toggle-left-sidebar "왼쪽 사이드바 전환"
- :command.ui/toggle-right-sidebar "오른쪽 사이드바 전환"
  :command.ui/toggle-settings "설정 표시/숨기기"
  :command.ui/toggle-theme "다크/라이트 테마 전환"
  :command.ui/toggle-wide-mode "와이드 모드 전환"
@@ -728,8 +718,6 @@
  :help/handbook "핸드북"
  :help/learn-more "자세히 알아보기"
  :help/markdown-syntax "Markdown 문법"
- :help/open-link-in-sidebar "사이드바에서 링크 열기"
- :help/open-link-in-sidebar-action "Shift+참조 클릭"
  :help/privacy "개인정보 처리방침"
  :help/reference-autocomplete "페이지 참조 자동 완성"
  :help/release-notes "릴리스 노트"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1}개 에셋을 건너뛰었습니다. 자세한 내용은 콘솔을 확인하세요."
  :import/cannot-import-block-into-non-block-entity "블록이 아닌 엔티티에 블록을 가져올 수 없습니다. 다른 위치에서 가져오세요."
  :import/db-edn-desc "DB 그래프의 EDN 내보내기를 새 DB 그래프로 가져오기"
- :import/db-edn-title "EDN에서 DB 그래프로"
  :import/debug-transit-desc "디버그 transit 파일을 새 DB 그래프로 가져오기"
- :import/debug-transit-title "디버그 Transit"
  :import/default-db-graph-behavior "데이터베이스 그래프의 기본 동작"
  :import/empty-graph-name "그래프 이름은 비워둘 수 없습니다."
  :import/extract-inline-code-snippets "인라인 코드 스니펫을 하위 블록으로 추출"
@@ -935,7 +921,6 @@
  :nav/graph "그래프"
  :nav/help "도움말"
  :nav/home "홈"
- :nav/invalid-jump-error "잘못된 이동"
  :nav/journals "일지"
  :nav/plugins "플러그인"
  :nav/search "검색"
@@ -952,11 +937,6 @@
 
  :notification/copied "복사했습니다"
 
- :onboarding.import/desc "EDN 또는 Markdown 형식의 노트를 Logseq에서 가져올 수 있습니다."
- :onboarding.import/sqlite-desc "SQLite 데이터베이스에서 가져오기"
- :onboarding.import/title "가져올 기존 노트가 있으신가요?"
-
- :onboarding.import-option/desc "나중에 앱 내에서 수행할 수도 있습니다."
  :onboarding.import-option/title "기존 노트 가져오기"
 
  :onboarding.setup/desc "먼저 생각과 아이디어, 노트를 저장할 폴더를 선택하세요."
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "자동 업데이트"
  :settings.advanced/developer-mode "개발자 모드"
  :settings.advanced/developer-mode-desc "개발자 모드는 컨트리뷰터와 확장 프로그램 개발자들이 Logseq과의 연동을 더 쉽고 효율적으로 테스트할 수 있게 도와줍니다."
- :settings.advanced/disable-sentry "사용 통계와 분석을 Logseq에 전송"
- :settings.advanced/disable-sentry-desc "Logseq는 사용자의 로컬 그래프 데이터베이스 정보를 수집하지 않습니다."
  :settings.advanced/network-proxy "네트워크 프록시"
  :settings.advanced/server-url-warning "Logseq 인증 토큰이 이 서버로 전송되므로 신뢰할 수 있는 URL만 사용하세요."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "탐색"
  :sidebar.left/recent-pages "최근 페이지"
 
- :sidebar.right/close "패널 닫기"
- :sidebar.right/close-all "모든 패널 닫기"
- :sidebar.right/close-others "다른 패널 닫기"
- :sidebar.right/collapse "패널 접기"
- :sidebar.right/collapse-all "모든 패널 접기"
- :sidebar.right/collapse-others "다른 패널 접기"
- :sidebar.right/expand "패널 펼치기"
- :sidebar.right/expand-all "모든 패널 펼치기"
- :sidebar.right/more "패널 더 보기"
- :sidebar.right/open "사이드바에서 열기"
- :sidebar.right/open-as-page "페이지로 열기"
- :sidebar.right/resize-handle "구분선"
- :sidebar.right/toggle "오른쪽 사이드바 전환"
 
  :storage/invalid-data-writing "유효하지 않은 데이터 쓰기입니다."
  :storage/sqlitedb-error "SQLiteDB 오류: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "페이지가 삭제되었습니다. {1}"
  :storage.recycle/readonly "휴지통 (읽기 전용)"
  :storage.recycle/restore "복원"
- :storage.recycle/retention-desc "삭제된 페이지와 블록은 복원되거나 30일 후 자동으로 정리될 때까지 여기에 남아 있습니다。"
+ :storage.recycle/retention-desc "삭제된 페이지는 복원되거나 30일 후 자동으로 정리될 때까지 여기에 남아 있습니다. 일반적인 블록 삭제는 영구적입니다."
  :storage.recycle/title "휴지통"
 
  :sync/assets-downloading-count "자산 다운로드 중 ({1})"

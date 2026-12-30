@@ -2,7 +2,7 @@
  (name logseq_native_code_runtime)
  (wrapped false)
  (modules grammar_catalog native_clojure_keywords native_code_highlight native_code_runtime)
- (libraries logseq_ui_native
+ (libraries logseq_ui_native lui.input lui.window lui.store lui.scene codemirror-ml.unicode codemirror-ml.lezer_common codemirror-ml.lezer_highlight
    codemirror-ml.native
    codemirror-ml.state
    codemirror-ml.view
@@ -22,6 +22,7 @@
  (modes (native plugin))
  (libraries logseq_native_code_runtime)
  ; Dynlink initializes the embedded libraries in this order.
+ ; The host already links regexp.native through its shared services.
  (embed_in_plugin_libraries
    codemirror-ml.style-mod
    codemirror-ml.view
@@ -34,7 +35,6 @@
    codemirror-ml.language
    codemirror-ml.commands
    codemirror-ml.merge
-   codemirror-ml.regexp.native
    codemirror-ml.autocomplete
    codemirror-ml.lezer_css
    codemirror-ml.lang-css

@@ -257,6 +257,35 @@ let test_shape_gated ~env () =
          | None -> false)
        (cls_nodes h "ed-delim"))
 
+let test_inline_code_padding ~env () =
+  let padding h =
+    cls_nodes h "ed-line"
+    |> List.concat_map (fun line -> DM.children (tree h) line.DM.id)
+    |> List.filter_map (fun n ->
+      match DM.string_prop n "style-class" with
+      | Some cls when DM.contains_ic cls "ed-code" && not (DM.contains_ic cls "ed-hidden") ->
+          let side name =
+            match Hashtbl.find_opt n.DM.props name, Hashtbl.find_opt n.DM.props "padding-horizontal" with
+            | Some (IntValue v), _ | None, Some (IntValue v) -> v
+            | _ -> 0 in
+          Some (side "padding-left", side "padding-right")
+      | _ -> None)
+  in
+  let move h offset = send h (In (E.Pointer { offset; extend = false; upstream = false })) in
+  let h = mount_editor ~env "a `-` b" in
+  check "collapsed inline code keeps both outer insets" (padding h = [5, 5]);
+  move h 4;
+  check "visible backticks only pad the outside of inline code"
+    (padding h = [5, 0; 0, 0; 0, 5]);
+  send h (In (E.Insert "x"));
+  eqs "inline typing stays inside the closing backtick" "a `-x` b" (ed h).M.source;
+  move h 0;
+  check "leaving inline code restores both insets" (padding h = [5, 5]);
+  let multiline = mount_editor ~env "a `x\ny` b" in
+  move multiline 4;
+  check "a line break keeps the outer insets on both lines"
+    (padding multiline = [5, 0; 0, 5; 5, 0; 0, 5])
+
 (* ---------- overlay frame ---------- *)
 
 let test_overlay ~env () =
@@ -420,7 +449,24 @@ let test_input_mapping () =
   eqi "vertical first hop clamps short line" 13 mg.M.caret;
   let mg = E.handle ~route ~conduit:goal_conduit mg (E.Key (M.key_ev "ArrowDown", false)) in
   eqi "vertical second hop restores goal column" 20 mg.M.caret;
-  check "vertical goal x retained" (List.rev !seen_x = [ 80; 80 ])
+  check "vertical goal x retained" (List.rev !seen_x = [ 80; 80 ]);
+  let conduit =
+    { E.no_conduit with
+      caret_rect = (fun ?upstream:_ off ->
+        if off = 2 then None
+        else Some { E.x = (if off = 1 then 10 else 0)
+                  ; y = (if off < 2 then 0 else 40); w = 0; h = 10 })
+    ; offset_at = (fun ~x ~y -> if x = 10 then Some (if y = 45 then 4 else 1) else None)
+    }
+  in
+  let step m key = E.handle ~route ~conduit m (E.Key (M.key_ev key, false)) in
+  let start = M.select (M.create "a\n\nb") ~anchor:1 ~focus:1 in
+  let blank = step start "ArrowDown" in
+  let last = step blank "ArrowDown" in
+  let back = step last "ArrowUp" in
+  check "Vertical arrows cross an unmeasured blank row without losing the column"
+    ([blank.M.caret; last.M.caret; back.M.caret; (step back "ArrowUp").M.caret]
+     = [2; 4; 2; 1])
 
 (* ---------- U16 unit mode ---------- *)
 
@@ -440,6 +486,13 @@ let test_u16 () =
   eqi "u16 emoji next" 3 (M.next_off M.U16 s2 1);
   eqi "u16 emoji prev" 1 (M.prev_off M.U16 s2 3);
   eqi "u16 emoji clamp" 1 (M.clamp_caret M.U16 s2 2);
+  let m = M.create ~units:M.U16 (js "😀가x") in
+  let m = M.select m ~anchor:2 ~focus:2 in
+  let selected = M.move m M.Right ~extend:true in
+  check "shift-right selects a decomposed Hangul syllable after an emoji"
+    (M.selection_range selected = Some (2, 4));
+  eqi "shift-left returns to the UTF-16 anchor" 2
+    (M.move selected M.Left ~extend:true).caret;
   (* a U16 model edits by code units — the é bug case: a precomposed é
      (1 code unit) must not be treated as 2 *)
   let m = M.create ~units:M.U16 (js "a\xc3\xa9b") in
@@ -638,6 +691,7 @@ let run ~env =
   test_multiline_flow ~env ~units:M.Bytes ();
   test_incremental ();
   test_shape_gated ~env ();
+  test_inline_code_padding ~env ();
   test_overlay ~env ();
   test_sink_events ~env ();
   test_input_mapping ();

@@ -170,8 +170,11 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+;; Format 2 includes the content digest of offloaded plaintext titles.
+(def ^:private checksum-format "2")
+
 (defn verified-checksum? [sql]
-  (and (= "1" (get-meta sql :checksum-format))
+  (and (= checksum-format (get-meta sql :checksum-format))
        (string? (get-checksum sql))))
 
 (defn set-verified-checksum! [sql checksum]
@@ -179,7 +182,7 @@
     sql
     (fn []
       (set-checksum! sql checksum)
-      (set-meta! sql :checksum-format 1))))
+      (set-meta! sql :checksum-format checksum-format))))
 
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
@@ -336,31 +339,53 @@
       (restore-data-from-addr sql addr))))
 
 (def ^:private asset-deletion-prefix "delete-asset:")
+(def ^:private asset-deletion-at-prefix "delete-asset-at:")
+
+;; Match the client's 30-day recycle retention. Permanently deleting the object
+;; immediately can race undo/restoration of the asset block and leave replicated
+;; remote metadata pointing at a missing object.
+(def ^:private asset-delete-grace-ms 2592000000)
 
 (defn- queue-asset-deletions! [sql db-before tx-data]
   ;; Journal cleanup in the same SQLite transaction as the deletion. Moving
   ;; a block to the recycle bin keeps its UUID and therefore its file.
-  (doseq [datom tx-data
-          :when (and (= :block/uuid (:a datom)) (not (:added datom)))
-          :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
-          :when (and (uuid? (:v datom)) (string? asset-type)
-                     (re-matches #"[^/\\]+" asset-type))]
-    (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)))
+  (let [queued-at (str (common/now-ms))]
+    (doseq [datom tx-data
+            :when (and (= :block/uuid (:a datom)) (not (:added datom)))
+            :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
+            :when (and (uuid? (:v datom)) (string? asset-type)
+                       (re-matches #"[^/\\]+" asset-type))]
+      (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)
+      (set-meta! sql (str asset-deletion-at-prefix (:v datom)) queued-at))))
 
-(defn pending-asset-deletions [sql]
-  (let [rows (common/sql-exec sql "select key, value from sync_meta where key glob ? limit 16"
-                              (str asset-deletion-prefix "*"))]
+(defn pending-asset-deletions [sql now-ms]
+  (let [rows (common/sql-exec sql
+                              (str "select d.key as key, d.value as value, a.value as queued_at from sync_meta d "
+                                   "left join sync_meta a on a.key = ? || substr(d.key, ?) "
+                                   "where d.key glob ? and cast(coalesce(a.value, '0') as integer) <= ? "
+                                   "order by cast(coalesce(a.value, '0') as integer), d.key limit 16")
+                              asset-deletion-at-prefix
+                              (inc (count asset-deletion-prefix))
+                              (str asset-deletion-prefix "*")
+                              (- now-ms asset-delete-grace-ms))]
     (mapv (fn [row]
-            [(uuid (subs (aget row "key") (count asset-deletion-prefix))) (aget row "value")])
+            [(uuid (subs (aget row "key") (count asset-deletion-prefix)))
+             (aget row "value")
+             (aget row "queued_at")])
           (common/get-sql-rows rows))))
 
 (defn complete-asset-deletions! [sql deletions]
   (with-sql-transaction!
     sql
     (fn []
-      (doseq [[id ext] deletions]
-        (common/sql-exec sql "delete from sync_meta where key = ? and value = ?"
-                         (str asset-deletion-prefix id) ext)))))
+      ;; Bucket I/O can overlap a restore and another deletion of the same UUID.
+      ;; Only acknowledge the journal entry selected by this drain.
+      (doseq [[id ext queued-at] deletions
+              :let [key (str asset-deletion-prefix id)
+                    at-key (str asset-deletion-at-prefix id)]
+              :when (and (= queued-at (get-meta sql at-key))
+                         (= ext (get-meta sql key)))]
+        (common/sql-exec sql "delete from sync_meta where key in (?, ?)" key at-key)))))
 
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]

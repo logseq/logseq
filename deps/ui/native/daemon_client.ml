@@ -75,6 +75,21 @@ let daemon_bin () =
 
 (* ---------- server-list ---------- *)
 
+(* The worker atomically replaces these files during publication. Allow
+   replacement while reading, and retry transient Windows sharing errors. *)
+let read_registry_file path ~missing read =
+  let rec open_file retries =
+    try Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC; Unix.O_SHARE_DELETE] 0
+    with Unix.Unix_error (Unix.EACCES, _, _) when Sys.win32 && retries > 0 ->
+      Unix.sleepf 0.01;
+      open_file (retries - 1)
+  in
+  match open_file 25 with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> missing
+  | fd ->
+      let ic = Unix.in_channel_of_descr fd in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () -> read ic)
+
 (* server-list lines: "<pid> <port>" *)
 let server_entries ?(on_invalid = ignore) () =
   let parse line =
@@ -86,13 +101,8 @@ let server_entries ?(on_invalid = ignore) () =
     | [] -> None
     | _ -> on_invalid (); None
   in
-  let path = server_list_path () in
-  match Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 with
-  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> []
-  | fd ->
-      let ic = Unix.in_channel_of_descr fd in
-      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-          In_channel.input_lines ic |> List.filter_map parse)
+  read_registry_file (server_list_path ()) ~missing:[] (fun ic ->
+      In_channel.input_lines ic |> List.filter_map parse)
 
 let read_server_list () =
   try server_entries () with _ -> []
@@ -128,6 +138,10 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+let graph_db_exists repo =
+  Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
+  |> Sys.file_exists
+
 let listed_graph_name entry =
   if entry = "" || entry.[0] = '.' then None
   else
@@ -141,6 +155,17 @@ let open_graph_folder repo =
 
 let sha256_hex s =
   Digestif.SHA256.(to_hex (digest_string s))
+
+(* Diagnostic log names stay within the 255-byte filesystem component
+   limit even when the graph name itself nearly reaches that limit. *)
+let bounded_log_filename prefix encoded_graph =
+  let plain = prefix ^ encoded_graph ^ ".log" in
+  if String.length plain <= 255 then plain
+  else
+    let prefix_len = min 64 (String.length encoded_graph) in
+    Printf.sprintf "%s%s-%s.log" prefix
+      (String.sub encoded_graph 0 prefix_len)
+      (sha256_hex encoded_graph)
 
 let lifecycle_dir () =
   let graphs = realpath (graphs_dir ()) in
@@ -163,7 +188,7 @@ let run_lifecycle_create_graph (repo : string) : unit =
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
-      ("db-worker-lifecycle-" ^ encode_graph repo ^ ".log")
+      (bounded_log_filename "db-worker-lifecycle-" (encode_graph repo))
   in
   let devnull =
     Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0
@@ -212,14 +237,39 @@ let run_lifecycle_create_graph (repo : string) : unit =
 
 (* ---------- daemon spawn ---------- *)
 
-let attachment_key repo =
-  (realpath (root_dir ()), graphs_dir (), realpath (lifecycle_dir ()), repo)
+let canonical_attachment_repo repo =
+  (* logout_targets uses an empty repo solely to recover the storage triple. *)
+  if repo = "" then "" else graph_name repo
 
-(* (canonical storage, repo) -> pid, port and base-url of the attached
-   daemon. Daemons outlive the app on purpose: a live daemon keeps its
-   repo admission and the graph open, so a later launch re-attaches in
-   one healthz round-trip instead of paying a cold spawn + graph open. *)
-let attached : (string * string * string * string, int * int * string) Hashtbl.t =
+let attachment_key repo =
+  ( realpath (root_dir ())
+  , graphs_dir ()
+  , realpath (lifecycle_dir ())
+  , canonical_attachment_repo repo )
+
+let lifecycle_state_generation (lifecycle_dir : string) (repo : string) =
+  let state_path =
+    Filename.concat
+      (Filename.concat lifecycle_dir (encode_graph repo))
+      "state.json"
+  in
+  read_registry_file state_path ~missing:None (fun ic ->
+    let open Yojson.Safe.Util in
+    let state = Yojson.Safe.from_channel ic in
+    match member "generation" state, member "phase" state with
+    | `String generation, `String phase ->
+        if phase = "available" then Some generation else None
+    | _ -> failwith ("Invalid lifecycle state: " ^ state_path))
+
+(* Only workers spawned by this window have a lifetime pipe. *)
+type attachment =
+  { pid : int
+  ; port : int
+  ; base : string
+  ; lifetime : Unix.file_descr option
+  }
+
+let attached : (string * string * string * string, attachment) Hashtbl.t =
   Hashtbl.create 4
 
 (* boot timing: stderr marks carry seconds since module init so launch
@@ -265,47 +315,41 @@ let embedding_daemon_args () =
      | Some model -> [ "--embedding-model-id"; model ]
      | None -> [])
 
-(* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
-   to publish its port. Returns base-url. Blocking — caller runs this on
-   a systhread. *)
-let spawn_daemon (repo : string) =
+(* Closing the graph or exiting the host releases the writer, including
+   when the host exits during prewarm. Other windows pin the graph via SSE. *)
+let spawn_daemon ?generation (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
-      ("db-worker-" ^ Graph_dir.encode_graph_dir_name repo ^ ".log")
+      (bounded_log_filename "db-worker-" (Graph_dir.encode_graph_dir_name repo))
   in
   let log_fd =
     Unix.openfile log_path [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_APPEND ]
       0o644
   in
-  let devnull = Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0 in
-  let process =
-    Unix.create_process bin
-      (Array.of_list
-         ([ bin
-          ; "--root-dir"
-          ; root_dir ()
-          ; "--graphs-dir"
-          ; graphs_dir ()
-          ; "--repo"
-          ; repo
-          ; "--owner-source"
-          ; "electron"
-          ; "--shutdown-on-graph-delete" ]
-          @ embedding_daemon_args ()))
-      devnull log_fd log_fd
+  let args =
+    [ "--parent-pipe"; "--root-dir"; root_dir (); "--graphs-dir"; graphs_dir (); "--repo"; repo
+    ; "--owner-source"; "electron"; "--shutdown-on-graph-delete" ]
+    @ (match generation with
+       | Some generation -> [ "--graph-generation"; generation ]
+       | None -> [])
+    @ embedding_daemon_args ()
   in
-  Unix.close devnull;
-  Unix.close log_fd;
+  let process, lifetime =
+    Fun.protect ~finally:(fun () -> Unix.close log_fd) (fun () ->
+        let input, writer = Unix.pipe ~cloexec:true () in
+        Fun.protect ~finally:(fun () -> Unix.close input) (fun () ->
+            match Unix.create_process bin (Array.of_list (bin :: args)) input log_fd log_fd with
+            | process -> process, writer
+            | exception error -> Unix.close writer; raise error))
+  in
   let pid = Platform_native.process_id process in
   boot_mark ("daemon spawned pid=" ^ string_of_int pid);
   let exited = Atomic.make false in
-  (* Reap daemon children that exit while this host is still running;
-     the waiter does not otherwise affect the daemon's intentional
-     independent lifetime. *)
+  (* Reap daemon children that exit while this host is still running. *)
   ignore
     (Thread.create
        (fun () ->
@@ -338,7 +382,7 @@ let spawn_daemon (repo : string) =
         boot_mark
           ("daemon up pid=" ^ string_of_int pid ^ " port="
            ^ string_of_int port);
-        (pid, port, "http://127.0.0.1:" ^ string_of_int port)
+        { pid; port; base = "http://127.0.0.1:" ^ string_of_int port; lifetime = Some lifetime }
     | None when Atomic.get exited -> fail_startup "exited before publishing a port"
     | None when Mtime_clock.elapsed_ns () >= deadline ->
         fail_startup ("did not publish a port within " ^ string_of_int timeout_s ^ "s")
@@ -346,9 +390,13 @@ let spawn_daemon (repo : string) =
         Unix.sleepf 0.002;
         poll ()
   in
-  poll (), exited
+  match poll () with
+  | daemon -> daemon, exited
+  | exception error -> Unix.close lifetime; raise error
 
 (* ---------- daemon reuse ---------- *)
+
+external prepare_worker_probe : Unix.file_descr -> unit = "logseq_native_prepare_worker_probe"
 
 (* blocking GET with a short socket timeout; returns (status, body).
    Used only to probe /healthz — stale server-list entries (dead pids,
@@ -359,6 +407,9 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
   in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   try
+    if Sys.win32 then
+      (try prepare_worker_probe fd with Unix.Unix_error (error, _, _) ->
+         boot_mark ("worker probe socket option: " ^ Unix.error_message error));
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO 0.5;
     Unix.connect fd addr;
@@ -374,32 +425,53 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
           Option.value (int_of_string_opt code) ~default:0
       | _ -> 0
     in
-    let rec skip () =
-      let line = input_line ic in
-      if line <> "" && line <> "\r" then skip ()
+    let strip_cr s =
+      if s <> "" && s.[String.length s - 1] = '\r' then
+        String.sub s 0 (String.length s - 1)
+      else s
     in
-    skip ();
-    (* the daemon always sends Transfer-Encoding: chunked, so decode
-       chunk frames — a raw read-to-EOF leaves the hex sizes in the
-       body and breaks JSON parsing *)
+    let rec headers length chunked =
+      let line = strip_cr (input_line ic) in
+      if line = "" then length, chunked
+      else
+        match String.index_opt line ':' with
+        | None -> headers length chunked
+        | Some colon ->
+            let key = String.lowercase_ascii (String.sub line 0 colon) in
+            let value =
+              String.trim
+                (String.sub line (colon + 1) (String.length line - colon - 1))
+            in
+            (match key with
+             | "content-length" -> headers (int_of_string_opt value) chunked
+             | "transfer-encoding" -> headers length (String.lowercase_ascii value = "chunked")
+             | _ -> headers length chunked)
+    in
+    let length, chunked = headers None false in
     let buf = Buffer.create 2048 in
-    (try
-       while true do
-         let size_line = String.trim (input_line ic) in
-         match int_of_string_opt ("0x" ^ size_line) with
-         | Some 0 ->
-             (* consume the terminal CRLF, then stop — the daemon may
-                keep the connection alive, so do NOT read past the last
-                chunk (a timeout raises EAGAIN, not End_of_file, and
-                would discard the body via the outer catch) *)
-             ignore (input_line ic);
-             raise Exit
-         | Some n ->
-             Buffer.add_channel buf ic n;
-             ignore (input_line ic)
-         | None -> raise Exit
-       done
-     with End_of_file | Exit -> ());
+    if chunked then begin
+      (try
+         while true do
+           let size_line = String.trim (input_line ic) in
+           match int_of_string_opt ("0x" ^ size_line) with
+           | Some 0 ->
+               (* consume the terminal CRLF, then stop — the daemon may
+                  keep the connection alive, so do NOT read past the last
+                  chunk (a timeout raises EAGAIN, not End_of_file, and
+                  would discard the body via the outer catch) *)
+               ignore (input_line ic);
+               raise Exit
+           | Some n ->
+               Buffer.add_channel buf ic n;
+               ignore (input_line ic)
+           | None -> raise Exit
+         done
+       with End_of_file | Exit -> ())
+    end else begin
+      match length with
+      | Some n -> Buffer.add_channel buf ic n
+      | None -> failwith "Missing HTTP response length"
+    end;
     Unix.close fd;
     Some (status, Buffer.contents buf)
   with _ ->
@@ -413,8 +485,11 @@ type daemon_probe =
   | Probe_embedding_mismatch
 
 let daemon_health ~pid ~port =
-  match http_get ~port ~path:"/healthz" with
-  | Some (status, body) when status >= 200 && status < 300 -> (
+  (* A stopped worker can remain in server-list until the next graph open.
+     Its port may already belong to an unrelated process. *)
+  if Platform_native.process_exited pid then None
+  else match http_get ~port ~path:"/healthz" with
+  | Some (status, body) when status = 200 || status = 503 -> (
       try
         let open Yojson.Safe.Util in
         let health = Yojson.Safe.from_string body in
@@ -424,41 +499,76 @@ let daemon_health ~pid ~port =
           if p = "" || Filename.is_relative p then invalid_arg "daemon storage";
           Unix.realpath p
         in
-        (* an invoke-protocol mismatch (a pre-upgrade daemon still
+        (* A protocol mismatch (a pre-upgrade daemon still
            running) is reported through the same fingerprint slot so the
            caller recycles the incompatible daemon and spawns a fresh one *)
         let compatible =
           member "invoke-protocol" health = `String "bare-transit-v1"
+          && member "native-shutdown-guard" health = `Bool true
         in
-        if member "status" health = `String "ready"
+        if (status = 503 || member "status" health = `String "ready")
            && member "pid" health = `Int pid && member "port" health = `Int port
-        then
+        then begin
           let fingerprint =
             match member "embedding-config-fingerprint" health with
             | `String fingerprint when compatible -> Some fingerprint
+            | _ -> None
+          in
+          let repo =
+            let repo = member "repo" health |> to_string in
+            try graph_name repo with _ -> repo
+          in
+          let generation =
+            match member "generation" health with
+            | `String generation -> Some generation
             | _ -> None
           in
           Some
             (( path "root"
              , path "graphsDir"
              , path "lifecycleDir"
-             , member "repo" health |> to_string )
-            , fingerprint)
+             , repo )
+            , if status = 503 then `Unavailable generation
+              else `Ready (fingerprint, generation))
+        end
         else None
       with _ -> None)
   | _ -> None
 
 let daemon_identity ~pid ~port =
   match daemon_health ~pid ~port with
-  | Some (identity, _) -> Some identity
-  | None -> None
+  | Some (identity, `Ready _) -> Some identity
+  | _ -> None
 
 let probe_daemon ~pid ~port ~key =
-  match daemon_health ~pid ~port with
-  | Some (identity, fingerprint) when identity = key ->
-      if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
-      else Probe_embedding_mismatch
-  | _ -> Probe_missing
+  (* A closing worker returns 503 before it releases SQLite ownership.
+     Only wait for the exact graph and lifecycle generation, never an
+     unrelated or deleted/recreated server-list entry. *)
+  let deadline = Unix.gettimeofday () +. 15. in
+  let generation_matches generation =
+    let _, _, lifecycle_dir, repo = key in
+    match generation, lifecycle_state_generation lifecycle_dir repo with
+    | Some worker_generation, Some current_generation ->
+        worker_generation = current_generation
+    | _ -> false
+  in
+  let rec probe () =
+    match daemon_health ~pid ~port with
+    | Some (identity, `Unavailable generation) when identity = key ->
+        if not (generation_matches generation) then Probe_missing
+        else begin
+          if Unix.gettimeofday () >= deadline then
+            failwith "Timed out waiting for the graph worker to become ready or stop";
+          Unix.sleepf 0.05;
+          probe ()
+        end
+    | Some (identity, `Ready (fingerprint, generation)) when identity = key ->
+        if not (generation_matches generation) then Probe_missing
+        else if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
+        else Probe_embedding_mismatch
+    | _ -> Probe_missing
+  in
+  probe ()
 
 let request_daemon_shutdown ~(port : int) : unit =
   try
@@ -474,14 +584,6 @@ let request_daemon_shutdown ~(port : int) : unit =
     (try Unix.close (Unix.descr_of_in_channel ic) with _ -> ())
   with _ -> ()
 
-let process_alive pid =
-  if Sys.win32 then true
-  else
-    try
-      Unix.kill pid 0;
-      true
-    with _ -> false
-
 (* Embedding settings are process configuration. A live daemon with a
    different fingerprint cannot be reconfigured safely, so stop it before
    spawning its replacement. *)
@@ -492,7 +594,7 @@ let recycle_embedding_daemon ~(pid : int) ~(port : int) : unit =
   request_daemon_shutdown ~port;
   let deadline = Unix.gettimeofday () +. 5. in
   let rec wait_exit () =
-    if process_alive pid && Unix.gettimeofday () < deadline then begin
+    if not (Platform_native.process_exited pid) && Unix.gettimeofday () < deadline then begin
       Unix.sleepf 0.01;
       wait_exit ()
     end
@@ -595,8 +697,9 @@ let release_endpoint host port =
 let detach key =
   match Hashtbl.find_opt attached key with
   | None -> ()
-  | Some (_, port, _) ->
+  | Some { port; lifetime; _ } ->
       Hashtbl.remove attached key;
+      Option.iter Unix.close lifetime;
       release_endpoint "127.0.0.1" port
 
 let last_repo_path () = Filename.concat (root_dir ()) "last-repo"
@@ -611,26 +714,43 @@ let record_last_repo (repo : string) : unit =
     Unix.close fd
   with _ -> ()
 
-let ensure_attached (repo : string) =
+let ensure_attached ?generation (repo : string) =
   Mutex.lock attach_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
+      let _, _, lifecycle_dir, canonical_repo = key in
+      let assert_requested_generation () =
+        match generation, lifecycle_state_generation lifecycle_dir canonical_repo with
+        | Some requested, Some current when requested = current -> ()
+        | Some _, _ -> failwith "graph-not-exists: Graph generation changed"
+        | None, _ -> ()
+      in
+      assert_requested_generation ();
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base)
-        when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
+      | Some { pid; port; base; _ }
+        when probe_daemon ~pid ~port ~key = Probe_reusable ->
+          assert_requested_generation ();
+          base, None
       | _ ->
           detach key;
-          let (pid, port, base), spawned =
+          let daemon, spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
                 boot_mark ("reuse daemon " ^ base);
-                (pid, port, base), None
+                { pid; port; base; lifetime = None }, None
             | None ->
-                let daemon, exited = spawn_daemon repo in
+                let daemon, exited = spawn_daemon ?generation repo in
                 daemon, Some exited
           in
-          Hashtbl.replace attached key (pid, port, base);
-          base, spawned)
+          (try assert_requested_generation () with
+           | exn ->
+               Option.iter
+                 (fun lifetime ->
+                    try Unix.close lifetime with Unix.Unix_error _ -> ())
+                 daemon.lifetime;
+               raise exn);
+          Hashtbl.replace attached key daemon;
+          daemon.base, spawned)
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to
@@ -656,17 +776,6 @@ let pick_prewarm_repo () : string option =
       | [ Wire.String r ] -> Some r
       | _ -> None)
 
-(* ---------- login-resident daemon ---------- *)
-
-(* Install a per-(root,repo) LaunchAgent so the db-worker daemon is
-   already running at login — after that every app attach is the warm
-   path (one healthz round-trip) instead of a ~120ms cold spawn. The
-   plist is rewritten each launch so the paths/repo stay current.
-   Opt out with LOGSEQ_NO_LOGIN_DAEMON=1. *)
-let login_agent_label (repo : string) : string =
-  "com.logseq.dbworker."
-  ^ String.sub (sha256_hex (root_dir () ^ "|" ^ repo)) 0 8
-
 let xml_escape s =
   let b = Buffer.create (String.length s) in
   String.iter
@@ -679,76 +788,13 @@ let xml_escape s =
     s;
   Buffer.contents b
 
-let ensure_login_daemon (repo : string) : unit =
-  if Platform_native.is_mac () then
-  match Sys.getenv_opt "LOGSEQ_NO_LOGIN_DAEMON" with
-  | Some _ -> ()
-  | None -> (
-      try
-        let label = login_agent_label repo in
-        let agents_dir =
-          Filename.concat
-            (Filename.concat (home ()) "Library") "LaunchAgents"
-        in
-        mkdir_p agents_dir;
-        let plist_path =
-          Filename.concat agents_dir (label ^ ".plist")
-        in
-        let args =
-          String.concat ""
-            (List.map
-               (fun a ->
-                 "    <string>" ^ xml_escape a ^ "</string>\n")
-               ([ daemon_bin ()
-                ; "--root-dir"
-                ; root_dir ()
-                ; "--graphs-dir"
-                ; graphs_dir ()
-                ; "--repo"
-                ; repo
-                ; "--owner-source"
-                ; "electron" ]
-                @ embedding_daemon_args ()))
-        in
-        let plist =
-          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-          ^ "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-          ^ "<plist version=\"1.0\">\n<dict>\n"
-          ^ "  <key>Label</key>\n  <string>" ^ label ^ "</string>\n"
-          ^ "  <key>ProgramArguments</key>\n  <array>\n" ^ args
-          ^ "  </array>\n"
-          (* Ownership locks are HOME-relative; launchd must use the same
-             directory as the worker spawned by this host. *)
-          ^ "  <key>EnvironmentVariables</key>\n  <dict>\n"
-          ^ "    <key>HOME</key>\n    <string>" ^ xml_escape (home ())
-          ^ "</string>\n  </dict>\n"
-          ^ "  <key>RunAtLoad</key>\n  <true/>\n"
-          ^ "  <key>KeepAlive</key>\n  <false/>\n"
-          ^ "</dict>\n</plist>\n"
-        in
-        let oc = open_out_bin plist_path in
-        output_string oc plist;
-        close_out oc;
-        let uid = string_of_int (Unix.getuid ()) in
-        let service = "gui/" ^ uid ^ "/" ^ label in
-        if
-          Sys.command ("launchctl print " ^ service ^ " >/dev/null 2>&1")
-          <> 0
-        then
-          ignore
-            (Sys.command
-               ("launchctl bootstrap gui/" ^ uid ^ " "
-                ^ Filename.quote plist_path ^ " >/dev/null 2>&1"))
-      with _ -> ())
-
 let prewarm target : unit =
   match (match target with Some _ -> target | None -> pick_prewarm_repo ()) with
   | None -> boot_mark "prewarm skipped (no repo)"
-  | Some repo ->
+  | Some repo when graph_db_exists repo ->
       boot_mark ("prewarm " ^ repo);
-      ignore (ensure_attached repo);
-      ensure_login_daemon repo
+      ignore (ensure_attached repo)
+  | Some _ -> boot_mark "prewarm skipped (missing database)"
 
 (* prewarm on a real domain, not a systhread: the OCaml thread
    scheduler cannot preempt long foreign calls (SDL window creation
@@ -780,16 +826,12 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
-          let base, _ = ensure_attached repo in
+          let generation = Wire.map_get_string options "generation" in
+          let base, _ = ensure_attached ?generation repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
-              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]));
-          (* launchctl calls take ~300ms — keep them off the ipc
-             resolution path *)
-          if not background then ensure_login_daemon repo
+              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]))
       | [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] ->
-          (* detach only — the daemon keeps the repo open so a later
-             attach (or the next app launch) is instant *)
           let key = attachment_key repo in
           Mutex.protect attach_mu (fun () -> detach key);
           Host.enqueue (fun () -> resolve Wire.Nil)
@@ -805,7 +847,7 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
 (* ---------- http ---------- *)
 
 (* minimal blocking HTTP over a socket; localhost only *)
-let read_post_response ic =
+let read_response_head ic =
   let line () =
     let s = input_line ic in
     if not (String.ends_with ~suffix:"\r" s) then failwith "Invalid HTTP line";
@@ -832,6 +874,20 @@ let read_post_response ic =
         | _ -> headers length chunked
   in
   let length, chunked = headers None false in
+  status, line, length, chunked
+
+let consume_valid_trailers line =
+  let rec loop () =
+    match line () with
+    | "" -> ()
+    | trailer ->
+        ignore (String.index trailer ':');
+        loop ()
+  in
+  loop ()
+
+let read_post_response ic =
+  let status, line, length, chunked = read_response_head ic in
   let body =
     if chunked then begin
       let buf = Buffer.create 4096 in
@@ -839,7 +895,7 @@ let read_post_response ic =
         let size = List.hd (String.split_on_char ';' (line ())) in
         match int_of_string ("0x" ^ size) with
         | 0 ->
-            ignore (headers None false);
+            consume_valid_trailers line;
             Buffer.contents buf
         | n ->
             Buffer.add_channel buf ic n;
@@ -984,12 +1040,14 @@ let endpoint_post key job =
 
 type sse_state =
   { stopped : bool Atomic.t
+  ; subscribed : unit Js.Promise.t
   ; mutex : Mutex.t
   ; mutable socket : Unix.file_descr option
   }
 
 let stop_events state =
   Atomic.set state.stopped true;
+  Js.Promise.unsafe_reject state.subscribed (Failure "Worker subscription superseded");
   Mutex.protect state.mutex (fun () ->
       Option.iter (fun fd ->
           try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ())
@@ -1023,6 +1081,7 @@ let http_get_stream ~(host : string) ~(port : int) ~(path : string)
       | _ -> failwith "Cannot subscribe to db-worker events");
      skip_headers ();
      let first_line = input_line ic in
+     if String.trim first_line = "0" then raise End_of_file;
      on_ready ();
      on_line first_line;
      while not (Atomic.get state.stopped) do on_line (input_line ic) done
@@ -1147,25 +1206,6 @@ let post_invoke base name args =
 (* Scan the registry off the UI thread, including daemons detached by a
    graph switch. Only a definitively dead process is safe to skip on a
    failed probe. Never attach, spawn, or shut down a worker here. *)
-let process_exited pid =
-  if Sys.win32 then begin
-    (* As in Node_process.kill0_win32, tasklist emits a quoted CSV row
-       for a live PID and a localized message for an empty result. *)
-    let cmd = Printf.sprintf "tasklist /FI \"PID eq %d\" /FO CSV /NH" pid in
-    try
-      let ic = Unix.open_process_in cmd in
-      match In_channel.input_all ic with
-      | output ->
-          let row = String.trim output in
-          Unix.close_process_in ic = Unix.WEXITED 0 && row <> "" && row.[0] <> '"'
-      | exception _ -> ignore (Unix.close_process_in ic); false
-    with Unix.Unix_error _ | Sys_error _ -> false
-  end
-  else
-    try Unix.kill pid 0; false with
-    | Unix.Unix_error (Unix.ESRCH, _, _) -> true
-    | Unix.Unix_error _ -> false
-
 let logout_targets () =
   let result, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
@@ -1178,7 +1218,7 @@ let logout_targets () =
         | Some (r, g, l, _) ->
             if (r, g, l) = (root, graphs, lifecycle) then Some port else None
         | None ->
-            if not (process_exited pid) then complete := false;
+            if not (Platform_native.process_exited pid) then complete := false;
             None)
       in
       Host.enqueue (fun () -> resolve (ports, !complete))
@@ -1229,14 +1269,27 @@ let post_ordered_invoke t base_url name args =
     result
   end
 
+let trim_bounds s start stop =
+  let space c = c = ' ' || c = '\t' || c = '\r' || c = '\n' || c = '\012' in
+  let last = ref stop in
+  while !last > start && space s.[!last - 1] do
+    decr last
+  done;
+  let first = ref start in
+  while !first < !last && space s.[!first] do
+    incr first
+  done;
+  (!first, !last)
+
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
-let sse_thread ~host ~port ~state ~on_ready ~emit =
-  http_get_stream ~host ~port ~path:"/v1/events" ~state ~on_ready
+let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
+  http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
-      let line = String.trim line in
-      if String.length line > 5 && String.sub line 0 5 = "data:" then
-        let data = String.sub line 5 (String.length line - 5) |> String.trim in
+      let line_start, line_stop = trim_bounds line 0 (String.length line) in
+      if line_stop - line_start > 5 && Str_util.starts_at line line_start "data:" then
+        let data_start, data_stop = trim_bounds line (line_start + 5) line_stop in
+        let data = String.sub line data_start (data_stop - data_start) in
         (match (try Some (Js.Json.parseExn data) with _ -> None) with
          | Some j -> (
              match
@@ -1265,12 +1318,15 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
              | None -> ())
          | None -> ()))
 
-let subscribe_events ?(on_loss = fun _ -> ()) base_url ~emit =
+let subscribe_events ?(on_loss = fun _ -> ()) ~active_graph base_url ~emit =
   let host, port = host_port base_url in
-  let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
+  let path = if active_graph then "/v1/events?client=native" else "/v1/events" in
   let ready, resolve, reject = Js.Promise.pending () in
+  let state =
+    { stopped = Atomic.make false; subscribed = ready; mutex = Mutex.create (); socket = None }
+  in
   ignore (Thread.create (fun () ->
-      try sse_thread ~host ~port ~state ~emit
+      try sse_thread ~host ~port ~path ~state ~emit
           ~on_ready:(fun () -> Host.enqueue (fun () -> resolve ()))
       with error ->
         if not (Atomic.get state.stopped) then begin
@@ -1316,7 +1372,7 @@ let runtime_base repo options =
   | Some base when base <> "" -> Js.Promise.resolve base
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
 
-let attach_download_worker repo =
+let attach_staging_worker repo =
   let complete, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
       try
@@ -1326,10 +1382,6 @@ let attach_download_worker repo =
       with error -> Host.enqueue (fun () -> reject error)) ());
   complete
 
-let graph_db_exists repo =
-  Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
-  |> Sys.file_exists
-
 let rec attach (t : transport) (repo : string) (base_url : string) : unit =
   let restoring = t.repo = repo in
   Option.iter stop_events t.sse;
@@ -1337,7 +1389,7 @@ let rec attach (t : transport) (repo : string) (base_url : string) : unit =
   t.repo <- repo;
   boot_mark ("sse attach " ^ repo);
   let state, ready =
-    subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload)
+    subscribe_events ~active_graph:true base_url ~emit:(fun kind payload -> t.sink kind payload)
       ~on_loss:(reconnect t repo)
   in
   t.sse <- Some state;
@@ -1456,41 +1508,7 @@ let post_account_request ?(interactive = false) t name args =
        ());
   handle
 
-let import_db_binary t repo args =
-  if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
-    Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
-  else begin
-    let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
-    (* Keep the current graph's worker attached until the imported graph opens. *)
-    Hashtbl.add t.importing repo None;
-    (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
-     let* base = runtime_base repo background in
-     if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
-     Hashtbl.replace t.importing repo (Some base);
-     let* result = post_invoke base "thread-api/import-db-binary" args in
-     (match result with
-      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import SQLite"
-      | _ -> ());
-     Hashtbl.remove t.importing repo;
-     Js.Promise.resolve result)
-    |> Js.Promise.catch (fun error ->
-           let* () =
-             match Hashtbl.find t.importing repo with
-             | None -> Js.Promise.resolve ()
-             | Some base ->
-                 (let* _ = post_invoke base "thread-api/unsafe-unlink-db"
-                     [Wire.String repo; background] in
-                  Js.Promise.resolve ())
-                 |> Js.Promise.catch (fun cleanup_error ->
-                        prerr_endline ("[daemon] SQLite import cleanup failed: "
-                          ^ Printexc.to_string cleanup_error);
-                        Js.Promise.resolve ())
-           in
-           Hashtbl.remove t.importing repo;
-           Js.Promise.reject error)
-  end
-
-let shutdown_download_worker base exited =
+let shutdown_staging_worker base exited =
   let complete, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
@@ -1509,8 +1527,38 @@ let shutdown_download_worker base exited =
         Host.enqueue (fun () -> resolve ())
       with error -> Host.enqueue (fun () -> reject error)) ());
   Js.Promise.catch (fun error ->
-      prerr_endline ("[daemon] download worker cleanup failed: " ^ Printexc.to_string error);
+      prerr_endline ("[daemon] staging worker cleanup failed: " ^ Printexc.to_string error);
       Js.Promise.resolve ()) complete
+
+let cleanup_staging_worker repo = function
+  | Some (base, exited) when not (graph_db_exists repo) ->
+      shutdown_staging_worker base exited
+  | _ -> Js.Promise.resolve ()
+
+let import_graph t repo method_name args =
+  if Option.is_none (listed_graph_name (encode_graph repo)) then
+    Js.Promise.reject (Failure "Graph name is reserved or hidden")
+  else if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
+    Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
+  else begin
+    let spawned = ref None in
+    (* Keep the current graph's worker attached until the imported graph opens. *)
+    Hashtbl.add t.importing repo None;
+    (let* base, exited = attach_staging_worker repo in
+     spawned := Option.map (fun flag -> base, flag) exited;
+     if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
+     Hashtbl.replace t.importing repo (Some base);
+     let* result = post_invoke base method_name args in
+     (match result with
+      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import graph"
+      | _ -> ());
+     Hashtbl.remove t.importing repo;
+     Js.Promise.resolve result)
+    |> Js.Promise.catch (fun error ->
+           let* () = cleanup_staging_worker repo !spawned in
+           Hashtbl.remove t.importing repo;
+           Js.Promise.reject error)
+  end
 
 let download_remote_graph t repo uuid e2ee app_state config schema =
   if Option.is_some t.download_requests then
@@ -1538,12 +1586,9 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
     in
     let cleanup_failed_worker () =
       Option.iter stop_events !events;
-      match !spawned_worker with
-      | Some (base, exited) when not (graph_db_exists repo) ->
-          shutdown_download_worker base exited
-      | _ -> Js.Promise.resolve ()
+      cleanup_staging_worker repo !spawned_worker
     in
-    (let* base, exited = attach_download_worker repo in
+    (let* base, exited = attach_staging_worker repo in
      spawned_worker := Option.map (fun exited -> base, exited) exited;
      (* The active graph keeps its event stream. Replies to password
         and Keychain requests go back to the daemon that asked. *)
@@ -1561,7 +1606,7 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
            t.sink kind payload
        | _ -> ()
      in
-     let state, ready = subscribe_events base ~emit in
+     let state, ready = subscribe_events ~active_graph:false base ~emit in
      events := Some state;
      let* () = ready in
      (* Apply and renew the login on the daemon that will fetch the snapshot. *)
@@ -1603,6 +1648,43 @@ let release_runtime_after_writes t repo =
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
+(* Discovery does not pin a shared worker. If its owner exits before
+   subscription, rediscover once before sending any graph operations. *)
+let open_runtime t repo =
+  let current state = Option.exists (fun active -> active == state) t.sse in
+  let rec connect ~retry base =
+    (match t.sse with
+     | Some state when base = t.base_url && repo = t.repo && not (Atomic.get state.stopped) -> ()
+     | _ ->
+         if t.repo <> "" && t.repo <> repo then release_runtime_after_writes t t.repo;
+         attach t repo base);
+    let state = Option.get t.sse in
+    Js.Promise.chain state.subscribed
+        (fun () -> Js.Promise.resolve base)
+        (fun error ->
+           if retry && current state && not (Atomic.exchange state.stopped true) then
+             (* Own this retry instead of scheduling a second background reconnect. *)
+             let* replacement = runtime_base repo (Wire.Map []) in
+             if current state then connect ~retry:false replacement
+             else Js.Promise.reject error
+           else Js.Promise.reject error)
+  in
+  let* base =
+    runtime_base repo (Wire.Map [])
+    |> Js.Promise.catch (fun error ->
+        (* A failed runtime rediscovery for the current graph means the
+           cached worker was unhealthy or generation-stale. Its active SSE
+           connection is the old observer/pin: retire it even when no
+           replacement could be started, or that pin can keep the old worker
+           alive and block the replacement's ownership admission. *)
+        (match t.sse with
+         | Some state when t.repo = repo && not (Atomic.get state.stopped) ->
+             stop_events state
+         | _ -> ());
+        Js.Promise.reject error)
+  in
+  connect ~retry:true base
+
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
   let account_reply =
@@ -1639,14 +1721,26 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
-  | None, "thread-api/scan-file-graph", _ -> post_account_request t name args
+  | None, ("thread-api/db-sync-start" | "thread-api/db-sync-stop"), _
+    when t.base_url = "" ->
+      (* The generic startup queue resolves immediately and flushes during
+         graph opening. RTC transitions must either reach the attached worker
+         or fail explicitly; otherwise callers cannot observe their outcome. *)
+      Js.Promise.reject (Failure "RTC control requires an attached graph worker")
+  | None, "thread-api/validate-export", [_] -> post_account_request t name args
+  | None, ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"), _ ->
+      post_account_request t name args
   | None, "thread-api/list-db", _ -> list_graphs t
-  | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
-      import_db_binary t repo args
+  | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _; Wire.Map _] ->
+      import_graph t repo name args
+  | None, "thread-api/import-graph", [Wire.String repo; Wire.Map _] ->
+      import_graph t repo name args
   | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
+        let target_dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
+        let target_existed = Sys.file_exists target_dir in
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
-           || graph_db_exists repo
+           || Graph_assets.occupied target_dir
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
           (* Only import and rollback use this worker until normal activation.
@@ -1657,6 +1751,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
            Hashtbl.replace t.importing repo (Some base);
            post_invoke base name args)
           |> Js.Promise.catch (fun error ->
+                 (* The importer only rolls back after a successful creation,
+                    so no cleanup call follows a rejected one. Release the
+                    reservation here or every retry stays "already in use". *)
+                 if not target_existed then Graph_assets.remove_unoccupied target_dir;
                  Hashtbl.remove t.importing repo;
                  Js.Promise.reject error)
         end
@@ -1685,15 +1783,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
               if creating then ipc [ Wire.String "createGraph"; Wire.String repo ]
               else Js.Promise.resolve Wire.Nil
             in
-            let* base = runtime_base repo (Wire.Map []) in
-            let subscribed =
-              Option.exists (fun state -> not (Atomic.get state.stopped)) t.sse
-            in
-            if base <> t.base_url || repo <> t.repo || not subscribed then begin
-              if t.repo <> "" && t.repo <> repo then
-                release_runtime_after_writes t t.repo;
-              attach t repo base
-            end;
+            let* base = open_runtime t repo in
             let* _ = flush_pending t in
             post_invoke base name args
           in
@@ -1738,18 +1828,35 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
         Js.Promise.resolve Wire.Nil)
       else post_ordered_invoke t t.base_url name args
 
+(* Each native renderer owns one transport, including on macOS where
+   the shortcut listener can remain running without a graph window. *)
+let window_transport : transport option ref = ref None
+
+let dispose () =
+  Option.iter (fun t ->
+      let events = t.sse in
+      t.sse <- None;
+      Option.iter stop_events events) !window_transport;
+  window_transport := None;
+  Mutex.protect attach_mu (fun () ->
+      List.iter detach (List.of_seq (Hashtbl.to_seq_keys attached)))
+
 let create_transport () : transport =
-  { base_url = ""
-  ; repo = ""
-  ; sse = None
-  ; sink = (fun _ _ -> ())
-  ; write_tail = Js.Promise.resolve ()
-  ; pending = Queue.create ()
-  ; opening = Hashtbl.create 4
-  ; importing = Hashtbl.create 4
-  ; download_requests = None
-  ; account_requests = Hashtbl.create 4
-  ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
-  }
+  let t =
+    { base_url = ""
+    ; repo = ""
+    ; sse = None
+    ; sink = (fun _ _ -> ())
+    ; write_tail = Js.Promise.resolve ()
+    ; pending = Queue.create ()
+    ; opening = Hashtbl.create 4
+    ; importing = Hashtbl.create 4
+    ; download_requests = None
+    ; account_requests = Hashtbl.create 4
+    ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
+    }
+  in
+  window_transport := Some t;
+  t
 
 let is_electron () = true

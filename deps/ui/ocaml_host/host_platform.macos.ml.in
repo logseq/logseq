@@ -2,6 +2,16 @@
 let is_macos = true
 let platform_code = 1
 
+type selection_menu_start =
+  | Selection_menu_unavailable
+  | Selection_menu_started
+  | Selection_menu_chosen of int
+
+(* AppKit derives the localized text actions and Services from the selection. *)
+let start_selection_menu ~appkit _items = Selection_menu_chosen (appkit ())
+let poll_selection_menu () = -1
+let cancel_selection_menu () = false
+
 module Text = Lui_text
 
 type display_coverage = Grayscale
@@ -14,10 +24,11 @@ external register_font_directory : string -> unit = "logseq_native_register_font
 let register_font_directories directories =
   let files = Native_font_data.files in
   let complete dir =
-    List.for_all (fun (name, _) -> Sys.file_exists (Filename.concat dir name)) files
+    List.for_all (fun name -> Sys.file_exists (Filename.concat dir name)) Native_font_data.names
   in
   match List.find_opt complete directories with
   | Some dir -> register_font_directory dir
+  | None when files = [] -> failwith "Missing bundled fonts in Contents/Resources/fonts"
   | None ->
     (* CoreText resolves registered file URLs lazily. Keep these private
        copies available until the process exits. *)
@@ -41,6 +52,8 @@ let unregister_font_files = List.iter unregister_font_file
 
 module Shell = struct
   include Lui_shell
+
+  let open_dialog_async ?dirs:_ ?files:_ ?multi:_ ?filters:_ _callback = false
 
   let pump () = ()
 

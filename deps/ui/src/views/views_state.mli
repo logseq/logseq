@@ -108,6 +108,7 @@ type table_resize = {
   resize_column : string;
   resize_x : float;
   resize_width : int;
+  resize_prefix : int Smap.t;
   resize_preview : int;
 }
 type column = {
@@ -133,6 +134,7 @@ type vstate = {
   sorting : sort_item list;
   filters_or : bool;
   filters : filter_clause list;
+  filters_open : bool option;
   input : string;
   search_open : bool;
   new_row_title : string option;
@@ -149,6 +151,7 @@ type vstate = {
   edited_row : (string * int) option;
   table_cell_focus : (string option * string * string) option;
   table_resize : table_resize option;
+  table_flex_widths : int Smap.t;
   hidden : Sset.t;
   hidden_explicit : bool;
   ordered : string list;
@@ -159,6 +162,7 @@ type vstate = {
   table_offset : int option;
   view_error : string option;
   blocks : (string, W.t) Hashtbl.t;
+  list_models : (string, Model.block) Hashtbl.t;
   loading : bool;
   collapsed_groups : Sset.t;
   query_rows : string list;
@@ -215,6 +219,7 @@ type inst = {
   watch_entities : (string, unit) Hashtbl.t;
   gallery_display_request : Ui_effect.request;
   gallery_asset_request : Ui_effect.request;
+  header_widths : (string, int) Hashtbl.t;
   gallery_width : int Signal.state;
 }
 val empty_vstate : unit -> vstate
@@ -234,6 +239,7 @@ val set_catalog_watch : inst -> W.t list -> bool -> unit
 val clear_resource_watch : inst -> unit
 val set_resource_watch : inst -> W.t list -> bool -> unit
 val watch_entity : inst -> string -> unit
+val data_watch_hit : inst -> W.t list -> bool
 val resource_watch_hit : inst -> W.t list -> bool
 val get : inst -> vstate
 val windowed_objects : inst -> bool
@@ -249,7 +255,7 @@ val table_select_row :
   vstate ->
   rows:Sset.elt list -> uuid:Sset.elt -> checked:bool -> shift:bool -> vstate
 val start_table_resize :
-  vstate -> owner:int -> column:string -> x:float -> width:int -> vstate
+  vstate -> owner:int -> column:string -> x:float -> width:int -> prefix:int Smap.t -> vstate
 val move_table_resize : vstate -> owner:int -> x:float -> vstate
 val finish_table_resize : vstate -> owner:int -> commit:bool -> vstate
 val sorting_to_wire : sort_item list -> W.t
@@ -270,6 +276,8 @@ val effective_hidden : vstate -> Sset.t
 val write_sorting :
   ?current:(unit -> bool) -> vstate -> (unit -> unit) -> unit
 val persist_sorting : inst -> unit
+val filters_collapsible : inst -> bool
+val filters_shown : inst -> vstate -> bool
 val persist_filters : inst -> unit
 val owner_uuid : inst -> string option
 val persist_group_by :
@@ -286,6 +294,11 @@ val persist_display_type :
 val persist_group_desc : inst -> bool -> unit
 val persist_group_sort_by_ident :
   inst -> string option -> (unit -> unit) -> unit
+type view_placement = Before of string | After of string
+val move_view :
+  Views_wire.view_ent list ->
+  uuid:string ->
+  to_index:int -> (Views_wire.view_ent list * view_placement) option
 type ops = {
   o_refresh : inst -> unit;
   o_select_view : inst -> Views_wire.view_ent -> unit;
@@ -296,8 +309,9 @@ type ops = {
      previous:vstate -> vstate -> (unit -> unit) -> unit) ->
     unit;
   o_refresh_src : inst -> string -> unit;
-  o_create_view : inst -> unit;
-  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t;
+  o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit;
+  o_move_view : inst -> string -> int -> unit;
+  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t * (unit -> bool);
   o_export : inst -> unit;
   o_add_object : ?title:string -> inst -> unit;
   o_title_of_uuid : inst -> string -> string;

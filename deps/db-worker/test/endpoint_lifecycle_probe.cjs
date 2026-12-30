@@ -33,6 +33,7 @@ const initialized = async repo => assert.equal(await q(repo, '[:find ?v . :where
 const acquired = new Set();
 const Timers = get('runtime/melange/timers.js');
 const intervals = new Set();
+const checkpoints = new Set();
 const replace = (object, key, callback) => { const original = object[key]; object[key] = new Proxy(original, {apply: (target, receiver, args) => callback(target, args)}); return original; };
 const patch = replace;
 const list = xs => { const values = []; while (xs) { values.push(xs.hd); xs = xs.tl; } return values; };
@@ -45,12 +46,45 @@ const clean = repo => {
   assert.equal(Sync.client_ops_conn_opt(repo) === undefined, true, 'client ops must be closed');
   assert.equal(acquired.size, 0, 'all acquired SQLite handles must close');
   assert.equal(intervals.size, 0, 'cleanup interval must be cleared');
+  assert.equal(checkpoints.size, 0, 'idle WAL checkpoint must be cleared');
 };
 patch(Timers, 'set_interval', (original, args) => { const timer = original(...args); intervals.add(timer); return timer; });
-patch(Timers, 'clear', (original, [timer]) => { const result = original(timer); intervals.delete(timer); return result; });
+patch(Timers, 'set_timeout', (original, [ms, callback]) => {
+  if (ms !== 2000) return original(ms, callback);
+  const timer = original(ms, () => { checkpoints.delete(timer); callback(); });
+  checkpoints.add(timer);
+  return timer;
+});
+patch(Timers, 'clear', (original, [timer]) => {
+  intervals.delete(timer);
+  checkpoints.delete(timer);
+  return original(timer);
+});
 const baseline = [Sqlite, Listener, get("lib/worker_db_fix.js"), get("lib/db_migrate.js"), get("lib/sync_client.js"), get("runtime/melange/embedding.js"), get("runtime/melange/vector_index.js")].map(module => [module, {...module}]);
 const scenarios = [];
 const test = (name, run) => scenarios.push({name, run});
+
+test('overlong OPFS names cannot allocate a new pool but an existing graph still opens', async () => {
+  const repo = 'logseq_db_' + '中'.repeat(81);
+  const active = 'logseq_db_active';
+  await open(active);
+  const current = State.datascript_conn(active);
+  let exists = false;
+  let preparations = 0;
+  replace(Sqlite, 'pooled_runtime', () => true);
+  replace(Sqlite, 'db_exists', () => E.pure(exists));
+  replace(Sqlite, 'prepare_pool', () => {
+    preparations++;
+    return E.error(new Error('injected-prepare'));
+  });
+  assert.match(await outcome(() => open(repo)), /Graph name is too long/);
+  assert.match(await outcome(() => invoke('import-graph', [repo, opts(kw('debug-transit-raw'), 'bad')])), /Graph name is too long/);
+  assert.equal(preparations, 0);
+  assert.equal(State.datascript_conn(active), current);
+  exists = true;
+  failed(await outcome(() => open(repo)));
+  assert.equal(preparations, 1);
+});
 
 test('invalid import fails repeatedly, cleans up, then retry fully initializes and persists', async () => {
   const repo = 'logseq_db_invalid-import';
@@ -66,7 +100,9 @@ test('invalid import fails repeatedly, cleans up, then retry fully initializes a
   const transaction = await invoke('transact', [repo, [transit.map([kw('db/ident'), kw('logseq.kv/lifecycle-probe'), kw('kv/value'), 7])], opts(), opts()]);
   assert.doesNotMatch(transaction, /~#(?:js\/Error|error)/);
   assert.equal(reports, 1);
+  assert.equal(checkpoints.size, 1);
   await close(repo);
+  clean(repo);
   await open(repo);
   await initialized(repo);
   assert.equal(await q(repo, '[:find ?v . :where [?e :db/ident :logseq.kv/lifecycle-probe] [?e :kv/value ?v]]'), 7);

@@ -247,6 +247,71 @@ let cm_class_highlighter =
       ([ punctuation ], "cm-punctuation");
     ]
 
+let cocoa_kill_ring = ref None
+
+let cocoa_kill_to_line_end view =
+  let state = Editor.state view in
+  let main =
+    State.Editor_selection.main (State.Editor_state.selection state)
+  in
+  let head = State.Selection_range.head main in
+  let from, to_ =
+    if not (State.Selection_range.is_empty main) then
+      (State.Selection_range.from main, State.Selection_range.to_ main)
+    else
+      let block = Editor.line_block_at view head in
+      let boundary = View.View_state.block_end block in
+      if head < boundary then (head, boundary)
+      else
+        ( head,
+          min
+            (State.Text.length (State.Editor_state.doc state))
+            (head + 1) )
+  in
+  let killed =
+    if to_ > from then
+      Some (State.Editor_state.slice_doc state ~from ~to_ ())
+    else None
+  in
+  if Commands.Command_view.delete_to_line_end view then (
+    (match killed with
+     | Some text -> cocoa_kill_ring := Some text
+     | None -> ());
+    true)
+  else false
+
+let cocoa_yank view =
+  match !cocoa_kill_ring with
+  | None -> false
+  | Some text ->
+      let state = Editor.state view in
+      if State.Editor_state.read_only state then false
+      else (
+        ignore
+          (Editor.dispatch view
+             (State.Editor_state.update state
+                [
+                  State.Editor_state.replace_selection state
+                    (State.Change_set.String text);
+                  State.Transaction.spec ~scroll_into_view:true
+                    ~user_event:"input" ();
+                ]));
+        true)
+
+let cocoa_center_selection view =
+  let state = Editor.state view in
+  let range =
+    State.Editor_selection.main (State.Editor_state.selection state)
+  in
+  let scroll_effect =
+    Editor.scroll_into_view ~y:View.Scroll_target.Center range
+  in
+  ignore
+    (Editor.dispatch view
+       (State.Editor_state.update state
+          [ State.Transaction.spec ~effects:[ scroll_effect ] () ]));
+  true
+
 let browser_utf16 value =
   Codemirror_ml_melange.Utf16.of_js_string value
 
@@ -494,6 +559,33 @@ let create_editor textarea spec =
         Editor.key_binding ~key:(shortcut "Shift-Enter") ~run:(run_callback "onShiftEnter") ();
       ]
   in
+  let mac_cocoa_keymap =
+    let emacs =
+      List.map
+        (fun binding ->
+           Commands.Command_view.binding
+             { binding with
+               Commands.Command_descriptor.key = None;
+               mac = binding.Commands.Command_descriptor.key })
+        Commands.Command_descriptor.emacs_style_keymap
+    in
+    let binding key run ~shift =
+      Editor.key_binding ~mac:(shortcut key) ~run ~shift ()
+    in
+    State.Facet.of_ Editor.keymap
+      ([
+         binding "Ctrl-ArrowLeft" Commands.Command_view.cursor_line_boundary_left
+           ~shift:Commands.Command_view.select_line_boundary_left;
+         binding "Ctrl-ArrowRight" Commands.Command_view.cursor_line_boundary_right
+           ~shift:Commands.Command_view.select_line_boundary_right;
+         Editor.key_binding ~mac:(shortcut "Ctrl-k") ~run:cocoa_kill_to_line_end ();
+         Editor.key_binding ~mac:(shortcut "Ctrl-y") ~run:cocoa_yank ();
+         Editor.key_binding ~mac:(shortcut "Ctrl-l") ~run:cocoa_center_selection ();
+         Editor.key_binding ~mac:(shortcut "Ctrl-Enter")
+           ~run:(Commands.Command_view.find Commands.Command_descriptor.InsertNewline) ();
+       ]
+       @ emacs)
+  in
   let isolate_paste transaction =
     if State.Transaction.is_user_event transaction "input.paste" then
       Some
@@ -546,6 +638,7 @@ let create_editor textarea spec =
       [
         State.Facet.of_ Editor.editor_attributes
           (Editor.Static_attributes [ ("class", "CodeMirror " ^ theme_class ()) ]);
+        mac_cocoa_keymap;
         custom_keymap;
         Commands.History.history ();
         View.Draw_selection.extension ();

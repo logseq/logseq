@@ -189,16 +189,6 @@ let compact_shortcut svs s =
 
 let str_normalize svs (s : string) = svs.Svs.normalize s
 
-(* case-insensitive index of `sub` in `low` from `start`; -1 if none *)
-let find_sub_ci sub low start =
-  let m = String.length sub and n = String.length low in
-  let rec go i =
-    if i + m > n then -1
-    else if String.sub low i m = sub then i
-    else go (i + 1)
-  in
-  go start
-
 (* cljs cmdk/highlight-content-query parses the worker's pfts markers
    into span/mark segments via text-util/cut-by *)
 let pfts_segments text : (bool * string) list =
@@ -217,27 +207,70 @@ let pfts_segments text : (bool * string) list =
   in
   go 0 []
 
-(* leftmost match across query terms (whitespace-split); ties keep the
-   earliest term like a JS "a|b" alternation *)
-let hl_segments ~query ~text : (bool * string) list =
+let highlight_key ~remove_accents s =
+  Ui_text.of_string_lossy s
+  |> Moji.Case.lowercase_mapped
+  |> Moji.Case.normalize_mapped NFKC
+  |> fun mapped -> if remove_accents then Moji.Case.remove_accents_mapped mapped else mapped
+
+let mapped_highlight_text ~remove_accents text =
+  let open Moji in
+  let mapped = highlight_key ~remove_accents text in
+  let output = Ui_text.to_string (Case.output mapped) in
+  let project metric first last =
+    let offset i = Result.get_ok (offset_of_int metric i) in
+    let output_span =
+      Case.output_span ~start:(offset first) ~stop:(offset last) |> Result.get_ok
+    in
+    let start, stop =
+      Case.project_to_source ~mode:Cover metric mapped ~output_span
+      |> Result.get_ok |> Case.source_offsets
+    in
+    offset_to_int start, offset_to_int stop
+  in
+  let source_range =
+    if Sys.backend_type = Other "Melange" then project Units else project Bytes
+  in
+  output, source_range
+
+let highlight_matches ~remove_accents query text =
+  let query = String.trim query in
+  let ascii s = String.for_all (fun c -> Char.code c < 128) s in
+  let matcher remove_accents =
+    let output, source_range =
+      if ascii text then Fuzzy.lowercase text, (fun i j -> i, j)
+      else mapped_highlight_text ~remove_accents text
+    in
+    fun term ->
+      let i = S.find_sub term output 0 in
+      if i < 0 then None else Some (source_range i (i + String.length term))
+  in
+  let key remove_accents s =
+    if ascii s then Fuzzy.lowercase s
+    else highlight_key ~remove_accents s |> Moji.Case.output |> Ui_text.to_string
+  in
+  (* Moji folds more marks than the search index. Prefer a literal NFKC hit. *)
+  let exact = matcher false in
+  let matches, missing =
+    key false query |> String.split_on_char ' '
+    |> List.fold_left (fun (hits, missing) term ->
+           if term = "" then hits, missing
+           else match exact term with
+             | Some range -> range :: hits, missing
+             | None -> hits, term :: missing) ([], [])
+  in
+  if not remove_accents || missing = [] || (ascii text && ascii query) then matches
+  else
+    let folded = matcher true in
+    List.filter_map (fun term ->
+        let term = key true term in
+        if term = "" then None else folded term) missing @ matches
+
+let hl_segments ~remove_accents ~query ~text : (bool * string) list =
   if S.find_sub S.pfts_open text 0 >= 0 then pfts_segments text
   else if String.trim query = "" || text = "" then [ (false, text) ]
   else
-    (* indices must stay byte-aligned with [text]: cljs highlights via a
-       case-insensitive regex on the raw title, so lowercase the original
-       and compare normalized low with a normalized query *)
-    let low = String.lowercase_ascii text in
-    let terms =
-      String.split_on_char ' ' (String.trim (String.lowercase_ascii query))
-      |> List.filter (fun s -> s <> "")
-    in
-    let matches =
-      List.filter_map
-        (fun t ->
-          let i = find_sub_ci t low 0 in
-          if i < 0 then None else Some (i, i + String.length t))
-        terms
-    in
+    let matches = highlight_matches ~remove_accents query text in
     if matches = [] then [ (false, text) ]
     else
       (* merge overlapping match ranges, keep leftmost-first *)
@@ -279,14 +312,14 @@ let display_spaces s =
     Buffer.contents b
 
 (* Result content uses inline text; breadcrumb runs retain their single line. *)
-let hl_span ?(single_line = false) key (item_sig : S.item Signal.signal)
+let hl_span ?(remove_accents = true) ?(single_line = false) key (item_sig : S.item Signal.signal)
     (title_of : S.item -> string) : t =
   let content =
     [ keyed
         ~source:
           (reactive
              (fun it ->
-               hl_segments ~query:it.S.iq ~text:(title_of it)
+               hl_segments ~remove_accents ~query:it.S.iq ~text:(title_of it)
                |> List.filter (fun (_, s) -> s <> "")
                |> List.mapi (fun i (hl, s) -> (i, hl, s)))
              item_sig)
@@ -306,7 +339,7 @@ let hl_span ?(single_line = false) key (item_sig : S.item Signal.signal)
     ] in
   let attrs it =
     ["data-testid", String.concat "" (List.map snd
-       (hl_segments ~query:it.S.iq ~text:(title_of it)))] in
+       (hl_segments ~remove_accents ~query:it.S.iq ~text:(title_of it)))] in
   if single_line then
     Ui_components.with_props [Ui_components.Prop.overflow `hidden]
       (row ~key ~gap:0 ~cross:`center ~min_width:0
@@ -350,7 +383,7 @@ let shortcut_slot svs (item_sig : S.item Signal.signal) : t =
        ])
 
 let click_item st ~mod_key ~shift item =
-  let destination = if mod_key then `Tab else if shift then `Sidebar else `Current in
+  let destination = if mod_key then `Tab else if shift then `Split else `Current in
   S.run_item ~destination st item
 
 (* data-item-index / data-item-key drive the delegated click +
@@ -358,6 +391,7 @@ let click_item st ~mod_key ~shift item =
    [data-kb-highlighted] is the lui-overlay.css row contract (and the
    e2e locator) *)
 let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
+  let remove_accents = svs.Svs.config_bool "feature/enable-search-remove-accents?" true in
   (* header presence is fixed per item (baked at item build); the
      one-time read picks the 2px top spacer vs the 6px pad *)
   let header =
@@ -388,7 +422,8 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
              | detail when (S.get st).open_ ->
                  let primary = if svs.Svs.is_mac () then 4 else 1 in
                  click_item st ~mod_key:(detail.modifiers land primary <> 0)
-                   ~shift:(detail.modifiers land 2 <> 0) (Signal.get item_sig)
+                   ~shift:(detail.modifiers land 2 <> 0)
+                   (Signal.get item_sig)
              | _ -> ())
            ~data_attrs:(reactive row_data_attrs item_sig)
            ~background:
@@ -450,7 +485,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
                                item_sig)
                         ; Ui_components.with_props [Ui_components.Prop.grow 1.]
                             (Ui_components.cmdk_main_text ~key:"main-text"
-                               [ hl_span "label" item_sig (fun it -> it.S.ititle)
+                               [ hl_span ~remove_accents "label" item_sig (fun it -> it.S.ititle)
                                ; if_
                                    ~test:
                                      (reactive
@@ -467,7 +502,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
                                    (Ui_components.cmdk_info_text ~key:"info"
                                       [ text ~key:"dash" ~as_:`Span
                                           ~value:{js| — |js} []
-                                      ; hl_span "info-hl" item_sig
+                                      ; hl_span ~remove_accents "info-hl" item_sig
                                           (fun it ->
                                             Option.value ~default:"" it.S.info)
                                       ])
@@ -513,12 +548,13 @@ let group_header svs (st : S.t) (g : S.group) : t =
         ~on_press:toggle
     ; Ui_components.cmdk_group_count ~key:"gcount"
         ~value:
-          (if g.S.gtotal >= 99 then "99+"
+          (if g.S.gid = S.G_nodes && g.S.gtotal > g.S.glimit then
+             string_of_int g.S.glimit ^ "+"
+           else if g.S.gtotal >= 99 then "99+"
            else string_of_int g.S.gtotal)
     ; spacer ~key:"gsp" ~grow:1. []
     ; (if (g.S.gtotal > g.S.glimit || g.S.gexpanded)
           && not g.S.gfilter_active
-          && not (S.get st).S.sidebar
        then
          Ui_components.cmdk_group_more ~key:"gmore" ~on_press:toggle
            [ text ~key:"lbl" ~white_space:`nowrap
@@ -604,9 +640,9 @@ let scroller svs st : t =
   let view_sig = Signal.value (st.S.vs) in
   (* cmdk_scroller owns the single column scroll children stack into
      (scroll children share a grid cell); bottom pad scrolls the last
-     row clear of the hints bar — the sidebar has none *)
+     row clear of the hints bar *)
   Ui_components.cmdk_scroller ~key:"scroller"
-    ~bottom_pad:(if (S.get st).S.sidebar then 0 else 56)
+    ~bottom_pad:56
     [ reactive
         (fun (v : S.view) ->
           match v.S.filter with
@@ -631,7 +667,7 @@ let scroller svs st : t =
 
 (* -- input row -------------------------------------------------------- *)
 
-let input_row ?(on_input_change = fun _ -> ()) ?on_blur svs st : t =
+let input_row svs st : t =
   let view_sig = Signal.value (st.S.vs) in
   Ui_components.cmdk_input_row ~key:"input-row"
     [ (* prod's .cp__cmdk-input-row has no leading glyph — the input is
@@ -648,10 +684,7 @@ let input_row ?(on_input_change = fun _ -> ()) ?on_blur svs st : t =
                  svs.Svs.i18n "cmdk.input/move-blocks-placeholder"
                else svs.Svs.i18n "cmdk.input/default-placeholder")
              view_sig)
-        ~on_text:(fun q ->
-          on_input_change q;
-          S.on_input st q)
-        ?on_blur
+        ~on_text:(S.on_input st)
         ()
     ]
 
@@ -665,12 +698,10 @@ let hint_button svs label keys on_press =
         (text ~key:"t" ~style_class:"cp__cmdk-hint-label" ~value:label [])
     ; hint_shortcut svs keys ]
 
-let tip_el svs (filtered, tip) =
-  let key, keys, combo =
-    if filtered then ("cmdk.tip/clear-filter", [ "esc" ], false)
-    else if tip = 0 then ("cmdk.tip/filter-results", [ "/" ], false)
-    else ("cmdk.tip/open-sidebar", [ "mod"; "shift"; "return" ], true)
-  in
+let tip_el svs filtered =
+  let key, keys =
+    if filtered then "cmdk.tip/clear-filter", [ "esc" ]
+    else "cmdk.tip/filter-results", [ "/" ] in
   let text_ = svs.Svs.i18n key in
   let parts = String.split_on_char '{' text_ in
   let pre, post =
@@ -686,8 +717,7 @@ let tip_el svs (filtered, tip) =
      measures edge whitespace that the browser collapses at each flex item. *)
   Ui_components.cmdk_tip ~key:"tip"
     [ text ~key:"pre" ~value:(String.trim pre) []
-    ; (if combo then combo_el svs "tipsc" keys
-       else separate_el svs "tipsc" keys)
+    ; separate_el svs "tipsc" keys
     ; text ~key:"post" ~value:(String.trim post) [] ]
 
 let hint_action_of ~move_mode (it : S.item) =
@@ -716,9 +746,6 @@ let action_hints svs st action =
                  [ hint_button svs (svs.Svs.i18n "cmdk.action/open-in-new-tab")
                      [ "mod"; "return" ]
                      (fun () -> S.run_highlighted ~destination:`Tab st)
-                 ; hint_button svs (svs.Svs.i18n "cmdk.action/open-in-sidebar")
-                     [ "alt"; "return" ]
-                     (fun () -> S.run_highlighted ~destination:`Sidebar st)
                  ; hint_button svs (svs.Svs.i18n "cmdk.action/copy-ref")
                      [ "mod"; "c" ]
                      (fun () -> ignore (S.copy_highlighted_ref st)) ]
@@ -744,7 +771,7 @@ let hints svs st : t =
                 ~value:(svs.Svs.i18n "cmdk.tip/label")
             ; reactive
                 (fun (v : S.view) ->
-                  tip_el svs (v.S.filter <> None, v.S.tip))
+                  tip_el svs (v.S.filter <> None))
                 (Signal.value (st.S.vs))
             ]
         ]
@@ -758,40 +785,31 @@ let hints svs st : t =
     ]))
 
 let palette svs st : t =
-  Ui_components.cmdk_palette ~key:"cmdk" ~owner:"modal" ~sidebar:false
+  Ui_components.cmdk_palette ~key:"cmdk" ~owner:"modal"
     [ input_row svs st; scroller svs st; hints svs st ]
-
-(* cljs cmdk-block: the :sidebar? variant renders the same cp__cmdk body
-   inside .cp__cmdk__block, without the modal shell and without the hints
-   row ((when-not sidebar? (hints))) *)
-type sidebar_instance =
-  { owner : string
-  ; state : S.t
-  ; title_query : string Signal.state
-  ; mutable committed_query : string
-  }
-
-let sidebar_title_query instance = Signal.value instance.title_query
-
-let sidebar ~commit_query instance : t =
-  let st = instance.state in
-  let on_input_change = Signal.set instance.title_query in
-  let on_blur () =
-    let query = (S.get st).S.input in
-    on_input_change query;
-    instance.committed_query <- query;
-    commit_query query;
-    Ui_services.request_flush ()
-  in
-  Ui_components.cmdk_palette ~key:instance.owner ~owner:instance.owner ~sidebar:true
-    [ input_row ~on_input_change ~on_blur st.S.svs st; scroller st.S.svs st ]
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let focus_body_after_close st =
-  ignore (Ui_services.timers_timeout (fun () ->
-    ignore (Ui_services.timers_timeout (fun () ->
-      if not (S.get st).S.open_ then Ui_services.dom_focus_body ()) 0)) 0)
+let restore_focus_after_close st (before : S.view) =
+  (* Wait for the host trigger restore. A new palette invalidates the
+     request even if it closes again before the second tick. *)
+  let ticket = Ui_effect.issue st.S.req in
+  Ui_services.timers_later ~ms:0 (fun () ->
+    Ui_services.timers_later ~ms:0 (fun () ->
+      if Ui_effect.is_current st.S.req ticket && not (S.get st).S.open_
+         && Option.exists (fun current -> current ()) before.return_current then
+        match before.restore_edit_at_open with
+        | Some target -> st.S.svs.Svs.restore_editing target
+        | None ->
+            Option.iter (fun restore -> restore ()) before.restore_selection_at_open;
+            Ui_services.dom_focus_body ()))
+
+let close_as_cancel st =
+  let before = S.get st in
+  if before.S.open_ then begin
+    S.close st;
+    restore_focus_after_close st before
+  end
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -801,13 +819,12 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   (* The document shortcut handler owns printable bindings outside inputs. *)
   if ev.Svs.composing || Shortcut_key.is_text ~key:ev.key ~meta:ev.meta ~ctrl:ev.ctrl ~alt:ev.alt
   then no
-  else if not v.S.sidebar
-          && (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
-    if v.S.open_ then (if matches "command-palette/toggle" ev then S.close st)
+  else if (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
+    if v.S.open_ then (if matches "command-palette/toggle" ev then close_as_cancel st)
     else if matches "command-palette/toggle" ev then S.open_commands st
     else S.open_palette st;
     { Svs.prevent = true; stop = true }
-  end else if not v.S.sidebar && not v.S.open_ && matches "editor/move-blocks" ev then begin
+  end else if not v.S.open_ && matches "editor/move-blocks" ev then begin
     S.open_palette ~move:true st;
     { Svs.prevent = true; stop = true }
   end else if v.S.open_ then
@@ -820,11 +837,10 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     match key with
     | "Escape" ->
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then focus_body_after_close st;
+          if not (S.get st).S.open_ then restore_focus_after_close st v;
           { Svs.prevent = true; stop = true })
         else no
-    | "Tab" when not v.S.sidebar
-        && not (ev.Svs.shift || ev.Svs.meta || ev.Svs.ctrl || ev.Svs.alt)
+    | "Tab" when not (ev.Svs.shift || ev.Svs.meta || ev.Svs.ctrl || ev.Svs.alt)
         && Option.fold ~none:false
              ~some:(fun el -> el.Ui_services.closest ".cp__cmdk-search-input" <> None)
              (Ui_services.dom_active_element ()) ->
@@ -844,20 +860,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
         else S.move_hl st (-1);
         { Svs.prevent = true; stop = true }
     | "Enter" ->
-        let press_filter_close =
-          v.S.sidebar && not mod_key
-          && Option.exists (fun el ->
-            el.Ui_services.closest ".cp__cmdk-search-only-clear" <> None)
-            (Ui_services.dom_active_element ()) in
-        if mod_key && ev.Svs.shift then S.open_search_sidebar st
-        else if mod_key then S.run_highlighted ~destination:`Tab st
-        else if ev.Svs.alt then S.run_highlighted ~destination:`Sidebar st
+        if mod_key then S.run_highlighted ~destination:`Tab st
         else S.run_highlighted st;
-        (* Master runs the result action and allows the focused button's
-           default press to clear the filter. *)
-        { Svs.prevent = not press_filter_close; stop = true }
-    | "c" when mod_key && v.S.sidebar && ev.Svs.query_text_selected ->
-        { Svs.prevent = false; stop = true }
+        { Svs.prevent = true; stop = true }
     | "c" when mod_key ->
         if S.copy_highlighted_ref st then { Svs.prevent = true; stop = true }
         else no
@@ -882,55 +887,6 @@ let subscribe_middle_click ~scope ~root st =
           S.run_item ~destination:`Tab st item
       | _ -> ())
 
-let sidebar_counter = ref 0
-
-(* Allocate in the keyed pane's scope, outside its index/item rendering.
-   The opaque root also keeps arbitrary query text out of selectors. *)
-let make_sidebar ~services ~query ~is_collapsed ctx =
-  incr sidebar_counter;
-  let owner = "cmdk-sidebar-" ^ string_of_int !sidebar_counter in
-  let root = "[data-cmdk-owner=\"" ^ owner ^ "\"]" in
-  let services = services root in
-  let initial_query = Signal.get query in
-  let state = S.make_sidebar ctx.Lui_ui.ui_scheduler services initial_query in
-  let instance =
-    { owner; state; title_query = Signal.state ctx.Lui_ui.ui_scheduler initial_query
-    ; committed_query = initial_query }
-  in
-  let subscription = Signal.subscribe ~emit_initial:false query (fun restored_query ->
-    (* Blur publishes its own commit without interrupting a result click.
-       A different saved query comes from sidebar history. *)
-    if restored_query <> instance.committed_query then begin
-      instance.committed_query <- restored_query;
-      Signal.set instance.title_query restored_query;
-      ignore (Ui_effect.issue state.S.reveal_req);
-      S.set_in state (fun v -> { v with input = restored_query });
-      services.Svs.reset_search_scroll ();
-      S.refresh state
-    end)
-  in
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-    Signal.dispose_subscription subscription);
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> S.cancel_requests state);
-  subscribe_middle_click ~scope:ctx.Lui_ui.ui_scope ~root state;
-  services.Svs.install_listeners ctx.Lui_ui.ui_scope
-    { Svs.key =
-        (fun ev ->
-          if not (S.is_open ())
-             && Option.exists (fun el -> el.Ui_services.closest root <> None)
-                  (Ui_services.dom_active_element ())
-          then handle_keydown state ev
-          else { Svs.prevent = false; stop = false })
-    ; click = (fun _ -> ())
-    ; mousemove = (fun _ -> ())
-    ; composition = S.on_composition state };
-  (* Focus after the keyed pane mounts. Reordering or expanding a
-     retained pane does not mount a new search. *)
-  if not (is_collapsed ()) then
-    ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 (fun () ->
-      if not (is_collapsed () || S.is_open ()) then services.Svs.focus_search_input ()));
-  instance
-
 let handle_click st (ev : Svs.click_ev) =
   (* The retained search button owns its press. Opening here as well
      would make the button's toggle close the same click again. *)
@@ -938,7 +894,7 @@ let handle_click st (ev : Svs.click_ev) =
   else (
     (* outside click closes: the (unstyled) LUI backdrop does not
        cover the page, so dismiss here too *)
-    if (S.get st).S.open_ && not ev.Svs.inside_modal then S.close st;
+    if (S.get st).S.open_ && not ev.Svs.inside_modal then close_as_cancel st;
     match ev.Svs.item_key with
     | Some key ->
         let v = S.get st in
@@ -960,9 +916,7 @@ let modal_shell svs st =
   (* prod .ui__dialog-content measures 898 border-box at 1280 *)
   let width viewport = Float.min 898. ((viewport *. 0.9) +. 2.) in
   Ui_components.dialog ~key:"cmdk-shell" ~width ~padding:0 ~style_class:"ls-dialog-cmdk"
-    ~on_dismiss:(fun _ ->
-      S.close st;
-      focus_body_after_close st)
+    ~on_dismiss:(fun _ -> close_as_cancel st)
     [ Ui_components.cmdk_modal ~key:"modal" [ palette svs st ] ]
 
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =

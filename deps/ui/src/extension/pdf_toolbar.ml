@@ -1064,7 +1064,7 @@ and mount ~(viewer : S.viewer) ~(parent : D.el)
    | None -> ());
   dispatch_extra t;
   apply_theme t;
-  Web_dom.el_append_child parent header
+  Web_dom.el_insert_before parent header (Web_dom.el_first_child parent)
 
 and apply_theme (t : t) : unit =
   match !S.current with

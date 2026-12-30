@@ -176,7 +176,6 @@
  :cmdk.action/create "Criar"
  :cmdk.action/filter "Filtrar"
  :cmdk.action/open "Abrir"
- :cmdk.action/open-in-sidebar "Abrir na barra lateral"
  :cmdk.action/search "Pesquisar"
  :cmdk.action/trigger "Executar"
 
@@ -216,7 +215,6 @@
  :cmdk.tip/clear-filter "Prima {1} para limpar o filtro de pesquisa"
  :cmdk.tip/filter-results "Prima {1} para filtrar os resultados da pesquisa"
  :cmdk.tip/label "Sugestão:"
- :cmdk.tip/open-sidebar "Prima {1} para abrir a pesquisa na barra lateral"
 
  :collaboration/email-address "Endereço de e-mail"
  :collaboration/invite "Convidar"
@@ -282,7 +280,6 @@
  :command.editor/insert-link "Inserir ligação HTML"
  :command.editor/insert-youtube-timestamp "Inserir timestamp do youtube"
  :command.editor/italics "Itálico"
- :command.editor/jump "Ir para"
  :command.editor/kill-line-after "Apagar linha depois do cursor"
  :command.editor/kill-line-before "Apagar linha antes do cursor"
  :command.editor/left "Mover cursor para a esquerda / Abrir bloco selecionado no início"
@@ -292,8 +289,6 @@
  :command.editor/new-block "Criar novo bloco"
  :command.editor/new-line "Nova linha no bloco actual"
  :command.editor/open-edit "Editar bloco selecionado"
- :command.editor/open-link-in-sidebar "Abrir ligação na barra lateral"
- :command.editor/open-selected-blocks-in-sidebar "Abrir blocos selecionados na barra lateral"
  :command.editor/outdent "Diminuir avanço de parágrafo"
  :command.editor/paste-text-in-one-block-at-point "Colar texto em um bloco no ponto"
  :command.editor/quick-add "Adição rápida"
@@ -357,9 +352,6 @@
 
  :command.shell/run "Execute o comando Git"
 
- :command.sidebar/clear "Limpar tudo da barra lateral direita"
- :command.sidebar/close-top "Fechar item superior na barra lateral direita"
- :command.sidebar/open-today-page "Abrir a página de hoje na barra lateral direita"
 
  :command.ui/clear-all-notifications "Limpar todas as notificações"
  :command.ui/customize-appearance "Personalizar aparência"
@@ -369,11 +361,9 @@
  :command.ui/install-plugins-from-file "Instalar plugins de plugins.edn"
  :command.ui/select-theme-color "Selecionar as cores do tema disponível"
  :command.ui/toggle-brackets "Alternar parênteses retos"
- :command.ui/toggle-contents "Alternar Conteúdo na barra lateral"
  :command.ui/toggle-document-mode "Alternar modo de documento"
  :command.ui/toggle-help "Alternar ajuda"
  :command.ui/toggle-left-sidebar "Trocar barra lateral esquerda"
- :command.ui/toggle-right-sidebar "Alternar barra lateral"
  :command.ui/toggle-settings "Alternar Opções"
  :command.ui/toggle-theme "Alternar entre tema claro/escuro"
  :command.ui/toggle-wide-mode "Alternar modo de ecrã amplo"
@@ -728,8 +718,6 @@
  :help/handbook "Manual"
  :help/learn-more "Saber mais"
  :help/markdown-syntax "Sintaxe de Markdown"
- :help/open-link-in-sidebar "Abrir ligação na barra lateral"
- :help/open-link-in-sidebar-action "Shift+clique na referência"
  :help/privacy "Política de privacidade"
  :help/reference-autocomplete "Autocompletar referência de página"
  :help/release-notes "Notas de versão"
@@ -788,9 +776,7 @@
  :import/assets-skipped "{1} recursos ignorados. Detalhes no console."
  :import/cannot-import-block-into-non-block-entity "Não é possível importar um bloco em uma entidade que não é bloco."
  :import/db-edn-desc "Importar a exportação EDN de um grafo DB para um novo grafo DB"
- :import/db-edn-title "EDN para grafo DB"
  :import/debug-transit-desc "Importar ficheiro de depuração transit para um novo grafo DB"
- :import/debug-transit-title "Debug Transit"
  :import/default-db-graph-behavior "Comportamento padrão do grafo de banco de dados"
  :import/empty-graph-name "O nome do grafo não pode estar vazio."
  :import/extract-inline-code-snippets "Extrair trechos de código inline como sub-blocos"
@@ -935,7 +921,6 @@
  :nav/graph "Grafo"
  :nav/help "Ajuda"
  :nav/home "Início"
- :nav/invalid-jump-error "Salto inválido"
  :nav/journals "Págs. Diárias"
  :nav/plugins "Plugins"
  :nav/search "Pesquisar"
@@ -952,11 +937,6 @@
 
  :notification/copied "Copiado"
 
- :onboarding.import/desc "Descrição da importação"
- :onboarding.import/sqlite-desc "Importar de base de dados SQLite"
- :onboarding.import/title "Importar"
-
- :onboarding.import-option/desc "Pode importar os seus dados de outras aplicações"
  :onboarding.import-option/title "Importar dados"
 
  :onboarding.setup/desc "O espaço de trabalho do seu conhecimento"
@@ -1515,8 +1495,6 @@
  :settings.advanced/auto-updater "Atualizar automaticamente"
  :settings.advanced/developer-mode "Modo de desenvolvedor"
  :settings.advanced/developer-mode-desc "O modo de desenvolvedor ajuda os contribuidores e programadores de extensões a testar as suas integrações com o Logseq mais eficientemente."
- :settings.advanced/disable-sentry "Enviar dados de utilização e diagnósticos para a Logseq"
- :settings.advanced/disable-sentry-desc "A Logseq nunca irá recolher informações sobre a sua base de dados de grafos local ou vender os seus dados."
  :settings.advanced/network-proxy "Proxy de rede"
  :settings.advanced/server-url-warning "Os seus tokens de autenticação do Logseq serão enviados para este servidor, por isso utilize apenas uma URL de confiança."
 
@@ -1597,19 +1575,6 @@
  :sidebar.left/navigations "Navegações"
  :sidebar.left/recent-pages "Recente"
 
- :sidebar.right/close "Fechar painel"
- :sidebar.right/close-all "Fechar todos os painéis"
- :sidebar.right/close-others "Fechar outros painéis"
- :sidebar.right/collapse "Recolher painel"
- :sidebar.right/collapse-all "Recolher todos os painéis"
- :sidebar.right/collapse-others "Recolher outros painéis"
- :sidebar.right/expand "Expandir painel"
- :sidebar.right/expand-all "Expandir todos os painéis"
- :sidebar.right/more "Mais opções do painel"
- :sidebar.right/open "Abrir na barra lateral"
- :sidebar.right/open-as-page "Abrir como página"
- :sidebar.right/resize-handle "Manipulador de redimensionamento da barra lateral direita"
- :sidebar.right/toggle "Alternar barra lateral direita"
 
  :storage/invalid-data-writing "Gravação de dados inválida."
  :storage/sqlitedb-error "Erro SQLiteDB: {1}"
@@ -1621,7 +1586,7 @@
  :storage.recycle/page-deleted-at "Página eliminada {1}"
  :storage.recycle/readonly "Lixeira (somente leitura)"
  :storage.recycle/restore "Restaurar"
- :storage.recycle/retention-desc "As páginas e blocos eliminados ficam aqui até serem restaurados ou recolhidos automaticamente após 30 dias."
+ :storage.recycle/retention-desc "As páginas eliminadas ficam aqui até serem restauradas ou recolhidas automaticamente após 30 dias. A eliminação comum de blocos é permanente."
  :storage.recycle/title "Reciclagem"
 
  :sync/assets-downloading-count "A descarregar ficheiros ({1})"

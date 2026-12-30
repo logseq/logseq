@@ -114,8 +114,8 @@ let onmessage (sink : sink) worker event =
 (* invoke qkw (e.g. "thread-api/init") with decoded wire args *)
 let invoke t name args =
   match name, args with
-  (* The SDL transport alone holds a staging reservation. *)
-  | "ui/finish-file-graph-import", _ -> Js.Promise.resolve Wire.Nil
+  | "ui/finish-file-graph-import", _ when not (Lui_web_desktop.available ()) ->
+      Js.Promise.resolve Wire.Nil
   | "ui/download-remote-graph", [ repo; uuid; e2ee; app_state; config; schema ] ->
       let* _ = t.invoke_fn "thread-api/sync-app-state" [ app_state ] in
       let* _ = t.invoke_fn "thread-api/set-db-sync-config" [ config ] in
@@ -128,6 +128,33 @@ let invoke2 t name a b = invoke t name [ a; b ]
 
 (* Browser editors already commit on blur and leave navigation to the browser. *)
 let recover_validation_error _ promise = promise
+
+(* Comlink serializes a worker validation exception as a JavaScript Error
+   whose only surviving discriminator is the OCaml constructor text. The
+   worker has already broadcast the notification payload before rejecting,
+   so a fire-and-forget UI write must consume that expected rejection.
+   Unexpected failures are re-raised into the returned promise unchanged in
+   control-flow terms: callers that ignore the write still see them as
+   unhandled instead of silently losing programmer or transaction errors. *)
+external promise_error_name : Js.Promise.error -> string = "name" [@@mel.get]
+external promise_error_message : Js.Promise.error -> string = "message" [@@mel.get]
+
+let validation_notification_rejection error =
+  promise_error_name error = "MelangeError"
+  && promise_error_message error = "Outliner_validate.Notification/1"
+
+(* [Js.Promise.reject] only accepts OCaml exceptions, but a promise rejection
+   crossing Comlink is the opaque original JavaScript value. Rejecting with
+   that value preserves unrelated failures exactly instead of wrapping them. *)
+external reject_error : Js.Promise.error -> 'a Js.Promise.t = "reject"
+[@@mel.scope "Promise"]
+
+let recover_notification_rejection promise =
+  Js.Promise.catch
+    (fun error ->
+      if validation_notification_rejection error then Js.Promise.resolve ()
+      else reject_error error)
+    promise
 
 let set_worker_fs worker =
   let portal = Comlink.new_portal worker in
@@ -148,9 +175,12 @@ let notify_worker_failure = ref (fun () -> ())
 type publishing_api
 
 
+let take_boot_worker : unit -> Comlink.worker Js.Undefined.t =
+  [%mel.raw "function () { const worker = window.__LOGSEQ_BOOT_WORKER__; delete window.__LOGSEQ_BOOT_WORKER__; return worker }"]
+
 let db_worker_url : unit -> string =
   [%mel.raw
-    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); return 'js/db-worker.js' + (params.length ? '?' + params.join('&') : '') }"]
+    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); params.push('opfs-disable'); return 'js/db-worker.js' + '?' + params.join('&') }"]
 
 external load_publishing_api : string -> publishing_api = "require"
 
@@ -169,77 +199,8 @@ let memory_invoke name args =
 external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
   = "finally" [@@mel.send]
 
-(* registered by the graphs importer — the scan worker reads file contents
-   lazily, and its ui-requests must be resolved on the scan worker itself;
-   answering through the main transport would never reach it *)
-let scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref = ref None
-
-(* Desktop graph workers are bound to a graph. The scan uses the in-memory
-   endpoint from a short-lived worker even when the graph list is empty. *)
-let invoke_desktop invoke name args =
-  if name <> "thread-api/scan-file-graph" then invoke name args
-  else
-    let worker = Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ()) in
-    let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
-        let fail _ = reject (Failure "Directory scan worker failed") [@u] in
-        Comlink.set_onerror worker fail;
-        Comlink.set_onmessageerror worker fail)
-    in
-    (* the scan worker reads file contents lazily through ui-requests —
-       resolve them on the scan worker itself or every read times out *)
-    let proxy = Comlink.wrap worker in
-    let scan_invoke n a =
-      Comlink.remote_invoke proxy n (Transit.to_string (Wire.Array a))
-    in
-    let reject_scan id =
-      ignore
-        (scan_invoke "thread-api/reject-ui-request"
-           [ Wire.String id
-           ; Wire.Map [ Wire.kw "code", Wire.kw "ui-request-rejected" ] ])
-    in
-    let scan_sink =
-      { emit =
-          (fun kind payload ->
-            if kind = "db-worker/ui-request" then
-              match
-                ( Wire.map_get_string payload "request-id"
-                , Option.bind (Wire.get payload "action") Wire.as_keyword )
-              with
-              | Some id, Some "read-import-file" -> (
-                  let path =
-                    match Wire.get payload "payload" with
-                    | Some p -> (
-                        match Wire.map_get_string p "path" with
-                        | Some x -> x
-                        | None -> "")
-                    | None -> ""
-                  in
-                  match !scan_read_import_file with
-                  | None -> reject_scan id
-                  | Some handler ->
-                    ignore
-                      ((let* result = handler path in
-                        let* _ =
-                          scan_invoke "thread-api/resolve-ui-request"
-                            [ Wire.String id; result ]
-                        in
-                        Js.Promise.resolve ())
-                       |> Js.Promise.catch (fun _ ->
-                            reject_scan id;
-                            Js.Promise.resolve ())))
-              | Some id, _ -> reject_scan id
-              | _ -> ())
-      }
-    in
-    Comlink.set_onmessage worker (fun event -> onmessage scan_sink worker event);
-    let request =
-      Comlink.remote_invoke proxy name (Transit.to_string (Wire.Array args))
-    in
-    let* result =
-      finally (Js.Promise.race [| request; failure |])
-        (fun () -> Comlink.worker_terminate worker)
-    in
-    Js.Promise.resolve (Transit.of_string result)
+external u8_buffer : Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t
+  = "buffer" [@@mel.get]
 
 (* A race against a shared worker-lifetime promise would retain one
    reaction per completed call until the worker crashes. *)
@@ -282,16 +243,16 @@ let create () =
   if Lui_web_desktop.available () then (
     let transport = Desktop_client.create_transport () in
     let client = {
-      invoke_fn = invoke_desktop (Desktop_client.invoke transport);
+      invoke_fn = Desktop_client.invoke transport;
       on_message = (fun _ _ -> ()); dead = transport.Desktop_client.dead } in
     transport.sink <- (fun kind payload -> client.on_message kind payload);
     Desktop_client.start_events transport ~on_failure:(fun () -> !notify_worker_failure ());
     client)
   else
     let worker =
-      Comlink.new_module_worker
-        (db_worker_url ())
-        (Comlink.module_worker_opts ())
+      match Js.Undefined.toOption (take_boot_worker ()) with
+      | Some worker -> worker
+      | None -> Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ())
     in
     set_worker_fs worker;
     let proxy = Comlink.wrap worker in
@@ -302,13 +263,55 @@ let create () =
           kill := fun e -> reject e [@u])
     in
     let sink = { emit = (fun _ _ -> ()) } in
+    let wire_of_binary_result result =
+      match Js.Nullable.toOption result with
+      | Some result_payload ->
+          Wire.Binary
+            (Bytes.unsafe_to_string (Web_dom.u8_to_bytes result_payload))
+      | None -> Wire.Nil
+    in
     let invoke_fn name args =
-      let transit_args = Transit.to_string (Wire.Array args) in
-      let* result =
-        Pending_calls.invoke calls (fun () ->
-          Comlink.remote_invoke proxy name transit_args)
-      in
-      Js.Promise.resolve (Transit.of_string result)
+      match name, args with
+      | "thread-api/export-zip-snapshot", [ Wire.String repo ] ->
+          let* data, metadata =
+            Pending_calls.invoke calls (fun () -> Comlink.export_zip_snapshot proxy repo)
+          in
+          (match Transit.of_string metadata with
+           | Wire.Map fields ->
+               let database = wire_of_binary_result (Js.Nullable.return data) in
+               Js.Promise.resolve (Wire.Map ((Wire.kw "database", database) :: fields))
+           | _ -> failwith "Invalid ZIP snapshot metadata")
+      | endpoint, [ Wire.String repo ]
+        when endpoint = "thread-api/export-db-binary"
+             || endpoint = "thread-api/export-client-ops-db-binary" ->
+          (* Binary payloads can cross Comlink as a transferred Uint8Array.
+             The generic transit path would base64-encode and materialize the
+             whole SQLite export several times in both worker and UI. *)
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke_binary proxy name
+                (Js.Undefined.return repo) Js.Undefined.empty)
+          in
+          Js.Promise.resolve (wire_of_binary_result result)
+      | "thread-api/import-db-binary",
+        [ Wire.String repo; Wire.Binary payload; Wire.Map _ ] ->
+          let payload_u8 = Web_dom.binary_to_u8 payload in
+          let payload_u8 =
+            Comlink.transfer payload_u8 [| u8_buffer payload_u8 |]
+          in
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke_binary proxy name
+                (Js.Undefined.return repo) (Js.Undefined.return payload_u8))
+          in
+          Js.Promise.resolve (wire_of_binary_result result)
+      | _ ->
+          let transit_args = Transit.to_string (Wire.Array args) in
+          let* result =
+            Pending_calls.invoke calls (fun () ->
+              Comlink.remote_invoke proxy name transit_args)
+          in
+          Js.Promise.resolve (Transit.of_string result)
     in
     let t =
       { invoke_fn; on_message = (fun _ _ -> ()); dead }

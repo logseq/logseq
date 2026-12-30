@@ -308,6 +308,79 @@ let kw_namespace (s : string) : string option =
   | Some i -> Some (String.sub s 0 i)
   | None -> None
 
+(* Extra token-terminating cases that Edn_parser's single-keyword roundtrip
+   does not reject: Clojure reader macros, non-EDN Java whitespace, and
+   keyword token colons (trailing or "::", already using UTF-16/code points). *)
+let invalid_marker_units (units : int array) : bool =
+  let len = Array.length units in
+  let is_reader_macro u =
+    u = Char.code '@' || u = Char.code '^' || u = Char.code '`'
+    || u = Char.code '~' || u = Char.code '\\'
+  in
+  let is_whitespace u =
+    u = 0x0B || u = 0x0C || (u >= 0x1C && u <= 0x1F)
+    || u = 0x1680
+    || (u >= 0x2000 && u <= 0x2006)
+    || (u >= 0x2008 && u <= 0x200A)
+    || u = 0x2028 || u = 0x2029 || u = 0x205F || u = 0x3000
+  in
+  let rec loop i =
+    if i = len then false
+    else
+      let u = units.(i) in
+      let colon =
+        u = Char.code ':'
+        && (i + 1 = len || units.(i + 1) = Char.code ':')
+      in
+      is_reader_macro u || is_whitespace u || colon || loop (i + 1)
+  in
+  loop 0
+
+(* A name emitted in :auto-include-namespaces as a bare keyword must parse
+   back in Clojure EDN as that exact single keyword with no namespace. *)
+let marker_keyword_name (name : string) : string option =
+  if kw_namespace name <> None then None
+  else if invalid_marker_units (Unicode.utf16_units name) then None
+  else
+    try
+      match Edn_parser.of_edn_string_all (":" ^ name) with
+      | [ Edn_parser.Any (Edn_parser.Keyword k) ]
+        when Edn_parser.keyword_to_string k = name ->
+          Some name
+      | _ -> None
+    with Edn_parser.Parse_error _ -> None
+
+(* cljs `(map name exclude-namespaces)` accepts keywords and literal strings;
+   reject names that cannot roundtrip to the keyword-only marker protocol. *)
+let export_namespace_exclusions (v : value) : string list =
+  List.filter_map
+    (function Keyword k -> Some (kw_name k) | String s -> Some s | _ -> None)
+    (coll_items v)
+  |> List.map (fun name ->
+         match marker_keyword_name name with
+         | Some name -> name
+         | None ->
+             fail
+               ("Cannot represent :exclude-namespaces entry \""
+              ^ name
+              ^ "\" as an :auto-include-namespaces keyword marker"))
+  |> dedup_values_str
+
+(* Literal parent namespace match: exact name or a dot-delimited child. *)
+let ns_literal_match (names : string list) (ns : string) : bool =
+  List.exists
+    (fun name ->
+      name <> "" && (ns = name || String.starts_with ~prefix:(name ^ ".") ns))
+    names
+
+let ident_ns_literal_match (names : string list) (ident : string) : bool =
+  match names with
+  | [] -> false
+  | _ -> (
+      match kw_namespace ident with
+      | Some ns -> ns_literal_match names ns
+      | None -> false)
+
 (* Parse EDN options into export_options; [entity_of] resolves
    :current-block / :page-entity idents+ids. Extra top-level keys
    (:export-type etc.) stay in the raw map — callers read them off the
@@ -354,10 +427,13 @@ let export_options_of_value (db : db) (v : value) : export_options =
   ; exclude_ontology = opt_bool v "exclude-ontology?"
   ; ontology_page = opt_bool v "ontology-page?"
   ; property_value_uuids = opt_bool v "property-value-uuids?"
-  ; include_children = opt_bool v "include-children?"
+  ; include_children =
+      (match bm_get_opt m "include-children?" with
+       | Some value -> truthy value
+       | None -> o.include_children)
   ; handle_block_uuids = opt_bool v "handle-block-uuids?"
   ; exclude_namespaces =
-      List.map kw_name (kw_set_of_value (bm_get m "exclude-namespaces"))
+      export_namespace_exclusions (bm_get m "exclude-namespaces")
   ; exclude_built_in_pages = opt_bool v "exclude-built-in-pages?"
   ; exclude_files = opt_bool v "exclude-files?"
   ; group_by = opt_bool v "group-by?"
@@ -1735,6 +1811,33 @@ let remove_uuid_if_not_ref_given_uuids (ref_uuids : SSet.t) (m : BM.t) : BM.t =
       BM.put m "build/properties" (map_of_bm props')
   | None -> m
 
+(* Keep identity only for exported blocks referenced by content or property
+   values. Property references can point forward in the preorder tree, so the
+   initial export must carry every UUID before this pruning pass. *)
+let prune_unreferenced_block_uuids (blocks_export_v : value)
+    (include_uuid_set : string list) : value * string list =
+  let pvalue_uuids =
+    List.filter_map
+      (function Uuid u | String u -> Some u | _ -> None)
+      (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids"))
+  in
+  let ref_uuids =
+    List.fold_left
+      (fun s u -> SSet.add u s)
+      SSet.empty (pvalue_uuids @ include_uuid_set)
+  in
+  let blocks_bm =
+    List.map bm_of_value
+      (coll_items (bm_get (bm_of_value blocks_export_v) "blocks"))
+  in
+  let blocks' =
+    List.map map_of_bm
+      (Sqlite_build.update_each_block blocks_bm
+         (remove_uuid_if_not_ref_given_uuids ref_uuids))
+  in
+  let m = bm_of_value blocks_export_v in
+  (map_of_bm (BM.put m "blocks" (Vector blocks')), pvalue_uuids)
+
 (* cljs pvalue-descendant? *)
 let pvalue_descendant (block : entity) : bool =
   let rec loop parent =
@@ -1769,32 +1872,14 @@ let build_page_export' ~epuuids (db : db) (eid : entity_id)
             { options with include_uuid_fn = always }
           else options))
   in
-  let pvalue_uuids =
-    List.filter_map
-      (function Uuid u | String u -> Some u | _ -> None)
-      (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids"))
-  in
-  let blocks_export_v =
+  let blocks_export_v, pvalue_uuids =
     if options.handle_block_uuids then
-      let ref_uuids =
-        (* cljs (set/union (set pvalue-uuids)
-             (when (set? (:include-uuid-fn options)) (:include-uuid-fn options))) *)
-        List.fold_left
-          (fun s u -> SSet.add u s)
-          SSet.empty (pvalue_uuids @ options.include_uuid_set)
-      in
-      let blocks_bm =
-        List.map bm_of_value
-          (coll_items (bm_get (bm_of_value blocks_export_v) "blocks"))
-      in
-      let blocks' =
-        List.map map_of_bm
-          (Sqlite_build.update_each_block blocks_bm
-             (remove_uuid_if_not_ref_given_uuids ref_uuids))
-      in
-      let m = bm_of_value blocks_export_v in
-      map_of_bm (BM.put m "blocks" (Vector blocks'))
-    else blocks_export_v
+      prune_unreferenced_block_uuids blocks_export_v options.include_uuid_set
+    else
+      ( blocks_export_v
+      , List.filter_map
+          (function Uuid u | String u -> Some u | _ -> None)
+          (coll_items (bm_get (bm_of_value blocks_export_v) "pvalue-uuids")) )
   in
   let ontology_page_export =
     if (not options.ontology_page)
@@ -2014,31 +2099,52 @@ let build_block_export ~epuuids (db : db) (eid : entity_id) : value =
   let content_ref =
     build_content_ref_export ~epuuids db (nodes @ property_value_ents)
   in
-  let blocks_export =
-    build_blocks_export ~epuuids db nodes
-      { (default_export_options ()) with
-        include_uuid_fn = uuid_set_pred content_ref.content_ref_uuids
-      ; include_uuid_set = content_ref.content_ref_uuids
-      ; include_children = true
-      ; epuuids }
+  let blocks_export_v, pvalue_uuids =
+    prune_unreferenced_block_uuids
+      (map_of_bm
+         (build_blocks_export ~epuuids db nodes
+            { (default_export_options ()) with
+              include_uuid_fn = always
+            ; include_uuid_set = content_ref.content_ref_uuids
+            ; include_children = true
+            ; epuuids }))
+      content_ref.content_ref_uuids
   in
+  let pvalue_uuids = dedup_values_str pvalue_uuids in
+  let blocks_export = bm_of_value blocks_export_v in
   let exported_blocks = coll_items (bm_get blocks_export "blocks") in
   let root_node =
     match exported_blocks with
     | [ block ] -> bm_of_value block
     | _ -> fail "block export did not produce a single root block"
   in
-  let pvalue_uuids =
-    List.filter_map
-      (function Uuid u | String u -> Some u | _ -> None)
-      (coll_items (bm_get blocks_export "pvalue-uuids"))
-    |> dedup_values_str
-  in
   let ontology_export =
     map_of_bm (bm_dissoc blocks_export [ "blocks"; "pvalue-uuids" ])
   in
+  let exported_uuids =
+    (* The root UUID is rewritten to the destination block during block import,
+       so a referenced root still needs its shallow copy. Descendants keep
+       their UUIDs in the recursive export and must not be duplicated there. *)
+    let descendant_nodes = match nodes with _ :: rest -> rest | [] -> [] in
+    List.fold_left
+      (fun acc e ->
+        match uuid_of e with
+        | Some u -> SSet.add u acc
+        | None -> acc)
+      SSet.empty descendant_nodes
+  in
+  let outside_exported_subtree u = not (SSet.mem u exported_uuids) in
+  let external_pvalue_uuids = List.filter outside_exported_subtree pvalue_uuids in
+  let external_content_ref_ents =
+    List.filter
+      (fun e ->
+        match uuid_of e with
+        | Some u -> outside_exported_subtree u
+        | None -> true)
+      content_ref.content_ref_ents
+  in
   let uuid_block_export =
-    build_uuid_block_export ~epuuids db pvalue_uuids content_ref.content_ref_ents
+    build_uuid_block_export ~epuuids db external_pvalue_uuids external_content_ref_ents
       (default_export_options ())
   in
   let export =
@@ -2252,17 +2358,8 @@ let build_selected_nodes_export ~epuuids (db : db) (eids : value list) : value =
 
 (* cljs build-graph-ontology-export *)
 let build_graph_ontology_export ~epuuids (db : db) (options : export_options) : value =
-  let exclude_regex =
-    match options.exclude_namespaces with
-    | [] -> None
-    | names ->
-        Some
-          (Regexp.compile ("^(" ^ String.concat "|" names ^ ")(\\.|$)"))
-  in
   let ns_excluded (ident : string) : bool =
-    match (exclude_regex, kw_namespace ident) with
-    | Some re, Some ns -> Regexp.test re ns
-    | _ -> false
+    ident_ns_literal_match options.exclude_namespaces ident
   in
   let user_property_idents =
     Ds_timed.q_string ~caller:__FUNCTION__ db
@@ -2606,9 +2703,10 @@ let remove_uuids_if_not_ref (export_map : value) (all_ref_uuids : string list) :
               let pm = bm_of_value pab in
               let page = clean (bm_of_value (bm_get pm "page")) in
               let blocks =
-                List.map
-                  (fun b -> map_of_bm (clean (bm_of_value b)))
-                  (coll_items (bm_get pm "blocks"))
+                List.map map_of_bm
+                  (Sqlite_build.update_each_block
+                     (List.map bm_of_value (coll_items (bm_get pm "blocks")))
+                     clean)
               in
               (* walk nested block-property-value maps too *)
               let page_map =
@@ -2652,12 +2750,16 @@ let get_used_property_idents_from_options (m : value) : string list =
             (Sqlite_build.items_of_set_or_one v))
         props
     in
-    match nested_pvalue_pages with
-    | [] -> props
-    | _ ->
-        props
-        @ List.concat_map node_props_of_node
-            (List.map bm_of_value nested_pvalue_pages)
+    let children_props =
+      List.concat_map
+        (fun child -> node_props_of_node (bm_of_value child))
+        (coll_items (bm_get bm "build/children"))
+    in
+    let pvalue_props =
+      List.concat_map node_props_of_node
+        (List.map bm_of_value nested_pvalue_pages)
+    in
+    props @ pvalue_props @ children_props
   in
   let page_block_properties =
     List.concat_map
@@ -2715,9 +2817,6 @@ let add_ontology_for_include_namespaces (db : db) (graph_export : value) : value
       (kw_set_of_value
          (bm_get (bm_of_value graph_export) k_auto_include_namespaces))
   in
-  let include_regex =
-    Regexp.compile ("^(" ^ String.concat "|" auto_include ^ ")(\\.|$)")
-  in
   let used_idents = get_used_property_idents_from_options graph_export in
   let used =
     List.filter
@@ -2725,7 +2824,7 @@ let add_ontology_for_include_namespaces (db : db) (graph_export : value) : value
       used_idents
     |> List.filter_map (fun k ->
            match kw_namespace k with
-           | Some ns when Regexp.test include_regex ns ->
+           | Some ns when ns_literal_match auto_include ns ->
                (match entity db (Ident k) with
                 | Some e ->
                     Some
@@ -2906,7 +3005,8 @@ let build_graph_export (db : db) (options : export_options) : value =
   in
   let all_ref_uuids =
     dedup_values_str
-      (content_ref_uuids
+      (SSet.elements !epuuids
+       @ content_ref_uuids
        @ ontology_pvalue_uuids @ pages_pvalue_uuids
        @ property_history_ref_uuids)
   in
@@ -3287,8 +3387,18 @@ let add_uuid_to_page_if_exists (db : db)
          | [] -> None)
     | _ ->
         (match bm_get_opt m "block/title" with
-         | Some t -> Ldb.get_case_page db t
-         | None -> None)
+         | Some (String title) ->
+             (* EDN stores a leaf title. Preserve the exported identity or,
+                for title-only imports, the oldest exact match. *)
+             let pages = Ldb.pages_by_exact_title db title in
+             let matching_uuid = match bm_get_opt m "block/uuid" with
+               | Some (Uuid u | String u) ->
+                   List.find_opt (fun page -> uuid_of page = Some u) pages
+               | _ -> None in
+             (match matching_uuid with
+              | Some _ as page -> page
+              | None -> List.nth_opt (List.sort (fun a b -> compare a.id b.id) pages) 0)
+         | _ -> None)
   in
   match ent with
   | Some e ->
@@ -3335,9 +3445,71 @@ let update_existing_properties (db : db)
       | None -> (k, v))
     properties
 
+let rec collect_recursive_block_uuids acc (bm : BM.t) : SSet.t =
+  List.fold_left
+    (fun acc child ->
+      if is_map child then
+        let child_bm = bm_of_value child in
+        let acc =
+          match bm_get_opt child_bm "block/uuid" with
+          | Some (Uuid u) | Some (String u) -> SSet.add u acc
+          | _ -> acc
+        in
+        collect_recursive_block_uuids acc child_bm
+      else acc)
+    acc
+    (coll_items (bm_get bm "build/children"))
+
+let recursive_block_uuids (export_map : value) : SSet.t =
+  match bm_get_opt (bm_of_value export_map) k_block with
+  | Some block when is_map block ->
+      collect_recursive_block_uuids SSet.empty (bm_of_value block)
+  | _ -> SSet.empty
+
+let remap_block_uuid_references (replacements : (string * string) list)
+    (export_map : value) : value =
+  let remapped = Hashtbl.create 16 in
+  List.iter (fun (u, nu) -> Hashtbl.replace remapped u nu) replacements;
+  if replacements = [] then export_map
+  else
+    postwalk
+      (fun v ->
+        match v with
+        | Vector [ Keyword "block/uuid"; Uuid u ]
+        | Vector [ Keyword "block/uuid"; String u ] -> (
+            match Hashtbl.find_opt remapped u with
+            | Some nu -> uuid_vec nu
+            | None -> v)
+        | Vector [ Keyword "block/title"; String s ] ->
+            let s' =
+              List.fold_left
+                (fun acc (u, nu) -> Common_util.str_replace_all acc u nu)
+                s replacements
+            in
+            if s' = s then v else Vector [ Keyword "block/title"; String s' ]
+        | _ -> v)
+      export_map
+
+(* Recursive descendants belong to the copied structure. When their UUIDs
+   already exist in the destination graph, copy them under fresh UUIDs instead
+   of reparenting the source blocks; rewrite references inside the export to
+   point at those copies. *)
+let remap_existing_recursive_blocks (db : db) (export_map : value)
+    (uuids : SSet.t) : value =
+  let replacements =
+    SSet.fold
+      (fun u acc ->
+        match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+        | Some ent when not (is_page_e ent) ->
+            (u, Common_uuid.new_block_id ()) :: acc
+        | _ -> acc)
+      uuids []
+  in
+  remap_block_uuid_references replacements export_map
+
 (* cljs check-for-existing-entities *)
 let check_for_existing_entities (db : db) (export_map : value)
-    (import_options : export_options)
+    (import_options : export_options) ~(preserve_existing_blocks : bool)
     (property_conflicts : (string * BM.t * BM.t) list ref) : value =
   let mm = bm_of_value export_map in
   let import_to_existing_page_uuids = ref [] in
@@ -3439,16 +3611,40 @@ let check_for_existing_entities (db : db) (export_map : value)
   List.iter
     (fun (u, nu) -> Hashtbl.replace remapped_uuids u nu)
     (List.rev !import_to_existing_page_uuids);
-  postwalk
-    (fun v ->
-      match v with
-      | Vector [ Keyword "block/uuid"; Uuid u ]
-      | Vector [ Keyword "block/uuid"; String u ] ->
-          (match Hashtbl.find_opt remapped_uuids u with
-           | Some nu -> uuid_vec nu
-           | None -> v)
-      | _ -> v)
-    export_map'
+  let export_map'' =
+    postwalk
+      (fun v ->
+        match v with
+        | Vector [ Keyword "block/uuid"; Uuid u ]
+        | Vector [ Keyword "block/uuid"; String u ] ->
+            (match Hashtbl.find_opt remapped_uuids u with
+             | Some nu -> uuid_vec nu
+             | None -> v)
+        | _ -> v)
+      export_map'
+  in
+  (* A uuid-bearing copy of a block that already exists in the destination
+     graph is a reference to that block, not a request to recreate it. Treating
+     it as a copy would assert a fresh parent and move nested referenced blocks
+     to their page roots during same-graph imports. *)
+  if not preserve_existing_blocks then export_map''
+  else
+    postwalk
+      (fun v ->
+        match v with
+        | Map _ ->
+            let bm = bm_of_value v in
+            if truthy (bm_get bm "build/keep-uuid?") then
+              match bm_get_opt bm "block/uuid" with
+              | Some (Uuid u) | Some (String u) -> (
+                  match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+                  | Some ent when not (is_page_e ent) ->
+                      map_of_bm (bm_dissoc bm [ "build/keep-uuid?" ])
+                  | _ -> v)
+              | _ -> v
+            else v
+        | _ -> v)
+      export_map''
 
 (* cljs build-block-import-options *)
 let build_block_import_options (current_block : entity) (export_map : value) : value =
@@ -3584,12 +3780,35 @@ let build_datom_import (export_map : value) (db : db) : import_txs =
   in
   { init_tx = retract @ adds; block_props_tx = []; misc_tx = [] }
 
+let targetless_block_export (export_map : value) (current_block : entity option) :
+    bool =
+  match bm_get_opt (bm_of_value export_map) k_block, current_block with
+  | Some b, None when truthy b -> true
+  | _ -> false
+
+let targetless_block_import_error =
+  "Cannot import a block export without a target block"
+
 (* cljs build-import -> Ok txs | Error msg *)
-let build_import (export_map : value) (db : db) (current_block : entity option) :
-    (import_txs, string) Result.t =
+let build_import_gen ~(validate_only : bool) (export_map : value) (db : db)
+    (current_block : entity option) : (import_txs, string) Result.t =
   if datom_export export_map then Ok (build_datom_import export_map db)
+  else if (not validate_only) && targetless_block_export export_map current_block then
+    Error targetless_block_import_error
   else begin
     let mm = bm_of_value export_map in
+    let block_import =
+      match bm_get_opt mm k_block, current_block with
+      | Some b, Some _ when truthy b -> true
+      | _ -> false
+    in
+    let recursive_uuids =
+      if block_import then recursive_block_uuids export_map else SSet.empty
+    in
+    let export_map =
+      if block_import then remap_existing_recursive_blocks db export_map recursive_uuids
+      else export_map
+    in
     let export_map =
       match bm_get_opt mm k_block, current_block with
       | Some b, Some cb when truthy b ->
@@ -3611,10 +3830,7 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
         let added =
           add_ontology_for_include_namespaces db export_map
         in
-        map_of_bm
-          (bm_of_value
-             (merge_export_maps
-                [ map_of_bm base; added ]))
+        Clj_value.map_merge (map_of_bm base) added
       else export_map
     in
     let property_conflicts = ref [] in
@@ -3626,7 +3842,7 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
               | Some io ->
                   truthy (bm_get (bm_of_value io) "existing-pages-keep-properties?")
               | None -> false) })
-        property_conflicts
+        ~preserve_existing_blocks:block_import property_conflicts
     in
     if !property_conflicts <> [] then
       Error
@@ -3639,9 +3855,15 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       let init_tx, block_props_tx =
         Sqlite_build.build_blocks_tx (remove_namespaced_keys export_map)
       in
+      let is_local_graph_uuid kv =
+        match bm_get_opt (bm_of_value kv) "db/ident" with
+        | Some (Keyword "logseq.kv/local-graph-uuid") -> true
+        | _ -> false
+      in
       let misc =
         coll_items (bm_get (bm_of_value export_map) k_graph_files)
-        @ coll_items (bm_get (bm_of_value export_map) k_kv_values)
+        @ (coll_items (bm_get (bm_of_value export_map) k_kv_values)
+           |> List.filter (fun kv -> not (is_local_graph_uuid kv)))
         @ coll_items (bm_get (bm_of_value export_map) k_property_history)
       in
       Ok { init_tx; block_props_tx; misc_tx = misc }
@@ -3651,6 +3873,10 @@ let build_import (export_map : value) (db : db) (current_block : entity option) 
       in
       Ok { init_tx; block_props_tx; misc_tx = [] }
   end
+
+let build_import (export_map : value) (db : db) (current_block : entity option) :
+    (import_txs, string) Result.t =
+  build_import_gen ~validate_only:false export_map db current_block
 
 (* cljs import-tx-data *)
 let import_tx_data (txs : import_txs) : value list =
@@ -3807,7 +4033,7 @@ let validate_export (export_edn : value) : validate_result =
   try
     let conn = create_conn () in
     let db = Datascript.db conn in
-    let txs = build_import export_edn db None in
+    let txs = build_import_gen ~validate_only:true export_edn db None in
     validate_import_txs ~edn_label:"Exported EDN" txs db
   with e ->
     { valid_db = None

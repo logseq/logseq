@@ -190,3 +190,49 @@ let run_benchmark (cases : Wire.t list) (backends : backend list)
            backends)
        cases)
   >>= fun results -> pure (results, summarize_results results)
+
+(* Grade 3 identifies the intended destination. Lower grades affect DCG,
+   not navigation success. Unjudged rows receive no gain. *)
+type evaluation =
+  { candidate_recall : float option
+  ; hit_at_1 : float option
+  ; mrr_at_10 : float option
+  ; ndcg_at_10 : float option
+  ; recall_at_10 : float option
+  ; empty_error : bool
+  ; valid_empty : bool
+  ; unexpected_results : bool
+  }
+
+let evaluate ~candidates ~visible ~grades ~exhaustive =
+  let intended = List.filter_map (function id, 3 -> Some id | _ -> None) grades in
+  let relevant = List.filter_map (fun (id, g) -> if g > 0 then Some id else None) grades in
+  let top = List.take 10 visible in
+  let scores = score_results top intended 10 in
+  let dcg gains =
+    List.take 10 gains
+    |> List.mapi (fun i g ->
+         ((2. ** float_of_int g) -. 1.) *. log 2. /. log (float_of_int (i + 2)))
+    |> List.fold_left ( +. ) 0.
+  in
+  let ideal = dcg (List.map snd grades |> List.sort (Fun.flip compare)) in
+  let seen = Hashtbl.create 10 in
+  let gain id =
+    if Hashtbl.mem seen id then 0
+    else begin
+      Hashtbl.add seen id ();
+      Option.value (List.assoc_opt id grades) ~default:0
+    end
+  in
+  let navigation x = if intended = [] then None else Some x in
+  { candidate_recall = navigation (score_results candidates intended 10).recall
+  ; hit_at_1 = navigation (if scores.recall_at_1 > 0. then 1. else 0.)
+  ; mrr_at_10 = navigation scores.mrr
+  ; ndcg_at_10 = if ideal = 0. then None else Some (dcg (List.map gain top) /. ideal)
+  ; recall_at_10 =
+      if exhaustive && relevant <> [] then Some (score_results top relevant 10).recall
+      else None
+  ; empty_error = relevant <> [] && visible = []
+  ; valid_empty = relevant = [] && visible = []
+  ; unexpected_results = relevant = [] && visible <> []
+  }

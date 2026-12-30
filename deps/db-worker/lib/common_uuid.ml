@@ -174,7 +174,14 @@ let new_block_id () : string =
 
 (* common-uuid/gen-journal-template-block — persistent uuid for a
    journal's template block. *)
-let gen_journal_template_block (journal_uuid : string) (template_block_uuid : string)
-    : string =
-  "00000005-" ^ String.sub journal_uuid 9 14
+let gen_journal_template_block ?(copy = 0) (journal_uuid : string)
+    (template_block_uuid : string) : string =
+  (* The fourth group of a journal UUID is 0000. Keep the original ID for
+     the first copy and distinguish repeated sources in nested templates. *)
+  let group =
+    if copy = 0 then String.sub journal_uuid 19 4
+    else if copy > 0 && copy <= 0xffff then Printf.sprintf "%04x" copy
+    else invalid_arg "Invalid journal template copy index"
+  in
+  "00000005-" ^ String.sub journal_uuid 9 10 ^ group
   ^ String.sub template_block_uuid 23 (String.length template_block_uuid - 23)

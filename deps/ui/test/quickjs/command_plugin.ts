@@ -6,6 +6,19 @@ let invoked = 0
 void logseq.ready(async () => {
   if (++activated !== 1) throw new Error('Repeated activation')
   const register = logseq.Commands.registerEditorCommand
+  const received: unknown[] = []
+  await logseq.App.registerCommandPalette({ key: 'clip', label: 'Clip' }, context => {
+    received.push(context?.pid, context?.key, context?.args[0])
+    logseq.provideModel({ clip: payload => received.push(payload) })
+  })
+  await register({ key: 'check-links', label: 'Check links' }, () => {
+    const expected = ['command-probe', 'clip', 'payload', 'a + %20 中', null]
+    if (JSON.stringify(received) !== JSON.stringify(expected))
+      throw Error('Unexpected external calls: ' + JSON.stringify(received))
+    return []
+  })
+  let windowUpdates = 0
+  let stopWindow: () => Promise<void>
   let tagged = false
   let changed = false
   let disposedCalled = false
@@ -38,6 +51,17 @@ void logseq.ready(async () => {
     await editor.addTagExtends(tag.uuid, parent.uuid)
     await editor.removeTagExtends(tag.uuid, parent.uuid)
     await editor.addTagProperty(tag.uuid, 'rating')
+    const blockId = (await editor.getBlock(block.uuid))!.id!
+    stopWindow = await logseq.DB.watchQuery({
+      query: '[:find ?e ?title :in $ ?e :where [?e :block/title ?title]]',
+      inputs: [blockId], limit: 1,
+    }, update => {
+      if (windowUpdates === 0 && (!update.reset || update.rows[0]?.[1] !== 'plain title'))
+        throw Error('initial query projection')
+      if (windowUpdates === 1 && update.rows[0]?.[1] !== 'updated projection')
+        throw Error('changed query projection')
+      windowUpdates++
+    })
     const off = logseq.DB.onChanged(() => { disposedCalled = true })
     off()
     const stop = logseq.DB.onChanged(({ txData }) => {
@@ -77,6 +101,36 @@ void logseq.ready(async () => {
       const fields = await editor.getBlockProperties(block.uuid)
       if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
     }
+    await editor.upsertProperty('scheduled_at', { type: 'datetime', cardinality: 'one' })
+    const scheduledMs = 1735430400000
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', scheduledMs)
+    const dtFields = await editor.getBlockProperties(block.uuid)
+    if (dtFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs)
+      throw Error('missing datetime value')
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', [scheduledMs + 1])
+    const updatedFields = await editor.getBlockProperties(block.uuid)
+    if (updatedFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs + 1)
+      throw Error('datetime array assignment failed')
+    await editor.removeBlockProperty(block.uuid, 'scheduled_at')
+    await editor.removeProperty('scheduled_at')
+    for (const [type, suffix] of [['date', '113'], ['asset', '117']] as const) {
+      const target = await editor.getBlock(`00000000-0000-0000-0000-000000000${suffix}`)
+      if (!target?.id) throw Error('missing ' + type + ' fixture')
+      const key = 'example-' + type
+      await editor.upsertProperty(key, { type, cardinality: 'one' })
+      try {
+        await editor.upsertBlockProperty(block.uuid, key, target.id + 0.5, { entityId: true })
+        throw Error('accepted fractional ' + type + ' ID')
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'Invalid_request') throw error
+      }
+      await editor.upsertBlockProperty(block.uuid, key, target.id, { entityId: true })
+      const stored = await logseq.DB.q(
+        `[:find ?v . :in $ ?b :where [?b :plugin.property.command-probe/${key} ?v]]`, blockId
+      )
+      if (stored !== target.id) throw Error('wrong ' + type + ' reference')
+      await editor.removeProperty(key)
+    }
     const bulk = await editor.createTag('BulkTag', {
       tagProperties: [
         { name: 'bulk_score', schema: { type: 'number', cardinality: 'one' } },
@@ -95,9 +149,50 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!builtinRejected) throw Error('built-in tag mutation allowed')
+    const taskTag = await editor.getTag(':logseq.class/Task')
+    if (!taskTag?.uuid) throw Error('missing built-in Task tag')
+    await editor.addBlockTag(block.uuid, taskTag.uuid)
+    if (!(await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not attached')
+    await editor.removeBlockTag(block.uuid, taskTag.uuid)
+    if ((await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not removed')
+    const privateTagAddRejected = await editor
+      .addBlockTag(block.uuid, ':logseq.class/Journal')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagAddRejected) throw Error('private built-in tag attach allowed')
+    const privateTagRemoveRejected = await editor
+      .removeBlockTag(page.uuid, ':logseq.class/Page')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagRemoveRejected) throw Error('private built-in tag detach allowed')
+    for (const structural of [':logseq.class/Comments', ':logseq.class/Comment', ':logseq.class/Code-block']) {
+      const addRejected = await editor
+        .addBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!addRejected) throw Error('structural built-in tag attach allowed: ' + structural)
+      const removeRejected = await editor
+        .removeBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!removeRejected) throw Error('structural built-in tag detach allowed: ' + structural)
+    }
+    await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })
   await register({ key: 'schema-check', label: 'Check DB events' }, async () => {
+    if (windowUpdates !== 2) throw Error('Unexpected projection count ' + windowUpdates)
+    await stopWindow()
     if (!tagged || !changed || disposedCalled) throw Error('DB subscription contract')
     return []
   })

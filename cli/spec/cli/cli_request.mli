@@ -2,6 +2,7 @@ type parsed_command =
   | Version
   | Graph of Graph.parsed
   | List of List_command.parsed
+  | Batch of string
   | Upsert of Upsert.parsed
   | Remove of Remove.parsed
   | Search of Search.parsed

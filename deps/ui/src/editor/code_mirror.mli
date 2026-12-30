@@ -45,8 +45,9 @@ val mount_async :
   instance_key:string -> string -> D.el -> unit
 val unmount : string -> unit
 val set_line_wrap_override : string -> bool -> unit
+val language_label : string -> string
 val open_lang_picker : string -> unit
-val copy_button : string -> unit
+val copy_button : instance_key:string -> unit
 val attach_file_editor :
   on_change:(string -> unit) ->
   on_commit:(string -> unit) -> unit -> unit -> unit

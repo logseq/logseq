@@ -2,8 +2,12 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
 
+let retry_pane ~id:_ ~key:_ = ()
+let workspace_changed () = ()
+let sync_panes ~repo:_ _ = ()
 let portable_surfaces () : portable_surface list = []
 let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(_ : string)
     ~slot:(_ : int) ~args:(_ : Json.t) (_ : Plugin_broker.services) (_ : Plugin_broker.read_services) =
@@ -701,8 +705,8 @@ let block_hook_key u =
   "hook:db:block_"
   ^ String.map (fun c -> if c = '-' then '_' else c) u
 
-let block_hook_installed u =
-  match Hashtbl.find_opt plugin_hooks (block_hook_key u) with
+let has_hook key =
+  match Hashtbl.find_opt plugin_hooks key with
   | Some m -> Hashtbl.length m > 0
   | None -> false
 
@@ -841,47 +845,32 @@ let fire_db_hooks (payload : Wire.t) =
         | _ -> []
       in
       (* cljs gates on (seq blocks) and (<= count 1000) *)
-      if blocks <> [] && List.length blocks <= 1000 then (
-        let tx_meta_j =
-          Option.value
-            (Option.map (fun w -> Sdk_json.to_js (Sdk_convert.json_of_wire ~camel:true w)) tx_meta)
-            ~default:(Js.Json.object_ (Js.Dict.empty ()))
-        in
-        let blocks_j =
-          Js.Json.array
-            (Array.of_list
-               (List.map
-                  (fun (_, b) -> Sdk_json.to_js (Sdk_convert.json_of_wire ~camel:true b))
-                  blocks))
-        in
-        let deleted =
-          match Wire.get delta "deleted" with
-          | Some (Wire.Map kvs) ->
-              List.filter_map
-                (fun (k, _) ->
-                  match k with Wire.Uuid u -> Some u | _ -> None)
-                kvs
-          | _ -> []
-        in
-        let p = Js.Dict.empty () in
-        Js.Dict.set p "blocks" blocks_j;
-        Js.Dict.set p "deletedBlockUuids"
-          (Js.Json.array (Array.of_list (List.map jstr_ deleted)));
-        Js.Dict.set p "txData" (Js.Json.array [||]);
-        Js.Dict.set p "txMeta" tx_meta_j;
-        hook_db "changed" (Js.Json.object_ p) Js.Json.null;
-        List.iter
-          (fun (k, b) ->
-            match k with
-            | Wire.Uuid u when block_hook_installed u ->
-                let bp = Js.Dict.empty () in
-                Js.Dict.set bp "block"
-                  (Sdk_json.to_js (Sdk_convert.json_of_wire ~camel:true b));
-                Js.Dict.set bp "txData" (Js.Json.array [||]);
-                Js.Dict.set bp "txMeta" tx_meta_j;
-                hook_db ("block:" ^ u) (Js.Json.object_ bp) Js.Json.null
-            | _ -> ())
-          blocks))
+      if Hashtbl.length plugin_hooks > 0 && blocks <> [] && List.length blocks <= 1000 then (
+        let tx_data = lazy (match Wire.get payload "tx-data" with
+          | Some (Wire.Array datoms) -> Sdk_json.to_js (Sdk_convert.tx_data_json datoms)
+          | _ -> Js.Json.array [||]) in
+        let tx_meta_j = lazy (match tx_meta with
+          | Some meta -> Sdk_json.to_js (Sdk_convert.json_of_wire meta)
+          | None -> Js.Json.object_ (Js.Dict.empty ())) in
+        let emit name fields =
+          let p = Js.Dict.fromList fields in
+          Js.Dict.set p "txData" (Lazy.force tx_data);
+          Js.Dict.set p "txMeta" (Lazy.force tx_meta_j);
+          hook_db name (Js.Json.object_ p) Js.Json.null in
+        let block_json b = Sdk_json.to_js (Sdk_convert.json_of_wire b) in
+        if has_hook "hook:db:changed" then begin
+          let deleted = match Wire.get delta "deleted" with
+            | Some (Wire.Map kvs) ->
+                List.filter_map (function Wire.Uuid u, _ -> Some (jstr_ u) | _ -> None) kvs
+            | _ -> [] in
+          emit "changed"
+            ["blocks", Js.Json.array (Array.of_list (List.map (fun (_, b) -> block_json b) blocks));
+             "deletedBlockUuids", Js.Json.array (Array.of_list deleted)]
+        end;
+        List.iter (function
+          | Wire.Uuid u, b when has_hook (block_hook_key u) ->
+              emit ("block:" ^ u) ["block", block_json b]
+          | _ -> ()) blocks))
   | _ -> ()
 
 (* cljs hook-plugin-app :route-changed — payload mirrors the cljs route
@@ -890,7 +879,7 @@ let fire_route_changed (route : Model.route) =
   let template =
     match route with
     | Model.Home -> "home"
-    | Model.Page _ | Model.Block_zoom _ -> "page"
+    | Model.Page _ | Model.Page_block _ | Model.Block_zoom _ -> "page"
     | Model.Journals -> "journals"
     | Model.Library -> "library"
     | Model.All_pages -> "all-pages"

@@ -31,16 +31,13 @@ val hit_row :
   x:float -> y:float -> (Ui_services.el * 'a) list -> 'a option
 module Preview :
   sig
-    type preview_frame = {
-      label : string;
-      x : float;
-      y : float;
-      visible : bool;
-    }
-    val layer : (preview_frame Signal.state * (unit -> unit)) option ref
     val show : label:string -> x:float -> y:float -> unit
     val hide : unit -> unit
-    val view : flush:(unit -> unit) -> Lui_elements.t
+    val view :
+      flush:(unit -> unit) ->
+      font_family:(apple:bool -> unit -> string) ->
+      text_width:(font_family:string -> font_size:string -> string list -> float option) ->
+      Lui_elements.t
   end
 val marker :
   ?left:float ->
@@ -51,12 +48,14 @@ module Pointer :
       mutable cancel : unit -> unit;
       mutable dragged : bool;
       mutable serial : int;
+      mutable release_click : (unit -> unit) option;
     }
     val create : unit -> session
     val cancel : session -> unit
     val dragged : session -> bool
     val reset : session -> unit
     val start :
+      ?ghost:bool ->
       session ->
       distance:float ->
       x:float ->

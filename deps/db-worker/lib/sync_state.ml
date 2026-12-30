@@ -107,8 +107,10 @@ type client =
   ; pending_journal_request : journal_request option ref
   ; upload_request : upload_request option ref
   ; last_sync_error : Wire.t option ref
+  ; mutable ws_target : (string * string option) option
   ; reconnect : reconnect_state ref
   ; stale_kill_timer : Timers.timer option ref
+  ; repair_retry_timer : Timers.timer option ref
   ; last_ws_message_ts : Time.monotonic_ms ref
   ; online_users : Wire.t list ref
   ; ws_state : ws_state ref
@@ -135,8 +137,10 @@ let new_client repo : client =
   ; pending_journal_request = ref None
   ; upload_request = ref None
   ; last_sync_error = ref None
+  ; ws_target = None
   ; reconnect = ref { attempt = 0; timer = None }
   ; stale_kill_timer = ref None
+  ; repair_retry_timer = ref None
   ; last_ws_message_ts = ref (Time.monotonic_now ())
   ; online_users = ref []
   ; ws_state = ref Ws_closed
@@ -204,6 +208,10 @@ let enqueue_catching queue task ~on_error =
    the client_ops tables. cljs db_core opens it at create-or-open-db; here it
    is opened lazily beside the graph db file. *)
 let client_ops_conns : (string, Sqlite.db) Hashtbl.t = Hashtbl.create 7
+let client_ops_close_hooks : (Sqlite.db -> unit) list ref = ref []
+
+let register_client_ops_close_hook hook =
+  client_ops_close_hooks := hook :: !client_ops_close_hooks
 
 let db_dir = Root_dir.worker_db_dir
 
@@ -259,6 +267,7 @@ let close_client_ops_conn repo =
   match Hashtbl.find_opt client_ops_conns repo with
   | Some db ->
       Hashtbl.remove client_ops_conns repo;
+      List.iter (fun hook -> hook db) !client_ops_close_hooks;
       (try Sqlite.close db
        with exn ->
          Pending_closes.note repo db;

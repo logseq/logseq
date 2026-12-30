@@ -257,6 +257,35 @@ let paragraph_block (block : value) : bool =
 let timestamp_block (block : value) : bool =
   match block with Vector (String "Timestamp" :: _) -> true | _ -> false
 
+(* Mldoc groups "#Red、#Blue" as one Tag and can append punctuation to a
+   bracketed link. Split bare names, keeping the link itself intact. *)
+let split_bare_tags = function
+  | Vector [String "Tag"; Vector [Vector [String ("Link" | "Nested_link"); _] as link;
+                                   Vector [String "Plain"; String punctuation]]]
+    when String_scan.starts_with punctuation Common_util.ideographic_comma ->
+      Vector [String "Tag"; Vector [link]]
+  | Vector [String "Tag"; Vector [Vector [String "Plain"; String text]]]
+    when String_scan.contains text Common_util.ideographic_comma ->
+      let comma = Common_util.ideographic_comma in
+      let n = String.length text in
+      let rec scan start i acc =
+        if i < n && not (String_scan.match_at text i comma) then scan start (i + 1) acc
+        else
+          let acc =
+            if start = i || (start <> 0 && text.[start] <> '#') then acc
+            else
+              let name_start = if start = 0 then 0 else start + 1 in
+              if name_start = i then acc
+              else
+                let name = String.sub text name_start (i - name_start) in
+                Vector [String "Tag"; Vector [Vector [String "Plain"; String name]]] :: acc
+          in
+          if i = n then Vector (List.rev acc)
+          else let next = i + String.length comma in scan next next acc
+      in
+      scan 0 0 []
+  | node -> node
+
 (* gp-block/get-tag *)
 let get_tag (block : value) : string option =
   match block with
@@ -279,6 +308,39 @@ let get_tag (block : value) : string option =
     in
     Some (String.concat "" parts)
   | _ -> None
+
+(* Only rewrite source spans that mldoc classified as tags. Its fast
+   parser returns plain nodes without byte positions for simple text. *)
+let map_tag_tokens title rewrite =
+  let fields = Gp_mldoc.default_config_map "markdown" in
+  let config = Json.stringify
+    (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields)) in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let copied = ref 0 and cursor = ref 0 in
+  let tag start stop =
+    Buffer.add_substring output title !copied (start - !copied);
+    Buffer.add_string output (rewrite (String.sub title start (stop - start)));
+    copied := stop
+  in
+  Gp_mldoc.inline_to_edn title config
+  |> List.iter (function
+    | Vector [Vector (String "Tag" :: _); (Map _ as pos)] ->
+        let offset key = source.offset (Option.get (Clj_value.map_get_int pos key)) in
+        tag (offset "start_pos") (offset "end_pos")
+    | Vector [String "Break_Line"] -> incr cursor
+    | node ->
+        match get_tag node with
+        | Some name ->
+            let token = "#" ^ name in
+            let stop = !cursor + String.length token in
+            if String_scan.match_at title !cursor token then tag !cursor stop;
+            cursor := stop
+        | None ->
+            Option.iter (fun text -> cursor := !cursor + String.length text)
+              (Gp_mldoc.inline_ast_to_source node));
+  Buffer.add_substring output title !copied (String.length title - !copied);
+  Buffer.contents output
 
 (* gp-block/inline-nodes->plain-text — tree-seq over sequential nodes,
    collecting the second element of Plain/Spaces/Verbatim/Code nodes. *)
@@ -528,6 +590,18 @@ let extract_block_refs ~db_graph_mode (nodes : value list) : value list =
   |> List.filter Common_util.uuid_string
   |> List.map (fun id -> Vector [ Keyword "block/uuid"; Uuid id ])
 
+(* Keep the first position of each key and the last value, as in cljs maps. *)
+let dedup_last_by key items =
+  let latest = Hashtbl.create 7 in
+  let keys =
+    List.fold_left (fun keys item ->
+      let k = key item in
+      let keys = if Hashtbl.mem latest k then keys else k :: keys in
+      Hashtbl.replace latest k item;
+      keys) [] items
+  in
+  List.rev_map (Hashtbl.find latest) keys
+
 (* extract-properties result *)
 type extract_properties_result =
   { properties : (attr * value) list
@@ -583,6 +657,11 @@ let extract_properties ~db_graph_mode (properties : value list)
                  None
                end
              | _ -> None)
+    in
+    let triples =
+      if List.assoc_opt "format" user_config = Some (String "org") then
+        dedup_last_by (fun (k, _, _, _) -> k) triples
+      else triples
     in
     let as_triples = List.map (fun (k, v, mldoc_ast, _orig) ->
         Vector [ Keyword k; v; mldoc_ast ]) triples in
@@ -857,6 +936,7 @@ let with_page_refs_and_tags (block : Block_map.t) db (date_formatter : string op
       ignore
         (prewalk
            (fun form ->
+             let form = split_bare_tags form in
              let is_custom_query =
                match form with
                | Vector (String "Custom" :: String "query" :: _) -> true
@@ -1050,9 +1130,37 @@ type extract_options =
       string -> value list -> string -> extract_options -> string option list option
   ; skip_journal : bool }
 
+let property_source_ranges pos_meta =
+  let positions =
+    match Clj_value.map_get_opt pos_meta "source-ranges" with
+    | Some ranges -> Clj_value.coll_items ranges
+    | None -> [ pos_meta ]
+  in
+  List.filter_map
+    (fun pos ->
+      match Clj_value.map_get_int pos "start_pos", Clj_value.map_get_int pos "end_pos" with
+      | Some start_pos, Some end_pos when start_pos >= 0 && end_pos > start_pos ->
+        Some (start_pos, end_pos)
+      | _ -> None)
+    positions
+
+let slice_without_ranges source end_pos ranges =
+  let rec collect cursor parts = function
+    | [] -> String.concat "" (List.rev (Gp_utf8.slice source cursor ?end_:end_pos () :: parts))
+    | (start, stop) :: rest ->
+      let parts =
+        if start <= cursor then parts
+        else Gp_utf8.slice source cursor ~end_:start () :: parts
+      in
+      collect (max cursor stop) parts rest
+  in
+  let within (_, stop) = match end_pos with None -> true | Some limit -> stop <= limit in
+  collect 0 [] (List.sort compare (List.filter within ranges))
+
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (pre_block_properties : extract_properties_result)
+    (property_ranges : (int * int) list)
     (encoded_content : Gp_utf8.source) (opts : extract_options) : Block_map.t list =
   let first_block = List.nth_opt blocks 0 in
   let first_block_start_pos =
@@ -1067,8 +1175,6 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (match first_block_start_pos with Some p -> p > 0 | None -> false)
     || blocks = []
   then
-    let start_pos = match first_block_start_pos with Some p -> p | None -> 0 in
-    let content = Gp_utf8.slice encoded_content 0 ~end_:start_pos () in
     let id = get_custom_id_or_new_id pre_block_properties.properties in
     let property_refs =
       List.filter_map
@@ -1088,9 +1194,21 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
         | Some _ -> false
         | None -> true
       in
+      let title =
+        if opts.export_to_db_graph_flag then
+          Unicode.trim
+            (slice_without_ranges encoded_content first_block_start_pos
+               property_ranges)
+        else Gp_utf8.slice encoded_content 0 ?end_:first_block_start_pos ()
+      in
+      let ast_blocks_field =
+        if opts.export_to_db_graph_flag then
+          [ "block.temp/ast-blocks", List body ]
+        else []
+      in
       let b : Block_map.t =
         [ "block/uuid", Uuid id
-        ; "block/title", String content
+        ; "block/title", String title
         ; "block/level", Int64 1L
         ; "block/properties",
           Map (List.map (fun (k, v) -> (Keyword k, v)) pre_block_properties.properties)
@@ -1107,6 +1225,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
         ; "block/pre-block?", Bool heading_prop
         ; "block/macros", extract_macros_from_ast body
         ; "block.temp/ast-body", List body ]
+        @ ast_blocks_field
       in
       let b =
         let b' =
@@ -1463,15 +1582,27 @@ let extract_blocks (ast : value list) (content : string) (format : string)
   let encoded_content = Gp_utf8.encode content in
   let all_blocks = List.rev ast in
   let ast_blocks = all_blocks in
-  let headings, body, pre_block_properties =
+  let parse_properties entries =
+    match extract_properties ~db_graph_mode:opts.db_graph_mode entries
+            (("format", String format) :: opts.user_config) with
+    | None -> empty_properties_result
+    | Some props ->
+      (* File graphs treat filetags as built-in. DB imports store its raw
+         value on a user property, which needs a property page. *)
+      if opts.export_to_db_graph_flag && format = "org"
+         && List.mem_assoc "filetags" props.properties then
+        { props with page_refs = "filetags" :: props.page_refs }
+      else props
+  in
+  let headings, body, pre_block_properties, pre_block_property_ranges =
     (* `consumed` accumulates the ast blocks seen since the last heading, in
        reverse order — the cljs `(take prev-block-num (drop ... all-blocks))`
        slice without an O(n) list scan per heading. *)
-    let rec loop headings ast_blocks block_idx timestamps properties body
-        consumed prev_block_num =
+    let rec loop headings ast_blocks block_idx timestamps properties
+        property_ranges property_run body consumed prev_block_num =
       match ast_blocks with
       | [] ->
-        (sanity_blocks_data headings, List.rev body, properties)
+        (sanity_blocks_data headings, List.rev body, parse_properties properties, property_ranges)
       | pair :: rest ->
         let ast_block, pos_meta =
           match pair with
@@ -1486,23 +1617,23 @@ let extract_blocks (ast : value list) (content : string) (format : string)
         if paragraph_timestamp_block ast_block then
           let ts = extract_timestamps ast_block in
           loop headings rest (block_idx + 1) (List.rev_append ts timestamps)
-            properties body consumed' (prev_block_num + 1)
+            properties property_ranges false body consumed' (prev_block_num + 1)
         else if Gp_property.properties_ast ast_block then
           let props_list =
             match ast_block with
             | Vector [ _; props ] | List [ _; props ] -> Clj_value.coll_items props
             | _ -> []
           in
-          let properties =
-            match
-              extract_properties ~db_graph_mode:opts.db_graph_mode props_list
-                (("format", String format) :: opts.user_config)
-            with
-            | Some r -> r
-            | None -> empty_properties_result
+          let ranges = property_source_ranges pos_meta in
+          (* The reverse walk prepends directives to the adjacent Org drawer.
+             Parse them together so the later value wins for duplicate keys. *)
+          let properties, property_ranges =
+            if property_run && format = "org" then
+              props_list @ properties, ranges @ property_ranges
+            else props_list, ranges
           in
-          loop headings rest (block_idx + 1) timestamps properties body
-            consumed' (prev_block_num + 1)
+          loop headings rest (block_idx + 1) timestamps properties
+            property_ranges true body consumed' (prev_block_num + 1)
         else if heading_block ast_block then
           let cut_multiline =
             opts.export_to_db_graph_flag && prev_block_num = 0
@@ -1556,7 +1687,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
                 opts.export_to_db_graph_flag && has_deadline }
           in
           let block' =
-            construct_block ast_block properties (List.rev timestamps)
+            construct_block ast_block (parse_properties properties) (List.rev timestamps)
               (List.rev body) encoded_content format pos_meta' opts'
           in
           let block'' =
@@ -1565,17 +1696,17 @@ let extract_blocks (ast : value list) (content : string) (format : string)
               ("block.temp/ast-blocks", List (ast_block :: List.rev body)) :: block'
             else ("macros", extract_macros_from_ast (ast_block :: List.rev body)) :: block'
           in
-          loop (block'' :: headings) rest (block_idx + 1) [] empty_properties_result
-            [] [] 0
+          loop (block'' :: headings) rest (block_idx + 1) [] []
+            [] false [] [] 0
         else
           loop headings rest (block_idx + 1) timestamps properties
-            (ast_block :: body) consumed' (prev_block_num + 1)
+            property_ranges false (ast_block :: body) consumed' (prev_block_num + 1)
     in
-    loop [] ast_blocks 0 [] empty_properties_result [] [] 0
+    loop [] ast_blocks 0 [] [] [] false [] [] 0
   in
   let result =
     with_pre_block_if_exists headings body pre_block_properties
-      encoded_content opts
+      pre_block_property_ranges encoded_content opts
   in
   List.map
     (fun b -> List.filter (fun (k, _) -> k <> "block/meta") b)
@@ -1588,18 +1719,9 @@ type wpo_frame =
   ; f_level : int
   ; f_indent : int }
 
-let with_parent_and_order (page_id : value) (blocks : Block_map.t list)
+let with_parents (page_id : value) (blocks : Block_map.t list)
     : Block_map.t list =
-  let is_macro b =
-    match Block_map.attr_value b "block/type" with
-    | Some (String "macro") -> true
-    | _ -> false
-  in
-  let rec split_with acc = function
-    | b :: rest when not (is_macro b) -> split_with (b :: acc) rest
-    | rest -> (List.rev acc, rest)
-  in
-  let normal_blocks, other_blocks = split_with [] blocks in
+  let normal_blocks = blocks in
   let result =
     let rec loop remaining frames result =
       match remaining with
@@ -1669,9 +1791,20 @@ let with_parent_and_order (page_id : value) (blocks : Block_map.t list)
       [ { f_ref = page_id; f_parent = None; f_level = 0; f_indent = 0 } ]
       []
   in
-  let result =
-    List.map
+  result
+
+let with_parent_and_order page_id blocks =
+  let is_macro b =
+    match Block_map.attr_value b "block/type" with
+    | Some (String "macro") -> true
+    | _ -> false
+  in
+  let rec split_with acc = function
+    | b :: rest when not (is_macro b) -> split_with (b :: acc) rest
+    | rest -> (List.rev acc, rest)
+  in
+  let normal_blocks, other_blocks = split_with [] blocks in
+  let result = with_parents page_id normal_blocks |> List.map
       (fun b -> Block_map.put b "block/order" (String (Db_order.gen_key_from_max ())))
-      result
   in
   result @ other_blocks

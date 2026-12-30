@@ -155,8 +155,30 @@ let test_get_class_objects_dedupes_inherited_tags () =
      = List.sort compare (Db_class.get_class_object_ids db parent_id))
 
 (* (deftest get-class-object-ids-does-not-hydrate-each-object-test ...)
-   SKIPPED — cljs asserts on d/entity call count via with-redefs; no OCaml
-   equivalent. *)
+   Ldb.entity_lookups is the established OCaml equivalent of the cljs
+   with-redefs d/entity counter (also used by view_test ports). *)
+let test_get_class_object_ids_does_not_hydrate_each_object () =
+  let pages =
+    List.init 80
+      (fun idx ->
+        { page =
+            { default_page with
+              pg_title = Some (Printf.sprintf "Object %d" idx);
+              pg_tags = [ "Parent" ] };
+          blocks = [] })
+  in
+  let conn =
+    create_conn_with_blocks
+      ~classes: [ "Parent", { default_class with c_title = Some "Parent" } ]
+      ~pages_and_blocks:pages ()
+  in
+  let db = db_of conn in
+  let parent_id = (ident_ent_exn db "user.class/Parent").id in
+  Ldb.entity_lookups := 0;
+  let ids = Db_class.get_class_object_ids db parent_id in
+  check "get-class-object-ids-does-not-hydrate count" (List.length ids = 80);
+  check "get-class-object-ids-does-not-hydrate no entity lookups"
+    (!Ldb.entity_lookups = 0)
 
 (* (deftest get-class-objects-filters-hidden-objects-test ...) *)
 let test_get_class_objects_filters_hidden_objects () =
@@ -411,6 +433,15 @@ let test_recur_replace_uuid_in_block_title () =
      = Some (Printf.sprintf "see ((%s))" uuid_a));
   let missing_uuid = "99999999-9999-9999-9999-999999999999" in
   let missing_ref = Page_ref.to_page_ref missing_uuid in
+  let b =
+    content_entity
+      ~block_title:("🚀#" ^ id_ref_a ^ id_ref_b ^ missing_ref ^ "#" ^ id_ref_c ^ "尾")
+      ~block_refs:[ uuid_a; uuid_b; uuid_c ]
+      ~entities:[ uuid_a, "标签", []; uuid_b, "🌳", []; uuid_c, "a b", [] ]
+  in
+  check "recur-replace preserves adjacent tags, unresolved refs and Unicode spans"
+    (Db_content.recur_replace_uuid_in_block_title b
+     = Some ("🚀#标签[[🌳]]" ^ missing_ref ^ "#[[a b]]尾"));
   let b =
     content_entity ~block_title:(missing_ref ^ " " ^ id_ref_a)
       ~block_refs:[ uuid_a ]
@@ -1137,6 +1168,19 @@ let test_cards_query_includes_classes_extending_card () =
 let empty_ctx : Db_inputs.context =
   { current_block_uuid = None; current_page_fn = (fun () -> None) }
 
+let test_input_time_dispatch_edges () =
+  List.iter
+    (fun (input, expected) ->
+      check ("today-time dispatch " ^ input)
+        (Db_inputs.match_today_time input = expected))
+    [ "today-start", true; "today-end", true; "today-12", true
+    ; "today-123", false; "today-1234", true; "today-12345", false
+    ; "today-123456", true; "today-123456789", true; "x-today-12", false ];
+  check "offset time units parse HHMM"
+    (Db_inputs.get_ts_units "+" "1330" = (13, 30, 0, 0));
+  check "offset time units parse HHMMSSmmm"
+    (Db_inputs.get_ts_units "+" "133045123" = (13, 30, 45, 123))
+
 (* (deftest resolve-input-for-page-and-block-inputs ...) *)
 let test_resolve_input_for_page_and_block_inputs () =
   let conn =
@@ -1334,6 +1378,7 @@ let test_resolve_input_for_relative_date_queries () =
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "create-db-ident-from-name" `Quick test_create_db_ident_from_name;
     Alcotest.test_case "get-class-objects-dedupes-inherited-tags-test" `Quick test_get_class_objects_dedupes_inherited_tags;
+    Alcotest.test_case "get-class-object-ids-does-not-hydrate-each-object-test" `Quick test_get_class_object_ids_does_not_hydrate_each_object;
     Alcotest.test_case "get-class-objects-filters-hidden-objects-test" `Quick test_get_class_objects_filters_hidden_objects;
     Alcotest.test_case "get-class-objects-includes-hide-by-default-properties-test" `Quick test_get_class_objects_includes_hide_by_default_properties;
     Alcotest.test_case "private-create-page-tag-test" `Quick test_private_create_page_tag;
@@ -1355,6 +1400,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "ref-property-rule" `Quick test_ref_property_rule;
     Alcotest.test_case "property-rule" `Quick test_property_rule;
     Alcotest.test_case "tags-test" `Quick test_tags;
+    Alcotest.test_case "input-time-dispatch-edges" `Quick test_input_time_dispatch_edges;
     Alcotest.test_case "resolve-input-for-page-and-block-inputs" `Quick test_resolve_input_for_page_and_block_inputs;
     Alcotest.test_case "resolve-input-for-journal-date-inputs" `Quick test_resolve_input_for_journal_date_inputs;
     Alcotest.test_case "resolve-input-for-query-page" `Quick test_resolve_input_for_query_page;

@@ -164,9 +164,35 @@ let test_config () =
   (match (try ignore (Native_server_config.load ~path:malformed ()); `Loaded with _ -> `Failed) with
    | `Failed -> ()
    | `Loaded -> failwith "malformed server config loaded successfully");
+  let legacy_port = path ^ ".legacy-port" in
+  let oc = open_out legacy_port in
+  output_string oc
+    "{:server/host \"127.0.0.1\" :server/port \"12315\" :server/autostart true :server/mcp-enabled? true}";
+  close_out oc;
+  let loaded_legacy = Native_server_config.load ~path:legacy_port () in
+  check
+    (loaded_legacy.port = 12315 && loaded_legacy.autostart && loaded_legacy.mcp_enabled)
+    "legacy string server/port did not load";
+  let normalized =
+    Native_server_config.save_patch ~path:legacy_port
+      { Native_server_config.empty_patch with patch_mcp_enabled = Some false }
+  in
+  check
+    (normalized.port = 12315 && not normalized.mcp_enabled)
+    "save_patch failed on legacy string server/port";
+  let invalid_string_port = path ^ ".invalid-string-port" in
+  let oc = open_out invalid_string_port in
+  output_string oc "{:server/port \"not-a-port\"}";
+  close_out oc;
+  (match
+     (try ignore (Native_server_config.load ~path:invalid_string_port ()); `Loaded
+      with _ -> `Failed)
+   with
+   | `Failed -> ()
+   | `Loaded -> failwith "non-numeric string server/port loaded successfully");
   let mistyped = path ^ ".mistyped" in
   let oc = open_out mistyped in
-  output_string oc "{:server/port \"12315\" :server/autostart \"true\"}";
+  output_string oc "{:server/port \"not-a-port\" :server/autostart \"true\"}";
   close_out oc;
   (match (try ignore (Native_server_config.load ~path:mistyped ()); `Loaded with _ -> `Failed) with
    | `Failed -> ()
@@ -181,7 +207,7 @@ let test_server_control () =
   Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
   Native_server_config.save ~path
     { Native_server_config.default with port = 0; autostart = false };
-  let control = Native_server_control.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  let control = Native_server_control.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
   check
     ((Native_server_control.get_state control).server_status = "stopped")
     "server control did not begin stopped";
@@ -784,6 +810,75 @@ let test_mcp_disabled () =
           check (mcp.status = 404) "disabled /mcp status was %d" mcp.status);
   pass "API-only mode disables MCP route"
 
+let test_scoped_server () =
+  let module D = Native_desktop_server in
+  let server = D.create ~lifecycle:ignore fake_invoke in
+  let config = { Native_server_config.default with port = 0; mcp_enabled = true;
+    tokens = List.map (fun key -> Native_server_config.{server_token_name=key; server_token_value=key})
+      ["first"; "second"] } in
+  let port = D.start server config |> Result.get_ok in
+  Fun.protect ~finally:(fun () -> D.stop server) (fun () ->
+    let grant () =
+      let live = Atomic.make true in
+      let token, revoke = D.register_agent server ~live ~requests:(Native_mcp_transport.requests ())
+        (Mcp_kit.Server.create ~name:"Test" ~version:"1" ()) |> Result.get_ok in
+      token, live, revoke in
+    let post ?session ?(path="/mcp") token body =
+      let headers = ["Authorization", "Bearer " ^ token; "Content-Type","application/json";
+        "Accept","application/json, text/event-stream"] @
+        Option.to_list (Option.map (fun v -> "Mcp-Session-Id", v) session) in
+      http_request ~port ~meth:"POST" ~headers ~path ~body () in
+    let init = {|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}|} in
+    let session_for key = List.assoc "mcp-session-id" (post key init).headers in
+    let first, live, revoke = grant () in
+    let second, other, _ = grant () in
+    let session = session_for first in
+    let list = {|{"jsonrpc":"2.0","id":2,"method":"tools/list"}|} in
+    check ((post ~path:"/api" first "{}").status = 401) "scoped credential accepted on /api";
+    check ((post ~session first list).status = 200) "scoped MCP session was rejected";
+    List.iter (fun key -> check ((post ~session key list).status = 404)
+      "MCP session crossed caller boundary") [second; "first"];
+    let admin = session_for "first" in
+    check ((post ~session:admin "second" list).status = 404) "admin sessions crossed callers";
+    revoke ();
+    check (not (Atomic.get live) && (post ~session first list).status = 401) "revoked token was accepted";
+    check (Atomic.get other && (post second init).status = 200) "revocation affected another client";
+    D.update_config server {config with mcp_enabled = false};
+    D.update_config server config;
+    check (not (Atomic.get other) && (post second init).status = 401) "toggling MCP restored a grant";
+    let _, final, _ = grant () in
+    D.stop server;
+    check (not (Atomic.get final)) "server shutdown kept a live grant");
+  pass "isolated scoped MCP access, revocation and server shutdown"
+
+let test_chats_route () =
+  let module C = Native_server_control in
+  let control = C.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
+  ignore (C.stop control);
+  Unix.putenv "LOGSEQ_CHATS_ORIGIN" "http://localhost:3001/";
+  check (Result.is_error (C.start control) && (C.get_state control).server_status = "error")
+    "invalid Chats origin did not publish a startup error";
+  Unix.putenv "LOGSEQ_CHATS_ORIGIN" "https://logseq.example";
+  check (C.start control = Ok () && (C.get_state control).server_status = "running")
+    "could not retry after correcting the Chats origin";
+  ignore (C.stop control);
+  let server = Native_desktop_server.create ~loopback:Native_plugins.loopback ~lifecycle:ignore fake_invoke in
+  let config = {Native_server_config.default with host="127.0.0.1"; port=0} in
+  let port = Result.get_ok (Native_desktop_server.start server config) in
+  Fun.protect ~finally:(fun () -> Native_desktop_server.stop server) (fun () ->
+    let get path = http_request ~port ~meth:"GET" ~path () in
+    check ((get "/").status = 200) "Chats replaced the desktop route";
+    check ((get "/chats").status = 403) "Chats accepted a request without an origin";
+    let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+    let input = Unix.in_channel_of_descr fd in
+    Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+      Unix.setsockopt_float fd Unix.SO_RCVTIMEO 3.;
+      Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+      write_all fd (Printf.sprintf
+        "GET /chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: https://logseq.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n" port);
+      check (String.starts_with ~prefix:"HTTP/1.1 101" (input_line input)) "Chats upgrade failed"));
+  pass "Chats shares the desktop port and checks its origin"
+
 let test_port_in_use () =
   let holder = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect
@@ -810,11 +905,15 @@ let test_port_in_use () =
   pass "port-in-use error names the address"
 
 let () =
+  if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
+    failwith "Run the desktop server tests with an isolated LOGSEQ_UI_STATE_DIR";
   test_method_mapping ();
   test_config ();
   test_server_control ();
   test_mcp_transport ();
   test_http_integration ();
   test_mcp_disabled ();
+  test_scoped_server ();
   test_port_in_use ();
+  test_chats_route ();
   print_endline "native_desktop_server_test: all tests passed"

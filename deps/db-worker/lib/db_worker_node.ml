@@ -40,15 +40,37 @@ let ready : bool ref = ref false
 (* *sse-clients — a sink record rather than a bare Http_server.res so
    tests can inject a fake client (cljs rebinds #js {:write ...}; res
    is abstract in the spec). *)
+(* Native socket writes apply backpressure to their caller. Browser and
+   Node event delivery do not: a slow or paused client must not block a
+   transaction commit that is only broadcasting a state update. Queue SSE
+   frames per sink and drain them through the platform timer instead. *)
+type sse_write_state =
+  { sse_write : string -> unit
+  ; sse_close : unit -> unit
+  ; sse_queue : (string * string * int) Queue.t
+  ; sse_mu : Mutex.t
+  ; mutable sse_draining : bool
+  ; mutable sse_closed : bool
+  ; mutable sse_queued_bytes : int
+  }
+
 type sse_sink =
-  { sink_id : int; write : string -> unit; close : unit -> unit }
+  { sink_id : int
+  ; native_graph : bool
+  ; write : string -> unit
+  ; close : unit -> unit
+  ; mutable write_state : sse_write_state option }
+
+let sse_write_state_mu = Mutex.create ()
 
 let sse_clients : sse_sink list ref = ref []
-let next_sse_sink_id = ref 0
+(* Native HTTP handlers and the parent watcher run on separate threads.
+   The Node runtime already serializes these callbacks. *)
+let with_clients : ((unit -> bool) -> bool) ref = ref (fun f -> f ())
 
-let fresh_sse_sink_id () =
-  incr next_sse_sink_id;
-  !next_sse_sink_id
+let next_sse_sink_id = Atomic.make 0
+
+let fresh_sse_sink_id () = Atomic.fetch_and_add next_sse_sink_id 1 + 1
 let server_list_file : string option ref = ref None
 let admission : Graph_lifecycle.runtime option ref = ref None
 let platform_ref : platform option ref = ref None
@@ -83,14 +105,19 @@ let send_no_content (res : Http_server.res) : unit =
   Http_server.res_end res
 
 let send_json (res : Http_server.res) (status : int) (payload : Wire.t) : unit =
+  let body = Json.stringify payload in
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/json" ]);
-  Http_server.write res (Json.stringify payload);
+    ~headers:(response_headers
+      [ "Content-Type", "application/json"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length body) ]);
+  Http_server.write res body;
   Http_server.res_end res
 
 let send_text (res : Http_server.res) (status : int) (text : string) : unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "text/plain" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "text/plain"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length text) ]);
   Http_server.write res text;
   Http_server.res_end res
 
@@ -102,7 +129,9 @@ let send_text (res : Http_server.res) (status : int) (text : string) : unit =
 let send_transit (res : Http_server.res) (status : int) (payload : string) :
     unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/transit+json" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "application/transit+json"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length payload) ]);
   Http_server.write res payload;
   Http_server.res_end res
 
@@ -186,59 +215,256 @@ let parse_argv () : cli_opts =
 
 (* ---- event encoding + SSE ---- *)
 
-(* encode-event-type/payload — OCaml callers always pass strings
-   already (kind names and transit payloads). *)
-let encode_event_type (t : string) : string = t
-let encode_event_payload (p : string) : string = p
+(* Native JSON escapes match Yojson. An empty entry copies the byte as-is. *)
+let json_escapes =
+  Array.init 256 (fun code ->
+      match Char.chr code with
+      | '"' -> "\\\""
+      | '\\' -> "\\\\"
+      | '\b' -> "\\b"
+      | '\012' -> "\\f"
+      | '\n' -> "\\n"
+      | '\r' -> "\\r"
+      | '\t' -> "\\t"
+      | '\x00' .. '\x1F' | '\x7F' -> Printf.sprintf "\\u%04x" code
+      | _ -> "")
+
+let json_escaped_length s =
+  let len = ref (String.length s) in
+  for i = 0 to String.length s - 1 do
+    let width = String.length json_escapes.(Char.code s.[i]) in
+    if width > 0 then len := !len + width - 1
+  done;
+  !len
+
+let blit_string_at src out pos =
+  let len = String.length src in
+  Bytes.blit_string src 0 out pos len;
+  pos + len
+
+let blit_json_escaped s out pos =
+  let len = String.length s in
+  let start = ref 0 in
+  let pos = ref pos in
+  let flush stop =
+    let n = stop - !start in
+    if n > 0 then Bytes.blit_string s !start out !pos n;
+    pos := !pos + n
+  in
+  for i = 0 to len - 1 do
+    let escape = json_escapes.(Char.code s.[i]) in
+    if escape <> "" then begin
+      flush i;
+      pos := blit_string_at escape out !pos;
+      start := i + 1
+    end
+  done;
+  flush len;
+  !pos
+
+let native_sse_event_message type_ payload =
+  let prefix = "data: {\"type\":\"" in
+  let middle = "\",\"payload\":\"" in
+  let suffix = "\"}\n\n" in
+  let type_len = json_escaped_length type_ in
+  let payload_len = json_escaped_length payload in
+  let total =
+    String.length prefix + type_len + String.length middle + payload_len
+    + String.length suffix
+  in
+  let out = Bytes.create total in
+  let blit_json s escaped_len out pos =
+    if escaped_len = String.length s then blit_string_at s out pos
+    else blit_json_escaped s out pos
+  in
+  let pos = blit_string_at prefix out 0 in
+  let pos = blit_json type_ type_len out pos in
+  let pos = blit_string_at middle out pos in
+  let pos = blit_json payload payload_len out pos in
+  let pos = blit_string_at suffix out pos in
+  if pos <> total then invalid_arg "sse_event_message length mismatch";
+  Bytes.unsafe_to_string out
+
+let sse_event_message type_ payload =
+  (* JS strings are UTF-16. JSON.stringify escapes lone surrogates before
+     Node encodes the frame as UTF-8, and avoids a byte array per message. *)
+  if Sys.backend_type = Other "Melange" then
+    let event =
+      Json.stringify (smap [ "type", Wire.String type_; "payload", Wire.String payload ])
+    in
+    "data: " ^ event ^ "\n\n"
+  else native_sse_event_message type_ payload
+
+let max_sse_queued_bytes = 8 * 1024 * 1024
+
+let sse_frame_bytes type_ payload =
+  String.length type_ + String.length payload + 64
+
+let make_sse_write_state write close =
+  { sse_write = write
+  ; sse_close = close
+  ; sse_queue = Queue.create ()
+  ; sse_mu = Mutex.create ()
+  ; sse_draining = false
+  ; sse_closed = false
+  ; sse_queued_bytes = 0
+  }
+
+let sse_write_state (sink : sse_sink) : sse_write_state =
+  match sink.write_state with
+  | Some state -> state
+  | None ->
+      Mutex.protect sse_write_state_mu (fun () ->
+          match sink.write_state with
+          | Some state -> state
+          | None ->
+              let state = make_sse_write_state sink.write sink.close in
+              sink.write_state <- Some state;
+              state)
+
+let close_sse_write_state state =
+  let close =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed then false
+        else begin
+          state.sse_closed <- true;
+          Queue.clear state.sse_queue;
+          state.sse_queued_bytes <- 0;
+          true
+        end)
+  in
+  if close then try state.sse_close () with _ -> ()
+
+let rec drain_sse_write_state state =
+  let item =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed || Queue.is_empty state.sse_queue then begin
+          state.sse_draining <- false;
+          None
+        end
+        else begin
+          let (_, _, bytes) as item = Queue.pop state.sse_queue in
+          state.sse_queued_bytes <- state.sse_queued_bytes - bytes;
+          Some item
+        end)
+  in
+  match item with
+  | None -> ()
+  | Some (type_, payload, _bytes) ->
+      let message = sse_event_message type_ payload in
+      (try state.sse_write message
+       with _ ->
+         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ];
+         close_sse_write_state state);
+      drain_sse_write_state state
+
+let enqueue_sse_write state type_ payload =
+  let bytes = sse_frame_bytes type_ payload in
+  let schedule, overflow =
+    Mutex.protect state.sse_mu (fun () ->
+        if state.sse_closed then false, false
+        else if state.sse_queued_bytes > 0
+                && state.sse_queued_bytes + bytes > max_sse_queued_bytes
+        then begin
+          state.sse_closed <- true;
+          Queue.clear state.sse_queue;
+          state.sse_queued_bytes <- 0;
+          false, true
+        end
+        else begin
+          Queue.add (type_, payload, bytes) state.sse_queue;
+          state.sse_queued_bytes <- state.sse_queued_bytes + bytes;
+          if state.sse_draining then false, false
+          else begin
+            state.sse_draining <- true;
+            true, false
+          end
+        end)
+  in
+  if overflow then begin
+    Worker_log.warn "sse-write-queue-overflow" [];
+    ignore (Timers.set_timeout 0 (fun () -> close_sse_write_state state))
+  end
+  else if schedule then
+    try ignore (Timers.set_timeout 0 (fun () -> drain_sse_write_state state))
+    with exn ->
+      Mutex.protect state.sse_mu (fun () -> state.sse_draining <- false);
+      raise exn
+
+let write_sse_sync sink type_ payload =
+  let message = sse_event_message type_ payload in
+  try sink.write message
+  with _ ->
+    Worker_log.error "sse-write-failed" [ ("source", "handle-event") ]
 
 let handle_event (type_ : string) (payload : string) : unit =
-  let event =
-    Json.stringify
-      (smap
-         [ "type", Wire.String (encode_event_type type_)
-         ; "payload", Wire.String (encode_event_payload payload) ])
-  in
-  let message = "data: " ^ event ^ "\n\n" in
-  List.iter
-    (fun sink ->
-       try sink.write message
-       with _ ->
-         Worker_log.error "sse-write-failed" [ ("source", "handle-event") ])
-    !sse_clients
+  if Sys.backend_type = Other "Melange" then begin
+    let message = sse_event_message type_ payload in
+    List.iter
+      (fun sink ->
+         try sink.write message
+         with _ ->
+           Worker_log.error "sse-write-failed" [ ("source", "handle-event") ])
+      !sse_clients
+  end
+  else
+    List.iter
+      (fun sink ->
+         (* Graph deletion must reach sibling windows before this daemon
+            exits; it is rare, small, and intentionally keeps the previous
+            synchronous delivery semantics. *)
+         if type_ = "local-graph-gone" then write_sse_sync sink type_ payload
+         else enqueue_sse_write (sse_write_state sink) type_ payload)
+      !sse_clients
 
-let sse_handler (req : Http_server.req) (res : Http_server.res) : unit =
+let sse_handler ~native_graph (req : Http_server.req) (res : Http_server.res) : unit =
   Http_server.write_head res ~status:200
     ~headers:
       (response_headers
          [ "Content-Type", "text/event-stream"
          ; "Cache-Control", "no-cache"
          ; "Connection", "keep-alive" ]);
+  let write = Http_server.write res in
+  let close () = Http_server.res_end res in
   let sink =
-    { sink_id = fresh_sse_sink_id (); write = Http_server.write res
-    ; close = (fun () -> Http_server.res_end res) }
+    { sink_id = fresh_sse_sink_id (); native_graph; write
+    ; close
+    ; write_state = Some (make_sse_write_state write close) }
   in
-  sse_clients := sink :: !sse_clients;
-  let keepalive_id = ref None in
-  keepalive_id :=
-    Some
-      (Timers.set_interval sse_keepalive_ms (fun () ->
-           try Http_server.write res ": keepalive\n\n"
-           with _ ->
-             (* cljs: (catch :default _ (js/clearInterval @keepalive-id)) —
-                swallow like cljs, but keep a trace of the dropped sink *)
-             Worker_log.error "sse-keepalive-write-failed"
-               [ ("source", "sse-handler") ];
-             (match !keepalive_id with
-              | Some t -> Timers.clear t
-              | None -> ())));
-  Http_server.on_close req (fun () ->
-      (match !keepalive_id with
-       | Some t -> Timers.clear t
-       | None -> ());
-      sse_clients :=
-        List.filter (fun s -> s.sink_id <> sink.sink_id) !sse_clients);
-  (* The initial chunk confirms that the event sink is registered. *)
-  Http_server.write res "\n"
+  let admitted =
+    !with_clients (fun () ->
+        if !stopping then false
+        else begin
+          sse_clients := sink :: !sse_clients;
+          true
+        end)
+  in
+  if not admitted then Http_server.res_end res
+  else begin
+    let keepalive_id = ref None in
+    keepalive_id :=
+      Some
+        (Timers.set_interval sse_keepalive_ms (fun () ->
+             try Http_server.write res ": keepalive\n\n"
+             with _ ->
+               (* cljs: (catch :default _ (js/clearInterval @keepalive-id)) —
+                  swallow like cljs, but keep a trace of the dropped sink *)
+               Worker_log.error "sse-keepalive-write-failed"
+                 [ ("source", "sse-handler") ];
+               (match !keepalive_id with
+                | Some t -> Timers.clear t
+                | None -> ())));
+    Http_server.on_close req (fun () ->
+        (match !keepalive_id with
+         | Some t -> Timers.clear t
+         | None -> ());
+        Option.iter close_sse_write_state sink.write_state;
+        ignore (!with_clients (fun () ->
+            sse_clients := List.filter (fun s -> s != sink) !sse_clients;
+            true)));
+    (* The initial chunk confirms that the event sink is registered. *)
+    Http_server.write res "\n"
+  end
 
 (* ---- invoke plumbing ---- *)
 
@@ -268,8 +494,20 @@ let invoke_transit ~(proxy : proxy) ~(method_str : string)
 
 let invoke_args ~(proxy : proxy) ~(method_str : string)
     ~(method_label : string) ~(args : Wire.t list) : string E.t =
-  invoke_transit ~proxy ~method_str ~method_label
-    ~args_transit:(Transit_codec.to_string (Wire.Array args))
+  (* Lifecycle RPCs have no HTTP caller to decode rejected handlers.
+     An encoded open failure must stop startup before publication. *)
+  E.bind
+    (invoke_transit ~proxy ~method_str ~method_label
+       ~args_transit:(Transit_codec.to_string (Wire.Array args)))
+    (fun result ->
+       match Transit_codec.of_string result with
+       | Wire.Tagged (("error" | "js/Error"), payload) ->
+           (match Wire.get "message" payload, Wire.get "data" payload with
+            | Some (Wire.String message), Some (Wire.Map data) ->
+                E.error (Dispatcher.Exn_info (message, data))
+            | Some (Wire.String message), _ -> E.error (Failure message)
+            | _ -> E.error (Failure ("Invalid error from " ^ method_str)))
+       | _ -> E.pure result)
 
 let invoke_binary ~(proxy : proxy) ~(method_str : string)
     ~(method_label : string) ~(repo : string) ~(payload : string) :
@@ -336,6 +574,7 @@ let close_bound_repo (proxy : proxy) (repo : string) : string E.t =
 
 let non_repo_methods =
   [ "thread-api/init"
+  ; "thread-api/validate-export"
   ; "thread-api/set-db-sync-config"
   ; "thread-api/get-db-sync-config"
   ; "thread-api/db-sync-stop"
@@ -558,12 +797,41 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
               E.pure ())))
     (fun error -> log_invoke_error res error None; E.pure ())
 
-let handle_shutdown (stop_fn : unit -> unit) (res : Http_server.res) : unit =
-  stopping := true;
-  ignore
-    (Timers.set_timeout 10 (fun () ->
-         stop_fn ()));
-  send_json res 200 (smap [ "ok", Wire.Bool true ])
+let runtime_closed () =
+  !stopping ||
+  match !admission with
+  | Some rt ->
+      (try Graph_lifecycle.check_admission rt; false
+       with e ->
+         Worker_log.warn "db-worker-node-admission-check-failed"
+           [ ("error", Printexc.to_string e) ];
+         true)
+  | None -> true
+
+let native_graph_open () = List.exists (fun sink -> sink.native_graph) !sse_clients
+
+let begin_parent_shutdown () =
+  !with_clients (fun () ->
+      if native_graph_open () then false
+      else begin
+        stopping := true;
+        true
+      end)
+
+let handle_shutdown ~bound_repo (stop_fn : unit -> unit) (res : Http_server.res) : unit =
+  (* Electron retires workers with a different revision at startup. Only
+     protect a usable graph: deletion closes admission before shutdown. *)
+  if native_graph_open () && not (runtime_closed ()) then begin
+    send_json res 409
+      (smap [ "ok", Wire.Bool false; "error", Wire.String "Graph open in Logseq Native" ]);
+    handle_event "daemon-shutdown-blocked"
+      (Transit_codec.to_string
+         (Wire.Array [ Wire.Keyword "daemon-shutdown-blocked"; Wire.String bound_repo ]))
+  end else begin
+    stopping := true;
+    ignore (Timers.set_timeout 10 stop_fn);
+    send_json res 200 (smap [ "ok", Wire.Bool true ])
+  end
 
 let non_blank_env name =
   match Runtime_env.env name with
@@ -611,6 +879,7 @@ let health_payload ~(bound_repo : string) ~(host : string)
         (Db_worker_daemon.normalize_owner_source (Wire.String owner_source))
     ; "ownership-protocol", Wire.String "sqlite-v1"
     ; "invoke-protocol", Wire.String "bare-transit-v1"
+    ; "native-shutdown-guard", Wire.Bool true
     ; "ticket",
       (match !admission with
        | Some rt ->
@@ -651,20 +920,7 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
       (health_payload ~bound_repo ~host ~port ~owner_source ~root_dir);
     E.pure ()
   end
-  else if request_path <> "/v1/shutdown"
-          && ( !stopping
-               ||
-               match !admission with
-               | Some rt ->
-                   (try Graph_lifecycle.check_admission rt; false
-                    with e ->
-                      (* cljs: (catch :default _ true) — a raised admission
-                         check means the runtime is closed; keep the 410
-                         gate but log why it tripped *)
-                      Worker_log.warn "db-worker-node-admission-check-failed"
-                        [ ("error", Printexc.to_string e) ];
-                      true)
-               | None -> true )
+  else if request_path <> "/v1/shutdown" && runtime_closed ()
   then begin
     send_json res 410
       (smap
@@ -675,7 +931,10 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
              ; "message", Wire.String "Graph runtime is closed" ] ]);
     E.pure ()
   end
-  else if request_path = "/v1/events" then (sse_handler req res; E.pure ())
+  else if request_path = "/v1/events" then begin
+    sse_handler ~native_graph:(Node_url.search_param parsed_url "client" = Some "native") req res;
+    E.pure ()
+  end
   else if request_path = "/v1/import-db-binary" then
     if http_method = "POST" then
       handle_import_db_binary proxy bound_repo parsed_url req res
@@ -685,7 +944,7 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
       handle_invoke proxy bound_repo parsed_url req res
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else if url = "/v1/shutdown" then
-    if http_method = "POST" then (handle_shutdown stop_fn res; E.pure ())
+    if http_method = "POST" then (handle_shutdown ~bound_repo stop_fn res; E.pure ())
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else (send_text res 404 "not-found"; E.pure ())
 
@@ -763,7 +1022,11 @@ let close_server (server : Http_server.server) : bool E.t =
 let quiesce_runtime () : unit =
   ready := false;
   stopping := true;
-  List.iter (fun s -> try s.close () with _ -> ()) !sse_clients;
+  List.iter
+    (fun s ->
+       Option.iter close_sse_write_state s.write_state;
+       try s.close () with _ -> ())
+    !sse_clients;
   sse_clients := []
 
 (* make-stop! — memoized stop: drains in-flight requests, closes the
@@ -952,7 +1215,9 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                   ("Lifecycle directory identity mismatch", []))
          | _ -> ());
         E.bind
-          (Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
+          (let open Db_worker_effect.Infix in
+           Graph_storage_key.check ~graphs_dir:storage.graphs_dir ~repo ~create:false >>= fun () ->
+           Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
              ?ticket:opts.opt_admission_ticket
              ?generation:opts.opt_graph_generation ())
           (fun admission_rt ->
@@ -1042,16 +1307,18 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                  (match !proxy_cell with
                   | Some p ->
                       E.catch
-                        (E.map (fun _ -> ()) (close_bound_repo p repo))
-                        (fun _ -> E.pure ())
-                  | None -> E.pure ())
-                 (fun () ->
+                        (E.map (fun _ -> None) (close_bound_repo p repo))
+                        (fun exn -> E.pure (Some (Printexc.to_string exn)))
+                  | None -> E.pure None)
+                 (fun close_error ->
                     Db_worker_log.uninstall ();
-                    (try Graph_lifecycle.release_ownership admission_rt
-                     with _ -> ());
-                    (try
-                       Graph_lifecycle.abort_admission admission_rt
-                         (Some (Printexc.to_string error))
+                    let close_error =
+                      try Graph_lifecycle.release_ownership admission_rt; close_error
+                      with exn -> Some (Printexc.to_string exn)
+                    in
+                    (* A recorded error fences the next open as a failed
+                       close. Return the startup error to this caller only. *)
+                    (try Graph_lifecycle.abort_admission admission_rt close_error
                      with _ -> ());
                     E.error error)
              in
@@ -1075,7 +1342,7 @@ let start_daemon_fn : (daemon_opts -> daemon E.t) ref = ref start_daemon
 
 (* main — cljs load-ocaml-db-worker! is unnecessary here: this process
    IS the OCaml worker. *)
-let main () : unit =
+let main ?(on_ready = ignore) () : unit =
   let opts = parse_argv () in
   (if opts.help then begin
      show_help ();
@@ -1107,10 +1374,10 @@ let main () : unit =
               Worker_log.info "db-worker-node-ready"
                 [ "host", daemon.host
                 ; "port", string_of_int daemon.port ];
-              Node_process.on_signal "SIGINT" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())));
-              Node_process.on_signal "SIGTERM" (fun () ->
-                  E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ()))))
+              let stop () = E.async (fun () -> E.map (fun _ -> ()) (daemon.stop ())) in
+              Node_process.on_signal "SIGINT" stop;
+              Node_process.on_signal "SIGTERM" stop;
+              on_ready stop)
            (!start_daemon_fn
               { opt_root_dir = root_dir
               ; opt_graphs_dir = opts.graphs_dir

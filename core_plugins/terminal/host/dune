@@ -1,0 +1,5 @@
+(library
+ (name core_terminal_renderer)
+ (wrapped false)
+ (modes native)
+ (libraries logseq_plugin_api_native lui.ime lui.theme core_terminal_native terminal_text lui.store lui.scene lui.paint lui.shell lui.window lui.host lui))

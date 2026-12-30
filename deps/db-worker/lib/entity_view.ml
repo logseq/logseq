@@ -18,7 +18,7 @@ type node =
 (* A search batch reads many fields and revisits the same pages, tags and
    parents. Fetch one ordered forward slice per id in this snapshot. The
    caller drops the resolver after the batch, including any missing ids. *)
-let batch_reader db =
+let batch_reader ?max_entries db =
   let cache = Hashtbl.create 256 in
   let rec read id =
     match Hashtbl.find_opt cache id with
@@ -29,6 +29,10 @@ let batch_reader db =
           | [] -> None
           | rows -> Some (Batch (db, id, List.rev rows, read))
         in
+        (match max_entries with
+         | Some capacity when Hashtbl.length cache >= capacity ->
+             Hashtbl.clear cache
+         | _ -> ());
         Hashtbl.add cache id result;
         result
   in
@@ -52,14 +56,16 @@ let pulled_stub id =
       [ (Keyword "db/id", Pulled_scalar (Int64 (Int64.of_int id))) ]
   }
 
-let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
-  List.find_map
-    (fun (k, v) ->
-       match k with
+let rec scan_pulled_attrs a = function
+  | [] -> None
+  | (k, v) :: rest ->
+      (match k with
        | Keyword ka when String.equal ka a -> Some v
        | String ka when String.equal ka a -> Some v
-       | _ -> None)
-    p.pulled_attrs
+       | _ -> scan_pulled_attrs a rest)
+
+let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
+  scan_pulled_attrs a p.pulled_attrs
 
 (* scalar values of an attr — entity materializes refs (Ref ids);
    pulled scalars pass through; pulled entities surface as Ref. *)
@@ -196,30 +202,35 @@ let built_in (n : node) = truthy (value n "logseq.property/built-in?")
 let get_class_extends (class_ : node) : node list =
   (* cljs loop: extends=(:extends class), result=[]; recur (mapcat
      :extends) (into result extends); end (reverse (distinct result)).
-     distinct keeps the first occurrence of each id. *)
-  let rec collect frontier result =
-    if frontier = [] then result
-    else
-      let next =
-        List.concat_map
-          (fun c -> ref_nodes c "logseq.property.class/extends")
-          frontier
-      in
-      collect next (result @ frontier)
+     Visit each id at most once as well: imported or repaired graphs can
+     already contain a cycle even though ordinary writes reject new ones.
+     result_rev is already the reverse of the deduped breadth-first result. *)
+  let seen = Hashtbl.create 17 in
+  (match db_id class_ with
+   | Some id -> Hashtbl.replace seen id ()
+   | None -> ());
+  let rec collect frontier result_rev =
+    let fresh_rev =
+      List.fold_left
+        (fun acc n ->
+           match db_id n with
+           | Some id when not (Hashtbl.mem seen id) ->
+               Hashtbl.replace seen id ();
+               n :: acc
+           | _ -> acc)
+        [] frontier
+    in
+    match List.rev fresh_rev with
+    | [] -> result_rev
+    | fresh ->
+        let next =
+          List.concat_map
+            (fun c -> ref_nodes c "logseq.property.class/extends")
+            fresh
+        in
+        collect next (List.rev_append fresh result_rev)
   in
-  match ref_nodes class_ "logseq.property.class/extends" with
-  | [] -> []
-  | extends ->
-      let result = collect extends [] in
-      let seen = Hashtbl.create 17 in
-      result
-      |> List.filter (fun n ->
-             match db_id n with
-             | Some id when not (Hashtbl.mem seen id) ->
-                 Hashtbl.replace seen id ();
-                 true
-             | _ -> false)
-      |> List.rev
+  collect (ref_nodes class_ "logseq.property.class/extends") []
 
 (* db.cljs get-classes-parents — extends of all class tags. *)
 let get_classes_parents (tags : node list) : node list =

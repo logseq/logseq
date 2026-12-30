@@ -317,6 +317,7 @@ let validate_editing_built_in_property (entity : entity)
                      [ (Wire.keyword "message",
                         Wire.String
                           "Can't change the given attributes for a built-in property")
+                     ; (Wire.keyword "i18n-key", Wire.keyword "property.validation/built-in-attributes")
                      ; (Wire.keyword "type", Wire.Keyword "error") ])
                 ; (Wire.keyword "property",
                    (match Ldb.ident_of entity with
@@ -646,5 +647,6 @@ let disallow_editing_private_built_in_nodes (entities : entity list) : unit =
     (fun entity ->
        if built_in_entity entity && Ldb.private_built_in_page entity then
          raise
-           (notif ~kind:"error" "Built-in private nodes can't be modified"))
+           (notif ~kind:"error" ~i18n_key:"node/private-built-in-cant-modify-error"
+              "Built-in private nodes can't be modified"))
     entities

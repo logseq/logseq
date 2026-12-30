@@ -235,7 +235,7 @@ let gallery_dimensions view =
   | _ -> 220, 320
 
 let gallery_column_gap = 16
-let gallery_row_gap = 32
+let gallery_row_gap = gallery_column_gap
 
 let gallery_columns ~width ~card_width =
   max 1 ((width + gallery_column_gap) / (card_width + gallery_column_gap))
@@ -261,12 +261,17 @@ let gallery_asset_ident ~asset_class ~infer ~cover_idents view =
     | None -> if infer then (match cover_idents with [ident] -> Some ident | _ -> None)
         else None
 
+(* Gallery fields are saved as property entity references. Table-only
+   controls and computed columns have no corresponding entity. *)
+let gallery_display_property ~asset_ident = function
+  | "select" | "id" | "file" | "block.temp/refs-count" -> false
+  | ident -> Some ident <> asset_ident
+
 let gallery_display_idents ~column_idents ~asset_ident view =
   let configured = Option.fold ~none:[] ~some:(fun view -> view.vgallery_display) view in
   let selected = if configured = [] then ["block/title"]
     else List.filter (fun ident -> List.mem ident configured) column_idents in
-  List.filter (fun ident -> ident <> "select" && ident <> "id"
-    && Some ident <> asset_ident) selected
+  List.filter (gallery_display_property ~asset_ident) selected
 
 (* view-data value decode *)
 type vrow_group =

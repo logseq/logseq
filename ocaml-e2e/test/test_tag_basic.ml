@@ -111,6 +111,8 @@ let () =
               (Ls_locator.filter env ~has_text:tag_name
                  "div[data-testid='page title'] .block-tag")
           in
+          let* draft = Pw.eval_js env "logseq.api.get_editing_block_content()" in
+          Fest.equal draft (page_name ^ " ") Fest.expect;
           let* () = Util.exit_edit env in
           let* name = Ls_page.get_page_name env in
           Fest.equal name page_name Fest.expect;
@@ -168,7 +170,7 @@ let () =
            "[role='menuitem']")
     in
     let* () =
-      Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
+      Pw.click env "[role='alertdialog'] button:has-text('Convert Tag to Page')"
     in
     let* () =
       E2e_assert.have_count env "button:text('Add tag property')" 0
@@ -300,7 +302,7 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-view-body:has-text('one')" in
     let* () = Pw.click env ".toolbar-dots-btn" in
     let* () = Pw.click env "[role=menuitem]:has-text('Convert Tag to Page')" in
-    let* () = Pw.click env "[role=alertdialog] button:has-text('Confirm')" in
+    let* () = Pw.click env "[role=alertdialog] button:has-text('Convert Tag to Page')" in
     let* () = E2e_assert.have_count env ".page-tabs .ls-view-body" 0 in
     let* _ = Pw.navigate env journal in
     let* _ = E2e_assert.is_visible env "a.page-ref:has-text('Alpha')" in
@@ -336,14 +338,14 @@ let () =
     E2e_assert.have_count env product 0)
 
 let () =
-  journal_test "restored tag sidebar loads its object table" (fun env ->
+  journal_test "restored tag pane loads its object table" (fun env ->
     let* () = Pw.click env ".block-add-button" in
     let* () = Util.press_seq env "Proposal" in
     let* () = complete env "Product" in
     let* _ = E2e_assert.is_visible env (chip "Product") in
     let* () = Util.exit_edit env in
     let* () = Pw.click_l ~modifiers:[|"Shift"|] (Pw.q env (chip "Product" ^ " a")) in
-    let table = ".cp__right-sidebar .ls-view-body:has-text('Proposal')" in
+    let table = Panes.selected ^ " .ls-view-body:has-text('Proposal')" in
     let* _ = E2e_assert.is_visible env table in
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = E2e_assert.is_visible env table in

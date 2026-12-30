@@ -92,7 +92,26 @@ static id pdf_string(const char *utf8) {
 }
 static const char *pdf_utf8(id s) {
   if (!s) return "";
-  return ((const char *(*)(id, SEL))objc_msgSend)(s, pdf_sel("UTF8String"));
+  const char *utf8 = ((const char *(*)(id, SEL))objc_msgSend)(s, pdf_sel("UTF8String"));
+  if (utf8) return utf8;
+
+  /* PDFKit preserves unpaired surrogates from malformed ToUnicode maps. */
+  CFMutableStringRef repaired = CFStringCreateMutableCopy(NULL, 0, (CFStringRef)s);
+  if (!repaired) caml_raise_out_of_memory();
+  pdf_id0((id)repaired, "autorelease");
+  CFIndex length = CFStringGetLength(repaired);
+  for (CFIndex i = 0; i < length; i++) {
+    UniChar u = CFStringGetCharacterAtIndex(repaired, i);
+    if (CFStringIsSurrogateHighCharacter(u) && i + 1 < length &&
+        CFStringIsSurrogateLowCharacter(CFStringGetCharacterAtIndex(repaired, i + 1))) {
+      i++;
+    } else if (CFStringIsSurrogateHighCharacter(u) || CFStringIsSurrogateLowCharacter(u)) {
+      CFStringReplace(repaired, CFRangeMake(i, 1), CFSTR("\uFFFD"));
+    }
+  }
+  utf8 = ((const char *(*)(id, SEL))objc_msgSend)((id)repaired, pdf_sel("UTF8String"));
+  if (!utf8) caml_failwith("Cannot encode PDF text as UTF-8");
+  return utf8;
 }
 static id pdf_document(const char *path) {
   id url = ((id (*)(id, SEL, id))objc_msgSend)(
@@ -597,6 +616,20 @@ static void json_escape_append(char **cursor, size_t *remaining, const char *tex
 }
 
 #if !defined(__APPLE__)
+/* PDFium can expose the two UTF-16 units of a glyph as separate indices. */
+static unsigned int pdfium_scalar(void *text, int i, int end, int *next) {
+  unsigned int u = pdfium.text_unicode(text, i);
+  *next = i + 1;
+  if (u >= 0xd800 && u < 0xdc00 && *next < end) {
+    unsigned int low = pdfium.text_unicode(text, *next);
+    if (low >= 0xdc00 && low < 0xe000) {
+      (*next)++;
+      return 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
+    }
+  }
+  return (u >= 0xd800 && u < 0xe000) || u > 0x10ffff ? 0xfffd : u;
+}
+
 /* A missing endpoint means the logical start or end of this page. */
 static value pdfium_selection(void *doc, int page_index, const host_point_t *first,
     const host_point_t *last, int text_only) {
@@ -633,17 +666,12 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
   int has_last = pdfium_caret_point(page, last, &b);
   /* Resolve both drag endpoints to carets, then read the contiguous range
      in PDFium's text order. The drag rectangle is not a text filter. */
-  for (int i = 0; (has_first || has_last) && i < count; i++) {
-    unsigned int u = pdfium.text_unicode(textpage, i);
-    if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
+  for (int i = 0, next; (has_first || has_last) && i < count; i = next) {
+    unsigned int u = pdfium_scalar(textpage, i, count, &next);
+    if (!u || u == '\r' || u == '\n') continue;
     pdfium_rectf box;
     if (!pdfium.text_loose_char_box(textpage, i, &box) || !pdfium_clip_char_box(&box, &crop) ||
         box.right <= box.left || box.top <= box.bottom) continue;
-    int next = i + 1;
-    if (u >= 0xd800 && u < 0xdc00 && next < count) {
-      unsigned int low = pdfium.text_unicode(textpage, next);
-      if (low >= 0xdc00 && low < 0xe000) next++;
-    }
     if (has_first) pdfium_nearest_caret(&a, box, i, next);
     if (has_last) pdfium_nearest_caret(&b, box, i, next);
   }
@@ -658,13 +686,9 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
   pdfium_norm_rect line = {0, 0, 0, 0};
   int line_has_rect = 0, pending_space = 0, line_break = 0;
   int oom = !text || (!text_only && !rects);
-  for (int i = start; i < end && !oom; i++) {
-    unsigned int u = pdfium.text_unicode(textpage, i);
-    if (u >= 0xd800 && u < 0xdc00 && i + 1 < count) {
-      unsigned int low = pdfium.text_unicode(textpage, i + 1);
-      if (low >= 0xdc00 && low < 0xe000) u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
-    }
-    if (!u || (u >= 0xdc00 && u < 0xe000)) continue;
+  for (int i = start, next; i < end && !oom; i = next) {
+    unsigned int u = pdfium_scalar(textpage, i, end, &next);
+    if (!u) continue;
     /* PDFium emits generated CR/LF between text lines it detects. */
     if (u == '\r' || u == '\n') {
       if (cur != text) line_break = 1;
@@ -972,31 +996,35 @@ static value pdfium_search_rects(void *page, void *text, int start, int length) 
   CAMLreturn(rects);
 }
 
-static value pdfium_find_wraps(void *text, value search) {
-  CAMLparam1(search);
+static value pdfium_extra_matches(void *text, value options) {
+  CAMLparam1(options);
   CAMLlocal1(chars);
-  if (!pdfium.text_is_hyphen) CAMLreturn(Val_emptylist);
+  int supplementary = Bool_val(Field(options, 0));
   int count = pdfium.text_count(text);
-  int first = 0;
-  while (first < count && pdfium.text_is_hyphen(text, first) != 1) first++;
-  if (first >= count) CAMLreturn(Val_emptylist);
+  if (count <= 0) CAMLreturn(Val_emptylist);
+  if (!supplementary) {
+    if (!pdfium.text_is_hyphen) CAMLreturn(Val_emptylist);
+    int first = 0;
+    while (first < count && pdfium.text_is_hyphen(text, first) != 1) first++;
+    if (first == count) CAMLreturn(Val_emptylist);
+  }
 
   // PDFium marks discretionary hyphens separately from literal hyphen glyphs.
   chars = caml_alloc((mlsize_t)count, 0);
   for (int i = 0; i < count; i++) {
-    int ch = i >= first && pdfium.text_is_hyphen(text, i) == 1
+    int ch = pdfium.text_is_hyphen && pdfium.text_is_hyphen(text, i) == 1
       ? -1 : (int)pdfium.text_unicode(text, i);
     Store_field(chars, i, Val_int(ch));
   }
-  CAMLreturn(caml_callback_exn(search, chars));
+  CAMLreturn(caml_callback_exn(Field(options, 1), chars));
 }
 #endif
 
 /* A list of matches, each containing display-space rectangles. Results are
    built back to front and restored to document order on the OCaml side. */
 CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v,
-    value case_v, value wrap_search_v) {
-  CAMLparam5(doc_v, page_v, query_v, case_v, wrap_search_v);
+    value case_v, value extra_search_v) {
+  CAMLparam5(doc_v, page_v, query_v, case_v, extra_search_v);
   CAMLlocal3(matches, rects, wraps);
   matches = Val_emptylist;
 #if defined(__APPLE__)
@@ -1069,14 +1097,14 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v,
   if (!page) CAMLreturn(matches);
   void *text = pdfium.text_load(page);
   if (text) {
-    value wrap_result = caml_string_length(query_v) > 4
-      ? pdfium_find_wraps(text, wrap_search_v) : Val_emptylist;
-    if (Is_exception_result(wrap_result)) {
+    value extra_result = caml_string_length(query_v) > 4
+      ? pdfium_extra_matches(text, extra_search_v) : Val_emptylist;
+    if (Is_exception_result(extra_result)) {
       pdfium.text_close(text);
       pdfium.close_page(page);
-      caml_raise(Extract_exception(wrap_result));
+      caml_raise(Extract_exception(extra_result));
     }
-    wraps = wrap_result;
+    wraps = extra_result;
     void *find = pdfium.find_start(text, (const unsigned short *)String_val(query_v),
         Bool_val(case_v) ? 1 : 0, 0); /* FPDF_MATCHCASE */
 

@@ -96,6 +96,7 @@ type env = {
   set_ime_rect : Lui_scene.rect -> unit;
   focused_text_input : int -> unit;
   repaint : unit -> unit;
+  open_graph_link : string -> unit;
   toggle_native_performance : unit -> unit;
 }
 
@@ -431,7 +432,11 @@ let fragment_offset_at e ctx x y =
 
 let iter_fragment_line_ranges ~skip_hidden e ctx emit =
   let n = Array.length ctx.nodes in
-  if n > 0 && Array.length ctx.runs > 0 then begin
+  (* A logical line containing only its caret pad has no glyph range. *)
+  if n = 1 && Array.length ctx.runs = 1 && ctx.kinds.(0) = "z" then
+    let off, _ = ctx.runs.(0) in
+    emit off off
+  else if n > 0 && Array.length ctx.runs > 0 then begin
     (* group consecutive runs sharing a baseline y into visual
        lines; each line's range unions its run spans. *)
     let cur_y = ref Float.nan and lo = ref max_int and hi = ref 0 in
@@ -665,8 +670,7 @@ let accessibility_editor ~sink ~block_id ~source =
 let accessibility_line_starts e ctx source =
   let starts = ref [0] in
   iter_line_ranges ~skip_hidden:true e ctx (fun first _ -> starts := first :: !starts);
-  (* The fragment measurement omits blank rows. Restore hard line starts,
-     including the empty final line after a trailing newline. *)
+  (* Keep hard line starts even if fragment measurements are incomplete. *)
   String.iteri (fun i c -> if c = '\n' then starts := (i + 1) :: !starts) source;
   List.sort_uniq Int.compare !starts
 
@@ -909,10 +913,18 @@ let reply (name : string) (j : J.t) =
 
 (* ---------- native menu popup ---------- *)
 
-(* ocaml_host_stubs.c: runs a real NSMenu modally at the spec's anchor
-   and returns the picked item tag (-1 on dismiss). The JSON shape
-   comes from popups_state's cm_native_spec. *)
-external native_menu_popup : string -> int = "logseq_native_menu_popup"
+(* Keep constructor order in sync with menu_value in ocaml_host_stubs.c.
+   Only display text needs UTF-16; keep protocol tokens and base64 compact. *)
+type menu_value =
+  | Menu_object of (string * menu_value) list
+  | Menu_array of menu_value list
+  | Menu_string of string
+  | Menu_text of int array
+  | Menu_number of float
+  | Menu_bool of bool
+  | Menu_null
+
+external native_menu_popup : menu_value -> int = "logseq_native_menu_popup"
 external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 
 let b64_alphabet =
@@ -960,25 +972,32 @@ let menu_icon_rgba name =
             , img.Lui_scene.ih )
       | Error _ -> None)
 
-let rec menu_spec_icons (j : J.t) : J.t =
+let rec menu_value ?(display = false) (j : J.t) =
   match j with
   | `Assoc kvs ->
-      let kvs = List.map (fun (k, v) -> k, menu_spec_icons v) kvs in
-      (match List.assoc_opt "icon" kvs with
+      let kvs = match List.assoc_opt "icon" kvs with
        | Some (`String name) -> (
            match menu_icon_rgba name with
            | Some (rgba, w, h) ->
-               `Assoc
-                 (kvs
-                 @ [ "icon_rgba", `String rgba
-                   ; "icon_w", `Int w
-                   ; "icon_h", `Int h ])
-           | None -> `Assoc kvs)
-       | _ -> `Assoc kvs)
-  | `List xs -> `List (List.map menu_spec_icons xs)
-  | v -> v
+               kvs @ [ "icon_rgba", `String rgba
+                     ; "icon_w", `Int w
+                     ; "icon_h", `Int h ]
+           | None -> kvs)
+       | _ -> kvs
+      in
+      Menu_object (List.map (fun (key, value) ->
+        key, menu_value ~display:(key = "label" || key = "kbd") value) kvs)
+  | `List xs -> Menu_array (List.map (menu_value ~display) xs)
+  | `String s when display ->
+      Menu_text (Moji.Utf16.to_units (Moji.Utf8.of_string_lossy s))
+  | `String s -> Menu_string s
+  | `Float n -> Menu_number n
+  | `Int n -> Menu_number (float_of_int n)
+  | `Intlit n -> Menu_number (float_of_string n)
+  | `Bool b -> Menu_bool b
+  | `Null -> Menu_null
 
-let popup_native_menu spec = native_menu_popup (J.to_string (menu_spec_icons spec))
+let popup_native_menu spec = native_menu_popup (menu_value spec)
 
 (* ---------- editor input focus ---------- *)
 
@@ -1212,7 +1231,7 @@ let pending_multi_click : pending_multi_click option ref = ref None
 let word_hit e ctx (x, y) offset =
   match Lui_store.string_prop e.store ctx.sink "source" with
   | Some text when offset > 0 && offset <= String.length text ->
-      let previous = Edit_model.prev_caret_off Bytes text offset in
+      let previous = Edit_model.prev_off Bytes text offset in
       let px = x *. e.scale () -. ctx.ox and py = y *. e.scale () -. ctx.oy in
       if List.exists (fun (r : Lui_scene.rect) ->
           r.x <= px && px < r.x +. r.w && r.y <= py && py < r.y +. r.h)
@@ -1357,29 +1376,28 @@ let flush_pending_multi_click e =
           end
       | _ -> ()
 
-(* A tall editor can span many screens. Revealing its entire rectangle
-   aligns an arbitrary edge and displaces the line the user clicked. *)
-let reveal_editor e editor =
-  let rec viewport id =
-    match Lui_store.parent e.store id with
-    | None -> None
-    | Some parent when Ui.scroll_cap e.ui parent > 0. ->
-        Some (parent, e.rect_of parent)
-    | Some parent -> viewport parent
-  in
-  match viewport editor with
-  | Some (id, port) when (e.rect_of editor).h > port.h ->
-      let port = Host_interaction.clip_to_scroll_ancestors
-          ~store:e.store ~rect_of:e.rect_of editor port in
-      if not (Lui_scene.rect_empty port) then
-        Option.iter (fun (caret : Lui_scene.rect) ->
-            let dy = if caret.y < port.y then caret.y -. port.y
-              else max 0. (caret.y +. caret.h -. port.y -. port.h) in
-            if dy <> 0. then e.apply_actions (Ui.scroll_by e.ui e.store id dy))
-          (laid_out_editor_caret e)
-  | _ -> e.apply_actions (Ui.scroll_show e.ui e.store editor)
+let rec scroll_parent store node =
+  match Lui_store.parent store node with
+  | Some parent when Ui.scrollable store parent -> Some parent
+  | Some parent -> scroll_parent store parent
+  | None -> None
 
-let flush_pending_focus () =
+let reveal_focused_editor (e : env) editor =
+  match scroll_parent e.store editor with
+  | Some port when (e.rect_of editor).h > (e.rect_of port).h ->
+      (* Aligning an oversized editor to its bottom can hide the insertion point. *)
+      let view = Host_interaction.clip_to_scroll_ancestors
+          ~store:e.store ~rect_of:e.rect_of editor (e.rect_of port) in
+      if Lui_scene.rect_empty view then [] else
+      (match laid_out_editor_caret e with
+       | Some caret when caret.y < view.y ->
+           Ui.scroll_by e.ui e.store port (caret.y -. view.y)
+       | Some caret when caret.y +. caret.h > view.y +. view.h ->
+           Ui.scroll_by e.ui e.store port (caret.y +. caret.h -. view.y -. view.h)
+       | _ -> [])
+  | _ -> Ui.scroll_show e.ui e.store editor
+
+let flush_pending_focus ~restore_editor =
   match !env with
   | None -> ()
   | Some e ->
@@ -1392,7 +1410,7 @@ let flush_pending_focus () =
              pending_focus := (bid, focused) :: !pending_focus)
         (List.rev queued)
     end;
-    ensure_ed_focus_ e;
+    if restore_editor then ensure_ed_focus_ e;
     (match !pending_focus_reveal with
      | Some bid ->
        (match ed_ctx e bid with
@@ -1402,7 +1420,7 @@ let flush_pending_focus () =
              && not (Editor_actions.initial_click_pending bid) then begin
             pending_focus_reveal := None;
             let epoch = Ui.scroll_epoch e.ui in
-            reveal_editor e editor;
+            e.apply_actions (reveal_focused_editor e editor);
             if Ui.scroll_epoch e.ui <> epoch then e.repaint ()
           end
         | _ -> ())
@@ -1518,14 +1536,14 @@ let accept_filters accept =
          Some (String.sub part 1 (String.length part - 1))
        else Some part)
 
+let download_destination name =
+  match !test_download_dir with
+  | Some dir -> Some (Filename.concat dir (Filename.basename name))
+  | None -> Lui_shell.save_dialog ~default_name:name ()
+
 let save_download ~binary parsed =
   let name = Option.value (jstr_opt "name" parsed) ~default:"download" in
-  (* The offscreen host saves real exports in the validated test directory. *)
-  let destination =
-    match !test_download_dir with
-    | Some dir -> Some (Filename.concat dir (Filename.basename name))
-    | None -> Lui_shell.save_dialog ~default_name:name () in
-  match destination with
+  match download_destination name with
   | None -> ()
   | Some path -> (
       Random.self_init ();
@@ -1561,6 +1579,21 @@ let save_download ~binary parsed =
            raise error)
       with error ->
         log "download save failed: %s" (Printexc.to_string error))
+
+let scroll_into_view ~(rect_of : int -> Lui_scene.rect) ui store (id, edge) =
+  let nearest () = Ui.scroll_show ui store id in
+  match edge with
+  | None -> nearest ()
+  | Some edge ->
+      match scroll_parent store id with
+      | None -> []
+      | Some port ->
+          let viewport = rect_of port and target = rect_of id in
+          let offset = match edge with `Start -> 0. | `End -> Ui.scroll_cap ui port in
+          (* Keep the target visible even when a header or footer fills the viewport. *)
+          let y = target.y -. viewport.y +. Ui.scroll_offset ui port -. offset in
+          if y >= 0. && y +. target.h <= viewport.h then Ui.scroll_to ui store port offset
+          else nearest ()
 
 let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   let parsed =
@@ -1604,7 +1637,12 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "scroll-into-view" | "scroll-to-node" ->
     (match target with
-     | Some id -> e.apply_actions (Ui.scroll_show e.ui e.store id)
+     | Some id ->
+         let edge = Option.map (function
+           | "start" -> `Start
+           | "end" -> `End
+           | _ -> invalid_arg "Unknown scroll edge") (jstr_opt "edge" parsed) in
+         e.apply_actions (scroll_into_view ~rect_of:e.rect_of e.ui e.store (id, edge))
      | None -> ())
   | "scroll-row-into-view" ->
     (match
@@ -1666,15 +1704,16 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   | "set-scroll-top" ->
     (match target with
      | Some id ->
-       let top = jfloat "top" parsed in
+       (* Element coordinates cross the host boundary in logical pixels;
+          LUI scroll offsets are device pixels. *)
+       let top = jfloat "top" parsed *. e.scale () in
        let already_queued =
          List.exists (fun job -> job.scroll_node = id) !pending_scroll_tops
        in
-       if
-         (not already_queued)
-         && top <= Ui.scroll_cap e.ui id +. 0.001
-       then e.apply_actions (Ui.scroll_to e.ui e.store id top)
-       else queue_scroll_top id top
+       let reachable = top <= Ui.scroll_cap e.ui id +. 0.001 in
+       if not already_queued && reachable then
+         e.apply_actions (Ui.scroll_to e.ui e.store id top)
+       else if jbool_opt "clamp" parsed <> Some false then queue_scroll_top id top
      | None -> ())
   | "focus" ->
     (match target with
@@ -1869,11 +1908,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
          Legacy file-graph import keeps its own directory filtering. *)
       let db_graph = directory && filters = ["sqlite"] in
       let db_backup = not directory && filters = ["sqlite"; "zip"] in
-      let paths =
-        Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
-          ~multi:multiple ~filters ()
-      in
-      match request with
+      let complete paths =
+        match request with
       | None -> ()
       | Some request ->
         let errors = ref [] in
@@ -1915,7 +1951,16 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
            reply "files-picked" (`Assoc [ ("request", `Int request); ("cancelled", `Bool true) ])
          | [] ->
            reply "files-picked"
-             (`Assoc [ ("request", `Int request); ("files", files) ])))
+             (`Assoc [ ("request", `Int request); ("files", files) ]))
+      in
+      let started =
+        Lui_shell.open_dialog_async ~dirs:directory ~files:(not directory)
+          ~multi:multiple ~filters complete
+      in
+      if not started then
+        complete
+          (Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
+             ~multi:multiple ~filters ()))
   | "click" | "katex-pending" | "hljs-pending"
   | "imperative-attach" | "imperative-detach" -> ()
   | "caret-rect" | "selection-rects" | "offset-at" | "line-ranges" | "scroll-height" ->
@@ -2056,10 +2101,12 @@ let clipboard_image () =
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
 
+let open_confirmed_path path =
+  let open_file = if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file in
+  Option.map Unix.in_channel_of_descr (open_file path)
+
 let prepare_confirmed_clipboard_file ~repo path =
-  Asset_dom.prepare_path_asset ~repo (fun () ->
-    Option.map Unix.in_channel_of_descr
-      ((if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file) path))
+  Asset_dom.prepare_path_asset ~repo (fun () -> open_confirmed_path path)
 
 let open_linux_picked_file path =
   match Unix.realpath path with
@@ -2322,6 +2369,8 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                  browser. *)
               open_native_window Sys.executable_name ["--initial-hash"; url]
             end
+            else if String.starts_with ~prefix:"logseq://graph/" url then
+              e.open_graph_link url
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
             let state = J.from_string payload in
@@ -2373,13 +2422,18 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                     ["--initial-hash"; hash; "--pdf-open"; uuid]
                     @ optional "--pdf-dbid" (jstr_opt "dbid" j)
                     @ optional "--pdf-page" (jstr_opt "page" j)
+                    @ optional "--pdf-highlight" (jstr_opt "highlight" j)
                     @ optional "--pdf-external-url" (jstr_opt "external_url" j)
                     @ optional "--pdf-path" (jstr_opt "path" j)
                   in
                   open_native_window executable args
                 | _ -> ())
              | _ -> ())
-          | "window-close" -> Lui_sdl3.push_quit_event ()
+          | "window-close" ->
+              let open Sdl3.Sdl in
+              (match Event.push (Event.create ~typ:event_window_close_requested ()) with
+               | Ok () -> ()
+               | Error (`Msg message) -> failwith ("SDL: " ^ message))
           | "save-file" ->
             ignore (Lui_shell.save_dialog ())
           | "open-file-picker" ->
@@ -2438,17 +2492,26 @@ let start_accessory initialize =
     | Ok patches -> patches
     | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-let drain () =
+let drain window =
+  let module Window = Sdl3.Categories.Video.Window in
+  let apply action = match action window with
+    | Ok () -> ()
+    | Error (`Msg message) -> log "Window action failed: %s" message in
   List.iter
     (fun req ->
        let t0 = Unix.gettimeofday () in
-       handle req;
+       (match req with
+        | "window-minimize\n" -> apply Window.minimize
+        | "window-maximize\n" -> apply Window.maximize
+        | "window-restore\n" -> apply Window.restore
+        | _ -> handle req);
        let dt = Unix.gettimeofday () -. t0 in
        if dt > 0.005 then
          Daemon_client.boot_mark
            (Printf.sprintf "hostreq %.0fms %s" (dt *. 1000.)
               (name_of req)))
-    (Bridge.take_requests ())
+    (Bridge.take_requests ());
+  Graph_download.drain ~choose:download_destination
 
 let drain_dom_focus ?(keyboard_focus = false) () =
   let focus_request req =
