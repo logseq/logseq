@@ -807,15 +807,27 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
+      const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
+        const { editing } = await send('state');
+        if (editing?.text !== '') return false;
+        return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
+      });
       await send('type', { text });
-      await key('Return');
+      const { editing } = await send('state');
+      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+      assert.equal(editing.text, text);
+      await send('key', { key: 'Return' });
     }
     await key('Escape');
     await key('Escape');
   }
   // The journal has focus now. Start in the other pane, then come back.
   for (const pane of [2, 3]) {
-    const rows = (await visible()).filter(n => texts[pane].includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
+    const rows = await waitFor(`three rows in pane ${pane}`, 5000, async () => {
+      const nodes = await visible();
+      const matches = texts[pane].map(text => nodes.find(n => n.text === text));
+      return matches.every(Boolean) && matches.sort((a, b) => a.rect.y - b.rect.y);
+    });
     const [first, last] = [rows[0].rect, rows[2].rect];
     await send('drag', { x1: first.x + 6, y1: first.y + first.height / 2,
       x2: last.x + 20, y2: last.y + last.height / 2, steps: 12, holdMs: 60 });
@@ -844,6 +856,146 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
   assert.ok(await find('nav-back'));
 }, { prepare }));
 
+async function splitEditor(fixture) {
+  const send = (op, args) => request(fixture, op, args);
+  const state = () => send('state');
+  const key = (key, modifiers = []) => send('key', { key, modifiers });
+  const edit = async (pane, text) => {
+    const button = await waitFor('add block in pane ' + pane, 5000, async () => {
+      const { nodes } = await send('tree', { visible: true });
+      const rect = nodes.find(n => n.identifier === 'leaf-' + pane)?.rect;
+      return rect && nodes.find(n => n.parentBlockUuid &&
+        n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
+    });
+    await send('click', { target: { id: button.id } });
+    const { uuid } = await waitFor('new editor', 5000, async () => {
+      const { editing } = await state();
+      return editing?.scope === 'pane-' + pane && editing.text === '' && editing;
+    });
+    await send('type', { text });
+    await key('Left');
+    await waitFor('caret before final character', 5000, async () => {
+      const { editing } = await state();
+      return editing?.text === text && editing.caret === Buffer.byteLength(text) - 1;
+    });
+    return uuid;
+  };
+  await waitFor('journal', 15000, async () => (await state()).journalsStatus === 'loaded');
+  return { send, state, key, edit };
+}
+
+test('pane shortcuts restore each block and caret before accepting input', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const right = await edit(3, '中😀R');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  const left = await edit(2, 'left');
+  for (const [direction, uuid, expected] of [['Right', right, '中😀XR'], ['Left', left, 'lefXt']]) {
+    await key(direction, [mod, 'Alt']);
+    await waitFor('restored editor ' + direction, 5000, async () => (await state()).editing?.uuid === uuid);
+    await send('wait');
+    const { nodes } = await send('tree');
+    const editors = nodes.filter(n => n.identifier?.startsWith('editor-edit-block-'));
+    assert.deepEqual(editors.map(n => n.identifier), ['editor-edit-block-' + uuid]);
+    if (direction === 'Right') {
+      await key('Left', [mod, 'Alt']);
+      await key('Right', [mod, 'Alt']);
+      await waitFor('return before the other pane finished loading', 5000,
+        async () => (await state()).editing?.uuid === uuid);
+    }
+    await send('type', { text: 'X' });
+    await waitFor('insertion at restored caret', 5000, async () => (await state()).editing?.text === expected);
+  }
+}, { prepare }));
+
+test('pane shortcuts restore the latest edit on an immediate round trip', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, 'Hello');
+  for (const text of ['HellXo', 'HellXXo', 'HellXXXo']) {
+    await send('type', { text: 'X' });
+    await key('Left', [mod, 'Alt']);
+    await key('Right', [mod, 'Alt']);
+    await waitFor('latest edit after switching back', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === uuid && editing.text === text && editing.caret === text.length - 1;
+    });
+  }
+}, { prepare }));
+
+test('pane shortcuts restore the embedded occurrence instead of its source row', () => withHost(async fixture => {
+  const { send, key, state } = await splitEditor(fixture);
+  const { repo, journals: [journal] } = await state();
+  const { block, insert } = outlineFixture(send, repo);
+  const source = { uuid: randomUUID() };
+  await insert({ uuid: journal.uuid }, [block(source, 'Source text')]);
+  const { wire } = await send('invoke', {
+    name: 'thread-api/get-blocks', args: [repo, [{ map: [[{ kw: 'id' }, source]] }]],
+  });
+  const field = (obj, name) => obj.map.find(([key]) => key.kw === name)[1];
+  const host = { uuid: randomUUID() };
+  const link = block(host, '');
+  link.map.push(['block/link', field(field(wire[0], 'block'), 'db/id')]);
+  await insert({ uuid: journal.uuid }, [link]);
+  await fixture.restart();
+  const row = await waitFor('embed before the original row', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    const rows = nodes.filter(n => n.text === 'Source text');
+    return rows.length === 2 && rows[0];
+  });
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('editing the embed', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope.includes(host.uuid) && editing;
+  });
+  await send('wait');
+  await key('Left');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  await key('Right', [mod, 'Alt']);
+  await waitFor('same embedded row', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope === editor.scope && editing.uuid === source.uuid && editing.caret === editor.caret - 1;
+  });
+  await send('wait');
+  await send('type', { text: 'X' });
+  await waitFor('typing in the embed', 5000, async () => (await state()).editing?.text === 'Source texXt');
+}, { prepare }));
+
+test('native shortcuts ignore legacy UI state when global bindings are missing', () => withHost(async fixture => {
+  const state = () => request(fixture, 'state');
+  await waitFor('journal', 15000, async () => (await state()).journalsStatus === 'loaded');
+  const open = (await state()).leftSidebarOpen;
+  await request(fixture, 'key', { key: 'F9' });
+  await request(fixture, 'wait');
+  assert.equal((await state()).leftSidebarOpen, open);
+}, { prepare(dir) {
+  writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+    'ls-shortcuts': '{:ui/toggle-left-sidebar ["f9"]}',
+  }));
+} }));
+
+test('block zoom, zoom out and history back keep typing in the active pane', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, '  # world');
+  const zoomed = '/page/' + uuid;
+  for (const [shortcut, modifier, entering, text] of [
+    ['Right', 'Alt', true, 'worlXd'], ['Left', 'Alt', false, 'worlXXd'],
+    ['Right', 'Alt', true, 'worlXXXd'], ['[', mod, false, 'worlXXXXd'],
+  ]) {
+    await key(shortcut, [modifier]);
+    await waitFor('zoom navigation ' + shortcut, 5000, async () => ((await state()).route === zoomed) === entering);
+    await send('wait');
+    assert.equal((await state()).editing?.uuid, uuid);
+    await send('type', { text: 'X' });
+    await waitFor('typing after ' + shortcut, 5000, async () => (await state()).editing?.text === text);
+  }
+}, { prepare(dir) {
+  prepare(dir);
+  const config = join(dir, '.logseq', 'config');
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, 'config.edn'), '{:shortcuts {:editor/zoom-in "alt+right" :editor/zoom-out "alt+left"}}');
+} }));
+
 test('native-split-create-page', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
@@ -870,6 +1022,10 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   await send('navigate', { path: '#/page/Contents' });
   // The rows of the journal stay on screen until the page has loaded.
   await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
+  // Use the same URL as the split search result, including the page UUID.
+  const path = '#/page/' + (await send('state')).page.uuid;
+  await send('navigate', { path });
+  await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
   const add = await waitFor('empty page', 5000, async () => (await visible()).find(n => n.parentBlockUuid));
   await send('click', { target: { id: add.id } });
   for (const text of ['one', 'two']) {
@@ -900,6 +1056,29 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     await key('Escape');
     await key('Escape');
   }
+  const left = await find('leaf-2');
+  const row = (await visible()).find(n => n.text === 'one' && n.rect.x < left.rect.x + left.rect.width);
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('left editor', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-2' && editing;
+  });
+  await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
+  await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  const right = (await visible()).find(n => n.text === 'one' && n.rect.x >= left.rect.x + left.rect.width);
+  await send('click', { target: { id: right.id } });
+  await waitFor('same block on the right', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-3' && editing.uuid === editor.uuid;
+  });
+  await send('type', { text: 'B' });
+  await send('key', { key: 'Left', modifiers: [mod, 'Alt'] });
+  await waitFor('same page in original pane', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === editor.scope && editing.uuid === editor.uuid && editing.caret === editor.caret;
+  });
+  await send('type', { text: 'X' });
+  await waitFor('both edits kept', 5000, async () => (await send('state')).editing?.text === 'oneXB');
 }));
 
 test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {
@@ -1163,6 +1342,41 @@ test('native workspace providers switch without remounting open panes', () => wi
   `);
 } }));
 
+test('navigation choices follow the Flashcards setting', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const click = target => send('click', { target });
+  await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  if (!(await send('state')).leftSidebarOpen) await click({ identifier: 'left-menu' });
+  for (const enabled of [false, true]) {
+    await send('navigate', { path: '#/settings' });
+    await waitFor('settings', 5000, async () => (await nodes()).some(n => n.identifier === 'core-plugins'));
+    await click({ identifier: 'core-plugins' });
+    await click({ kind: 'switch', label: 'Flashcards' });
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
+    await send('wait');
+    await click({ identifier: 'nav-edit-trigger' });
+    const menu = await waitFor('navigation menu', 5000, async () => {
+      const choices = (await nodes()).filter(n => n.dataAttrs?.includes('menuitemcheckbox'));
+      return choices.some(n => n.text === 'Tasks') && choices;
+    });
+    assert.equal(menu.some(n => n.text === 'Flashcards'), enabled);
+    await send('key', { key: 'Escape' });
+    await send('key', { key: 'p', modifiers: [mod, 'Shift'] });
+    await send('type', { text: 'flashcards' });
+    const command = await waitFor('command results', 5000, async () => {
+      const tree = await nodes();
+      return tree.find(n => n.cmdkItemKey === 'cmd-go/flashcards' || n.text === 'No matched result');
+    });
+    assert.equal(command.cmdkItemKey === 'cmd-go/flashcards', enabled);
+    if (!enabled) {
+      await fixture.restart();
+      await waitFor('reopened graph', 15000, async () => (await send('state')).repo);
+    }
+  }
+}));
+
 test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -1407,6 +1621,91 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await click(control('remove-0'));
     await send('wait');
     assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('remove-0')));
+  }));
+
+test('empty chat reference search keeps recent pages past the typed result limit',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const create = { kw: 'create-page' };
+    let parent = { uuid: journal.uuid };
+    const names = Array.from({ length: 13 }, (_, i) => 'Recent note ' + i);
+    for (const title of names) {
+      await send('invoke', { name: 'thread-api/apply-outliner-ops', args: [
+        repo, [[create, [title, { map: [] }]]], { map: [[{ kw: 'outliner-op' }, create]] },
+      ] });
+      const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, title] });
+      const page = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+      await insert(parent, [block({ uuid: randomUUID() }, '[[' + page.uuid + ']]')]);
+      parent = page;
+    }
+    await fixture.restart();
+    const click = async target => {
+      const node = await waitFor(JSON.stringify(target), 5000, async () =>
+        (await send('tree', { visible: true })).nodes.find(n =>
+          Object.entries(target).every(([k, v]) => n[k] === v)));
+      await send('click', { target: { id: node.id } });
+    };
+    for (const text of names) await click({ text });
+    await click({ identifier: 'split-add' });
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    for (const name of ['signin', 'draft']) await click({ identifier: 'chats-' + id + '-' + name });
+    await send('type', { text: '[[' });
+    const recent = await waitFor('recent choices', 5000, async () => {
+      const choices = (await send('tree')).nodes.filter(n => n.identifier?.startsWith('chats-' + id + '-pick-'));
+      return choices.length && choices.map(n => n.label);
+    });
+    assert.ok(recent.includes(names[0]), JSON.stringify(recent));
+  }));
+
+test('chat references omit saved conversations and keep multiline notes selectable',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const click = async identifier => {
+      await waitFor(identifier, 5000, async () => (await nodes()).some(n => n.identifier === identifier));
+      await send('click', { target: { identifier } });
+    };
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const create = { kw: 'create-page' };
+    await send('invoke', { name: 'thread-api/apply-outliner-ops', args: [
+      repo, [[create, ['Chats', { map: [] }]]], { map: [[{ kw: 'outliner-op' }, create]] },
+    ] });
+    const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, 'Chats'] });
+    const chats = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+    const thread = { uuid: randomUUID() };
+    await insert(chats, [block(thread, 'ChatGPT · Orbit questions')]);
+    await insert(thread, [...Array.from({ length: 14 }, () => block({ uuid: randomUUID() }, 'Orbit')),
+      block({ uuid: randomUUID() }, '**You**\nOrbit questions'),
+      block({ uuid: randomUUID() }, '**ChatGPT**\nOrbit overview\nDetails')]);
+    await insert({ uuid: journal.uuid }, [block({ uuid: randomUUID() }, 'Orbit\nFriday'),
+      block({ uuid: randomUUID() }, 'Orbit research')]);
+    await fixture.restart();
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const chat = name => 'chats-' + id + '-' + name;
+    await click(chat('signin'));
+    await click(chat('draft'));
+    await send('type', { text: '[[Orbit' });
+    const choices = await waitFor('reference results', 5000, async () => {
+      const rows = (await nodes()).filter(n => n.identifier?.startsWith(chat('pick-')));
+      return rows.some(n => n.label === 'Orbit research') && rows;
+    });
+    assert.deepEqual(choices.map(n => n.label).sort(), ['Orbit Friday', 'Orbit research']);
+    const [first, second] = choices.map(n => n.rect).sort((a, b) => a.y - b.y);
+    assert.ok(first.y + first.height <= second.y);
+    await click(choices.find(n => n.label === 'Orbit Friday').identifier);
+    await waitFor('selected note', 5000, async () => (await nodes()).some(n => n.text === '[[Orbit\nFriday]]'));
   }));
 
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {
@@ -1918,7 +2217,7 @@ test('native-browser-navigation-recovery',
   });
 
 // Run only with the dedicated offline provider build described in agent_sdk.
-async function studyPlan(fixture, steer) {
+async function studyPlan(fixture, steer, navigate = false) {
   const send = (op, args = {}) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const find = prefix => waitFor(prefix, 6000, async () =>
@@ -1974,6 +2273,14 @@ async function studyPlan(fixture, steer) {
   await send('type', { text: prompt });
   await key('Return');
   const previous = await find('agent-approve-');
+  if (navigate) {
+    const { journals: [journal] } = await send('state');
+    await send('navigate', { path: '#/page/' + journal.uuid });
+    await waitFor('stale proposal dismissed', 3000, async () =>
+      !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+    assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
+    return;
+  }
   if (steer) {
     await click(chat('draft'));
     await send('type', { text: detail });
@@ -2019,6 +2326,9 @@ for (const steer of [false, true]) {
   test(steer ? 'native-agent-study-plan-steer' : 'native-agent-study-plan',
     { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, steer)));
 }
+
+test('native-agent-dismisses-a-pending-proposal-on-source-navigation',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, false, true)));
 
 test('native-agent-create-page-tasks-and-search',
   { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
@@ -2069,7 +2379,6 @@ function capturePixels(fixture) {
     for (const suffix of ['', '.context', '.bgra']) rmSync(scene + suffix, { force: true });
     process.kill(fixture.hostPid, 'SIGUSR1');
     await waitFor('captured frame', 5000, () => existsSync(scene + '.bgra'));
-    await delay(50);
     return readFileSync(scene + '.bgra');
   };
   return pixels;
@@ -2256,3 +2565,44 @@ test('native-split-search-keeps-results', () => withHost(async fixture => {
   await waitFor('only the latest query submitted', 6000, async () =>
     paneTitle(await visible(), field.identifier.slice('split-search-'.length)) === title + suffix);
 }));
+
+test('chat access follows the selected pane when its page changes',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const click = async identifier => {
+      await waitFor(identifier, 5000, async () => (await nodes()).some(n => n.identifier === identifier));
+      await send('click', { target: { identifier } });
+    };
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, 'Contents'] });
+    const contents = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+    await insert(contents, [block({ uuid: randomUUID() }, '[[' + journal.uuid + ']]')]);
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const chat = name => 'chats-' + id + '-' + name;
+    await click(chat('signin'));
+    await click(chat('access'));
+    const source = (await nodes()).find(n => n.identifier?.startsWith('agent-source-') &&
+      n.identifier !== 'agent-source-' + id);
+    await click(source.identifier);
+    for (const name of ['read', 'graph', 'once', 'issue']) await click('agent-' + name);
+    await click(chat('access'));
+    const grant = async () => (await nodes()).find(n => n.text?.includes('This session'))?.text;
+    assert.match(await grant(), /Contents · pane 1 of 2/);
+    await send('click', { target: { text: journal.title } });
+    await waitFor('new source title', 5000, async () => (await grant())?.includes(journal.title));
+    assert.ok((await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+    await click(chat('access-back'));
+    const label = async () => (await nodes()).find(n => n.identifier === chat('access'))?.text;
+    assert.equal(await label(), journal.title + ' · pane 1 of 2');
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('composer source title', 5000, async () => await label() === 'Contents · pane 1 of 2');
+  }));

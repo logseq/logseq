@@ -139,7 +139,7 @@ let uuid_color uuid =
   in
   let bucket n = abs (Int32.to_int (Int32.rem hash n)) in
   let hue = bucket 360l and saturation = 55 + bucket 15l in
-  let r, g, b = Theme_compile.hsl_to_rgb (float_of_int hue) (float_of_int saturation) 70. in
+  let r, g, b = Ui_theme.Contrast.hsl_to_rgb (float_of_int hue) (float_of_int saturation) 70. in
   Printf.sprintf "#%02x%02x%02x50" r g b
 
 (* cljs initials: 2 leading graphemes for latin/number-leading names,

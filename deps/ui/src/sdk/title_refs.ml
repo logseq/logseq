@@ -338,7 +338,7 @@ let rewrite_page_refs ?(ranges = source_ranges) title refs =
         ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
     title refs
 
-let breadcrumb_display ~refs =
+let breadcrumb_display ?(ranges = source_ranges) ~refs =
   let titles = match refs with
     | Some (Wire.Map entries) ->
         List.filter_map (function
@@ -351,7 +351,7 @@ let breadcrumb_display ~refs =
     if titles = [] || not (String.contains title '[') then title else
     let out = Buffer.create (String.length title) in
     let rec expand path text =
-      let ranges = source_ranges text in
+      let ranges = ranges text in
       let rec loop i =
         if i < String.length text then
           match source_end_containing ranges i with

@@ -95,6 +95,17 @@ let run ~enqueue ~drain ~set_owner () =
         drain ();
         check "cleanup happens exactly once" (!cleaned = 1);
         check "cancelled tasks ignore late responses" (!cancelled && not !success));
+      "release before a deferred observer", (fun () ->
+        let disposed = ref [] and cancelled = ref false in
+        let dispose v = disposed := v :: !disposed in
+        let pending = Ui_task.create ~cancel:(fun () -> cancelled := true)
+          (fun ~resolve ~reject:_ -> resolve 1) in
+        Ui_task.cancel_or_dispose pending dispose;
+        Ui_task.cancel_or_dispose (Ui_task.resolve 2) dispose;
+        Ui_task.cancel_or_dispose (Ui_task.reject Ui_task.Cancelled) dispose;
+        check "synchronous ownership transfer" (!cancelled && !disposed = [2]);
+        drain ();
+        check "late results stay retired" (!disposed = [2]));
       "cancelled dependent callbacks never run", (fun () ->
         let source = Ui_task.resolve () in
         let calls = ref 0 in

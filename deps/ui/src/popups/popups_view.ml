@@ -614,11 +614,17 @@ let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
   S.close_cm_sub ?restore_trigger st
 
-let close_cm st =
+let close_cm_with ~keep_selection st =
   cm_cancel_pending st;
   let opened = (S.get st).S.cm <> None in
   S.close_cm st;
-  if opened then Editor_actions.clear_selection ()
+  if opened && not keep_selection then Editor_actions.clear_selection ()
+
+let close_cm st = close_cm_with ~keep_selection:false st
+
+let dismiss_cm st cm =
+  S.restore_cm_focus ();
+  close_cm_with ~keep_selection:cm.S.multi st
 
 let cm_color_row (st : S.t) : t =
   (* tailwind <color>-500 paints the web swatch dot; the --color-*
@@ -836,6 +842,14 @@ let cm_picker_target idx cx viewport =
     Anchor { side = `below; source = Target ("cm-sub-" ^ string_of_int idx)
            ; align = `start; offset = gap; align_offset = 0. }
 
+let block_picker_targets ~multi uuid =
+  let has_icon (block : Model.block) = Option.is_some block.block_icon in
+  if multi then
+    let selection = Editor_actions.selected_snapshot () in
+    selection.uuids, List.exists has_icon selection.blocks
+  else
+    [uuid], Option.exists has_icon (Editor_state.find uuid)
+
 let cm_sub_el (st : S.t) (idx : int) (cx, y)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
@@ -865,10 +879,7 @@ let cm_sub_el (st : S.t) (idx : int) (cx, y)
            [ box ~key:"w" ~min_height:0
                (List.mapi (cm_sub_item_el st) items) ])
   | S.Sub_picker picker ->
-      let uuids =
-        if multi then Editor_actions.selected_uuids ()
-        else [ block_id ]
-      in
+      let uuids, has_icon = block_picker_targets ~multi block_id in
       let on_chosen choice =
         (match picker, choice with
          | S.Picker_icon, choice ->
@@ -895,7 +906,7 @@ let cm_sub_el (st : S.t) (idx : int) (cx, y)
                ; ("data-popup-owner", "block-context-menu") ]
              ~on_dismiss:(fun _ -> cm_close_sub st)
              [ row ~min_width:0 ~min_height:0 ~shrink:1.
-                 [ Icon_picker.picker_view ~del:false
+                 [ Icon_picker.picker_view ~del:(picker = S.Picker_icon && has_icon)
                      ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
                      ~close:(fun () -> cm_close_sub st) ] ]))
 ;;
@@ -1006,6 +1017,8 @@ let cm_popover (st : S.t) : t =
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries; highlighted = Some (S.Main_item index); _ } ->
+                    focus_cm_item st ~sub:false index (List.nth entries index)
                 | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
                     focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
@@ -1384,6 +1397,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
         |> List.filter (function _, (S.Ci_item _ | S.Ci_sub _) -> true | _ -> false)
       in
       match (ev.Ui_services.key, items) with
+      | Some "Enter", _ when ev.Ui_services.repeat -> true
       | Some "Tab", _ ->
           (* Base UI closes the menu for Tab and Shift+Tab. Shift+Tab
              from a submenu returns to its trigger; closing the root
@@ -1392,9 +1406,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
             cm_close_sub st;
             Option.iter (fun trigger -> trigger.Ui_services.focus ())
               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
-          else (
-            S.restore_cm_focus ();
-            close_cm st);
+          else dismiss_cm st cm;
           true
       | Some "ArrowRight", _ when not sub -> (
           let target_idx =
@@ -1507,22 +1519,16 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ())
   else
-    match ev.Ui_services.key with
-    | Some "Escape" when (S.get st).S.cm <> None ->
-        (match (S.get st).S.cm with
-         | Some cm when cm.S.sub_open >= 0 ->
-             cm_close_sub st;
-             Option.iter (fun trigger -> trigger.Ui_services.focus ())
-               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
-         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
-             S.restore_cm_focus ();
-             close_cm st
-         | _ ->
-             S.restore_cm_focus ();
-             close_cm st);
+    match ev.Ui_services.key, (S.get st).S.cm with
+    | Some "Escape", Some cm ->
+        if cm.S.sub_open >= 0 then (
+          cm_close_sub st;
+          Option.iter (fun trigger -> trigger.Ui_services.focus ())
+            (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
+        else dismiss_cm st cm;
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
-    | Some "Escape" when (S.get st).S.pv <> None ->
+    | Some "Escape", None when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
          | Some e when S.preview_editor_scope e.Editor_state.scope ->
              S.suppress_preview_edit_exit e.Editor_state.uuid
@@ -1832,9 +1838,8 @@ let open_block_picker uuid emoji_only =
     Ui_services.dom_query (".ls-block[data-blockid='" ^ uuid ^ "']")
   with
   | Some anchor ->
-      let uuids =
-        if Editor_state.is_selected uuid then Editor_actions.selected_uuids ()
-        else [uuid]
+      let uuids, has_icon =
+        block_picker_targets ~multi:(Editor_state.is_selected uuid) uuid
       in
       if emoji_only then
         ignore
@@ -1848,10 +1853,7 @@ let open_block_picker uuid emoji_only =
                      uuids
                | _ -> ()))
       else
-        ignore
-          (Icon_picker.open_picker_with_opts ~anchor ~del:false
-             ~opts:{ Icon_picker.emoji_only = false; sub = false }
-             ~on_chosen:(Page.set_icons uuids))
+        Icon_picker.open_picker ~anchor ~del:has_icon ~on_chosen:(Page.set_icons uuids)
   | None -> ()
 
 let handle_block_picker _st (ev : Ui_services.ev) =

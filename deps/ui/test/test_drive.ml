@@ -3446,6 +3446,160 @@ let test_title_refs_class_identity () =
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
 
+let test_split_local_refresh (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let original = host.snapshot () and worker = !Runtime.worker in
+  let st = Layout_state.get () in
+  let saved = Runtime.signal_get st.layout in
+  let parent = block "parent" "Parent" in
+  let tree = ref (page [parent]) in
+  let fake = Fake_worker.install (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [_; target] ->
+        let id = if target = W.page_ref "p" then "p" else "other" in
+        W.Map [W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String id]
+    | "thread-api/get-page-blocks-tree", [_; target; _] ->
+        Edit_flow_test.page_w (if target = W.page_ref "p" then !tree else page [block "other-row" "Other"])
+    | _ -> host.base_handler name args) in
+  (* The route and pane can have the same rows but different lookup data. *)
+  Edit_flow_test.stage_page host [{parent with block_page_name = Some "p";
+    block_page_uuid = Some "p"; block_reactions_loaded = true}];
+  let tab = L.of_page (L.Page "p") in
+  let first = (L.active tab).focus in
+  let split = L.split_leaf tab first L.H (L.Page "other") in
+  let other = (L.active split).focus in
+  let split = L.split_leaf split first L.V (L.Page "p") in
+  let second = (L.active split).focus in
+  Runtime.signal_set st.layout split;
+  let* () = host.wait_ms 0 in
+  let rows id = Signal.get (Option.get (Pane_items.blocks_signal id)) in
+  let unrelated = rows other in
+  let children id = match rows id with
+    | [root] -> List.map (fun b -> b.Model.block_title) root.block_children
+    | _ -> failwith "Expected one root in the split pane" in
+  check "Both panes start without children" (children first = [] && children second = []);
+  let child = block "child" "Pasted" in
+  let patch = W.Map [W.kw "base-rev", W.Int 19; W.kw "remove", W.Array [];
+    W.kw "upsert", W.Array [W.Array [W.Uuid "child"; W.String "a0"]]] in
+  let delta = W.Map [W.kw "rev", W.Int 20; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w (block "child" "Initial")];
+    W.kw "children", W.Map [W.Uuid "parent", patch]] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", delta])) in
+  check "A local insertion updates only the focused pane before paint"
+    (children second = ["Initial"] && children first = [] && rows other == unrelated);
+  let next = W.Map [W.kw "rev", W.Int 21; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w child]; W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", next])) in
+  check "Consecutive edits before paint only reach the focused pane"
+    (children second = ["Pasted"] && children first = []);
+  let after_paint () =
+    let painted, finish, _ = Ui_task.pending () in
+    Ui_services.after_paint finish;
+    Subs_state.promise_of_task painted in
+  let* () = after_paint () in
+  check "The second view receives both changes without a worker echo"
+    (children first = ["Pasted"] && rows other == unrelated);
+  (* Hold a refresh that started before the quote edit, then release it
+     after both views have consumed the accepted edit. *)
+  let hold_tree () =
+    let read, release, _ = Ui_task.pending () in
+    Runtime.worker := Some {fake with invoke_fn = (fun name args ->
+      if name = "thread-api/get-page-blocks-tree" then Subs_state.promise_of_task read
+      else fake.invoke_fn name args)};
+    release in
+  let old_read = hold_tree () in
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  Editor_state.notify_committed_title "child" "Saved";
+  let saved_title = W.Map [W.kw "rev", W.Int 22; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", Edit_flow_test.block_w (block "child" "Saved")];
+    W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", saved_title])) in
+  let* () = after_paint () in
+  Runtime.worker := Some fake;
+  tree := page [{parent with block_children = [block "child" "Saved"]}];
+  old_read (Edit_flow_test.page_w (page [{parent with block_children = [child]}]));
+  let* () = host.wait_ms 0 in
+  check "An earlier read cannot revert an already mirrored committed title"
+    (children first = ["Saved"] && children second = ["Saved"]);
+  let release = hold_tree () in
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "Both panes containing the child are refreshing"
+    (Pane_items.is_loading second && Pane_items.is_loading first);
+  let quote = W.Map [W.kw "block/uuid", W.Uuid "child"; W.kw "block/title", W.String "Pasted";
+    W.kw "logseq.property.node/display-type", W.kw "quote"] in
+  let change = W.Map [W.kw "rev", W.Int 23; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "child", quote]; W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", change])) in
+  let quoted id = match rows id with
+    | [{block_children = [{block_display_type = Some "quote"; _}]; _}] -> true
+    | _ -> false in
+  check "The focused pane shows the new quote before the worker echo"
+    (quoted second && not (quoted first) && rows other == unrelated);
+  let* () = after_paint () in
+  check "The second view receives the quote after paint without another read"
+    (quoted first && quoted second && rows other == unrelated);
+  let reconcile = hold_tree () in
+  release (Edit_flow_test.page_w (page [{parent with block_children = [child]}]));
+  let* () = host.wait_ms 0 in
+  check "A stale response cannot rewind either pane while it reconciles"
+    (quoted first && quoted second && Pane_items.is_loading first && Pane_items.is_loading second);
+  Runtime.worker := Some fake;
+  reconcile (W.List [W.Map [W.kw "block/uuid", W.Uuid "parent";
+    W.kw "block/title", W.String "Parent"; W.kw "block/children", W.List [quote]]]);
+  let* () = host.wait_ms 0 in
+  check "The pending read completes without losing the quote"
+    (quoted first && quoted second && not (Pane_items.is_loading first || Pane_items.is_loading second));
+  tree := page [{parent with block_children = [child]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent pane picks up the inserted child through its subscription"
+    (children first = ["Pasted"] && children second = ["Pasted"] && rows other == unrelated);
+  tree := page [{parent with block_children = [block "child" "Remote"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "entity"; W.Uuid "child"]];
+  let* () = host.wait_ms 0 in
+  check "A later remote edit still reaches the inserted row in both panes"
+    (children first = ["Remote"] && children second = ["Remote"] && rows other == unrelated);
+  (* The pane read can see a newer transaction before the route receives
+     its broadcast. A local edit to the parent must keep that child. *)
+  let renamed = {parent with block_title = "Renamed"} in
+  tree := page [{renamed with block_children = [block "child" "Remote"]}];
+  let rename = W.Map [W.kw "rev", W.Int 24; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "parent", Edit_flow_test.block_w renamed];
+    W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", rename])) in
+  let* () = host.wait_ms 0 in
+  check "A local parent edit preserves newer child data in the focused pane"
+    ((List.hd (rows second)).block_title = "Renamed" && children second = ["Remote"]
+     && children first = ["Remote"] && rows other == unrelated);
+  let* () = after_paint () in
+  check "A divergent second view reconciles the parent and preserves the remote child"
+    ((List.hd (rows first)).block_title = "Renamed" && children first = ["Remote"]);
+  tree := page [parent];
+  let* () = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
+  check "A full editor refresh only updates the focused pane before the echo"
+    (children second = [] && children first = ["Remote"] && rows other == unrelated);
+  let finish_read = hold_tree () in
+  let refresh = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
+  Runtime.worker := Some fake;
+  tree := page [{parent with block_children = [block "new" "Newer"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent read reaches the focused pane first" (children second = ["Newer"]);
+  finish_read (Edit_flow_test.page_w (page [parent]));
+  let* () = refresh in
+  let* () = host.wait_ms 0 in
+  check "A full refresh cannot roll back a newer pane read"
+    (children second = ["Newer"] && children first = ["Newer"] && rows other == unrelated);
+  Runtime.signal_set st.layout saved;
+  Runtime.worker := worker;
+  host.restore original;
+  Js.Promise.resolve ()
+
 let test_split_draft_focus (host : Edit_flow_test.host) =
   let open Promise_ext in
   let module L = Layout_model in
@@ -3951,6 +4105,7 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_local_refresh host)
                             |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)

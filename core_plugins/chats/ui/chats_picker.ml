@@ -84,7 +84,8 @@ let create ctx ~id ~repo ~connections ~model ~files ~choose ~settings ~pick ~loc
         timer := Some (Ui_services.timers_timeout (fun () ->
           timer := None;
           let open Js.Promise in
-          ignore (Split_picker.documents repo value |> then_ (fun docs ->
+          ignore (Chats_graph.page repo |> then_ (fun chat_page ->
+            Split_picker.documents ?exclude_page:chat_page repo value) |> then_ (fun docs ->
             publish (Results (List.map (fun item -> Document item) docs));
             resolve ()) |> catch (fun _ -> publish Failed; resolve ()))) 100) in
   let show next =
@@ -146,7 +147,7 @@ let create ctx ~id ~repo ~connections ~model ~files ~choose ~settings ~pick ~loc
           let item i choice =
             let label, icon, checked, disabled, group, detail = match choice with
               | Document (name, target) ->
-                  name, (match target with Page _ -> "file-text" | _ -> "circle-dot"),
+                  Split_picker.result_label name, (match target with Page _ -> "file-text" | _ -> "circle-dot"),
                   false, false, [], ""
               | Model m ->
                   let group = match List.nth_opt items (max 0 (i-1)) with

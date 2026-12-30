@@ -240,11 +240,6 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
 
 let terminal_in_path store path = List.find_opt (is_terminal store) path
 
-let clipboard_paste session =
-  match Lui_shell.clipboard_read () with
-  | Some text when text <> "" -> Terminal_pane.paste session text
-  | _ -> ()
-
 let input_is_paste_shortcut (key : Lui_window.Input.key) mods =
   match key with
   | Lui_window.Input.Other 25
@@ -342,10 +337,10 @@ let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
       if key = Escape && !gesture <> None then (cancel_drag (); true, [])
       else if input_is_paste_shortcut key mods then begin
         Terminal_pane.select session Clear;
-        clipboard_paste session;
+        Terminal_pane.paste_clipboard session;
         true, []
       end else if input_is_copy_shortcut key mods then begin
-        Option.iter (fun text -> ignore (Lui_shell.clipboard_write text))
+        Option.iter Terminal_pane.copy_to_clipboard
           (Terminal_pane.selection_text session);
         true, []
       end else if key = Other 4 && mods.meta && not (mods.alt || mods.shift || mods.ctrl) then begin

@@ -80,16 +80,6 @@ type editing =
          applied to this session" from "a different record was restored" *)
   }
 
-let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
-    ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
-  Editor_sink.invalidate uuid;
-  let model =
-    Edit_model.select (Edit_model.create ~units:edit_units buffer)
-      ~anchor:caret ~focus:caret
-  in
-  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return
-  ; epoch = ref 0 }
-
 let is_draft e = match e.owner with Explicit_draft _ -> true | Persisted -> false
 
 let replay_current before after =
@@ -365,6 +355,7 @@ let edit_exit_handlers : (scope:string -> string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers
 let notify_edit_exit ~scope uuid = List.iter (fun f -> f ~scope uuid) !edit_exit_handlers
 let caret_changed : (string -> unit) ref = ref (fun _ -> ())
+let edit_markup_changed : (string -> unit) ref = ref (fun _ -> ())
 
 (* A caret-only input measures unchanged text before publication. The web
    flush consumes this exact model identity to avoid measuring it twice. *)
@@ -374,6 +365,7 @@ let premeasured_model : Edit_model.t option ref = ref None
    the editing row back into the virtual window when its editor can't
    mount (the row scrolled out or an insert landed below the edge) *)
 let scroll_key_into_view : (string -> unit) ref = ref (fun _ -> ())
+let before_row_move : (scope:string -> string -> unit) ref = ref (fun ~scope:_ _ -> ())
 
 (* state transforms deferred until the first block_row mounts the state —
    an empty page mounts no rows, so click-to-add on .block-add-button must
@@ -1110,6 +1102,41 @@ let find uuid =
                   tree *)
                find_in (Quick_add_state.value ()).Quick_add_state.blocks
                  uuid)
+
+let is_source_block (block : Model.block) =
+  match block.block_display_type with
+  | Some ("code" | "math") -> true
+  | _ -> false
+
+let sync_edit_markup () =
+  match editing () with
+  | None -> ()
+  | Some e ->
+      match find e.uuid with
+      | None -> ()
+      | Some block ->
+          let model = Edit_model.set_markup e.model (not (is_source_block block)) in
+          if model != e.model then begin
+            set (fun st -> { st with editing = Some (with_model e model) });
+            !edit_markup_changed e.uuid
+          end
+
+let bind_edit_markup scope source =
+  let refresh () = if not (Signal.scope_is_disposed scope) then sync_edit_markup () in
+  ignore (Signal.own scope (Signal.subscribe ~emit_initial:false source (fun _ ->
+    Signal.enqueue_effect (Signal.signal_owner source) refresh)))
+
+let mk_editing ?(caret = 0) ?(submit_on_enter = false) ?reopen ?(owner = Persisted)
+    ?(selection_return = None) ~uuid ~buffer ~scope ~base () =
+  let markup = not (Option.exists is_source_block (find uuid)) in
+  Editor_sink.invalidate uuid;
+  let model =
+    Edit_model.select
+      (Edit_model.create ~markup ~units:edit_units buffer)
+      ~anchor:caret ~focus:caret
+  in
+  { uuid; buffer; scope; base; model; submit_on_enter; reopen; owner; selection_return
+  ; epoch = ref 0 }
 
 (* One subscription per editor. A keystroke only visits mounted copies of
    the edited UUID. The editor itself receives a stable focus flag, while

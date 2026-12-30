@@ -492,11 +492,11 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   let viewport_before = nodes.viewport.markers in
   let structural = ref false in
   let order_changed = ref false in
-  let created = ref Node_ids.empty in
+  let created = Hashtbl.create 16 in
   List.iter (function
     | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
         structural := true;
-        created := Node_ids.add id !created;
+        Hashtbl.replace created id ();
         let kind = Lui_store.kind store id in
         let data_attrs = Lui_store.string_prop store id "data-attrs" in
         classify_scroll id;
@@ -517,24 +517,24 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
     | SetExtensionProp (id, ("overflow" | "role"), _)
     | RemoveExtensionProp (id, ("overflow" | "role")) ->
-        if not (Node_ids.mem id !created) then classify_scroll id
+        if not (Hashtbl.mem created id) then classify_scroll id
     | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
     | SetExtensionProp (id, "data-attrs", _) | RemoveExtensionProp (id, "data-attrs") ->
-        if not (Node_ids.mem id !created) then begin
+        if not (Hashtbl.mem created id) then begin
           let data_attrs = Lui_store.string_prop store id "data-attrs" in
           classify_drag ~data_attrs id;
           classify_canvas_wheel ~data_attrs id;
           classify_viewport ~data_attrs id
         end
     | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") ->
-        if not (Node_ids.mem id !created) then classify_viewport id
+        if not (Hashtbl.mem created id) then classify_viewport id
     | SetProp (id, (PressEnabled | PointerCapture), _) | RemoveProp (id, (PressEnabled | PointerCapture))
     | SetExtensionProp (id, ("press-enabled" | "pointer-capture"), _)
     | RemoveExtensionProp (id, ("press-enabled" | "pointer-capture")) ->
-        if not (Node_ids.mem id !created) then classify_drag id
+        if not (Hashtbl.mem created id) then classify_drag id
     | SetProp (id, Autofocus, _) | RemoveProp (id, Autofocus)
     | SetExtensionProp (id, "autofocus", _) | RemoveExtensionProp (id, "autofocus") ->
-        if not (Node_ids.mem id !created) then classify_autofocus id
+        if not (Hashtbl.mem created id) then classify_autofocus id
     | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
     | _ -> ()) batch.ops;
   if !structural then begin

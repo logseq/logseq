@@ -1131,9 +1131,15 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
+let pdf_requires_browser uuid url =
+  let file = uuid ^ ".pdf" in
+  http_media_url url &&
+  not (String.ends_with ~suffix:("/" ^ file) (Uri.path (Uri.of_string url))
+       && local_asset_exists (Runtime.repo ()) file)
+
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
+  | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
@@ -1503,15 +1509,16 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
 
 let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
   let b = Decode.block_of_wire value in
-  let open_local () =
-    if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+  let open_file () =
+    if ext = "pdf" then open_pdf_asset ~shift ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
-      if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
+      if ext = "pdf" && (http_media_url url || Option.is_some (Pdf_assets.external_pdf_path url))
+      then open_file ()
+      else if http_media_url url then Plugin_slots.open_link ~shift url
   | _ ->
-      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_local ()
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_file ()
       else request_asset_download (Runtime.repo ()) uuid
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
@@ -1782,7 +1789,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
             Platform.request_prevent ();
             Platform.request_stop ();
             (match b.block_asset_url with
-             | Some url when http_media_url url -> Platform.open_url url
+             | Some url when pdf_requires_browser uuid url -> Platform.open_url url
              | _ -> !Pdf_state.open_tab uuid)
         | _ -> ())
     [ (if is_pdf then
@@ -1860,24 +1867,18 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              | _ -> ()
            in
            let tiny = width < 32 || height < 32 in
-           let filename () =
-             Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-               ~value:(if b.block_title = "" then file else b.block_title)
-               ~font_size:"0.8125rem"
-               ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] in
            let container =
              if tiny then
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
-                 ([ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
                      ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
                      ~background:"var(--lx-gray-02, var(--rx-gray-02))"
                      ~border_width:1
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
                      [ image_node ] ]
-                  @ if image_mode = `Reference Render_inline.Preview then [filename ()] else [])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
@@ -1887,10 +1888,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            let preview = lightbox_target container in
            if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
            let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
-           let image = resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu in
-           if tiny && image_mode = `Reference Render_inline.Inline_reference then
-             Lui_elements.row ~cross:`center ~gap:8 [image; lightbox_target (filename ())]
-           else image
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in
