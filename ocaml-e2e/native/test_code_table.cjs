@@ -136,15 +136,18 @@ test('table text previews resolve block and page references without changing the
     await apply('class-add-property', tag, assignee);
     const row = { uuid: randomUUID() }, ref = { uuid: randomUUID() };
     const person = { uuid: randomUUID() }, nested = { uuid: randomUUID() };
+    const hidden = { uuid: randomUUID() };
     const name = 'VeryLongAssigneeNameForCheckingColumnBounds';
     await insert([
       map({ 'block/uuid': row, 'block/title': 'Outline', 'block/tags': [field('db/id')] }),
       map({ 'block/uuid': ref, 'block/title': 'Report [[' + nested.uuid + ']]' }),
       map({ 'block/uuid': nested, 'block/title': 'Summary' }),
       map({ 'block/uuid': person, 'block/title': name }),
+      map({ 'block/uuid': hidden, 'block/title': '{{CLOZE hidden answer}}' }),
     ]);
     await apply('set-block-property', row, assignee, await pull(person, 'db/id'));
-    const text = 'See [[' + ref.uuid + ']] and [[' + tag.uuid + ']]';
+    const literal = '`[[' + ref.uuid + ']]`';
+    const text = 'See [[' + ref.uuid + ']] and [[' + tag.uuid + ']] ' + literal + ' [[' + hidden.uuid + ']]';
     await apply('create-property-text-block', row, notes, text, map({ 'set-block-property?': true }));
     const value = await pull(row, 'user.property/notes');
     const valueId = value.map.find(([k]) => k.kw === 'db/id')[1];
@@ -153,6 +156,8 @@ test('table text previews resolve block and page references without changing the
     const preview = await waitFor('property preview', 5000, async () =>
       (await nodes()).find(n => n.label?.startsWith('See ') && n.label.includes('Summary')));
     assert.match(preview.label, /Report.*Summary.*Research/);
+    assert.ok(preview.label.includes(literal), preview.label);
+    assert.ok(!preview.label.includes('hidden answer'), preview.label);
     const tree = await nodes();
     const header = tree.find(n => n.kind === 'button' && n.label === 'Assignee');
     const chip = tree.find(n => n.kind === 'button' && n.label === name);

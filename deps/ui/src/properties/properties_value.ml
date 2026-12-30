@@ -956,8 +956,19 @@ let pending_activation context ctx ident value_uuid activate =
     then activate ()
 
 let table_reference_label context title =
+  let ranges text =
+    let protected = Title_refs.source_ranges text in
+    let rec code start acc =
+      match String.index_from_opt text start '`' with
+      | None -> acc
+      | Some i when Title_refs.in_source protected i -> code (i + 1) acc
+      | Some i ->
+          match String.index_from_opt text (i + 1) '`' with
+          | None -> acc
+          | Some j -> code (j + 1) ((i, j + 1) :: acc) in
+    code 0 protected in
   let references text =
-    let refs, _, _ = Title_refs.scan_title text in
+    let refs, _, _ = Title_refs.scan_title ~ranges text in
     List.filter W.is_uuid_string refs in
   match references title with
   | [] -> None
@@ -972,10 +983,10 @@ let table_reference_label context title =
           let meta = Render_inline.uuid_meta_state context uuid
               ~fallback:(Render_inline.plain_ref_meta "" false false) () in
           let update (target : Render_inline.ref_meta) =
-            if target.title <> "" && not (contains_substring target.title "{{cloze") then begin
+            if target.title <> "" && not (Str_util.contains_ci target.title "{{cloze") then begin
               let name = Render_inline.first_line target.title in
               entries := (W.Uuid uuid, W.String name) :: !entries;
-              Signal.set label (Title_refs.breadcrumb_display ~refs:(Some (W.Map !entries)) title);
+              Signal.set label (Title_refs.breadcrumb_display ~ranges ~refs:(Some (W.Map !entries)) title);
               if String.contains name '[' then List.iter visit (references name)
             end in
           ignore (Signal.own context.ui_scope
@@ -1069,7 +1080,7 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                    (* Cloze answers are hidden visually; never expose the raw
                       answer as the button's accessible label. *)
                    let label, label_signal =
-                     if contains_substring title "{{cloze" then None, None
+                     if Str_util.contains_ci title "{{cloze" then None, None
                      else match if compact && String.contains title '[' then
                          table_reference_label preview title else None with
                        | Some _ as resolved -> None, resolved
