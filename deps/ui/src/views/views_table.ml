@@ -175,11 +175,10 @@ let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
     | None -> node_column_min_width c
   else column_layout_width inst s c
 
-let bind_column_layout inst c ~width_signal elem =
+let bind_column_layout inst c ~width_signal ~min_width_signal elem =
   let elem =
     Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
-      (Ui_parts.int_prop L.MinWidth
-         ~value:(reactive (fun s -> column_layout_min_width inst s c) (sig_of inst)) elem)
+      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
   in
   if flex_column inst c then
     Ui_parts.float_prop L.GrowValue
@@ -195,6 +194,7 @@ let with_column_width inst c elem =
 let with_header_column_width inst c elem =
   bind_column_layout inst c
     ~width_signal:(reactive (fun s -> column_layout_width inst s c) (sig_of inst))
+    ~min_width_signal:(reactive (fun s -> column_layout_min_width inst s c) (sig_of inst))
     elem
 
 let inner_cell children =
@@ -988,7 +988,9 @@ let cell_props =
     | _ -> value
 
 let row_selection ctx inst item =
-  Lui_ui.map2 ctx (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)
+  Logseq_el.own ctx
+    (Signal.cutoff (=)
+      (Signal.map2 (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)))
 
 (* Property cells accept arrow navigation even when they are outside
    the tab order. Share their encoded attributes across the row. *)
@@ -997,7 +999,7 @@ let cell_attributes =
   let inactive = L.data_attrs_encode ["tabindex", "-1"; "data-table-keyboard-nav", "true"] in
   fun ctx selected -> Lui_ui.map ctx (fun on -> if on then active else inactive) selected
 
-let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
+let item_cell_core ?shown ?in_row ?focus ?(rows = fun () -> []) ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let editor = ref None and toggle = ref None in
   let bind action scope start =
@@ -1036,8 +1038,8 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
   (* The row supplies a 32-point content band to both pinned and free
      cells. Standalone cells need their own height and selection scope. *)
   let size, height, attrs = match in_row with
-    | Some (width_signal, attrs) ->
-        bind_column_layout inst c ~width_signal, None, attrs
+    | Some (width_signal, min_width_signal, attrs) ->
+        bind_column_layout inst c ~width_signal ~min_width_signal, None, attrs
     | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
   let select = c.V.c_id = "select" in
   let data_attrs =
@@ -1077,11 +1079,38 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
   let cell =
     if Platform.desktop then cell
     else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell" cell
-    else Ui_parts.string_prop L.StyleClass
-      ~value:(reactive (fun (uuid, _) state ->
-        if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
-        then "ls-table-cell selected" else "ls-table-cell") item (sig_of inst)) cell in
+    else
+      match focus with
+      | Some focus_sig ->
+          let style_class =
+            Logseq_el.own ctx
+              (Signal.cutoff (=)
+                (Signal.map2 (fun (uuid, _) current_focus ->
+                  if current_focus = Some (group_key, uuid, c.V.c_id)
+                  then "ls-table-cell selected" else "ls-table-cell") item focus_sig))
+          in
+          Ui_parts.string_prop L.StyleClass ~value_signal:style_class cell
+      | None ->
+          let style_class =
+            Logseq_el.own ctx
+              (Signal.cutoff (=)
+                (Signal.map2 (fun (uuid, _) state ->
+                  if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
+                  then "ls-table-cell selected" else "ls-table-cell") item (sig_of inst)))
+          in
+          Ui_parts.string_prop L.StyleClass ~value_signal:style_class cell in
   size (Ui_components.with_props (cell_props c) cell))
+
+let item_cell ?shown ?in_row ?rows ~reuse ~group_key inst item c : t =
+  match in_row with
+  | None -> item_cell_core ?shown ?rows ~reuse ~group_key inst item c
+  | Some (width_signal, attrs) ->
+      Lui_elements.scoped (fun ctx ->
+        let min_width_signal =
+          Lui_ui.map ctx (fun s -> column_layout_min_width inst s c) (sig_of inst)
+        in
+        item_cell_core ?shown ~in_row:(width_signal, min_width_signal, attrs)
+          ?rows ~reuse ~group_key inst item c)
 
 (* ---------- header ---------- *)
 
@@ -1904,13 +1933,13 @@ let preview_row inst columns (uuid, block) =
        ~cross:`stretch ~style_class:"ls-table-row ls-block"
        (List.map cell columns))
 
-let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst columns item : t =
+let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key ~focus inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
   let sel_sig = row_selection ctx inst item in
   let attrs = cell_attributes ctx sel_sig in
-  let cell (c, width) =
-    item_cell ~rows ?shown:(shown c) ~in_row:(width, attrs) ~reuse ~group_key inst item c in
+  let cell (c, width, min_width) =
+    item_cell_core ~rows ?shown:(shown c) ~in_row:(width, min_width, attrs) ~focus ~reuse ~group_key inst item c in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1928,7 +1957,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst colum
       element
   in
   let pinned, free =
-    List.partition (fun (c, _) -> is_pinned (V.get inst) c) columns
+    List.partition (fun (c, _, _) -> is_pinned (V.get inst) c) columns
   in
   (* Only pinned cells need sticky positioning. A single native pinned cell
      can carry the same positioning directly; web keeps the shared wrapper
@@ -1970,7 +1999,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~rows ~group_key inst colum
                  ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(fun event ->
                    table_row_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                     ~columns:(List.map fst (pinned @ free)) event)
+                     ~columns:(List.map (fun (c, _, _) -> c) (pinned @ free)) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
                  ~data_attrs:(reactive (fun (row_uuid, _) ->
@@ -1995,14 +2024,23 @@ let table_min_width inst cols s =
 let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
-  (* The stream owns each column's live width. Recycled cells borrow it
-     for both dimensions and release only their own bindings. *)
+  (* The stream owns each column's live width and min-width plus cell focus.
+     Recycled cells borrow them and release only their own bindings. *)
   let columns = List.map (fun c ->
-    c, Lui_ui.map ctx (fun state -> column_layout_width inst state c) (sig_of inst)) cols in
-  let minimum = Lui_ui.map ctx (table_min_width inst cols) (sig_of inst) in
+    c,
+    Logseq_el.own ctx (Signal.cutoff (=) (Signal.map (fun state -> column_layout_width inst state c) (sig_of inst))),
+    Logseq_el.own ctx (Signal.cutoff (=) (Signal.map (fun state -> column_layout_min_width inst state c) (sig_of inst)))) cols in
+  let focus =
+    Logseq_el.own ctx
+      (Signal.cutoff (=)
+        (Signal.map (fun (state : V.vstate) -> state.V.table_cell_focus) (sig_of inst)))
+  in
+  let minimum =
+    Logseq_el.own ctx (Signal.cutoff (=) (Signal.map (table_min_width inst cols) (sig_of inst)))
+  in
   let render_item rows ?shown ?reuse item =
     Ui_parts.int_prop L.MinWidth ~value:(reactive Fun.id minimum)
-      (row_el ~rows ?shown ?reuse ~group_key inst columns item) in
+      (row_el ~rows ?shown ?reuse ~group_key ~focus inst columns item) in
   let render_row rows item : t =
     Lui_elements.scoped (fun ctx -> (render_item rows (Signal.constant ctx.ui_scheduler item)))
   in

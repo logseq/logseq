@@ -222,6 +222,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
+  ; files_cache : (string * string list) option ref
   }
 
 let initial_view =
@@ -268,7 +269,7 @@ let make ?(register = true) scheduler svs : t =
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
     ; composing = ref false; searching = ref None; next_search = ref None
-    ; pending_enter = ref None }
+    ; pending_enter = ref None; files_cache = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      other instances must not steal the refs *)
@@ -547,15 +548,16 @@ let filter_items () : item list =
     ; row G_files (svs.Svs.i18n "cmdk.filter/files") "file"
     ; row G_themes (svs.Svs.i18n "cmdk.filter/themes") "palette" ]
 
-let file_items paths q : item list =
+let non_markdown_paths paths =
+  List.filter (fun path ->
+      match String.lowercase_ascii (Filename.extension path) with
+      | ".md" | ".markdown" -> false
+      | _ -> true) paths
+
+let file_items_filtered paths q : item list =
   let svs = services () in
   if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then []
   else
-    let paths = List.filter (fun path ->
-        match String.lowercase_ascii (Filename.extension path) with
-        | ".md" | ".markdown" -> false
-        | _ -> true) paths
-    in
     svs.Svs.fuzzy_search ~extract:(fun path -> path) ~limit:99 paths q
     |> List.map (fun path ->
            { ikey = "file-" ^ path; idx = -1; gid = G_files; ititle = path
@@ -563,19 +565,31 @@ let file_items paths q : item list =
            ; ibadge = No_badge; act = Open_file path
            ; ihl = false; imouse = false; iq = "" })
 
-let search_files (svs : Svs.t) repo q : item list Ui_task.t =
+let file_items paths q : item list =
+  file_items_filtered (non_markdown_paths paths) q
+
+let search_files (st : t) repo q : item list Ui_task.t =
+  let svs = st.svs in
   if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
     Ui_task.resolve []
   else
-    let* result =
-      svs.Svs.invoke "thread-api/q"
-        [ Wire.String repo
-        ; Wire.Array
-            [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
-        ]
-    in
-    let paths = Wire.elems result |> List.rev |> List.filter_map Wire.as_string in
-    Ui_task.resolve (file_items paths q)
+    match !(st.files_cache) with
+    | Some (cached_repo, paths) when cached_repo = repo ->
+        Ui_task.resolve (file_items_filtered paths q)
+    | _ ->
+        let* result =
+          svs.Svs.invoke "thread-api/q"
+            [ Wire.String repo
+            ; Wire.Array
+                [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
+            ]
+        in
+        let paths =
+          Wire.elems result |> List.rev |> List.filter_map Wire.as_string
+          |> non_markdown_paths
+        in
+        st.files_cache := Some (repo, paths);
+        Ui_task.resolve (file_items_filtered paths q)
 
 let str_field w k = Wire.map_get_string w k
 
@@ -1213,8 +1227,8 @@ let refresh ?(clear = true) ?(coalesce = false) st =
       let body () =
         let files =
           match v.filter with
-          | (None | Some G_files) when not blank ->
-              Ui_task.catch (search_files st.svs repo v.input) (fun e ->
+          | (None | Some G_files) when (not blank) && (not v.move_mode) ->
+              Ui_task.catch (search_files st repo v.input) (fun e ->
                   st.svs.Svs.console_error "cmdk file search failed" e;
                   Ui_task.resolve [])
           | _ -> Ui_task.resolve []
@@ -1349,6 +1363,7 @@ let cancel_requests st =
 
 let open_palette ?(move = false) st =
   cancel_requests st;
+  st.files_cache := None;
   (* publish the reset view before opening: the mount reads derived signals
      whose republish lags the source publish by one stabilize round, so
      this separate flush guarantees every derived map already carries the
@@ -1395,6 +1410,7 @@ let open_palette ?(move = false) st =
 
 let close st =
   cancel_requests st;
+  st.files_cache := None;
   set_in st (fun v ->
       { v with open_ = false
       ; editing_at_open = None

@@ -2621,6 +2621,174 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
+let test_cmdk_files_cache_regression ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let timers = ref [] and file_queries = ref 0 in
+  let scheduler = Signal.scheduler () in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let services = { (Cmdk_host.services ()) with
+    repo = (fun () -> Some "cmdk-cache-fixture");
+    set_input_value = (fun _ -> ()); focus_search_input = (fun _ -> ());
+    focus_input_init = (fun _ -> ());
+    set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
+    scroll_row_index = (fun _ -> ());
+    reset_search_scroll = (fun _ -> ());
+    invoke = (fun name args ->
+      let answer = match name, args with
+        | "thread-api/q", [ _; Wire.Array [ Wire.String q ] ]
+          when q = "[:find [?path ...] :where [?file :file/path ?path]]" ->
+            incr file_queries;
+            Wire.Array [ Wire.String "assets/alpha.pdf"; Wire.String "pages/alpha.md"; Wire.String "assets/alpine.png" ]
+        | "thread-api/search-blocks", _ ->
+            wmap ["items", Wire.Array []; "matched-count", Wire.Int 0]
+        | _ -> Wire.Array [] in
+      Ui_task.resolve answer) } in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let run_debounced q =
+    timers := [];
+    C.on_input st q;
+    List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers) in
+  C.open_palette st;
+  run_debounced "a";
+  settle (fun () ->
+  run_debounced "al";
+  settle (fun () ->
+  run_debounced "alp";
+  settle (fun () ->
+  eqi "Cmd+K caches :file/path query across keystrokes in one open session"
+    1 !file_queries;
+  check "Cmd+K cached file search keeps non-markdown hits and excludes .md"
+    (List.exists (fun (it : C.item) -> it.act = C.Open_file "assets/alpha.pdf") (C.get st).files
+     && not (List.exists (fun (it : C.item) -> it.act = C.Open_file "pages/alpha.md") (C.get st).files));
+  C.close st;
+  C.open_palette st;
+  run_debounced "alp";
+  settle (fun () ->
+  eqi "Cmd+K invalidates :file/path cache on close/reopen"
+    2 !file_queries;
+  C.close st;
+  C.open_palette ~move:true st;
+  run_debounced "alp";
+  settle (fun () ->
+  eqi "Cmd+K move_mode never queries :file/path"
+    2 !file_queries;
+  C.services_ref := previous_services;
+  Signal.stabilize scheduler;
+  finish ())))))
+
+let make_patch_counter_app init reducer view =
+  let ops = ref 0 and creates = ref 0 and drops = ref 0 in
+  let record (b : Lui_protocol.patch_batch) =
+    List.iter (fun op ->
+      incr ops;
+      match op with
+      | Lui_protocol.CreateNode _ | Lui_protocol.CreateExtension _ -> incr creates
+      | Lui_protocol.DropNode _ | Lui_protocol.DetachSubtree _ -> incr drops
+      | _ -> ()) b.Lui_protocol.ops
+  in
+  let backend =
+    { Lui_protocol.backend_profile = Logseq_el.web_profile
+    ; apply_batch = (fun b -> record b; true)
+    }
+  in
+  let registry = Views_drive.registry () in
+  let app = Lui_app.create_with_extensions backend registry init reducer view in
+  ignore (Lui_app.start app);
+  ignore (Lui_app.flush app);
+  let reset () = ops := 0; creates := 0; drops := 0 in
+  (app, ops, creates, drops, reset)
+
+let test_views_table_patch_perf_regression () =
+  let module V = Views_state in
+  let cols =
+    [ Views_table.select_column ()
+    ; Views_table.title_column ()
+    ; Views_table.created_column ()
+    ; Views_table.updated_column ()
+    ; Views_table.tags_column ()
+    ]
+  in
+  let uuids = List.init 20 (fun i -> Printf.sprintf "perf-row-%d" i) in
+  let inst_ref = ref None in
+  let view ctx _ms _send =
+    let sched = ctx.Lui_ui.ui_scheduler in
+    let base = V.make ~sched ~kind:V.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
+    let s0 = { (V.empty_vstate ()) with
+      V.loading = false; items_count = 20; columns = cols;
+      data = Views_wire.VFlat { rows = uuids; count = 20; previews = Hashtbl.create 0; qprops = [] } } in
+    List.iter (fun u ->
+      Hashtbl.replace s0.V.blocks u
+        (wmap [ "block/uuid", Wire.Uuid u; "block/title", Wire.String ("Row " ^ u)
+              ; "block/created-at", Wire.Int64 1775300400000L
+              ; "block/updated-at", Wire.Int64 1775300400000L ])) uuids;
+    let inst = { base with V.st = Signal.state sched s0 } in
+    inst_ref := Some inst;
+    Views_table.row_stream inst cols uuids
+  in
+  let app, ops, creates, drops, reset =
+    make_patch_counter_app () (fun () () -> ()) view
+  in
+  let inst = Option.get !inst_ref in
+  reset ();
+  V.update inst (fun s -> { s with V.items_count = 21; search_open = true });
+  ignore (Lui_app.flush app);
+  eqi "Views_table unrelated vstate update emits 0 patch ops" 0 !ops;
+  eqi "Views_table unrelated vstate update emits 0 creates" 0 !creates;
+  eqi "Views_table unrelated vstate update emits 0 drops" 0 !drops;
+  reset ();
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-0", "block/title") });
+  ignore (Lui_app.flush app);
+  check "Views_table initial cell focus updates O(1) ops with 0 remounts"
+    (!ops <= 2 && !creates = 0 && !drops = 0);
+  reset ();
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-1", "block/title") });
+  ignore (Lui_app.flush app);
+  check "Views_table moving cell focus updates <= 2 cells with 0 remounts"
+    (!ops <= 2 && !creates = 0 && !drops = 0);
+  ignore (Lui_app.dispose app)
+
+let test_journal_section_patch_perf_regression () =
+  let journals =
+    List.init 5 (fun i ->
+      { (Test_check.page []) with
+        Model.page_uuid = Some (Printf.sprintf "journal-perf-%d" i)
+      ; page_title = Printf.sprintf "2026-04-%02d" (10 + i)
+      ; page_journal_day = Some (20260410 + i)
+      ; page_outline_pending = false
+      })
+  in
+  let init =
+    { Model.initial with
+      Model.phase = Model.Ready
+    ; repo = Some "perf-journals-repo"
+    ; route = Model.Journals
+    ; journals
+    ; journals_status = Model.Journal_loaded
+    }
+  in
+  let reducer (m : Model.t) (f : Model.t -> Model.t) = f m in
+  let previous_editor = !Editor_state.st
+  and previous_fields = !Editor_state.field_sigs_opt
+  and previous_settings = !Settings_state.st in
+  Fun.protect ~finally:(fun () ->
+    Editor_state.st := previous_editor;
+    Editor_state.field_sigs_opt := previous_fields;
+    Settings_state.st := previous_settings) (fun () ->
+    Editor_state.st := None;
+    Editor_state.field_sigs_opt := None;
+    Settings_state.st := None;
+    let view _ctx ms _send = Page.journals_view_ms ms in
+    let app, ops, creates, drops, reset = make_patch_counter_app init reducer view in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      reset ();
+      ignore (Lui_app.send app (fun m -> { m with Model.left_sidebar_open = not m.left_sidebar_open; appearance = not m.appearance; toast_next = m.toast_next + 1 }));
+      ignore (Lui_app.flush app);
+      eqi "Page.journals_view_ms unrelated Model.t update emits 0 patch ops" 0 !ops;
+      eqi "Page.journals_view_ms unrelated Model.t update emits 0 creates" 0 !creates;
+      eqi "Page.journals_view_ms unrelated Model.t update emits 0 drops" 0 !drops))
+
 let test_cmdk_search_completion ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
@@ -8917,6 +9085,7 @@ let () =
     ; test_transfer_operation_mutex
     ; test_sdk_search_page_filter
     ; test_cmdk_filter_dispatch
+    ; test_cmdk_files_cache_regression
     ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
@@ -8927,4 +9096,6 @@ let () =
     ; Bug_report_drive.run
     ; Handbook_drive.run
     ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ; (fun ~finish -> test_views_table_patch_perf_regression (); finish ())
+    ; (fun ~finish -> test_journal_section_patch_perf_regression (); finish ())
     ]
