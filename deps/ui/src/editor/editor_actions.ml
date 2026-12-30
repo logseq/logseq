@@ -3692,26 +3692,36 @@ let normalize_clipboard_newlines text =
 
 (* HTML spans can split [[page]] and put emphasis inside the brackets.
    Compare occurrences in order, including duplicates and nested names. *)
-let html_changes_outline_refs text markdown =
-  let next s pos =
-    Option.bind (Str_util.index_from s pos "[[") (fun start ->
-      Option.map (fun stop -> start, stop + 2) (Str_util.page_ref_close s (start + 2)))
+let outline_refs s =
+  (* Keep completed inner links until an outer pair actually closes.
+     A dangling opener must not swallow links in later blocks. *)
+  let rec scan i stack refs =
+    if i >= String.length s then List.rev refs
+    else if s.[i] = '\n' then scan (i + 1) [] refs
+    else if Str_util.starts_at s i "[[" then scan (i + 2) ((i, refs) :: stack) refs
+    else match stack with
+      | (start, before) :: rest when Str_util.starts_at s i "]]" ->
+          scan (i + 2) rest ((start, i + 2) :: before)
+      | _ -> scan (i + 1) stack refs
   in
+  scan 0 [] []
+
+let html_changes_outline_refs text markdown =
   let rec equal_span i j stop =
     i = stop || (text.[i] = markdown.[j] && equal_span (i + 1) (j + 1) stop)
   in
   let rec changed plain rich =
     match plain, rich with
-    | None, None -> false
-    | Some (i, stop), Some (j, finish) ->
+    | [], [] -> false
+    | (i, stop) :: ps, (j, finish) :: rs ->
         stop - i <> finish - j || not (equal_span i j stop)
-        || changed (next text stop) (next markdown finish)
+        || changed ps rs
     | _ -> true
   in
-  match next text 0 with
-  | None -> false
-  | Some _ as first ->
-      markdown_blocks text && changed first (next markdown 0)
+  match outline_refs text with
+  | [] -> false
+  | refs ->
+      markdown_blocks text && changed refs (outline_refs markdown)
       (* Plain clipboard text lacks HTML code delimiters. Never promote
          literal examples to backlinks by dropping those delimiters. *)
       && not (String.contains markdown '`'
