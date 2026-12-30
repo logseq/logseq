@@ -964,13 +964,16 @@ let apply_alias_override overrides token =
           | None -> token))
 
 let parse ?stdin argv =
-  let options, positional = parse_tokens argv in
-  let positional_array = Vec.to_array positional in
-  let options =
-    match path_alias_overrides positional_array with
-    | [] -> options
-    | overrides ->
-        argv |> Vec.map (apply_alias_override overrides) |> parse_tokens |> fst
+  let tokenize tokens =
+    let options, positional = parse_tokens tokens in
+    (options, positional, Vec.to_array positional)
+  in
+  let options, positional, positional_array =
+    let initial = tokenize argv in
+    let _, _, initial_positionals = initial in
+    match path_alias_overrides initial_positionals with
+    | [] -> initial
+    | overrides -> argv |> Vec.map (apply_alias_override overrides) |> tokenize
   in
   let positional_tail start =
     Vec.init
