@@ -342,7 +342,7 @@ jobs:
           restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
       - uses: ./.github/actions/setup-query-sci
         with:
-          cache-maven: ${{ steps.dune.outputs.cache-matched-key == '' }}
+          cache-read-only: ${{ steps.dune.outputs.cache-matched-key != '' }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v6
