@@ -641,8 +641,8 @@ let filter_value_phase inst ~anchor ?align_end ?index (c : V.column) =
         let matches item selected =
           match value item, selected with
           | W.String a, W.String b when ident = "logseq.property.code/lang" ->
-              let key s = Ui_text.of_string_lossy s |> Moji.Case.lowercase |> Ui_text.to_string in
-              key a = key b
+              let key s = Ui_text.of_string_lossy s |> Moji.Case.lowercase in
+              Moji.equal (key a) (key b)
           | a, b -> a = b in
         let selected_values=List.filter_map (fun item ->
           if List.exists (matches item) initial_values then Some item.P.si_value else None) items in

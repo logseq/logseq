@@ -285,7 +285,7 @@ let conversation leaf_id repo ctx ~frame =
       ~accept:".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.markdown,.org,.json,.csv,.tsv,.log" attach_files in
   let focus () = Ui_navigation.focus_control (id "draft") in
   let cite citation =
-    if not (List.mem citation (get notes)) then set notes (get notes @ [citation]) in
+    if not (D.has_citation citation (get notes)) then set notes (get notes @ [citation]) in
   let load_reference prefix item =
     let before = get draft in
     let* citation = D.load repo item in

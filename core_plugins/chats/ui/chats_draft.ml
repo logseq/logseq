@@ -4,14 +4,19 @@ open Plugin_api
 module C = Chats_client
 module G = Chats_graph
 
-type citation = { uuid : string option; label : string; content : string }
+type citation = { uuid : string option; label : string; content : Moji.t }
 type t = { text : string; files : C.file list; notes : citation list }
+
+let same_citation a b =
+  a.uuid = b.uuid && a.label = b.label && Moji.equal a.content b.content
+
+let has_citation note notes = List.exists (same_citation note) notes
 
 let empty = { text = ""; files = []; notes = [] }
 let steer original update =
   { text = Ui_unicode.trim_js_whitespace original.text ^ "\n\n" ^ Ui_unicode.trim_js_whitespace update.text;
     files = original.files @ update.files;
-    notes = original.notes @ List.filter (fun note -> not (List.mem note original.notes)) update.notes }
+    notes = original.notes @ List.filter (fun note -> not (has_citation note original.notes)) update.notes }
 
 let files_fit count size = count <= 8 && size <= 10485760.
 let ready d = Ui_unicode.trim_js_whitespace d.text <> ""
@@ -25,7 +30,7 @@ let input d =
   let text = match d.notes with
     | [] -> text
     | notes -> text ^ "\n\n" ^ G.quote_untrusted_notes
-        (String.concat "\n\n" (List.map (fun note -> note.content) notes)) in
+        (String.concat "\n\n" (List.map (fun note -> Ui_text.to_string note.content) notes)) in
   [{ G.role = User; text }]
 
 let validate model d =
@@ -44,7 +49,10 @@ let recall messages index =
 let short n s =
   Ui_unicode.truncate_utf16 ~preserve_graphemes:true s (Ui_unicode.utf16_budget n)
 
-let citation uuid label content = {uuid; label; content = short 12000 content}
+let citation uuid label content =
+  let content = Ui_text.of_string_lossy content
+    |> Moji.truncate ~preserve_graphemes:true ~max_units:(Ui_unicode.utf16_budget 12000) in
+  {uuid; label; content}
 
 let page uuid title blocks =
   let rec collect acc (b:Model.block) =

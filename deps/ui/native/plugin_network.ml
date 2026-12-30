@@ -208,7 +208,10 @@ let emit_chunks text emit_chunk =
 
 let transport_error_text error =
   let text = if error = "" then "network request failed" else error in
-  utf8_prefix (Moji.Utf8.of_string_lossy text) 512 |> Moji.Utf8.to_string
+  utf8_prefix (Moji.Utf8.of_string_lossy text) 512
+
+let emit_transport_error stream text =
+  emit stream "error" [ "error", Json.String (Moji.Utf8.to_string text) ]
 
 let status_of_header_block raw =
   match String.split_on_char '\n' raw with
@@ -340,7 +343,8 @@ let run_stream_progressive stream request =
     flush_terminal ~clean_eof:(match result with Ok _ -> true | Error _ -> false);
   (match result with
    | Error error ->
-       if not !failed && stream_not_cancelled stream then emit stream "error" [ "error", Json.String (transport_error_text error) ]
+       if not !failed && stream_not_cancelled stream then
+         emit_transport_error stream (transport_error_text error)
    | Ok _ ->
        if not !failed then begin
          if not !response_emitted then
@@ -355,7 +359,7 @@ let run_stream_progressive stream request =
       (match result with
        | _ when not (stream_not_cancelled stream) -> "cancelled"
        | Ok _ -> "ok"
-       | Error error -> "error:" ^ transport_error_text error);
+       | Error error -> "error:" ^ Moji.Utf8.to_string (transport_error_text error));
   remove_stream stream
 
 let run_stream_buffered ~allow_private stream request =
@@ -372,7 +376,7 @@ let run_stream_buffered ~allow_private stream request =
   let result = (try Lui_plugin_fetch.perform lui_request with error -> Error (Printexc.to_string error)) in
   match result with
   | Error error ->
-      emit stream "error" [ "error", Json.String (transport_error_text error) ];
+      emit_transport_error stream (transport_error_text error);
       remove_stream stream
   | Ok response ->
       match Moji.Utf8.of_string response.Lui_plugin_fetch.body with
