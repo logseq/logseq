@@ -27,8 +27,6 @@ let expect_int64 name expected actual =
       (Printf.sprintf "%s: expected %s, got %s" name (Int64.to_string expected)
          (Int64.to_string actual))
 
-external string_char_code_at : string -> int -> int = "charCodeAt" [@@mel.send]
-
 let expect_some name = function
   | Some value -> value
   | None ->
@@ -425,30 +423,6 @@ let () =
       | Cli_primitive.Bash -> pass
       | _ -> fail_test "expected bash shell");
       expect_none "unknown shell" (Cli_primitive.shell_of_string "fish"));
-
-  test "CLI parity ustring decodes utf8 byte strings to JS unicode strings"
-    (fun () ->
-      let ascii = Ustring.of_string "ABC" |> Ustring.to_string in
-      expect_equal "ascii text" "ABC" ascii;
-      let utf8_byte_string =
-        Js.String.fromCharCode 0xe4
-        ^ Js.String.fromCharCode 0xb8
-        ^ Js.String.fromCharCode 0xad
-      in
-      let decoded = Ustring.of_string utf8_byte_string |> Ustring.to_string in
-      expect_equal "decoded unicode text" (unicode_text [| 0x4e2d |]) decoded;
-      expect_int "decoded JS length" 1 (String.length decoded);
-      expect_int "decoded char code" 0x4e2d (string_char_code_at decoded 0);
-      let latin1_unicode =
-        "Diese Vorteile " ^ unicode_text [| 0x00f6 |] ^ " und "
-        ^ unicode_text [| 0x00fc |]
-      in
-      let preserved = Ustring.of_string latin1_unicode |> Ustring.to_string in
-      expect_equal "latin1 supplement unicode text" latin1_unicode preserved;
-      expect_int "latin1 supplement char code" 0x00f6
-        (string_char_code_at preserved 15);
-      expect_int "latin1 supplement char code 2" 0x00fc
-        (string_char_code_at preserved 21));
 
   test
     "CLI parity id parser accepts single multi comma whitespace and vector \
@@ -8272,9 +8246,7 @@ let () =
         write_file (Node.Path.join [| graphs; "ordinary-file" |]) "";
         let expected =
           edn_of_string
-            (Ustring.to_string
-               (Ustring.of_string
-                  {|{:graphs ["alpha" "colon:name" "logseq_local_1" "old/name"
+            {js|{:graphs ["alpha" "colon:name" "logseq_local_1" "old/name"
                           "percent%name" "plus+name" "tilde~name" "yy y" "中文"]
                  :graph-items
                  [{:kind :canonical :graph-name "alpha" :graph-dir "alpha"}
@@ -8285,7 +8257,7 @@ let () =
                   {:kind :canonical :graph-name "plus+name" :graph-dir "plus~2Bname"}
                   {:kind :canonical :graph-name "tilde~name" :graph-dir "tilde~7Ename"}
                   {:kind :canonical :graph-name "yy y" :graph-dir "yy y"}
-                  {:kind :canonical :graph-name "中文" :graph-dir "~E4~B8~AD~E6~96~87"}]}|}))
+                  {:kind :canonical :graph-name "中文" :graph-dir "~E4~B8~AD~E6~96~87"}]}|js}
         in
         expect_graph_list_output root expected;
         remove_tree root
