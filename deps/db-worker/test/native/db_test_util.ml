@@ -33,6 +33,18 @@
    since melange.emit does not auto-include all modules like the native
    executable does. *)
 
+let unicode_sample =
+  let rec load dir =
+    let path = Filename.concat dir "test/fixtures/unicode.json" in
+    if Sys.file_exists path then Json.parse (In_channel.with_open_bin path In_channel.input_all)
+    else
+      let parent = Filename.dirname dir in
+      if dir = parent then failwith "Missing test/fixtures/unicode.json";
+      load parent
+  in
+  let samples = load (Filename.dirname (Unix.realpath Sys.executable_name)) in
+  fun key -> Wire.get_exn key samples |> Wire.as_string |> Option.get
+
 open Datascript
 
 (* ---------- EDN values (representation of cljs tx maps) ---------- *)

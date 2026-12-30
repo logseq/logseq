@@ -4892,7 +4892,8 @@ module Independent_clients = struct
     let gen () = rng_uuid rng in
     let conn = c.conn in
     let text value =
-      Printf.sprintf "**离线** 📝 é %s-%s [file](../assets/note.pdf)" c.repo value in
+      Printf.sprintf "**离线** 📝 %s %s-%s [file](../assets/note.pdf)"
+        (Db_test_util.unicode_sample "e_nfd") c.repo value in
     let size = if rand_int_bang rng 12 = 0 then 64 else 4 + rand_int_bang rng 9 in
     let ids = List.init size (fun _ -> gen ()) in
     let rows = List.mapi (fun i id ->
