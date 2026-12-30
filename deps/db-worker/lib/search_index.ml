@@ -849,7 +849,7 @@ let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
 let non_word_re = Regexp.compile "[^\\w\\s]"
 
-let get_match_input (q : string) : string =
+let match_input_with_phrase phrase (q : string) : string =
   let match_input =
     q
     |> Db_content.replace_all ~pattern:" and " ~replacement:" AND "
@@ -858,13 +858,13 @@ let get_match_input (q : string) : string =
     |> Db_content.replace_all ~pattern:" | " ~replacement:" OR "
     |> Db_content.replace_all ~pattern:" not " ~replacement:" NOT "
   in
-  if dangling_boolean_operator match_input then fts_phrase_input match_input
+  if dangling_boolean_operator match_input then phrase match_input
   else if
     Regexp.test non_word_re q
     && (Ns_util.str_contains match_input "\""
         || not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
         || Ns_util.str_contains q "/")
-  then fts_phrase_input match_input
+  then phrase match_input
   else if
     (* multi-word plain queries must be a single phrase: the trigram
        tokenizer drops tokens shorter than 3 characters, so a bare
@@ -876,10 +876,12 @@ let get_match_input (q : string) : string =
        the phrase produced hits. *)
     Regexp.test whitespace_re match_input
     && not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
-  then fts_phrase_input match_input
+  then phrase match_input
   else if q <> match_input then
     Db_content.replace_all match_input ~pattern:"," ~replacement:""
   else match_input
+
+let get_match_input = match_input_with_phrase fts_phrase_input
 
 (* ---- result record ---- *)
 
@@ -967,7 +969,8 @@ let score_index_row normalized_qu row title =
   in
   Fz.score_normalized_units normalized_qu normalized_title
 
-let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
+let search_blocks_aux ?(use_namespace_last_part = false) ?(match_input = get_match_input)
+    (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
   let rows_of ~match_input input =
     let bind =
@@ -994,9 +997,9 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
   let rows =
     try
       match input with
-      | `Like pattern -> rows_of ~match_input:get_match_input pattern
+      | `Like pattern -> rows_of ~match_input pattern
       | `Match ->
-          (try rows_of ~match_input:get_match_input (get_match_input q)
+          (try rows_of ~match_input (match_input q)
            with Sqlite.Sqlite_error message
              when Ns_util.str_contains message "fts5: syntax error"
                   || Ns_util.str_contains message "unterminated string"
@@ -2727,7 +2730,13 @@ let keyword_candidates ?navigation ?(include_candidate_titles = false) graph_db 
   let matched_result =
     if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
     then
-      search_blocks_aux search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
+      (* Match reference phrases against the same folded text as block_to_index.
+         Classify operators before normalization and keep the original query for scoring. *)
+      let match_input =
+        if opts.opt_page_ref then match_input_with_phrase fts_literal_search_input
+        else get_match_input
+      in
+      search_blocks_aux ~match_input search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
         ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
     else []
   in
