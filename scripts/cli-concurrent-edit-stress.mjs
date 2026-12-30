@@ -548,9 +548,18 @@ const rawViewHistoryOps = new Set([
   "http-delete-view-target-with-related-entities",
 ]);
 
+const temporalHistoryOps = new Set([
+  "http-list-page-history",
+  "http-page-history-preview",
+  "http-page-history-version",
+]);
+
 function expectedHttpRace(parsed, context = {}) {
   const message = parsed?.error?.message || "";
   return (
+    (temporalHistoryOps.has(context.op) &&
+      (message === "History timeline does not match the synced graph" ||
+        message === "Graph changed while loading history")) ||
     (Number.isInteger(context.id) &&
       parsed?.error?.code === "exception" &&
       message === "Set block property failed: block or property doesn't exist") ||
@@ -563,8 +572,9 @@ function expectedHttpRace(parsed, context = {}) {
 }
 
 export function classifyHttpResult(result, parsed, context = {}) {
-  const noOp = result.ok && context.requireTruthyResult && !parsed?.result;
-  const ok = result.ok && !noOp;
+  const transportOk = result.ok && parsed?.ok !== false;
+  const noOp = transportOk && context.requireTruthyResult && !parsed?.result;
+  const ok = transportOk && !noOp;
   const expectedRace = !ok && !noOp && expectedHttpRace(parsed, context);
   return {
     ok,
@@ -886,8 +896,11 @@ async function invokeThreadApi(opts, state, method, args, context = {}) {
       if (nextText) {
         if (bareTransit) {
           const decoded = transitReader.read(nextText);
+          const embeddedError = transitEmbeddedError(decoded);
           nextParsed = nextResponse.ok
-            ? { ok: true, result: decoded }
+            ? embeddedError
+              ? { ok: false, error: embeddedError }
+              : { ok: true, result: decoded }
             : {
               ok: false,
               error: {
@@ -1131,6 +1144,17 @@ function transitValueGet(value, key) {
   return transitScalar(result);
 }
 
+function transitEmbeddedError(value) {
+  if (!value || value.tag !== "js/Error") {
+    return null;
+  }
+  const rep = value.rep;
+  return {
+    code: transitValueGet(rep, "code") || "worker-error",
+    message: transitValueGet(rep, "message") || "Worker invocation failed",
+  };
+}
+
 export function checksumDiagnosticsMatch(result) {
   const recomputed = transitValueGet(result, "recomputed-checksum");
   const local = transitValueGet(result, "local-checksum");
@@ -1250,6 +1274,7 @@ async function setLocalGraphE2ee(opts, graphServer, graphE2ee) {
     invokeProtocol: graphServer["invoke-protocol"] || "json-envelope-v1",
     activeIds: new Set(),
     activeBlockUuids: new Map(),
+    pageHistoryVersions: new Map(),
     taskIds: new Set(),
   };
   const response = await invokeThreadApi(
@@ -1530,6 +1555,9 @@ export function operationWeights(opts = {}) {
     ["http-batch-remove-property", 1],
     ["http-batch-delete-property-value", 1],
     ["http-create-property-history", 2],
+    ["http-list-page-history", 4],
+    ["http-page-history-preview", 2],
+    ["http-page-history-version", 1],
     ["http-create-linked-references-view", 2],
     ["http-create-unlinked-references-view", 2],
     ["http-toggle-reaction", 1],
@@ -2832,6 +2860,66 @@ async function multiClientTodayJournalRace(opts, cluster, context) {
   }
 }
 
+function pageHistoryCapable(state) {
+  return state.invokeProtocol === "bare-transit-v1";
+}
+
+function choosePageHistoryTarget(state, page) {
+  const versions = state.pageHistoryVersions.get(page) || [];
+  const numericVersions = versions.filter((version) => Number.isInteger(version) && version >= 0);
+  if (numericVersions.length > 0 && Math.random() < 0.85) {
+    return chooseArray(numericVersions);
+  }
+  return 0;
+}
+
+async function applyPageHistoryList(opts, state, context) {
+  if (!pageHistoryCapable(state)) {
+    return;
+  }
+  const page = chooseArray(state.pageNames);
+  if (!page) {
+    return;
+  }
+  const response = await invokeThreadApi(
+    opts,
+    state,
+    "thread-api/list-page-history",
+    [state.repo, page, 2147483647, 8],
+    { ...context, page },
+  );
+  if (!response.ok) {
+    return;
+  }
+  const rows = response.parsed?.result;
+  if (!Array.isArray(rows)) {
+    return;
+  }
+  const versions = rows
+    .map((row) => transitValueGet(row, "t"))
+    .map((version) => Number(version))
+    .filter((version) => Number.isInteger(version) && version >= 0);
+  state.pageHistoryVersions.set(page, versions);
+}
+
+async function applyPageHistoryRead(opts, state, context, method) {
+  if (!pageHistoryCapable(state)) {
+    return;
+  }
+  const page = chooseArray(state.pageNames);
+  if (!page) {
+    return;
+  }
+  const target = choosePageHistoryTarget(state, page);
+  await invokeThreadApi(
+    opts,
+    state,
+    method,
+    [state.repo, page, target],
+    { ...context, page, target },
+  );
+}
+
 async function runOperation(opts, state, workerId, seq, forcedOp = null) {
   const op = forcedOp || weightedOperation(opts);
   const stamp = `${state.runId} worker=${workerId} seq=${seq} op=${op}`;
@@ -3230,6 +3318,18 @@ async function runOperation(opts, state, workerId, seq, forcedOp = null) {
       await applyRawCreatePropertyHistory(opts, state, { workerId, seq, op });
       return;
 
+    case "http-list-page-history":
+      await applyPageHistoryList(opts, state, { workerId, seq, op });
+      return;
+
+    case "http-page-history-preview":
+      await applyPageHistoryRead(opts, state, { workerId, seq, op }, "thread-api/get-page-history-preview");
+      return;
+
+    case "http-page-history-version":
+      await applyPageHistoryRead(opts, state, { workerId, seq, op }, "thread-api/get-page-history-version");
+      return;
+
     case "http-create-linked-references-view":
       await applyRawCreateReferenceView(opts, state, { workerId, seq, op }, "linked-references", "Linked references");
       return;
@@ -3433,6 +3533,7 @@ function createStressState(opts, runId) {
     rawPropertyName: "cli-http-prop",
     activeIds: new Set(),
     activeBlockUuids: new Map(),
+    pageHistoryVersions: new Map(),
     taskIds: new Set(),
     nextSeq: 0,
     lastRefreshSeq: -Infinity,
