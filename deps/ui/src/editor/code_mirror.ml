@@ -328,8 +328,15 @@ let on_cm_blur instance_key uuid c =
        | _ -> ());
       st.composition_live <- false;
       cancel_composition st;
+      let raw_reenter_pending =
+        match !(S.pending_raw_reenter) with
+        | Some pending -> pending = uuid
+        | None -> false
+      in
       (match S.editing () with
-       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> A.blur_commit ()
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st
+                     && not raw_reenter_pending && not (S.is_raw_code uuid) ->
+           A.blur_commit ()
        | _ -> ())
 
 let on_cm_focus instance_key uuid c =
