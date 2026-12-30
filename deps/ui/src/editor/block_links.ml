@@ -15,55 +15,51 @@ let link ~state ~dispatch =
    [text](url) or a bare http(s):// token *)
 let link_at_caret buf pos =
   let n = String.length buf in
-  let index_from pat from =
-    let pl = String.length pat in
-    let rec go i =
-      if i + pl > n then -1
-      else if Str_util.starts_at buf i pat then i
-      else go (i + 1)
-    in
-    if from > n then -1 else go (max from 0)
+  let http_at s i =
+    Str_util.starts_at_ci s i "http://" || Str_util.starts_at_ci s i "https://"
   in
-  let rindex pat from =
-    let pl = String.length pat in
-    let rec go i =
-      if i < 0 then -1
-      else if Str_util.starts_at buf i pat then i
-      else go (i - 1)
-    in
-    go (min from (n - pl))
+  let rec skip_space i =
+    if i < n then match buf.[i] with
+      | ' ' | '\t' | '\n' | '\r' | '\012' -> skip_space (i + 1)
+      | _ -> i
+    else i
   in
-  (* inner text of the nearest open..close pair bracketing the caret *)
-  let between openp closep =
-    match rindex openp pos with
-    | o when o < 0 -> None
-    | o -> (
-        let c = index_from closep (o + String.length openp) in
-        if c >= 0 && pos <= c + String.length closep then
-          Some
-            (String.trim
-               (String.sub buf (o + String.length openp)
-                  (c - o - String.length openp)))
-        else None)
+  (* A completed outer title owns its nested refs. Keep the inner match
+     until the outer closes, since the user may still be typing it. *)
+  let rec page_at i opens found =
+    if i + 1 >= n || (i > pos && opens = []) then found
+    else if Str_util.starts_at buf i "[[" then
+      let title = skip_space (i + 2) in
+      page_at title ((i, title) :: opens) found
+    else match opens with
+      | (first, title) :: rest when Str_util.starts_at buf i "]]" ->
+          let stop = i + 2 in
+          let found =
+            if first <= pos && pos <= stop then Some (title, i) else found in
+          page_at stop rest found
+      | (_, title) :: _ when Str_util.starts_at buf i "][" && http_at buf title ->
+          (* An Org label can itself begin with a bracket. *)
+          page_at (i + 2) opens found
+      | _ -> page_at (i + 1) opens found
   in
-  match between "[[" "]]" with
+  let page = Option.map (fun (first, last) ->
+      String.trim (String.sub buf first (last - first))) (page_at 0 [] None) in
+  match page with
   | Some t when t <> "" ->
       (match String.index_opt t ']' with
        | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
            let target = String.sub t 0 close in
-           if Str_util.starts_with_ci target "http://"
-              || Str_util.starts_with_ci target "https://"
+           if http_at target 0
            then Some (`Url target)
            else Some (`Page t)
        | _ -> Some (`Page t))
   | _ -> (
       let md =
-        match rindex "[" pos with
-        | o when o < 0 -> None
-        | o -> (
-            let p_open = index_from "](" o in
-            if p_open < 0 then None else
-            match Str_util.markdown_destination buf (p_open + 2) with
+        match String.rindex_from_opt buf (min pos (n - 1)) '[' with
+        | None -> None
+        | Some o -> (
+            match Option.bind (Str_util.index_from buf o "](")
+                    (fun i -> Str_util.markdown_destination buf (i + 2)) with
             | Some (url, stop) when pos <= stop + 1 -> Some url
             | _ -> None)
       in

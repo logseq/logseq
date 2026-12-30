@@ -9,6 +9,7 @@ val long_multiline : string -> bool
 val index_ci : string -> string -> int option
 val starts_with : string -> string -> bool
 val ends_with : string -> string -> bool
+val starts_at_ci : string -> int -> string -> bool
 val starts_with_ci : string -> string -> bool
 val ltrim : string -> string
 val trim : string -> string

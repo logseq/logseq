@@ -6652,6 +6652,29 @@ let test_editor_nearest_link () =
     (Block_links.link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
   check "nearest link finds the second page ref"
     (Block_links.link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+  let nested = "[[Outer [[Inner]] tail]]" in
+  check "follow link uses the rendered page across a nested title"
+    (List.for_all (fun pos ->
+         Block_links.link_at_caret nested pos = Some (`Page "Outer [[Inner]] tail"))
+       [3; 11; 20; String.length nested]);
+  check "follow link prefers the next reference at a shared boundary"
+    (Block_links.link_at_caret (nested ^ "[[Next]]") (String.length nested)
+     = Some (`Page "Next"));
+  check "follow link keeps a complete reference inside an unfinished one"
+    (Block_links.link_at_caret "[[open [[Page]]" 11 = Some (`Page "Page"));
+  check "follow link skips unfinished openers without losing the completed page"
+    (Block_links.link_at_caret (String.make 20_000 '[' ^ "Page]]") 20_002
+     = Some (`Page "Page"));
+  check "follow link keeps an Org URL with a bracketed label"
+    (Block_links.link_at_caret "[[https://example.org][[PDF] Manual]]" 0
+     = Some (`Url "https://example.org"));
+  check "a closing bracket before a nested page is not an Org separator"
+    (Block_links.link_at_caret "[[Outer [PDF][[Inner]] tail]]" 24
+     = Some (`Page "Outer [PDF][[Inner]] tail"));
+  check "follow link respects the offset of a mixed-case Org URL"
+    (Block_links.link_at_caret {js|中😀 [[  HtTpS://example.org][[PDF] Manual]]|js} 10
+     = Some (`Url "HtTpS://example.org"));
+  check "follow link ignores an empty block" (Block_links.link_at_caret "" 0 = None);
   check "nearest link finds a tag"
     (Block_links.link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
   check "nearest link finds a bare URL"

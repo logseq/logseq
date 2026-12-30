@@ -79,17 +79,19 @@ let ends_with s suf =
   let ls = String.length s and lf = String.length suf in
   ls >= lf && starts_at s (ls - lf) suf
 
-let starts_with_ci s prefix =
+let starts_at_ci s i prefix =
   let n = String.length prefix in
-  String.length s >= n
+  i >= 0 && i + n <= String.length s
   &&
   let rec go k =
     k = n
-    || (Char.lowercase_ascii (String.unsafe_get s k)
+    || (Char.lowercase_ascii (String.unsafe_get s (i + k))
         = Char.lowercase_ascii (String.unsafe_get prefix k)
         && go (k + 1))
   in
   go 0
+
+let starts_with_ci s prefix = starts_at_ci s 0 prefix
 
 (* leading whitespace: space, tab, CR *)
 let ltrim s =
