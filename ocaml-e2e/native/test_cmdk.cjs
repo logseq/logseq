@@ -1330,6 +1330,29 @@ test('native workspace providers switch without remounting open panes', () => wi
   `);
 } }));
 
+test('navigation choices follow the Flashcards setting', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const click = target => send('click', { target });
+  await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  if (!(await send('state')).leftSidebarOpen) await click({ identifier: 'left-menu' });
+  for (const enabled of [false, true]) {
+    await send('navigate', { path: '#/settings' });
+    await waitFor('settings', 5000, async () => (await nodes()).some(n => n.identifier === 'core-plugins'));
+    await click({ identifier: 'core-plugins' });
+    await click({ kind: 'switch', label: 'Flashcards' });
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
+    await click({ label: 'Edit' });
+    const menu = await waitFor('navigation menu', 5000, async () => {
+      const choices = (await nodes()).filter(n => n.dataAttrs?.includes('menuitemcheckbox'));
+      return choices.some(n => n.text === 'Tasks') && choices;
+    });
+    assert.equal(menu.some(n => n.text === 'Flashcards'), enabled);
+    await send('key', { key: 'Escape' });
+  }
+}));
+
 test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   const visible = async () => (await send('tree', { visible: true })).nodes;
