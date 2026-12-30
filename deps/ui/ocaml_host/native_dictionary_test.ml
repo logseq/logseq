@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check message condition = if not condition then failwith message
 
 (* Load real resource files and exercise first view construction without
@@ -44,17 +46,18 @@ let () =
       expect ("Native English UI text follows the canonical dictionary: " ^ key)
         (I18n.t key=Platform.decode_utf8_bytes value)) Dicts_gen.en;
     reset ();select "fr";
-    write "fr.edn" "{:header/more \"Bienvenue café 中文 👩🏽‍💻\"}";
+    let welcome = "Bienvenue " ^ U.dictionary_text in
+    write "fr.edn" (Printf.sprintf "{:header/more \"%s\"}" welcome);
     expect "Native startup must load a selected dictionary file"
       (load () && Option.is_some (I18n.locale_tbl "fr"));
     expect "Native dictionary text must preserve Unicode"
-      (I18n.t "header/more"="Bienvenue café 中文 👩🏽‍💻");
+      (I18n.t "header/more"=welcome);
     expect "Missing locale entries must retain the canonical English fallback"
       (I18n.t "nav/journals"=I18n.en_text "nav/journals");
     Sys.remove (Filename.concat dicts "fr.edn");
     expect "Loaded native dictionaries must be reused without another file read" (load ());
     expect "Cached native dictionary text changed"
-      (I18n.t "header/more"="Bienvenue café 中文 👩🏽‍💻");
+      (I18n.t "header/more"=welcome);
     reset ();
     expect "A missing packaged dictionary must fail startup" (not (load ()));
     write "fr.edn" "[]";reset ();
@@ -100,7 +103,7 @@ let () =
       | _ -> None) (Native_embed.collect_elements ()) in
     let toggle=Option.get (node "left-menu") in
     let sidebar=Option.get (Sidebar_state.current ()) in
-    let draft="Draft café 中文 👩🏽‍💻" in
+    let draft=("Draft " ^ U.dictionary_text) in
     Native_embed.with_entry_lock (fun () ->
       let block=Model.empty_block ~uuid:"locale-block" ~title:"Original" ~is_page:false in
       let summary=Option.get (Decode.page_of_summary (Wire.Map
