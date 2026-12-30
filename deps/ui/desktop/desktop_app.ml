@@ -300,6 +300,9 @@ let account_invoke method_ args_transit =
     cleanup ();
     raise error
 
+(* The worker closed the connection before it replied. *)
+exception Worker_disconnected
+
 let invoke encoded =
   let input = Yojson.Basic.from_string encoded in
   let repo = text "repo" input and method_ = text "method" input in
@@ -330,7 +333,8 @@ let invoke encoded =
         (* Folder progress and lazy reads use the event stream. The result
            connection stays idle until the worker finishes or is cancelled. *)
         let wait_for_result = snapshot_import || method_ = "thread-api/import-file-graph" in
-        request ~wait_for_result ~limit worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit in
+        try request ~wait_for_result ~limit worker.port ("/v1/invoke?method=" ^ url_encode method_) "POST" args_transit
+        with End_of_file | Sys_error _ | Unix.Unix_error _ -> raise Worker_disconnected in
       if snapshot_import || method_ = "thread-api/unsafe-unlink-db" then
         Fun.protect ~finally:(fun () -> release_import repo) run
       else run ()
@@ -384,8 +388,10 @@ let graph_assets encoded =
   | _ -> invalid_arg "Invalid graph asset command"
 
 let handler f request =
-  try Ok (f request) with error ->
-    Error (Lui_command.error Command_failed (Printexc.to_string error))
+  try Ok (f request) with
+  | Worker_disconnected ->
+      Error (Lui_command.error Closed "The database worker closed the connection")
+  | error -> Error (Lui_command.error Command_failed (Printexc.to_string error))
 
 let commands () =
   mkdir (root ());

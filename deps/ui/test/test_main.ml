@@ -8914,6 +8914,7 @@ let () =
     ; Ui_dom_web_regression_test.backup_pruning
     ; Ui_dom_web_regression_test.worker_call_lifetime
     ; Ui_dom_web_regression_test.desktop_create_reservation
+    ; Ui_dom_web_regression_test.desktop_worker_disconnect
     ; Ui_dom_web_regression_test.page_rename_route
     ; Theme_web_test.custom_css_graph_switch
     ; test_page_delta_cyclic_embed_source

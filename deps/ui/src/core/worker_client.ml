@@ -13,6 +13,7 @@ let rejection error =
   match Js.Exn.anyToExnInternal error with
   | Js.Exn.Error error ->
       Failure (Option.value (Js.Exn.message error) ~default:(Js.String.make error))
+  | Desktop_client.Disconnected -> Worker_stopped
   | error -> error
 
 type message_handler = string -> Wire.t -> unit
