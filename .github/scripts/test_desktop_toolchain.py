@@ -53,6 +53,85 @@ class ToolchainApiTest(unittest.TestCase):
                 self.assertEqual(request.call_count, attempts)
 
 
+class DesktopBuildTest(unittest.TestCase):
+    def test_only_lui_source_revision_is_independent_of_the_switch(self):
+        script = Path(__file__).resolve().with_name("desktop-build-key.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = Path(tmp, "deps/ui/scripts/install-opam-deps.sh")
+            ui.parent.mkdir(parents=True)
+            pins = Path(tmp, "release-pins.txt")
+
+            def key(revision="a", indent="", other="b", recipes="recipes", image="win25"):
+                sha = revision * 40
+                ui.write_text(f"{indent}opam pin add -y -n lui git+https://github.com/logseq/lui.git#{sha}\n")
+                pins.write_text(f"logseq/lui.git {sha} {sha}\nlogseq/rrbvec.git main {other * 40}\n")
+                env = dict(os.environ, RUNNER_ARCH="X64", ImageOS=image, OCAML_VERSION="5.5.2",
+                           RECIPES=recipes)
+                return subprocess.check_output(["bash", script], cwd=tmp, env=env, text=True)
+
+            original = key()
+            self.assertEqual(original, key("c", "  "))
+            self.assertNotEqual(original, key(other="c"))
+            self.assertNotEqual(original, key(recipes="changed-manifest"))
+            self.assertNotEqual(original, key(image="win26"))
+
+    def test_source_switch_on_runner_with_sdk_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="base-win-sdk", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="full", SWITCH_PREFIX="win-"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run()]},
+                                       {"artifacts": [make_artifact("toolchain-base-win-sdk")]}]
+                main()
+            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=base-win-sdk\n")
+
+    def test_tree_round_trip_and_corrupt_archive(self):
+        script = Path(__file__).resolve().with_name("desktop-tree.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="Linux")
+            tree = Path(tmp, "native-build")
+            sdk = Path(tmp, "sdl3")
+            tree.mkdir()
+            sdk.mkdir()
+            (tree / ".db").write_text("dune")
+            (sdk / "lib").write_text("sdl")
+            (sdk / "link").symlink_to("lib")
+            subprocess.run(["bash", script, "save"], env=env, check=True)
+            shutil.rmtree(tree)
+            shutil.rmtree(sdk)
+            subprocess.run(["bash", script, "restore"], env=env, check=True)
+            self.assertEqual((tree / ".db").read_text(), "dune")
+            self.assertTrue((sdk / "link").is_symlink())
+            self.assertEqual((sdk / "link").read_text(), "sdl")
+            shutil.rmtree(tree)
+            shutil.rmtree(sdk)
+            Path(tmp, "native-tree.tar.zst").write_bytes(b"broken")
+            result = subprocess.run(["bash", script, "restore"], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(tree.exists())
+            self.assertFalse(sdk.exists())
+
+
+    def test_build_snapshot_requires_exact_key_and_trusted_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            for artifact, run, found in [
+                (make_artifact("native-tree-current"), make_run(), True),
+                (make_artifact("native-tree-old"), make_run(), False),
+                (make_artifact("native-tree-current", expired=True), make_run(), False),
+                (make_artifact("native-tree-current"), make_run(head_branch="other"), False),
+            ]:
+                out.write_text("")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out)), patch("sys.argv", ["desktop_toolchain.py", "--tree", "current"]), \
+                        patch("desktop_toolchain.api") as request:
+                    request.side_effect = [{"workflow_runs": [run]}, {"artifacts": [artifact]}]
+                    main()
+                self.assertEqual(out.read_text(), "run=1\nartifact=10\nsha=sha\n" if found else "")
+
+
 class CompilerToolchainTest(unittest.TestCase):
     def test_intel_libffi_change_invalidates_artifacts_and_cache_fallback(self):
         root = Path(__file__).resolve().parents[2]
