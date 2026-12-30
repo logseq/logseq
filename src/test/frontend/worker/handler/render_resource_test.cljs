@@ -2032,16 +2032,33 @@
           (render-resource-fixture)
           resource-key [:views view-owner :class-objects]
           response (call-resource api conn resource-key)
-          by-name (call-resource api conn [:views "projects" :class-objects])]
+          by-name (call-resource api conn [:views "projects" :class-objects])
+          expected {:uuids [view-a view-b]
+                    :collapsed-uuids #{}}]
       (assert-resource-envelope @conn
                                 resource-key
                                 #{resource-key}
-                                [view-a view-b]
+                                expected
                                 response)
       (is (= #{resource-key} (:watch-keys by-name))
           "String owner lookups must watch the canonical UUID key used by invalidation.")
-      (is (= [view-a view-b] (:value by-name))
+      (is (= expected (:value by-name))
           "All Pages can resolve $$$views by page name and skip page-identity."))))
+
+(deftest views-resource-includes-collapsed-uuids-test
+  (when-let [api (render-resource-api)]
+    (let [{:keys [conn view-owner view-a view-b]}
+          (render-resource-fixture)
+          resource-key [:views view-owner :class-objects]]
+      (d/transact! conn [[:db/add (entity-id @conn view-a)
+                          :logseq.property.view/collapsed? true]])
+      (let [response (call-resource api conn resource-key)]
+        (assert-resource-envelope @conn
+                                  resource-key
+                                  #{resource-key}
+                                  {:uuids [view-a view-b]
+                                   :collapsed-uuids #{view-a}}
+                                  response)))))
 
 (deftest view-data-resource-supports-every-feature-with-flat-uuid-rows-test
   (when-let [api (render-resource-api)]
@@ -2172,7 +2189,8 @@
                                 #{[:entity view-a]}
                                 {:partition :flat :count 0 :rows []}
                                 response)
-      (is (= [view-b] (get-in batch [:slots [:resource views-key] :value]))
+      (is (= {:uuids [view-b] :collapsed-uuids #{}}
+             (get-in batch [:slots [:resource views-key] :value]))
           "A deleted view-data snapshot must not fail sibling :views in the same batch.")
       (is (= {:partition :flat :count 0 :rows []}
              (get-in batch [:slots [:resource resource-key] :value]))))))
