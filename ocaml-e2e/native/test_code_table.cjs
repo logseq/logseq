@@ -113,3 +113,35 @@ test('native code tables preserve literal source and filter mixed language spell
   assert.equal(await pull(ids[1], 'block/title'), source);
   assert.equal(await pull(ids[1], 'logseq.property.code/lang'), 'go');
 }));
+
+test('table text previews resolve block and page references without changing the stored value',
+  () => withHost(async fixture => {
+    const { send, nodes, kw, invoke, pull, insert } = await tableFixture(fixture);
+    const map = fields => ({ map: Object.entries(fields).map(([k, v]) => [kw(k), v]) });
+    const apply = (op, ...args) =>
+      invoke('apply-outliner-ops', [[kw(op), args]], map({ 'outliner-op': kw(op) }));
+    await apply('create-page', 'Research', map({ 'class?': true }));
+    const { map: fields } = await invoke('get-case-page', 'Research');
+    const field = key => fields.find(([k]) => k.kw === key)[1];
+    const tag = field('block/uuid');
+    const notes = kw('user.property/notes');
+    await apply('upsert-property', notes, map({
+      'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': 'Notes' }));
+    await apply('class-add-property', tag, notes);
+    const row = { uuid: randomUUID() }, ref = { uuid: randomUUID() };
+    await insert([
+      map({ 'block/uuid': row, 'block/title': 'Outline', 'block/tags': [field('db/id')] }),
+      map({ 'block/uuid': ref, 'block/title': 'Report' }),
+    ]);
+    const text = 'See [[' + ref.uuid + ']] and [[' + tag.uuid + ']]';
+    await apply('create-property-text-block', row, notes, text, map({ 'set-block-property?': true }));
+    const value = await pull(row, 'user.property/notes');
+    const valueId = value.map.find(([k]) => k.kw === 'db/id')[1];
+    await fixture.restart();
+    await send('navigate', { path: '#/page/Research' });
+    const preview = await waitFor('property preview', 5000, async () =>
+      (await nodes()).find(n => n.label?.startsWith('See ')));
+    assert.match(preview.label, /Report.*Research/);
+    assert.equal(await pull(valueId, 'block/title'), text);
+  }));
