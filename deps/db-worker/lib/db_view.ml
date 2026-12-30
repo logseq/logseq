@@ -160,6 +160,44 @@ let hidden_eids_for db : hidden_eids_mode =
       hidden_eids_memo := Some (db, mode);
       mode
 
+(* Memoized ancestor walk over hide?/deleted-at. This stays cheap for a
+   small reference sample because it only reads the referenced entities and
+   their ancestors instead of preparing graph-wide hidden tables. *)
+let hidden_eid_walk_pred db : entity_id option -> bool =
+  let cache : (entity_id, bool) Hashtbl.t = Hashtbl.create 31 in
+  let rec hidden (eid : entity_id option) (seen : entity_id list) : bool =
+    match eid with
+    | None -> false
+    | Some id when List.mem id seen -> false
+    | Some id ->
+        (match Hashtbl.find_opt cache id with
+         | Some b -> b
+         | None ->
+             let first_value attr =
+               match Seq.uncons (datoms db Eavt ~e:id ~a:attr ()) with
+               | Some (d, _) -> Some d.v
+               | None -> None
+             in
+             (* Keep ancestor probes constrained to the three attributes they
+                need; destructive blocks can carry hundreds of unrelated
+                property datoms in a whole-entity slice. *)
+             let hide = first_value "logseq.property/hide?" in
+             let del = first_value "logseq.property/deleted-at" in
+             let parent =
+               match first_value "block/parent" with
+               | Some v -> entid v
+               | None -> None
+             in
+             let result =
+               Ldb.truthy hide
+               || Ldb.truthy del
+               || hidden parent (id :: seen)
+             in
+             Hashtbl.replace cache id result;
+             result)
+  in
+  fun eid -> hidden eid []
+
 (* common-initial-data/hidden-eid-pred — memoized ancestor walk over
    hide?/deleted-at. Uses the AVET hide?/deleted-at indexes when the hidden
    subtree is bounded so batch ref checks avoid per-block EAVT walks. *)
@@ -168,36 +206,7 @@ let hidden_eid_pred db : entity_id option -> bool =
   | Hidden_empty -> fun _ -> false
   | Hidden_set (tbl, _) ->
       (function Some id -> Hashtbl.mem tbl id | None -> false)
-  | Hidden_walk ->
-      let cache : (entity_id, bool) Hashtbl.t = Hashtbl.create 31 in
-      let rec hidden (eid : entity_id option) (seen : entity_id list) : bool =
-        match eid with
-        | None -> false
-        | Some id when List.mem id seen -> false
-        | Some id ->
-            (match Hashtbl.find_opt cache id with
-             | Some b -> b
-             | None ->
-                 (* one eavt slice covers hide?/deleted-at/parent — three
-                    separate seeks per ancestor on storage-backed indexes *)
-                 let hide = ref None and del = ref None and parent = ref None in
-                 datoms db Eavt ~e:id ()
-                 |> Seq.iter (fun (d : datom) ->
-                      if d.a = "logseq.property/hide?" && !hide = None then
-                        hide := Some d.v
-                      else if d.a = "logseq.property/deleted-at" && !del = None
-                      then del := Some d.v
-                      else if d.a = "block/parent" && !parent = None then
-                        parent := entid d.v);
-                 let result =
-                   Ldb.truthy !hide
-                   || Ldb.truthy !del
-                   || hidden !parent (id :: seen)
-                 in
-                 Hashtbl.replace cache id result;
-                 result)
-      in
-      fun eid -> hidden eid []
+  | Hidden_walk -> hidden_eid_walk_pred db
 
 (* common-initial-data/hidden-ref-id-pred — ~hidden_eid lets a batch of
    blocks share one memoized ancestor walk *)
@@ -207,6 +216,7 @@ let hidden_ref_id_pred_with db (id : entity_id)
     ?(entity_ident : attr option option)
     ?(alias_ids : entity_id list option)
     ?(ref_eavt : (entity_id, entity_id option * entity_id option * entity_id list) Hashtbl.t option)
+    ?(use_avet_fast = true)
     () : entity_id option -> bool =
   let alias_ids =
     match alias_ids with
@@ -229,6 +239,7 @@ let hidden_ref_id_pred_with db (id : entity_id)
           | _ -> None )
   in
   let avet_fast =
+    if not use_avet_fast then None else
     let build_excluded () =
       let excluded = Hashtbl.create 64 in
       List.iter (fun pid -> Hashtbl.replace excluded pid ()) (id :: alias_ids);
@@ -267,49 +278,42 @@ let hidden_ref_id_pred_with db (id : entity_id)
     | Some rid ->
         if Int_set.mem rid page_ids then true
         else
-          let page, view_for, tags, ident_hit =
-            match entity_ident, ref_eavt with
-            | None, Some tbl -> (
+          let first_ref attr =
+            match Seq.uncons (datoms db Eavt ~e:rid ~a:attr ()) with
+            | Some (d, _) -> entid d.v
+            | None -> None
+          in
+          let read_entry () =
+            ( first_ref "block/page"
+            , first_ref "logseq.property/view-for"
+            , datoms db Eavt ~e:rid ~a:"block/tags" ()
+              |> Seq.fold_left
+                   (fun acc (d : datom) ->
+                     match entid d.v with
+                     | Some t -> t :: acc
+                     | None -> acc)
+                   [] )
+          in
+          (* Keep every lookup constrained to the attribute it needs. A whole
+             entity slice can scan hundreds of property datoms on storage-backed
+             graphs, while these seeks only read the handful of relevant rows. *)
+          let page, view_for, tags =
+            match ref_eavt with
+            | Some tbl -> (
                 match Hashtbl.find_opt tbl rid with
-                | Some (p, vf, ts) -> (p, vf, ts, false)
+                | Some entry -> entry
                 | None ->
-                    let page = ref None and view_for = ref None and tags = ref [] in
-                    datoms db Eavt ~e:rid ()
-                    |> Seq.iter (fun (d : datom) ->
-                         if d.a = "block/page" && !page = None then
-                           page := entid d.v
-                         else if d.a = "logseq.property/view-for" && !view_for = None
-                         then view_for := entid d.v
-                         else if d.a = "block/tags" then
-                           (match entid d.v with
-                            | Some t -> tags := t :: !tags
-                            | None -> ()));
-                    let entry = (!page, !view_for, !tags) in
+                    let entry = read_entry () in
                     Hashtbl.replace tbl rid entry;
-                    (!page, !view_for, !tags, false))
-            | _ ->
-                (* one eavt slice answers block/page, view-for, tags and the
-                   ident check — cljs issues ~4 separate index scans per ref;
-                   each is a real storage seek on this backend *)
-                let page = ref None
-                and view_for = ref None
-                and tags = ref []
-                and ident_hit = ref false in
-                datoms db Eavt ~e:rid ()
-                |> Seq.iter (fun (d : datom) ->
-                     if d.a = "block/page" && !page = None then
-                       page := entid d.v
-                     else if d.a = "logseq.property/view-for" && !view_for = None
-                     then view_for := entid d.v
-                     else if d.a = "block/tags" then
-                       (match entid d.v with
-                        | Some t -> tags := t :: !tags
-                        | None -> ())
-                     else (
-                       match entity_ident with
-                       | Some ident -> if d.a = ident then ident_hit := true
-                       | None -> ()));
-                (!page, !view_for, !tags, !ident_hit)
+                    entry)
+            | None -> read_entry ()
+          in
+          let ident_hit =
+            match entity_ident with
+            | Some ident ->
+                Option.is_some
+                  (Seq.uncons (datoms db Eavt ~e:rid ~a:ident ()))
+            | None -> false
           in
           (match page with
            | Some page_id -> Int_set.mem page_id page_ids
