@@ -3706,40 +3706,40 @@ let outline_refs s =
   in
   scan 0 [] []
 
-let preserve_outline_refs text markdown =
-  let rec equal_span i j stop =
-    i = stop || (text.[i] = markdown.[j] && equal_span (i + 1) (j + 1) stop)
+let preserve_outline_refs ~html text markdown =
+  let rec equal_span rich i j stop =
+    i = stop || (text.[i] = rich.[j] && equal_span rich (i + 1) (j + 1) stop)
   in
   match outline_refs text with
   | [] -> markdown
   | _ when not (markdown_blocks text) -> markdown
   | refs ->
-      (* Plain text can lack HTML code delimiters. For mixed samples keep
-         those delimiters and repair only the links outside the code. *)
+      (* Plain text can lack HTML code delimiters. *)
       let code =
         if not (String.contains markdown '`') then []
         else Title_refs.title_ranges markdown
           |> List.filter (fun (start, _) -> markdown.[start] = '`'
                || Str_util.source_fence_at markdown start <> None)
       in
-      let out = Buffer.create 128 in
-      let rec merge pos plain rich =
-        match plain, rich with
-        | [], [] when pos = 0 -> markdown
-        | [], [] ->
-            Buffer.add_substring out markdown pos (String.length markdown - pos);
-            Buffer.contents out
-        | (i, stop) :: ps, (j, finish) :: rs ->
-            if (stop - i = finish - j && equal_span i j stop)
-               || Title_refs.in_source code j then merge pos ps rs
-            else if code = [] then text
-            else (
-              Buffer.add_substring out markdown pos (j - pos);
-              Buffer.add_substring out text i (stop - i);
-              merge finish ps rs)
-        | _ -> text
+      let matches rich literals =
+        let rec loop plain converted =
+          match plain, converted with
+          | [], [] -> true
+          | (i, stop) :: ps, (j, finish) :: rs ->
+              ((stop - i = finish - j && equal_span rich i j stop)
+               || Title_refs.in_source literals j) && loop ps rs
+          | _ -> false
+        in
+        loop refs (outline_refs rich)
       in
-      merge 0 refs (outline_refs markdown)
+      if matches markdown code then markdown
+      else if code = [] then text
+      else
+        (* Re-render both ends of split emphasis together, keeping code
+           delimiters. Splicing a link can leave an unmatched marker. *)
+        match Html_to_md.convert ~emphasis:false html with
+        | Some rich when matches rich [] -> rich
+        | _ -> text
 
 let paste_source_text ~text ~html =
   let text = normalize_clipboard_newlines text in
@@ -3749,7 +3749,7 @@ let paste_source_text ~text ~html =
     | _ -> (try Html_to_md.convert html with _ -> None)
   in
   match html_md with
-  | Some s when String.trim s <> "" -> preserve_outline_refs text s
+  | Some s when String.trim s <> "" -> preserve_outline_refs ~html text s
   | _ -> (
       if is_url text then
         match wrap_macro_url text with

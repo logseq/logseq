@@ -151,7 +151,7 @@ let emphasis_pattern tag attrs =
 
 let inside_pre = ref false
 
-type ctx = { level : int; in_table : bool }
+type ctx = { level : int; in_table : bool; emphasis : bool }
 
 (* one DOM node -> markdown fragment *)
 let rec node_to_md (ctx : ctx) (node : D.el) : string =
@@ -221,7 +221,7 @@ let rec node_to_md (ctx : ctx) (node : D.el) : string =
             in
             let inner = map_join children in
             if inner = "" then ""
-            else if pattern = "" then inner
+            else if not ctx.emphasis || pattern = "" then inner
             else if String.length inner >= String.length pattern
                     && String.sub inner 0 (String.length pattern)
                        = pattern
@@ -299,7 +299,7 @@ and children_of node : D.el list =
   in
   go (n - 1) []
 
-let convert html =
+let convert ?(emphasis = true) html =
   if String.trim html = "" then None
   else
     let doc = parse_from_string (new_dom_parser ()) html "text/html" in
@@ -308,7 +308,7 @@ let convert html =
     in
     let s =
       String.concat ""
-        (List.map (node_to_md { level = 0; in_table = false })
+        (List.map (node_to_md { level = 0; in_table = false; emphasis })
            (children_of body))
     in
     let s =
