@@ -311,7 +311,7 @@ let chat_save_probe suffix =
 let chat_preview_probe suffix =
   let sample text = text ^ suffix in
   let module D = Chats_draft in
-  let prefix = String.make (32 * 1024 - 7) 'x' in
+  let prefix = String.make (32 * 1024 - 7 - Chats_client.size suffix) 'x' ^ suffix in
   check "short text pastes inline and 32 KiB becomes a UTF-8 attachment"
     (D.pasted (prefix ^ "123456") = None &&
      Option.map (fun (f:Ui_services.file) -> f.file_size)
@@ -323,9 +323,9 @@ let chat_preview_probe suffix =
   check "Chat history preserves Unicode text and provider separators"
     (Chats_graph.strip (Chats_graph.prefix "Claude") (sample {js|Claude · 中😀|js}) = Some (sample {js|中😀|js}));
   check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+    (Ui_unicode.trim_js_whitespace (sample {js|　👩‍💻|js} ^ {js| |js}) = sample {js|👩‍💻|js});
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample {js|a👩‍💻中|js}) (Ui_unicode.utf16_budget 3) = "a");
   let module S = Chats_stream in
   let stream = S.create () in
   check "publish the first text delta immediately" (S.append stream (sample "Hello"));

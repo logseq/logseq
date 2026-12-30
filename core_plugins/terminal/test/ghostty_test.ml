@@ -48,8 +48,10 @@ let () =
     assert (Ghostty.mode term 2004);
     Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;
     assert ((frame ()).cols = 40);
-    for _ = 1 to 10 do write "\r\nline" done;
-    Ghostty.scroll_delta term (-2);
-    let scrolled = frame () in
-    Ghostty.scroll_bottom term;
-    assert (scrolled.scroll_offset < (frame ()).scroll_offset))
+    List.iter (fun line ->
+      for _ = 1 to 10 do write ("\r\n" ^ line) done;
+      Ghostty.scroll_delta term (-2);
+      let scrolled = frame () in
+      Ghostty.scroll_bottom term;
+      assert (scrolled.scroll_offset < (frame ()).scroll_offset))
+      ["line"; "é-é-한글-👩🏽‍💻-🇯🇵-𠮷"])

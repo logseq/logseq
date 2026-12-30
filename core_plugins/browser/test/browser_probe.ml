@@ -8,7 +8,7 @@ let browser_commit_probe scheduler suffix =
   let module L = Layout_model in
   let saved_repo = !Runtime.current_repo and saved_state = !Layout_fixture.install in
   let make repo path =
-    let layout = L.of_page (L.Browser ("https://example.org/" ^ path)) in
+    let layout = L.of_page (L.Browser ("https://example.org/" ^ path ^ suffix)) in
     let st = Layout_fixture.create ~repo scheduler layout in
     Layout_fixture.flush st;
     st in
@@ -22,13 +22,15 @@ let browser_commit_probe scheduler suffix =
   Runtime.current_repo := Some second;
   List.iter (fun st ->
     Layout_fixture.install := Some st;
-    Browser_pane.commit_url first leaf "https://example.org/stale";
+    Browser_pane.commit_url first leaf ("https://example.org/stale" ^ suffix);
     check "late commit changes neither live nor stored layout"
       (snapshot a = before_a && snapshot b = before_b)) [a; b];
-  Browser_pane.commit_url second leaf "https://example.org/current";
+  let current = "https://example.org/current" ^ suffix in
+  Browser_pane.commit_url second leaf current;
   let layout, stored = snapshot b in
   check "current commit updates only the owner"
-    (layout <> fst before_b && stored <> snd before_b && snapshot a = before_a);
+    (layout <> fst before_b && (Option.get (L.find_leaf_in layout leaf)).payload = L.Browser current
+     && stored <> snd before_b && snapshot a = before_a);
   Layout_fixture.install := saved_state;
   Runtime.current_repo := saved_repo
 

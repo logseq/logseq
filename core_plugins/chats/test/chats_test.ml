@@ -76,6 +76,7 @@ let test_chat_registration subject =
 
 let test_chat_drafts mixed =
   let sample text = text ^ mixed in
+  let padded n c = String.make (n - Chats_client.size mixed) c ^ mixed in
   let file : Chats_client.file =
     {filename=sample "log" ^ ".txt"; mime="text/plain"; data=""; size=600 * 1024} in
   let prompt_text = sample {js|中😀|js} in
@@ -101,7 +102,7 @@ let test_chat_drafts mixed =
   check "only an open double bracket starts a chat reference"
     (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
        [sample "@page"; sample "name@example.com"; sample "[one"; sample "[[closed" ^ "]]"; sample "[[first\nsecond"]);
-  let paste_prefix = String.make (32 * 1024 - 7) 'x' in
+  let paste_prefix = padded (32 * 1024 - 7) 'x' in
   check "chat paste threshold uses UTF-8 bytes including multibyte characters"
     (D.pasted (paste_prefix ^ "123456") = None &&
      Option.map (fun (f:Ui_services.file) -> f.file_size)
@@ -119,7 +120,7 @@ let test_chat_drafts mixed =
   check "steering checks file and text budgets across both prompts"
     (D.validate vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
      && D.validate vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
-     && D.validate vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
+     && D.validate vision {combined with text=padded Chats_client.text_limit 'a'} = Error "chats/text-large");
   check "model capabilities block incompatible attachments without losing the draft"
     (D.validate m {D.empty with text=sample "Question"; files=[photo]} = Error "chats/unsupported"
      && D.supports {m with vision=true} photo
@@ -132,12 +133,12 @@ let test_chat_drafts mixed =
     (not (Chats_client.text_fits prompt [file])
      && Chats_client.text_fits prompt [{file with size=400 * 1024}]
      && Chats_client.text_fits prompt [{file with mime="image/png"}]
-     && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
+     && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=padded (512 * 1024 - 6) 'x'}]) []));
   let module Context = Chats_context in
   let ctx = Context.create () in
-  let large : Chats_graph.message list = [{role=User; text=String.make (500 * 1024) 'x'}] in
+  let large : Chats_graph.message list = [{role=User; text=padded (500 * 1024) 'x'}] in
   let history = List.concat (List.init 2 (fun _ ->
-    [{Chats_graph.role=User; text=sample "Q"}; {role=Assistant; text=String.make 15000 'y'}])) in
+    [{Chats_graph.role=User; text=sample "Q"}; {role=Assistant; text=padded 15000 'y'}])) in
   let plan model history = Context.prepare ctx ~model ~history ~grant:None ~files:[] large in
   check "a small model rejects oversized current input before interrupting a turn"
     (plan m [] = Error "chats/large");
@@ -170,9 +171,9 @@ let test_chat_drafts mixed =
   check "Chat history preserves Unicode text and provider separators"
     (Chats_graph.strip (Chats_graph.prefix "Claude") (sample {js|Claude · 中😀|js}) = Some (sample {js|中😀|js}));
   check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+    (Ui_unicode.trim_js_whitespace (sample {js|　👩‍💻|js} ^ {js| |js}) = sample {js|👩‍💻|js});
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a")
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample {js|a👩‍💻中|js}) (Ui_unicode.utf16_budget 3) = "a")
 
 let () = Plugin_test.run (fun ~finish ->
   List.iter (fun suffix ->

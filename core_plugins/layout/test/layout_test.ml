@@ -531,7 +531,7 @@ let test_route_owner suffix =
   let pg = page suffix in
   let base = L.of_page (pg "route-owner") in
   let page_id = focus_of base in
-  let split = L.split_leaf base page_id L.H (L.Terminal "session-1") in
+  let split = L.split_leaf base page_id L.H (L.Terminal ("session-1" ^ suffix)) in
   let terminal_id = focus_of split in
   check "opening a terminal beside a page focuses the terminal"
     (terminal_id <> page_id);
@@ -539,18 +539,18 @@ let test_route_owner suffix =
     (Layout_state.route_target split = Some page_id);
   check "focusing the page returns route ownership to it"
     (Layout_state.route_target (L.focus_leaf split page_id) = Some page_id);
-  let tool_only = L.navigate base page_id (L.Terminal "session-1") in
+  let tool_only = L.navigate base page_id (L.Terminal ("session-1" ^ suffix)) in
   check "a standalone tool has no route owner"
     (Layout_state.route_target tool_only = None);
-  let browser = L.replace_payload base page_id (L.Browser "https://example.com") in
+  let url = if suffix = "" then "https://example.com" else "https://example.com/" ^ suffix in
+  let browser = L.replace_payload base page_id (L.Browser url) in
   check "browser and terminal panes are splittable"
     (Layout_state.can_split (L.active browser)
      && Layout_state.can_split (L.active tool_only));
-  let roundtrip = Option.get (L.deserialize (L.serialize split)) in
+  let roundtrip layout = Option.get (L.deserialize (L.serialize layout)) in
   check "browser and terminal payloads survive layout serialization"
-    (match L.find_leaf_in roundtrip terminal_id with
-     | Some leaf -> leaf.payload = L.Terminal "session-1"
-     | None -> false)
+    ((Option.get (L.find_leaf_in (roundtrip split) terminal_id)).payload = L.Terminal ("session-1" ^ suffix)
+     && (Option.get (L.find_leaf_in (roundtrip browser) page_id)).payload = L.Browser url)
 
 (* The canvas uses creation-stable ids as keys, independently of column order. *)
 let test_keys suffix =
