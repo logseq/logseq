@@ -1618,7 +1618,6 @@ let () =
     |> List.filter Sys.file_exists
     |> Host_platform.register_font_directories
   in
-  if not accessory then register_fonts ();
   Platform.text_width_hook := (fun ~font_family ~font_size labels ->
     let size =
       Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
@@ -1676,19 +1675,17 @@ let () =
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
-    if accessory then register_fonts ();
     Virt_list.enable_table_windows ();
-    Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
-      {|{"paintsCaret":true}|}
+    let patches =
+      Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+        {|{"paintsCaret":true}|}
+    in
+    register_fonts ();
+    patches
   in
   (* Load shared preferences before the initialization domain reads them. *)
   let content_zoom = ref (Platform_native.content_zoom ()) in
-  let initial_patches =
-    if accessory then Host_requests.start_accessory initialize
-    else
-      let domain = Domain.spawn initialize in
-      fun () -> Domain.join domain
-  in
+  let initial_patches = Host_requests.start_accessory initialize in
   if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
@@ -1851,7 +1848,7 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    if not (offscreen_test || Settings_window.accessory) then begin
+    if not Host_platform.is_macos && not (offscreen_test || Settings_window.accessory) then begin
       Sdl.raise_window !win;
       native_activate ()
     end;
@@ -7666,16 +7663,20 @@ let () =
         Keymap_data.on_shortcuts_changed update_close_keys)
     end
   end;
+  let updater_started = ref false in
   let start_updater () =
-    if Host_platform.is_macos && not capture_window && test_control = None then
-      match Native_window.updater_start () with
-      | 0 -> ()
-      | mode ->
-          Daemon_client.boot_mark "Sparkle started";
-          Settings_page.install_updater ~automatic:(mode = 2)
-            ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    if not !updater_started then begin
+      updater_started := true;
+      if Host_platform.is_macos && not capture_window && test_control = None then
+        match Native_window.updater_start () with
+        | 0 -> ()
+        | mode ->
+            Daemon_client.boot_mark "Sparkle started";
+            Settings_page.install_updater ~automatic:(mode = 2)
+              ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    end
   in
-  start_updater ();
+  if window <> Boot.Main || accessory then start_updater ();
   if not capture_window then
     Settings_window.install ~accessory_enabled:mac_main_window ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
       ~control:desktop_server_control;
@@ -9427,10 +9428,10 @@ let () =
     if Atomic.exchange capture_close_requested false then request_quit ();
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
-    (* First raise_window call blocks ~70ms on macOS; defer the
-       boot-time re-raises until the journal frame has painted so
-       they run off the critical path. *)
-    if !raises_left > 0 && !frame >= 3 then begin
+    (* On macOS, raise_window + activate blocks the main thread on startup;
+       defer activation until after the first frame is presented so it runs
+       off the critical path. *)
+    if !raises_left > 0 && !frame >= (if Host_platform.is_macos then 1 else 3) then begin
       decr raises_left;
       Daemon_client.boot_mark "raise begin";
       Sdl.raise_window !win;
@@ -9438,6 +9439,7 @@ let () =
       native_activate ();
       Daemon_client.boot_mark "raise end"
     end;
+    if not !updater_started && !frame >= 1 then start_updater ();
     Host_interaction.advance_frame ui host ~now:(perf_s ())
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
