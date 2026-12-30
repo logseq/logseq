@@ -106,18 +106,18 @@ class DesktopBuildTest(unittest.TestCase):
             self.assertEqual(out.read_text(), "run=3\nartifact=30\nkey=worker-current\n")
 
     def test_full_switch_wins_with_or_without_worker_suffix(self):
-        for suffix in ("-worker-current", ""):
-            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+        for platform, suffix in (("Windows", "-worker-current"), ("Windows", ""), ("Linux", ""), ("macOS", "")):
+            with self.subTest(platform=platform, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp, "output")
                 with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
-                                GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base", SWITCH_FAMILY="sdk-",
+                                GITHUB_OUTPUT=str(out), RUNNER_OS=platform, SWITCH_BASE="win-base", SWITCH_FAMILY="sdk-",
                                 SWITCH_KEY="win", SWITCH_PREFIX="win-", SWITCH_WORKER="worker-current"), \
                         patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
                     name = "toolchain-sdk-win-base" + suffix
                     request.side_effect = [{"workflow_runs": [make_run()]}] + ([] if suffix else [{"artifacts": []}]) + [
                         {"artifacts": [make_artifact(name)]}]
                     main()
-                reindex = "" if suffix else "reindex=true\n"
+                reindex = "reindex=true\n" if not suffix and platform == "Windows" else ""
                 self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{reindex}key=win-base\n")
                 request.assert_called_with("artifacts", name=name, per_page=100)
 
@@ -375,12 +375,16 @@ class ArchiveToolchainTest(unittest.TestCase):
         self.assertEqual(switch.read_text(), "local")
         self.assertFalse(self.files[0].parent.exists())
 
-    def test_corrupt_second_archive_leaves_no_partial_roots(self):
-        self.save_and_clear("original")
-        (self.home / "desktop-switch/switch.tar.zst").write_bytes(b"corrupt")
-        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
-        for path in self.files:
-            self.assertFalse(path.parent.exists())
+    def test_corrupt_archive_leaves_no_partial_roots(self):
+        for name in ("root", "switch"):
+            with self.subTest(name=name):
+                self.save_and_clear("original")
+                (self.home / f"desktop-switch/{name}.tar.zst").write_bytes(b"corrupt")
+                self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+                for path in self.files:
+                    self.assertFalse(path.parent.exists())
+                    self.assertFalse(list(self.home.glob(path.parent.name + ".*")))
+                    path.parent.mkdir()
 
 
 class SelectToolchainTest(unittest.TestCase):

@@ -134,7 +134,8 @@ def main():
             if args.tree:
                 print(f"sha={match['workflow_run']['head_sha']}", file=output)
             else:
-                if worker and match["name"] == family + base:
+                # Only the Windows base already covers every worker SDK input.
+                if worker and match["name"] == family + base and os.environ["RUNNER_OS"] == "Windows":
                     print("reindex=true", file=output)
                 print(f"key={restored_key or match['name'].removeprefix(family)}", file=output)
 

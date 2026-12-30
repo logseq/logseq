@@ -307,7 +307,7 @@ jobs:
         id: deps
         uses: ./.github/actions/restore-desktop-switch
         with:
-          base: ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
+          base: &switch-base ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
           worker: ${{ steps.switch.outputs.worker }}
           root: ${{ steps.switch.outputs.root }}
           family: ${{ steps.switch.outputs.family }}
@@ -446,7 +446,8 @@ jobs:
         uses: ./.github/actions/save-desktop-switch
         with:
           reindex: ${{ steps.deps.outputs.reindex }}
-          key: ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}-${{ steps.switch.outputs.worker }}
+          key: *switch-base
+          worker: ${{ (steps.deps.outputs.cache-hit != 'true' || steps.deps.outputs.reindex == 'true') && steps.switch.outputs.worker || '' }}
           family: ${{ steps.switch.outputs.family }}
       - name: Pack native build tree
         id: pack
