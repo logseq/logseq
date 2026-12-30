@@ -33,8 +33,11 @@ outputs:
     description: Exact dependency match
     value: ${{ steps.unpack.outputs.key == inputs.key || (inputs.base != '' && steps.unpack.outputs.key == inputs.base) || steps.shared.outputs.cache-hit == 'true' || steps.cache.outputs.cache-hit == 'true' }}
   reindex:
-    description: Reuse downloaded archives to add the worker fingerprint
+    description: Reuse downloaded archives with a verified worker fingerprint
     value: ${{ steps.unpack.outcome == 'success' && steps.find.outputs.reindex == 'true' }}
+  copy:
+    description: Keep the exact unannotated archive if its producer is at risk
+    value: ${{ steps.unpack.outcome == 'success' && steps.find.outputs.copy == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
     value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != (inputs.base || inputs.key) }}

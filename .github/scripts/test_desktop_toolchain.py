@@ -21,7 +21,7 @@ WORKFLOW = ".github/workflows/build-desktop-release.yml"
 def make_run(run_id=1, sha="sha", **overrides):
     data = {"id": run_id, "head_sha": sha, "event": "workflow_dispatch",
             "path": WORKFLOW, "head_repository": {"full_name": REPO},
-            "head_branch": BRANCH}
+            "head_branch": BRANCH, "conclusion": "success"}
     data.update(overrides)
     return data
 
@@ -132,6 +132,43 @@ class DesktopBuildTest(unittest.TestCase):
                 reindex = "reindex=true\n" if not suffix and platform == "Windows" else ""
                 self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{reindex}key=win-base\n")
                 request.assert_called_with("artifacts", name=name, per_page=100)
+
+    def test_preserve_switch_if_producer_can_disappear(self):
+        for conclusion, suffix, flag in (
+                (None, "", "copy"),
+                ("cancelled", "", "copy"),
+                ("failure", "-worker-current", "reindex"),
+                ("success", "-worker-current", None)):
+            with self.subTest(conclusion=conclusion, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out), RUNNER_OS="macOS", SWITCH_BASE="intel-base",
+                                SWITCH_FAMILY="sdk-", SWITCH_KEY="full", SWITCH_PREFIX="intel-",
+                                SWITCH_WORKER="worker-current", GITHUB_RUN_ID="2"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    name = "toolchain-sdk-intel-base" + suffix
+                    request.side_effect = [{"workflow_runs": [make_run(conclusion=conclusion)]}] + (
+                        [] if suffix else [{"artifacts": []}]) + [{"artifacts": [make_artifact(name)]}]
+                    main()
+                extra = f"{flag}=true\n" if flag else ""
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{extra}key=intel-base\n")
+
+    def test_preserve_only_at_risk_release_seeds_on_unsigned_branches(self):
+        for conclusion in ("success", None, "failure"):
+            with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                run = make_run(head_branch="refactor/lui", conclusion=conclusion)
+                artifact = make_artifact("toolchain-intel-base-worker-current")
+                artifact["workflow_run"]["head_branch"] = "refactor/lui"
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME="fix/consumer",
+                                GITHUB_OUTPUT=str(out), RUNNER_OS="macOS", SWITCH_BASE="intel-base",
+                                SWITCH_FAMILY="", SWITCH_KEY="full", SWITCH_PREFIX="intel-",
+                                SWITCH_WORKER="worker-current", GITHUB_RUN_ID="2"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    request.side_effect = [{"workflow_runs": []}, {"artifacts": [artifact]}, run]
+                    main()
+                extra = "" if conclusion == "success" else "reindex=true\n"
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{extra}key=intel-base\n")
 
     def test_only_lui_source_revision_is_independent_of_the_switch(self):
         script = Path(__file__).resolve().with_name("desktop-build-key.sh")

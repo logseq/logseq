@@ -413,7 +413,7 @@ jobs:
             _opam
           key: worker-${{ steps.switch.outputs.key }}
       - name: Validate and prune desktop dependencies
-        if: &persist-switch steps.deps.outputs.persist == 'true' || steps.deps.outputs.reindex == 'true'
+        if: &persist-switch steps.deps.outputs.persist == 'true' || steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true'
         run: |
           opam exec -- ocamlfind query sqlite3 moji melange logseq-native-http httpun mcp-kit ocaml-signal
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
@@ -422,7 +422,7 @@ jobs:
         if: *persist-switch
         uses: ./.github/actions/save-desktop-switch
         with:
-          reindex: ${{ steps.deps.outputs.reindex }}
+          reindex: ${{ steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true' }}
           key: *switch-base
           worker: ${{ (steps.deps.outputs.cache-hit != 'true' || steps.deps.outputs.reindex == 'true') && steps.switch.outputs.worker || '' }}
           family: ${{ steps.switch.outputs.family }}

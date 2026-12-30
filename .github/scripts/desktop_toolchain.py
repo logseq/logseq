@@ -74,6 +74,8 @@ def main():
     runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
                event=event, per_page=100)["workflow_runs"]
 
+    conclusions = {run["id"]: run["conclusion"] for run in runs}
+
     def select(artifacts, *, name=key, compatible=prefix):
         return select_toolchain(artifacts, runs, repo=os.environ["GITHUB_REPOSITORY"],
                                 branch=branch, prefix=compatible, key=name, source=source)
@@ -94,6 +96,7 @@ def main():
                 seed = select_toolchain([artifact], [run], repo=os.environ["GITHUB_REPOSITORY"],
                                         branch="refactor/lui", prefix=None, key=name)
                 if seed:
+                    conclusions[run["id"]] = run["conclusion"]
                     return seed
         return None
 
@@ -134,9 +137,15 @@ def main():
             if args.tree:
                 print(f"sha={match['workflow_run']['head_sha']}", file=output)
             else:
-                # Only the Windows base already covers every worker SDK input.
-                if worker and match["name"] == family + base and os.environ["RUNNER_OS"] == "Windows":
-                    print("reindex=true", file=output)
+                # A failed or still-running producer may be deleted along with its artifacts.
+                if worker and match["name"] in (family + base, f"{family}{base}-{worker}"):
+                    origin = match["workflow_run"]["id"]
+                    annotated = match["name"].endswith("-" + worker)
+                    if not annotated and os.environ["RUNNER_OS"] == "Windows":
+                        print("reindex=true", file=output)
+                    elif conclusions[origin] != "success" and str(origin) != os.environ.get("GITHUB_RUN_ID"):
+                        # A legacy non-Windows base lacks part of the SDK fingerprint.
+                        print("reindex=true" if annotated else "copy=true", file=output)
                 print(f"key={restored_key or match['name'].removeprefix(family)}", file=output)
 
 
