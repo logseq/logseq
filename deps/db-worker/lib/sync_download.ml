@@ -1053,14 +1053,26 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
               complete_datoms_import ~save_cursor:false ~repairing repo graph_id remote_tx
           | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
-         if Sync_platform.desktop_owner () then
+         if Sync_platform.desktop_owner () then begin
            Sync_state.with_graph_access (fun () ->
-               Sync_client_op.mark_snapshot_assets_pending repo graph_id;
-               Sync_assets.resume_pending_snapshot_assets repo graph_id);
+               Sync_client_op.mark_snapshot_assets_pending repo graph_id);
+           (* A fresh download is about to release the target so the graph's
+              own service can own it. Its sync startup resumes these assets. *)
+           if not fresh then
+             Sync_state.with_graph_access (fun () ->
+                 Sync_assets.resume_pending_snapshot_assets repo graph_id)
+         end;
          log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id ]);
+         (if fresh then
+            let close_db =
+              require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db"
+            in
+            close_db repo
+          else Db_worker_effect.pure ())
+         >>= fun () ->
          Db_worker_effect.pure
            (Wire.Map
               [ Wire.Keyword "repo", Wire.String repo
