@@ -1466,6 +1466,11 @@ let () =
     ; "sync-apply", (fun conn f -> ignore (Sync_replay.batch_transact_with_temp_conn_impl conn [] f ())) ]
 
 let () =
+  Fest.test "Nodes folds accents in indexed body text only for folded lookup" (fun () ->
+      let body = {js|Body Café|js} in
+      Fest.expect |> Fest.equal (Search_index.search_index_normalize body) "Body Cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize true body) "body cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize false body) {js|body café|js});
   let marked s = Search_index.snippet_highlight_start ^ s ^ Search_index.snippet_highlight_end in
   List.iter
     (fun (name, title, query, expected) ->
