@@ -692,7 +692,7 @@
    threads.posix
    mirage-crypto-rng.unix
    base64 bigstringaf httpun httpun-ws
-   digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
+   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))
 
