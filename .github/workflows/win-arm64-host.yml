@@ -216,6 +216,7 @@ jobs:
           OPAMYES: '1'
           SDL3_DIR: 'D:\sdl3-arm64'
           LIBWEBP_DIR: 'D:\libwebp-arm64'
+          DATASCRIPT_SQLITE_LIB_DIR: 'D:/sqlite3-arm64/lib'
         run: |
           export PATH="/usr/bin:$PATH"
           # The restored opam cache contains repository metadata from the original
