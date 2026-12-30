@@ -9416,6 +9416,49 @@ let () =
       valid "list page --updated-after=-8640000000000000";
       valid "list page --updated-after=-0x10";
       valid "list page --updated-after 2026-12-19";
-      valid "list task --scheduled-from 2026-12-19")
+      valid "list task --scheduled-from 2026-12-19");
+
+  test "CLI parity time parse rejects impossible written calendar days"
+    (fun () ->
+      let epoch input expected =
+        expect_int64 input expected
+          (Time.time_to_epoch_ms (expect_some input (Time.parse_time input)))
+      in
+      let rejected input =
+        expect_none ("time " ^ input) (Time.parse_time input);
+        expect_none ("date " ^ input) (Time.parse_date_as_utc input);
+        expect_none ("rfc3339 " ^ input) (Time.parse_rfc3339 input)
+      in
+      epoch "2026-12-19" 1_797_638_400_000L;
+      epoch "2024-02-29" 1_709_164_800_000L;
+      epoch "2026-02-10T08:00:00+08:00" 1_770_681_600_000L;
+      epoch "2026-02-10T23:30:00-05:00" 1_770_784_200_000L;
+      epoch "2026-01-01T24:00:00Z" 1_767_312_000_000L;
+      epoch "2026-12-19T00:00:00Z" 1_797_638_400_000L;
+      rejected "2023-02-29";
+      rejected "2026-02-29";
+      rejected "2026-02-30";
+      rejected "2026-04-31";
+      rejected "2026-02-30T10:00:00Z";
+      rejected "2026-04-31T00:00:00+08:00";
+      let invalid text =
+        expect_parse_error_code "calendar option" "invalid-options"
+          (Array.of_list (String.split_on_char ' ' text))
+      in
+      invalid "list page --updated-after 2026-02-30";
+      invalid "list page --created-after 2026-02-30T10:00:00Z";
+      invalid
+        "upsert task --target-page Plan --content Ship --scheduled 2026-02-30";
+      invalid
+        "upsert task --target-page Plan --content Ship --deadline 2026-04-31";
+      let valid text =
+        ignore
+          (expect_parse_ok "calendar option"
+             (Array.of_list (String.split_on_char ' ' text)))
+      in
+      valid "list page --updated-after 2024-02-29";
+      valid
+        "upsert task --target-page Plan --content Ship --scheduled 2024-02-29";
+      valid "list task --scheduled-from 2024-02-29")
 
 let touch = ()

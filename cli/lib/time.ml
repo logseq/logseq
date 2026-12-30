@@ -90,6 +90,15 @@ let rfc3339_millis time = Js.Date.toISOString time
 let valid_parsed_ms ms =
   try Some (time_of_epoch_ms_float ms) with Invalid_argument _ -> None
 
+let parse_date_as_utc text =
+  if String.length text = 10 && text.[4] = '-' && text.[7] = '-' then
+    Option.bind
+      (valid_parsed_ms (Js.Date.parseAsFloat (text ^ "T00:00:00Z")))
+      (fun time ->
+        if String.starts_with ~prefix:text (rfc3339_millis time) then Some time
+        else None)
+  else None
+
 let parse_rfc3339 text =
   let valid_shape =
     String.length text >= 20
@@ -99,11 +108,10 @@ let parse_rfc3339 text =
     && text.[13] = ':'
     && text.[16] = ':'
   in
-  if valid_shape then valid_parsed_ms (Js.Date.parseAsFloat text) else None
-
-let parse_date_as_utc text =
-  if String.length text = 10 && text.[4] = '-' && text.[7] = '-' then
-    parse_rfc3339 (text ^ "T00:00:00Z")
+  if valid_shape then
+    Option.bind
+      (parse_date_as_utc (String.sub text 0 10))
+      (fun _ -> valid_parsed_ms (Js.Date.parseAsFloat text))
   else None
 
 let max_epoch_ms = 8_640_000_000_000_000L
