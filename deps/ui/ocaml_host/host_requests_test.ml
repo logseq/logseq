@@ -1472,6 +1472,35 @@ let () =
 
 let () =
   let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () and id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (id, "attrs",
+    StringValue {|{"path":"pinch-fixture.pdf","page":"1","scale":"page-width"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  Hashtbl.replace state.page_sizes 1 (600., 400.);
+  let frame = Lui_scene.rect 0. 0. 1280. 1080. in
+  let geom = Pdf.geometry (Pdf.pdf_context 2. frame) attrs frame in
+  let page attrs = List.assoc 1 (Pdf.pages_in_view state attrs geom) in
+  let before = page attrs in
+  let pinch = ref None in
+  let zoom x factor =
+    Pdf.handle_gesture ~pinch store ~scale:2. ~rect_of:(fun _ -> frame)
+      ~hit_path:(fun ~x:_ ~y:_ -> [id]) ~x ~y:150. (`Zoom factor)
+  in
+  (* SDL reports the two contacts separately, temporarily moving the midpoint. *)
+  let handled = zoom 180. 1. && zoom 177. 1.05 && zoom 180. (1.5 /. 1.05) in
+  let _, scale_text = Option.get state.pending_scale in
+  let after = page { attrs with scale_text } in
+  Hashtbl.remove Pdf.states id;
+  let near a b = abs_float (a -. b) < 0.001 in
+  check "PDF pinch compounds incremental ratios about the same high-DPI page point"
+    (handled && near after.w (1.5 *. before.w)
+     && near (360. -. after.x) (1.5 *. (360. -. before.x))
+     && near (300. -. after.y) (1.5 *. (300. -. before.y)))
+
+let () =
+  let module Pdf = Host_pdf_viewer in
   let module Input = Lui_window.Input in
   let store = Lui_store.create () and id = 1 in
   Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));

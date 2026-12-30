@@ -567,28 +567,41 @@ let report_viewport_page id state attrs viewport pages =
 
 let clamp_scale scale = Float.max min_zoom_scale (Float.min max_zoom_scale scale)
 
-let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
+type pinch_anchor = viewer_state * int * float * float
+
+let zoom_at_pointer ?pinch id attrs current_attrs state geom ~x ~y ~factor =
   let vertical_distance page =
     Float.max (page.y -. y) (Float.max 0. (y -. page.y -. page.h))
   in
-  let nearest =
+  let nearest () =
     List.fold_left (fun best ((_, page) as candidate) ->
       match best with
       | Some (_, previous) when vertical_distance previous <= vertical_distance page -> best
       | _ -> Some candidate) None (pages_in_view state current_attrs geom)
   in
-  Option.iter (fun (number, before) ->
+  (* A short page cannot scroll until it fills the viewport. Keep the
+     original page point even while intermediate offsets are clamped. *)
+  let anchor =
+    match pinch with
+    | Some { contents = Some (owner, number, u, v) } when owner == state ->
+        Some (number, u, v)
+    | _ ->
+        Option.map (fun (number, before) ->
+          let u = (x -. before.x) /. before.w and v = (y -. before.y) /. before.h in
+          Option.iter (fun slot -> slot := Some (state, number, u, v)) pinch;
+          number, u, v) (nearest ())
+  in
+  Option.iter (fun (number, u, v) ->
     let current = page_scale state current_attrs geom number in
     (* A fitted scale can already be outside the manual zoom limits. *)
     let next =
-      if dy > 0. then Float.max current (Float.min max_zoom_scale (current *. 1.05))
-      else Float.min current (Float.max min_zoom_scale (current /. 1.05))
+      if factor > 1. then Float.max current (Float.min max_zoom_scale (current *. factor))
+      else Float.min current (Float.max min_zoom_scale (current *. factor))
     in
     if next <> current then begin
       let scale_text = Printf.sprintf "%.12g" next in
       let scaled = { attrs with scale_text } in
       let after = unscrolled_page state scaled geom number in
-      let u = (x -. before.x) /. before.w and v = (y -. before.y) /. before.h in
       state.anchor_page <- number;
       state.scroll_x <- Float.max 0.
         (Float.min (horizontal_limit geom after) (after.x +. u *. after.w -. x));
@@ -598,7 +611,7 @@ let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
       remember_anchor_scale state scaled geom;
       request_scale id state attrs scale_text;
       report_viewport_page id state scaled geom.content pages
-    end) nearest
+    end) anchor
 
 let clamp01 value = Float.min 1. (Float.max 0. value)
 
@@ -2535,29 +2548,67 @@ let handle_pointer_press ~focused ~hit_path =
    gated on pdf presence. *)
 let note_pointer x y = last_pointer := (x, y)
 
-let handle_input store ~scroll_input ~momentum ~scale ~rect_of ~hit_path input =
-  let find_pdf x y =
-    let rec find = function
-      | id :: _ when Lui_store.kind store id = "extension:logseq-pdf" -> Some id
-      | _ :: rest -> find rest
-      | [] -> None
-    in
-    let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
-    find path
+let find_pdf store ~scale ~hit_path x y =
+  let rec find = function
+    | id :: _ when Lui_store.kind store id = "extension:logseq-pdf" -> Some id
+    | _ :: rest -> find rest
+    | [] -> None
   in
+  let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
+  find path
+
+let handle_gesture ?pinch store ~scale ~rect_of ~hit_path ~x ~y gesture =
+  match find_pdf store ~scale ~hit_path x y with
+  | None -> false
+  | Some id -> (
+      match attrs_of store id with
+      | None -> false
+      | Some attrs ->
+          let state = state_for id attrs in
+          let frame = rect_of id in
+          let geom = geometry (pdf_context scale frame) attrs frame in
+          let x = x *. scale and y = y *. scale in
+          if state.drag = None && state.scrollbar_grab = None && inside geom.content x y then begin
+            let current_attrs = zoom_attrs state attrs in
+            sync_zoom state current_attrs geom;
+            match gesture with
+            | `Zoom factor ->
+              if Float.is_finite factor && factor > 0. then
+                zoom_at_pointer ?pinch id attrs current_attrs state geom ~x ~y ~factor
+            | `Scroll deltas ->
+              let dx, dy = deltas () in
+              let points delta = Lui_scroll.Wheel.points delta *. scale in
+              scroll_document id attrs state geom ~dx:(points dx) (`By (-. (points dy)))
+          end;
+          true)
+
+let scrollbar_at state attrs ~scale frame x y =
+  let current = zoom_attrs state attrs in
+  let geom = geometry (pdf_context scale frame) current frame in
+  let r = geom.content in
+  let dragging = Option.is_some state.scrollbar_grab in
+  if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then None
+  else match scrollbar state current geom with
+    | None -> None
+    | Some (thumb, _) when not dragging && not (inside thumb x y)
+                           && Option.is_some (page_at state current geom x y) -> None
+    | Some (thumb, limit) -> Some (geom, thumb, limit)
+
+let scrollbar_hit store id ~scale ~rect_of ~x ~y =
+  match attrs_of store id with
+  | None -> false
+  | Some attrs ->
+      let state = state_for id attrs in
+      state.menu = None &&
+      Option.is_some (scrollbar_at state attrs ~scale (rect_of id) (x *. scale) (y *. scale))
+
+let handle_input store ~scroll_input ~momentum ~scale ~rect_of ~hit_path input =
+  let find_pdf = find_pdf store ~scale ~hit_path in
   let scroll_thumb id attrs state x y =
-    let frame = rect_of id in
-    let current = zoom_attrs state attrs in
-    let geom = geometry (pdf_context scale frame) current frame in
-    let r = geom.content in
-    let dragging = Option.is_some state.scrollbar_grab in
-    if not dragging && (not (inside r x y) || x < r.x +. r.w -. geom.page_margin) then false
-    else match scrollbar state current geom with
-      | None -> dragging
-      | Some (thumb, _) when not dragging && not (inside thumb x y)
-                             && Option.is_some (page_at state current geom x y) ->
-          false
-      | Some (thumb, limit) ->
+    match scrollbar_at state attrs ~scale (rect_of id) x y with
+      | None -> Option.is_some state.scrollbar_grab
+      | Some (geom, thumb, limit) ->
+          let r = geom.content in
           let grab = match state.scrollbar_grab with
             | Some grab -> grab
             | None when y >= thumb.y && y <= thumb.y +. thumb.h -> y -. thumb.y
@@ -2800,30 +2851,15 @@ let handle_input store ~scroll_input ~momentum ~scale ~rect_of ~hit_path input =
         | _ -> false
       in
       let x, y = !last_pointer in
-      match find_pdf x y with
-      | None -> false
-      | Some id -> (
-          match attrs_of store id with
-          | None -> false
-          | Some attrs ->
-              let state = state_for id attrs in
-              let frame = rect_of id in
-              let geom = geometry (pdf_context scale frame) attrs frame in
-              let x = x *. scale and y = y *. scale in
-              if state.drag = None && state.scrollbar_grab = None && inside geom.content x y then begin
-                let current_attrs = zoom_attrs state attrs in
-                sync_zoom state current_attrs geom;
-                if zoom then begin
-                  if not momentum && dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
-                end else begin
-                  let dx, dy = match scroll_input wheel with
-                    | Lui_window.Input.Wheel (dx, dy)
-                    | Lui_window.Input.Wheel_mods (dx, dy, _) -> dx, dy
-                    | _ -> assert false in
-                  let points delta = Lui_scroll.Wheel.points delta *. scale in
-                  scroll_document id attrs state geom
-                    ~dx:(points dx) (`By (-. (points dy)))
-                end
-              end;
-              true))
+      let gesture =
+        if zoom then
+          `Zoom (if momentum || dy = 0. then 1. else if dy > 0. then 1.05 else 1. /. 1.05)
+        else
+          `Scroll (fun () ->
+            match scroll_input wheel with
+            | Lui_window.Input.Wheel (dx, dy)
+            | Lui_window.Input.Wheel_mods (dx, dy, _) -> dx, dy
+            | _ -> assert false)
+      in
+      handle_gesture store ~scale ~rect_of ~hit_path ~x ~y gesture)
   | _ -> false

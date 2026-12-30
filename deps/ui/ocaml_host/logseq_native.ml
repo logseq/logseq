@@ -3025,7 +3025,7 @@ let () =
            moved_row := None;
            if Lui_store.mem store id then
              outline_scroll_actions := !outline_scroll_actions @ Ui.scroll_show ui store id);
-      Asset_dom.apply_lightbox_wheel_anchor ();
+      Asset_dom.apply_lightbox_zoom_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
       if runs > 0 && stat_steps t = before_steps then layout_rebuilt := true;
@@ -3421,12 +3421,16 @@ let () =
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
   in
+  let touch = Sdl.Touch.create () in
+  let canceled_touch = ref [] in
   let sync_display_scale ~preserve_scroll () =
     let backing, display_scale = window_scales () in
     if display_scale > 0. then display_scale_cell := display_scale
     else warn "Window display scale unavailable; retaining %.2f" !display_scale_cell;
     let scale = !display_scale_cell *. !content_zoom in
     let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+    if scale <> !scale_cell || layout_width <> !win_w || layout_height <> !win_h then
+      canceled_touch := Sdl.Touch.cancel touch @ !canceled_touch;
     win_w := layout_width;
     win_h := layout_height;
     backing_scale := backing;
@@ -6277,12 +6281,11 @@ let () =
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
-  let emit_pinch phase scale =
-    Native_embed.platform_event
-      (Printf.sprintf "image-lightbox-pinch\n{\"phase\":%d,\"scale\":%.6f}"
-         phase scale)
-  in
-  Callback.register "logseq_host_pinch" emit_pinch;
+  (* The SDL watch can run during a blocking wait. Route gestures only
+     from the main event loop, where layout and hit testing are current. *)
+  let trackpad_pinches = Queue.create () in
+  Callback.register "logseq_host_pinch" (fun phase scale ->
+    Queue.add (phase, scale) trackpad_pinches);
   (* Cache the document scroller across key repeats until it remounts. *)
   let main_scroller = ref 0 in
   let main_scroller_id () =
@@ -6613,17 +6616,23 @@ let () =
       | _ -> false in
   (* The fitted image and the scroll view have different geometry.
      Capture the image-space point now and use the next layout to place it. *)
-  let capture_lightbox_wheel_anchor () =
+  let capture_lightbox_anchor ?pinch (x, y) () =
     let find = Lui_store.find_identifier store in
     let image = match find Asset_dom.lightbox_zoomed_image_id with
       | Some _ as zoomed -> zoomed
       | None -> find Asset_dom.lightbox_image_id in
     match Option.bind image shifted_layout_rect with
     | Some before when not (Lui_scene.rect_empty before) ->
-        let x, y = Ui.pointer ui in
         let x = x *. !scale_cell and y = y *. !scale_cell in
-        let u = (x -. before.x) /. before.w in
-        let v = (y -. before.y) /. before.h in
+        (* Keep the original image point, but follow the moving midpoint. *)
+        let u, v =
+          match pinch with
+          | Some { contents = Some point } -> point
+          | _ ->
+              let point = (x -. before.x) /. before.w, (y -. before.y) /. before.h in
+              Option.iter (fun slot -> slot := Some point) pinch;
+              point
+        in
         Some (fun () ->
           match find Asset_dom.lightbox_scroll_id,
                 find Asset_dom.lightbox_zoomed_image_id with
@@ -6721,7 +6730,7 @@ let () =
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
            && Asset_dom.zoom_lightbox_by_wheel ~momentum:(momentum ())
-                ~capture_anchor:capture_lightbox_wheel_anchor dy ->
+                ~capture_anchor:(capture_lightbox_anchor (Ui.pointer ui)) dy ->
         on_component_input (); []
     | _ when Host_interaction.handle_key_or_default input
                 ~handle_key:(handle_pdf_key ?key_name) ~handle_default:handle_windowed_input ->
@@ -7055,6 +7064,26 @@ let () =
   (* A key that moved focus belongs to the host through its release, even
      when its keydown has already handed the keyboard to a webview. *)
   let browser_keys = Hashtbl.create 4 in
+  let pdf_pinch = ref None and image_pinch = ref None in
+  let pinch ~phase ~x ~y ~scale =
+    if phase = `Begin then Wheel.cancel wheel_motion;
+    if phase <> `Update then begin
+      pdf_pinch := None;
+      image_pinch := None
+    end;
+    let capture_anchor = capture_lightbox_anchor ~pinch:image_pinch (x, y) in
+    if Native_embed.with_entry_lock (fun () ->
+         Asset_dom.pinch_lightbox ~capture_anchor ~phase ~scale) then
+      host_req_repaint := true
+    else if phase <> `End
+         && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+         && fst (pdf_canvas_present ())
+         && Host_pdf_viewer.handle_gesture ~pinch:pdf_pinch store ~scale:!scale_cell
+              ~rect_of:shifted_rect
+              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+              ~x ~y (`Zoom (if phase = `Begin then 1. else scale))
+    then invalidate_component_paint ()
+  in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
         component_input := false;
@@ -7523,9 +7552,68 @@ let () =
         | Sdl.Event.Window (Exposed, _, _) when use_cocoa -> 0
         | _ -> 1
     in
+    let drag_at ~x ~y =
+      Option.is_some (scrollbar_hit x y) ||
+      List.exists (fun id ->
+        (pointer_capture_enabled id &&
+         Lui_store.string_prop store id "style-class" = Some "image-resize") ||
+        (Lui_store.kind store id = "extension:logseq-pdf" &&
+         Host_pdf_viewer.scrollbar_hit store id ~scale:!scale_cell ~rect_of:shifted_rect ~x ~y))
+        (scrollbar_path x y)
+    in
+    let dispatch_touch action =
+      let send kind =
+        let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
+          ~window_id:(Sdl.get_window_id !win) kind in
+        ignore (handle_event ~injected:false (Sdl.Event.of_event event))
+      in
+      let move x y =
+        let to_window v = v *. (!scale_cell /. !backing_scale) in
+        let x = to_window x and y = to_window y in
+        send (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+        x, y
+      in
+      let button x y : Sdl.Event.button =
+        let x, y = move x y in
+        { x; y; button = 1; clicks = 1 }
+      in
+      match action with
+      | Sdl.Touch.Mouse event ->
+          ignore (handle_event ~injected:false (Sdl.Event.of_event event))
+      | Sdl.Touch.Tap { x; y } ->
+          let button = button x y in
+          send (Mouse_button_down button);
+          send (Mouse_button_up button)
+      | Drag { phase; x; y } ->
+          (match phase with
+           | `Begin -> send (Mouse_button_down (button x y))
+           | `Update -> ignore (move x y)
+           | `End -> send (Mouse_button_up (button x y)))
+      | Scroll { x; y; dx; dy } ->
+          ignore (move x y);
+          (* LUI wheel units are 44 layout points; drag moves the content. *)
+          let wheel = Input.Wheel (-.dx /. 44., dy /. 44.) in
+          note_input wheel;
+          dispatch_input wheel
+      | Pinch { phase; x; y; scale } -> pinch ~phase ~x ~y ~scale
+    in
+    let poll_input e =
+      let event = Sdl.Event.value e in
+      if use_cocoa || (event.window_id <> 0 && event.window_id <> Sdl.get_window_id !win) then
+        handle_event ~injected:false e
+      else begin
+        (match event.kind with
+         | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _) ->
+             List.iter dispatch_touch (Sdl.Touch.cancel touch)
+         | _ -> ());
+        match Sdl.Touch.handle ~drag_at touch ~width:(float !win_w) ~height:(float !win_h) e with
+        | None -> handle_event ~injected:false e
+        | Some actions -> List.iter dispatch_touch actions; 1
+      end
+    in
     let rec drain n =
       if Sdl.poll_event (Some e) then begin
-        let activity = handle_event ~injected:false e in
+        let activity = poll_input e in
         drain (n + activity)
       end else
         match Queue.take_opt test_events with
@@ -7533,7 +7621,22 @@ let () =
             let activity = handle_event ~injected:true event in
             drain (n + activity)
         | None -> n in
+    List.iter dispatch_touch !canceled_touch;
+    canceled_touch := [];
     let n = drain 0 in
+    while not (Queue.is_empty trackpad_pinches) do
+      let phase, scale = Queue.take trackpad_pinches in
+      let phase = match phase with 0 -> `Begin | 1 -> `Update | _ -> `End in
+      let x, y = match !last_window_ptr with
+        | Some (x, y) -> window_to_layout x, window_to_layout y
+        | None -> Ui.pointer ui in
+      pinch ~phase ~x ~y ~scale
+    done;
+    let inertia =
+      if Sdl.Touch.active touch then Sdl.Touch.tick touch ~now_ns:(Sdl.get_ticks_ns ())
+      else [] in
+    List.iter dispatch_touch inertia;
+    let n = n + List.length inertia in
     (match !pending_composition_cancel with
      | Some tgt ->
        pending_composition_cancel := None;
@@ -9990,6 +10093,7 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
+        let timeout = if Sdl.Touch.active touch then min timeout 16 else timeout in
         let timeout = if Wheel.active wheel_motion then min timeout 8
           else if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
