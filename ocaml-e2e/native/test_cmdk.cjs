@@ -2422,3 +2422,39 @@ test('native-split-search-keeps-results', () => withHost(async fixture => {
   await waitFor('only the latest query submitted', 6000, async () =>
     paneTitle(await visible(), field.identifier.slice('split-search-'.length)) === title + suffix);
 }));
+
+test('chat access follows the selected pane when its page changes',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const click = async identifier => {
+      await waitFor(identifier, 5000, async () => (await nodes()).some(n => n.identifier === identifier));
+      await send('click', { target: { identifier } });
+    };
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, 'Contents'] });
+    const contents = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+    await insert(contents, [block({ uuid: randomUUID() }, '[[' + journal.uuid + ']]')]);
+    await send('navigate', { path: '#/page/Contents' });
+    await waitFor('Contents', 5000, async () => (await send('state')).page?.title === 'Contents');
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const chat = name => 'chats-' + id + '-' + name;
+    await click(chat('signin'));
+    await click(chat('access'));
+    const source = (await nodes()).find(n => n.identifier?.startsWith('agent-source-') &&
+      n.identifier !== 'agent-source-' + id);
+    await click(source.identifier);
+    for (const name of ['read', 'graph', 'once', 'issue']) await click('agent-' + name);
+    await click(chat('access'));
+    const grant = async () => (await nodes()).find(n => n.text?.includes('This session'))?.text;
+    assert.match(await grant(), /Contents/);
+    await send('click', { target: { text: journal.title } });
+    await waitFor('new source title', 5000, async () => (await grant())?.includes(journal.title));
+    assert.ok((await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+  }));
