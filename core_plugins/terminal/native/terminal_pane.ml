@@ -231,6 +231,21 @@ let paste id text =
       send session (Keys.paste_bytes ~bracketed text)
     | None -> ())
 
+let clipboard_read = ref (fun () -> None)
+let clipboard_write = ref (fun (_ : string) -> false)
+
+let set_clipboard_io ~read ~write =
+  clipboard_read := read;
+  clipboard_write := write
+
+let paste_clipboard id =
+  match !clipboard_read () with
+  | Some text when text <> "" -> paste id text
+  | _ -> ()
+
+let copy_to_clipboard text =
+  ignore (!clipboard_write text)
+
 let focus id inside =
   with_session id (fun session ->
     match session.ghost with

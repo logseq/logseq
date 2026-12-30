@@ -4514,7 +4514,7 @@ let test_query_resource_partition_by_transform_preserves_entities () =
     check label (wire_eq result.value (Wire.kw_map ["rows", Wire.Array expected]))
   in
   check_rows "partition-by preserves entity identity" [row a title; row c "é"];
-  let decomposed = "e\u{301}" in
+  let decomposed = (Db_test_util.unicode_sample "e_nfd") in
   tx conn (Printf.sprintf "[[:db/add %s :block/title \"%s\"]]" (uref b) decomposed);
   check_rows "the next query sees fresh attributes and distinct Unicode spellings"
     [row a title; row b decomposed; row c "é"]

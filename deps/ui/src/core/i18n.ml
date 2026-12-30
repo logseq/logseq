@@ -75,8 +75,9 @@ let current_lang () =
    and runtime strings already use the host's text representation. *)
 let tbl_of arr =
   let h = Hashtbl.create (Array.length arr) in
-  let decode s = Ui_text.of_utf8 s |> Ui_text.to_string in
-  Array.iter (fun (k, v) -> Hashtbl.replace h (decode k) (decode v)) arr;
+  Array.iter (fun (k, v) ->
+    let key = Ui_text.of_utf8 k |> Ui_text.to_string in
+    Hashtbl.replace h key (Ui_text.of_utf8 v)) arr;
   h
 
 let en_tbl = lazy (tbl_of Dicts_gen.en)
@@ -150,7 +151,7 @@ let init () = load (current_lang ())
 
 let en_text key =
   match Hashtbl.find_opt (Lazy.force en_tbl) key with
-  | Some value -> value
+  | Some value -> Ui_text.to_string value
   | None -> key
 
 let t_locale (key : string) : string option =

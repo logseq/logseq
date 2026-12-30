@@ -803,7 +803,7 @@ let agent_read db root operation selector =
     (* Both host lengths are lower bounds on UTF-8 bytes. Avoid scanning
        arbitrarily large titles when a row cannot possibly fit. *)
     if String.length text > available then raise (Stop "bytes");
-    let used = Worker_text.utf8_length text in
+    let used = Unicode.utf8_length text in
     if used > available then raise (Stop "bytes");
     remaining_bytes := available - used
   in

@@ -1,8 +1,10 @@
+module U = Unicode_samples
+
 let fixture = {js|{:title "Test Handbook"
  :popular-topics ["1.Start/1.First-Topic"]
  :children ({:key "1.start" :title "Getting started" :description "Start here"
  :color "#dd2624" :icon "eyeglass"
- :children [{:key "1.start/_1.first_topic" :title "First topic café 中文 😀"
+ :children [{:key "1.start/_1.first_topic" :title "First topic |js} ^ U.cafe_chinese_grin ^ {js|"
  :description "An introduction" :aliases ["#Card" "mod+shift+p" "Flashcards"] :content "<p>One <strong>bold</strong></p>"
  :cover "./assets/Café image.png" :demos "./assets/guide video.mp4"}
  {:key "1.start/_2.second_topic" :title "Sync notes" :content "<p>Two</p>"}
@@ -41,7 +43,7 @@ let html_scenarios ~check =
      "&#00000000000000000065;","A";
      "&lt;&gt;&amp;&quot;&apos;&nbsp;",{js|<>&"' |js};
      "&amp;#91; &#91;","&#91; [";
-     {js|café 中文 😀|js},{js|café 中文 😀|js};
+     U.cafe_chinese_grin,U.cafe_chinese_grin;
      "&#xD800; &#1114112; &#999999999999999999999999999;","&#xD800; &#1114112; &#999999999999999999999999999;";
      "&unknown; &#xzz; &#-1; &#; &amp unfinished","&unknown; &#xzz; &#-1; &#; &amp unfinished"]
 
@@ -62,7 +64,7 @@ let run ~check =
      Handbook_data.normalize_key "1.getting_started/_2.first_topic"="1.getting_started/_2.first_topic");
   check "Handbook preserves Unicode, rich content and media metadata"
     (match Handbook_data.get catalog "1.start/_1.first_topic" with
-     | Some node -> node.title={js|First topic café 中文 😀|js} &&
+     | Some node -> node.title=("First topic " ^ U.cafe_chinese_grin) &&
          node.content=Some "<p>One <strong>bold</strong></p>" &&
          node.cover=Some {js|./assets/Café image.png|js} && node.demos=["./assets/guide video.mp4"]
      | None -> false);
@@ -98,7 +100,7 @@ let run ~check =
     (Handbook_data.search catalog "<strong>"=[] &&
      Handbook_data.search ~within:"3.sync" catalog "one bold"=[]);
   check "Handbook ignores empty normalized search text"
-    (Handbook_data.search catalog {js|́|js}=[]);
+    (Handbook_data.search catalog U.acute=[]);
   let html="<h2 id='steps'>Steps &amp; <em>tips</em></h2><p>Text</p><h3 id='more'>More</h3><h2>No anchor</h2>" in
   let nodes,_=Render_html.parse_nodes html 0 (String.length html) [] in
   check "Handbook section links use heading text and preserve nesting"

@@ -199,6 +199,9 @@ type window_bounds =
 
 type window_view =
   { mounted_target : scope:string -> string -> int option
+  ; root : unit -> int
+  ; uncovered : top:float -> height:float -> y:float -> bool
+  ; promote : (int -> bool) -> bool
   ; update : rect_of:(int -> (float * float * float) option)
       -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int * [ `Start | `End ] option -> unit)
       -> anchor:([ `Row of int | `End of int ] -> unit) -> at_end:bool -> fast:bool -> bool
@@ -213,8 +216,12 @@ let enable_windowed_rows ~before_move =
   Editor_state.before_row_move := (fun ~scope uuid ->
     before_move (List.find_map (fun view -> view.mounted_target ~scope uuid) !windows))
 
-let update_windows ?(at_end = false) ?(fast = false) ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
+let promote_preview ~hit = List.exists (fun view -> view.promote hit) !windows
+
+let update_windows ?(at_end = false) ?(fast = false) ?(in_scroll = fun _ -> true)
+    ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
   let changed = List.fold_left (fun changed view ->
+    let fast = fast && in_scroll (view.root ()) in
     view.update ~at_end ~fast ~rect_of ~height ~top ~pinned ~reveal ~anchor || changed) false !windows in
   if changed then Runtime.flush ()
 
@@ -227,7 +234,11 @@ module Chunk_heights = Ephemeron.K1.Make (struct
 end)
 
 type window_offsets = { mutable offset : float; mutable gap : float }
-type mounted_row = { node : int; pending_body : bool; mutable laid_out : bool }
+type mounted_row =
+  { node : int
+  ; entry : Outliner_projection.row window_entry Signal.signal
+  ; pending_body : bool
+  ; mutable laid_out : bool }
 
 (* An unloaded journal uses the footer slot to request and stand in for
    the whole body. Its geometry never belongs to the eventual footer. *)
@@ -277,12 +288,15 @@ let initial_extra_height row =
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
-let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
+let window_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   let journals = Option.is_some can_preview_journal in
+  let page_previews = Option.is_some can_preview_page in
   let key = Outliner_projection.key in
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
+  let prepared_stop = ref 0. in
   let mounted = Hashtbl.create 32 in
+  let previews = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
   (* Only the current projection owns these totals. Rebuild on a splice
      or resize; scrolling only pays for rows whose measurements change. *)
@@ -320,7 +334,9 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
     mount_budget :=
-      (if !exporting then max_int else mount_limit bounds.motion);
+      (if !exporting then max_int
+       else if page_previews && bounds.motion = Settling then 6
+       else mount_limit bounds.motion);
     mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
@@ -360,16 +376,28 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
     (* Keep already-mounted rows close to the viewport during a reversal,
        without loading any more rows or expanding the preview window. *)
     let keep_margin = match bounds.motion with
+      | _ when page_previews -> 0.
       | Steady -> 0.
       | Fling | Settling ->
           Float.min 240. ((bounds.visible_stop -. bounds.visible_start) *. 0.5) in
     let keep_start = bounds.start -. keep_margin and keep_stop = bounds.stop +. keep_margin in
+    (* Wrapping makes the size of the next screen unpredictable. Once the
+       visible rows have been measured, prepare at most another screen and
+       a half of lightweight rows. Fixed-height lists need no extra work. *)
+    let prepare = page_previews && bounds.motion = Steady && bounds.revision > 0
+      && needed = [] && not !exporting in
+    let limit = ref keep_stop and available = ref 6 in
+    prepared_stop := bounds.stop;
     let today = Dates.today_journal_day () in
     let flush_gap () =
       if offsets.gap > 0. then begin
         reversed := Window_gap (!index, offsets.gap) :: !reversed;
         incr index
       end in
+    let append entry =
+      flush_gap ();
+      reversed := entry :: !reversed;
+      offsets.gap <- 0. in
     pending_above := None;
     pending_end := None;
     (* Primed panels occupy space before the first measurement. Use their
@@ -404,7 +432,8 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
         | Outliner_projection.Footer section when not section.page.page_outline_pending
             && section.page.page_journal_day = Some today -> true
         | _ -> first < keep_stop && last > keep_start in
-      let retained = keep && match Hashtbl.find_opt mounted id with
+      let current = Hashtbl.find_opt mounted id in
+      let retained = keep && match current with
         | Some row_state -> row_state.pending_body = pending_body row
         | None -> false in
       let in_window = retained || (nearby && Option.is_none !pending_end) in
@@ -422,7 +451,16 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
       let fresh = in_window && not defer && not pinned && not retained in
       (* A jump can leave no mounted row to anchor the landing. Keep the
          estimated space of cold rows above it until they enter the viewport. *)
-      let previewable = fresh && (pending || match can_preview_journal, row with
+      let previous_preview = if page_previews then Hashtbl.find_opt previews id else None in
+      let previewable = fresh && (pending || match can_preview_page with
+        | Some eligible ->
+            (* A changed row must return to its live renderer, even when
+               its key survived the edit. *)
+            (match previous_preview with
+             | Some (Window_preview (item, _), _) -> item == row
+             | Some _ -> assert false
+             | None -> bounds.motion = Steady || eligible row)
+        | None -> match can_preview_journal, row with
         | Some eligible, _ ->
             eligible row
             || (Hashtbl.mem measured id
@@ -449,18 +487,53 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
           || (bounds.motion = Settling &&
               (Hashtbl.mem measured id || (first < bounds.visible_stop && last > bounds.visible_start))) in
       if pinned || (in_window && not defer && not above && show) then begin
-        flush_gap ();
         (* Keep real rows alive while they remain visible. Newly crossed
            rows need no subscriptions, editors or media during a fling. *)
-        let entry = if preview then Window_preview (row, height) else Window_row row in
-        reversed := entry :: !reversed;
-        offsets.gap <- 0.
+        let entry =
+          if preview then
+            (match previous_preview with
+             | Some (entry, _) -> entry
+             | None -> Window_preview (row, height))
+          else match current with
+            | None -> Window_row row
+            | Some mounted ->
+                (* Keyed reconciliation compares the wrapper by identity.
+                   Preserve it only while the projection row is unchanged. *)
+                match Signal.get mounted.entry with
+                | Window_row previous as entry when previous == row -> entry
+                | _ -> Window_row row in
+        append entry
       end else offsets.gap <- offsets.gap +. height in
     let visit_boundary row id =
       let height = match Hashtbl.find_opt measured id with
         | Some height -> height
         | None -> estimate_height row in
-      visit id row height in
+      let first = offsets.offset in
+      if prepare && first >= bounds.stop && first < !limit then begin
+        (* Never claim coverage beyond a gap or an interactive row. A changed
+           item with the same key must be remounted before it can be reused. *)
+        let entry =
+          if !mount_debt || Option.is_some !pending_end then None
+          else match Hashtbl.find_opt previews id with
+            | Some ((Window_preview (item, _) as entry), _) when item == row -> Some entry
+            | Some _ -> None
+            | None when Option.exists (fun eligible -> eligible row) can_preview_page ->
+                if !available = 0 then (mount_debt := true; None)
+                else (decr available; Some (Window_preview (row, height)))
+            | None -> None in
+        offsets.offset <- first +. height;
+        match entry with
+        | Some entry -> append entry; prepared_stop := offsets.offset
+        | None -> limit := first; offsets.gap <- offsets.gap +. height
+      end else begin
+        if prepare && first < bounds.visible_stop && first +. height > bounds.visible_start
+           && height > estimate_block_height && Hashtbl.mem measured id then
+          (match row with
+           | Outliner_projection.Block _ ->
+               limit := bounds.stop +. 1.5 *. (bounds.visible_stop -. bounds.visible_start)
+           | _ -> ());
+        visit id row height
+      end in
     let visit_chunk (chunk : Outliner_projection.body_chunk) =
       let correction = Option.value (Hashtbl.find_opt corrections chunk.id) ~default:0. in
       let estimated =
@@ -474,7 +547,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
       let height = estimated +. correction in
       let first = offsets.offset in
       let last = first +. height in
-      if (first >= keep_stop || last <= keep_start)
+      if (first >= !limit || last <= keep_start)
          && not (Hashtbl.mem required_chunks chunk.id) then begin
         offsets.offset <- last;
         offsets.gap <- offsets.gap +. height
@@ -500,6 +573,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
         let node = Option.get parent in
         let entry_key = function
           | Window_row item -> `Row (key item, pending_body item)
+          | Window_preview (item, _) when page_previews -> `Page_preview (key item)
           | Window_preview (item, height) -> `Preview (key item, height)
           | Window_gap (index,_) -> `Gap index in
         ignore (Lui_dynamic.keyed ctx node entries entry_key compare
@@ -511,7 +585,13 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
                Lui_elements.mount row_ctx (Logseq_el.el ~key:("outline-gap-" ^ string_of_int index)
                  ~ext_prop_signals:["height", height] [])
            | Window_preview (item, height) ->
-               Lui_elements.mount row_ctx (preview_row item height)
+               let root = Lui_elements.mount row_ctx (preview_row item height) in
+               if page_previews then begin
+                 let id = key item in
+                 Hashtbl.replace previews id (Signal.get entry, root);
+                 Signal.on_dispose row_ctx.ui_scope (fun () -> Hashtbl.remove previews id)
+               end;
+               root
            | Window_row first ->
                let id = key first in
                let content = Signal.own_signal row_ctx.Lui_ui.ui_scope
@@ -519,7 +599,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
                    | Window_gap _ | Window_preview _ -> invalid_arg "Outline row changed kind") entry) in
                let root = Lui_elements.mount row_ctx
                    (mount ~measured:(Hashtbl.find_opt measured id) content) in
-               let row = { node = root; pending_body = pending_body first; laid_out = false } in
+               let row = { node = root; entry; pending_body = pending_body first; laid_out = false } in
                Hashtbl.replace mounted id row;
                Signal.on_dispose row_ctx.ui_scope (fun () ->
                  match Hashtbl.find_opt mounted id with
@@ -609,12 +689,10 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
           end;
           let changed = ref invalidate_width and pinned_keys = ref [] in
           let first_visible = ref None in
-          Hashtbl.iter (fun id row ->
-            let node = canonical row.node in
-            if pinned node then pinned_keys := id :: !pinned_keys;
-            if not row.pending_body then match rect_of node with
+          let measure id node row =
+            match rect_of node with
             | Some (row_y,w,h) when w>0. && Float.is_finite h && h>=0. ->
-                row.laid_out <- h > 0.;
+                Option.iter (fun r -> r.laid_out <- h > 0.) row;
                 if h>0. && row_y +. h > top && row_y < height
                    && Option.for_all (fun (y, _) -> row_y < y) !first_visible then
                   first_visible := Some (row_y, node);
@@ -637,7 +715,14 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
                             if measurements_current projection then
                               Option.iter (fun key -> add_correction key (h -. before)) chunk
                           end))
-            | _ -> row.laid_out <- false) mounted;
+            | _ -> Option.iter (fun r -> r.laid_out <- false) row in
+          Hashtbl.iter (fun id row ->
+            let node = canonical row.node in
+            if pinned node then pinned_keys := id :: !pinned_keys;
+            if not row.pending_body then measure id node (Some row)) mounted;
+          (* Flowing page previews wrap at the real column width. Feed their
+             heights into the same chunk corrections as interactive rows. *)
+          Hashtbl.iter (fun id (_, node) -> measure id (canonical node) None) previews;
           (* Keep a preload band on both sides. Scroll translation is
              applied at paint time, so rows already inside the window
              stay correctly positioned as the viewport moves — the
@@ -654,17 +739,27 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
           (* A fling can cross an entire viewport between frames. Keep
              just over the renewal threshold on either side for these
              jumps, so the next layout can settle without remounting. *)
-          let preload =
-            if Float.abs movement >= height *. 0.5 then margin *. 0.625
-            else margin in
-          (* The next wheel delta translates the retained scene before the
-             next window update. Cover it in the direction of travel using
-             cheap previews, never by preloading more interactive rows. *)
-          let ahead =
-            if fast then Float.max (-1.5 *. height) (Float.min (1.5 *. height) (movement *. 1.5))
-            else 0. in
           let half = margin *. 0.5 in
-          let trail = if fast then half else preload in
+          (* Small steps on uniform pages can keep their rows interactive.
+             Once a fling starts, let the host end the burst on its idle timer. *)
+          let fast = fast && (not page_previews || previous.motion = Fling
+            || !prepared_stop > previous.stop
+            || fast_step ~distance:(Float.abs movement) ~height ~clipped:at_end ~previous:false) in
+          let preload =
+            if fast && page_previews then
+              (* Small steps can amortize a window update over half a band.
+                 Larger steps renew every frame. Bound work after a jump. *)
+              if Float.abs movement < half then margin
+              else Float.min margin (Float.max (margin *. 0.75) (Float.abs movement))
+            else if page_previews && movement <> 0. && previous.motion = Steady then
+              Float.min margin (half +. estimate_block_height *. 3.)
+            else if Float.abs movement >= height *. 0.5 then margin *. 0.625
+            else margin in
+          let ahead =
+            if fast && not page_previews then
+              Float.max (-1.5 *. height) (Float.min (1.5 *. height) (movement *. 1.5))
+            else 0. in
+          let trail = if fast && not page_previews then half else preload in
           let start = max 0. (-. y -. (if movement > 0. then trail else preload) +. Float.min 0. ahead)
           and stop = max 0. (height -. y +. (if movement < 0. then trail else preload) +. Float.max 0. ahead) in
           let visible_stop = max 0. (height -. y) in
@@ -688,9 +783,15 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
           let measurement_changed =
             invalidate_width || (!changed && motion <> Fling) in
           let needs_mount_debt = !mount_debt && motion <> Fling in
+          (* Retire trailing rows in half-screen batches while crossing the
+             prepared area, before the next batch of new rows is needed. *)
+          let use_prepared = page_previews && motion = Fling && movement > 0.
+            && not invalidate_width && !prepared_stop > stop in
           let bounds_changed =
-            motion <> previous.motion || measurement_changed || pinned <> previous.pinned
-            || band_consumed || needs_mount_debt in
+            (page_previews && previous.revision = 0)
+            || motion <> previous.motion || measurement_changed || pinned <> previous.pinned
+            || band_consumed || needs_mount_debt
+            || (use_prepared && movement > half && start -. previous.start > height *. 0.5) in
           (* The first jump into a trailing gap may leave no row on screen.
              Anchor the list itself for that measurement and compute preload
              from the whole jump once the final height is known. *)
@@ -710,7 +811,8 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
             let start, stop =
               (* Fill the viewport before the leading preload band. Its first
                  real row then anchors later measurements above the viewport. *)
-              if motion = Settling && not journals then viewport_visible_start, stop
+              if use_prepared then start, !prepared_stop
+              else if motion = Settling && not journals then viewport_visible_start, stop
               else if band_consumed || previous.motion <> motion then start, stop
               else previous.start, previous.stop in
             Signal.set bounds {start; stop; visible_start=viewport_visible_start; visible_stop;
@@ -757,7 +859,19 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
   let mounted_target ~scope uuid =
     Option.bind (Outliner_projection.key_for_uuid (Signal.get source) ~scope ~uuid)
       (fun id -> Option.map (reveal_node id) (Hashtbl.find_opt mounted id)) in
-  let view = {mounted_target; update; export_begin; export_end} in
+  let promote hit =
+    match Hashtbl.fold (fun id (_, root) found ->
+      if found = None && hit (canonical root) then Some id else found) previews None with
+    | None -> false
+    | Some id ->
+        let previous = Signal.get_state bounds in
+        Signal.set bounds {previous with pinned=id :: previous.pinned};
+        true in
+  let uncovered ~top ~height ~y =
+    page_previews && not !exporting &&
+    let window = Signal.get_state bounds in
+    ((top -. y < window.start && window.start > 0.) || height -. y > !prepared_stop) in
+  let view = {mounted_target; uncovered; root=(fun () -> canonical node); promote; update; export_begin; export_end} in
   windows := view :: !windows;
   Signal.on_dispose ctx.ui_scope (fun () ->
     windows := List.filter (fun registered -> registered != view) !windows);
@@ -771,11 +885,11 @@ let export_windows_end () =
   Virt_list.set_exporting false;
   List.iter (fun view -> view.export_end ()) !windows
 
-let main_rows ?can_preview_journal ?can_preview_measured ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
+let main_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    Lui_elements.mount ctx ?parent (window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height
+    Lui_elements.mount ctx ?parent (window_rows ?can_preview_page ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height
       ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in

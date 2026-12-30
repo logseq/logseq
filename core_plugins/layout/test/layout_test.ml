@@ -6,7 +6,9 @@ open Plugin_test
 open Test_check
 module L = Layout_model
 
-let pg s = L.Page s
+let page_suffixes = [""; Unicode_samples.plugin_mixed]
+
+let page suffix name = L.Page (name ^ suffix)
 
 let focus_of st = (L.active st).L.focus
 
@@ -15,7 +17,8 @@ let single_leaf (w : L.workspace) =
   | L.Leaf leaf -> leaf
   | L.Split _ -> invalid_arg "expected a single-leaf workspace"
 
-let () =
+let test_navigation suffix =
+  let pg = page suffix in
   let st = L.of_page (pg "p1") in
   check "initial tree is a single leaf" (L.leaf_count st = 1);
   check "initial focus is the only leaf"
@@ -131,15 +134,16 @@ let () =
          (List.length st2.L.workspaces = List.length st.L.workspaces);
        check "roundtrip keeps nav history"
          (match L.find_leaf_in (L.switch_workspace st2 ws0) main_id with
-          | Some l -> l.L.back <> []
+          | Some l -> l.L.payload = pg "roundtrip" && l.L.back <> []
           | None -> false)
    | None -> check "roundtrip deserializes" false)
 
-let () =
+let test_workspace_history suffix =
+  let pg = page suffix in
   let first = L.of_page (pg "start") in
   let source = L.new_workspace first in
   let mid = focus_of source in
-  let file = L.File {js|notes/中😀 100%.edn|js} in
+  let file = L.File ("notes/" ^ suffix ^ Unicode_samples.han_grin ^ " 100%.edn") in
   let between_visits payload =
     let st = L.navigate source mid payload in
     L.go_back (L.navigate st mid file) mid
@@ -165,7 +169,7 @@ let () =
               third.active_ws; fourth.active_ws]);
   check "a reference is the first visit in its own pane"
     (match L.all_leaves b with
-     | [{payload = Page "b"; back = []; fwd = []; _}] -> true
+     | [{payload = payload_b; back = []; fwd = []; _}] -> payload_b = pg "b"
      | _ -> false);
   let nested = L.open_workspace (L.switch_workspace b a.active_ws) (pg "nested") in
   let last = L.open_workspace (select_source nested) (pg "last") in
@@ -184,7 +188,8 @@ let () =
   check "dragging a tab preserves its opener"
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
-let () =
+let test_joins suffix =
+  let pg = page suffix in
   let base = L.of_page (pg "join-left") in
   let active_ws = base.L.active_ws in
   let left_id = focus_of base in
@@ -340,7 +345,7 @@ let () =
 
 (* Expected positions of the motion curves,
    in points against seconds. *)
-let () =
+let test_motion () =
   let module M = Pane_motion in
   (* A pane covers 7 points in a millisecond. Allow for the capture clock. *)
   let trace label ?(tolerance = 12.) curve ~x ~target ~start samples =
@@ -407,7 +412,8 @@ let () =
   check "a drop goes to the slot under the pointer"
     (List.map (M.slot ~width:900. ~count:3) [-5.; 10.; 450.; 899.; 1200.] = [0; 0; 1; 2; 2])
 
-let () =
+let test_route_history suffix =
+  let pg = page suffix in
   let base = L.of_page (pg "p1") in
   let leaf_id = focus_of base in
   let newer = L.open_workspace base (pg "new-tab") in
@@ -470,27 +476,28 @@ let () =
   check "a new anchored visit lets block reveal own scrolling"
     (not
        (Layout_state.restores_scroll Layout_state.Fresh_route_commit
-          (L.Anchored_page ("p1", "ls-block-b")) 0.));
+          (L.Anchored_page ("p1" ^ suffix, "ls-block-b")) 0.));
   check "a nonzero anchored visit keeps its saved scroll"
     (Layout_state.restores_scroll Layout_state.Fresh_route_commit
-       (L.Anchored_page ("p1", "ls-block-b")) 320.);
+       (L.Anchored_page ("p1" ^ suffix, "ls-block-b")) 320.);
   check "a stored anchored visit restores its zero scroll"
     (Layout_state.restores_scroll Layout_state.Stored_position
-       (L.Anchored_page ("p1", "ls-block-b")) 0.);
+       (L.Anchored_page ("p1" ^ suffix, "ls-block-b")) 0.);
   check "an unanchored zero visit still resets the shared scroller"
     (Layout_state.restores_scroll Layout_state.Fresh_route_commit (pg "p1") 0.)
 
 (* workspace tab rename tracking: the strip recomputes titles only when a
    broadcast touches an entity a leaf points at, so the key matching must
    cover every leaf and ignore unrelated entities *)
-let () =
+let test_entity_keys suffix =
+  let pg = page "" in
   let uuid_a = "11111111-1111-4111-8111-111111111111" in
   let uuid_b = "22222222-2222-4222-8222-222222222222" in
   let uuid_c = "33333333-3333-4333-8333-333333333333" in
   check "payload_uuid accepts canonical uuid page payloads"
     (Layout_state.payload_uuid (pg uuid_a) = Some uuid_a);
   check "payload_uuid rejects plain-name payloads"
-    (Layout_state.payload_uuid (pg "some-page") = None);
+    (Layout_state.payload_uuid (pg ("some-page" ^ suffix)) = None);
   check "payload_uuid accepts anchored and block payloads"
     (Layout_state.payload_uuid (L.Anchored_page (uuid_a, "h")) = Some uuid_a
      && Layout_state.payload_uuid (L.Block uuid_b) = Some uuid_b);
@@ -504,7 +511,7 @@ let () =
   check "layout_uuids covers every pane"
     (List.mem uuid_a uuids && List.mem uuid_b uuids);
   check "layout_uuids skips non-uuid payloads"
-    (not (List.mem "some-page" uuids));
+    (not (List.mem ("some-page" ^ suffix) uuids));
   let hit key = Layout_state.entity_key_hit uuids key in
   check "entity key for a leaf uuid hits"
     (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_a ]));
@@ -520,10 +527,11 @@ let () =
 (* Tool payloads stay ordinary serializable leaves, but route ownership skips
    them. The focused terminal can therefore remain mounted while its sibling
    document continues to own the application route. *)
-let () =
+let test_route_owner suffix =
+  let pg = page suffix in
   let base = L.of_page (pg "route-owner") in
   let page_id = focus_of base in
-  let split = L.split_leaf base page_id L.H (L.Terminal "session-1") in
+  let split = L.split_leaf base page_id L.H (L.Terminal ("session-1" ^ suffix)) in
   let terminal_id = focus_of split in
   check "opening a terminal beside a page focuses the terminal"
     (terminal_id <> page_id);
@@ -531,21 +539,22 @@ let () =
     (Layout_state.route_target split = Some page_id);
   check "focusing the page returns route ownership to it"
     (Layout_state.route_target (L.focus_leaf split page_id) = Some page_id);
-  let tool_only = L.navigate base page_id (L.Terminal "session-1") in
+  let tool_only = L.navigate base page_id (L.Terminal ("session-1" ^ suffix)) in
   check "a standalone tool has no route owner"
     (Layout_state.route_target tool_only = None);
-  let browser = L.replace_payload base page_id (L.Browser "https://example.com") in
+  let url = if suffix = "" then "https://example.com" else "https://example.com/" ^ suffix in
+  let browser = L.replace_payload base page_id (L.Browser url) in
   check "browser and terminal panes are splittable"
     (Layout_state.can_split (L.active browser)
      && Layout_state.can_split (L.active tool_only));
-  let roundtrip = Option.get (L.deserialize (L.serialize split)) in
+  let roundtrip layout = Option.get (L.deserialize (L.serialize layout)) in
   check "browser and terminal payloads survive layout serialization"
-    (match L.find_leaf_in roundtrip terminal_id with
-     | Some leaf -> leaf.payload = L.Terminal "session-1"
-     | None -> false)
+    ((Option.get (L.find_leaf_in (roundtrip split) terminal_id)).payload = L.Terminal ("session-1" ^ suffix)
+     && (Option.get (L.find_leaf_in (roundtrip browser) page_id)).payload = L.Browser url)
 
 (* The canvas uses creation-stable ids as keys, independently of column order. *)
-let () =
+let test_keys suffix =
+  let pg = page suffix in
   let base = L.of_page (pg "keys-a") in
   let a = focus_of base in
   let split = L.split_leaf base a L.H (pg "keys-b") in
@@ -560,7 +569,8 @@ let () =
   check "restoring a pane restores the same key sequence"
     (L.stable_pane_ids (L.restore_leaf minimized b) = keys)
 
-let () =
+let test_previews suffix =
+  let pg = page suffix in
   let base = L.of_page (pg "document") in
   let doc = focus_of base in
   let picker = Core_plugins.picker in
@@ -581,7 +591,8 @@ let () =
     (hidden.minimized = [] && (single_leaf hidden).leaf_id = doc)
 
 (* A column can hold a stack of panes. *)
-let () =
+let test_stacks suffix =
+  let pg = page suffix in
   let ids st = List.map (fun (l : L.leaf) -> l.leaf_id) (L.all_leaves st) in
   let near a b = List.length a = List.length b
     && List.for_all2 (fun a b -> Float.abs (a -. b) < 0.001) a b in
@@ -660,9 +671,10 @@ let () =
     (let back = L.restore_leaf (L.minimize_leaf st b) b in
      shape back = shape st && near (widths back) (widths st))
 
-let test_layout_scroll_restore_retry () =
+let test_layout_scroll_restore_retry suffix =
+  let short = "short" ^ suffix and long = "long" ^ suffix in
   let module L = Layout_model in
-  let initial = L.of_page (L.Page "short") in
+  let initial = L.of_page (L.Page short) in
   let layout = L.set_scroll initial (L.active initial).focus 720. in
   let scheduler = Signal.scheduler () in
   let st = Layout_fixture.create scheduler layout in
@@ -698,11 +710,11 @@ let test_layout_scroll_restore_retry () =
   Fun.protect
     ~finally:restore
     (fun () ->
-      Ui_services.nav_replace_hash "#/page/short";
+      Ui_services.nav_replace_hash ("#/page/" ^ short);
       Layout_state.pane_loaded st (L.active layout).focus;
       check "loading the main pane cache does not compete with route restoration"
         (Queue.is_empty pending);
-      Layout_state.route_committed st (Model.Page "short");
+      Layout_state.route_committed st (Model.Page short);
       check "the committed route restores on the next turn" (!delay = Some 0);
       run_timer ();
       check "a short page backs off between retries" (!delay = Some 60);
@@ -714,21 +726,32 @@ let test_layout_scroll_restore_retry () =
       check "a ready page lands on the saved offset" (!scroll = 720.);
       scroll := 0.;
       Stub_dom.set_field scroller "scrollHeight" 500.;
-      Layout_state.route_committed st (Model.Page "short");
+      Layout_state.route_committed st (Model.Page short);
       run_timer ();
       Stub_dom.set_field scroller "scrollHeight" 1200.;
-      Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
-      Layout_state.sync_pane_from_route st (Model.Page "long");
+      Ui_services.nav_replace_hash ("#/page/" ^ long ^ "?anchor=ls-block-b");
+      Layout_state.sync_pane_from_route st (Model.Page long);
       run_timer ();
       check "a stale scroll retry cannot cross into another visit"
         ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
       scroll := 120.;
-      Layout_state.route_committed st (Model.Page "long");
+      Layout_state.route_committed st (Model.Page long);
       check "a fresh deep link leaves the anchor reveal in control" (Queue.is_empty pending);
-      Layout_state.route_committed ~context:Layout_state.Stored_position st (Model.Page "long");
+      Layout_state.route_committed ~context:Layout_state.Stored_position st (Model.Page long);
       run_timer ();
       check "returning to a stored anchor restores an intentional zero" (!scroll = 0.))
 
 let () = Plugin_test.run (fun ~finish ->
-  test_layout_scroll_restore_retry ();
+  test_motion ();
+  List.iter (fun suffix ->
+    test_navigation suffix;
+    test_workspace_history suffix;
+    test_joins suffix;
+    test_route_history suffix;
+    test_entity_keys suffix;
+    test_route_owner suffix;
+    test_keys suffix;
+    test_previews suffix;
+    test_stacks suffix;
+    test_layout_scroll_restore_retry suffix) page_suffixes;
   finish ())

@@ -105,6 +105,8 @@ type area_data = {
   hidden : W.t list;
   class_rows : W.t list;
   bidi : W.t list;
+  owner_bg_color : string option;
+  owner_heading : [ `Auto | `Level of int ] option;
 }
 val panel_row_height : int
 val page_panel_margin : int

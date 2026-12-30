@@ -151,7 +151,7 @@ type node =
     (* pointer-enter/leave wrapper. Opacity is ordinary reactive tree data,
        so a plugin can implement hover-reveal without learning pointer
        coordinates or owning platform input state. *)
-  | Column of {
+  | Column of { layout : string option;
       gap : int;
       padding : int;
       padding_horizontal : int option;
@@ -914,7 +914,7 @@ and decode_kind budget depth kind obj =
         [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
           "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
           "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink"; "children" ]
-        @ if kind = "row" then [ "flexWrap" ] else []
+        @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
       in
       finish allowed
         (let optional_bounded_int key maximum =
@@ -987,9 +987,13 @@ and decode_kind budget depth kind obj =
                    | Some _ when border_color = None -> Error (Invalid_field "borderColor")
                    | _ ->
                        if kind = "column" then
-                         Ok (Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                         let layout = match List.assoc_opt "layout" obj with
+                           | None -> Ok None
+                           | Some (Json.String key) when Plugin_protocol.valid_surface_key key -> Ok (Some key)
+                           | _ -> Error (Invalid_field "layout") in
+                         Result.map (fun layout -> Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
                                       border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                      width_viewport; height_viewport; shrink; children })
+                                      width_viewport; height_viewport; shrink; children }) layout
                        else
                          Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
                                    border_color; border_width; corner_radius; shadow; width; max_width; height;

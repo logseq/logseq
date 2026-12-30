@@ -17,6 +17,6 @@ let sanitize ?(replacement : string = "") (input : string) : string =
   let s = if Regexp.test reserved_re s then replacement else s in
   let s = if Regexp.test windows_reserved_re s then s ^ replacement else s in
   let s = Regexp.replace_all windows_trailing_re ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> replacement) s in
-  Worker_text.truncate_utf8 ~max_bytes:255 s
+  Unicode.truncate_utf8 ~max_bytes:255 s
 
 let of_string (s : string) : string = sanitize s

@@ -70,6 +70,7 @@ type intersection_observer
 type io_opts
 external entry_intersecting : Js.Json.t -> bool = "isIntersecting" [@@mel.get]
 val main_rows :
+  ?can_preview_page:(Outliner_projection.row -> bool) ->
   ?can_preview_journal:(Outliner_projection.row -> bool) ->
   ?can_preview_measured:(Outliner_projection.row -> bool) ->
   preview:'a ->

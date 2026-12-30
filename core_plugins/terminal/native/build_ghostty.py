@@ -1,4 +1,4 @@
-"""Build the same pinned libghostty-vt source for each desktop target."""
+"""Prepare the pinned libghostty-vt static library and headers for the desktop target."""
 import hashlib
 import os
 from pathlib import Path
@@ -12,6 +12,8 @@ import urllib.request
 VT = "1.1.0"
 ZIG = "0.17.0"
 RELEASE = f"https://release.files.ghostty.org/libghostty-vt/{VT}"
+MACOS_HASH = "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"
+WINDOWS_X64_HASH = "60682358c929102311e06f73581359bbf2f14deeb6aa146ceb56d013755a2d7c"
 SOURCE_HASH = "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570"
 DEPS_HASH = "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8"
 ZIG_HASHES = {
@@ -58,12 +60,31 @@ def compiler(root):
     return root / name / ("zig.exe" if system == "windows" else "zig")
 
 
+def install_prebuilt(target, root):
+    if target == "x86_64-windows-gnu":
+        name = f"ghostty-vt-{VT}-{target}"
+        unpack(f"{RELEASE}/{name}.zip", WINDOWS_X64_HASH, root)
+        library = root / name / "lib/ghostty-vt-static.lib"
+        headers = root / name / "include/ghostty"
+    elif target in {"aarch64-macos", "x86_64-macos"}:
+        unpack(f"{RELEASE}/ghostty-vt-{VT}.xcframework.zip", MACOS_HASH, root)
+        macos = root / "ghostty-vt.xcframework/macos-arm64_x86_64"
+        library = macos / "libghostty-vt.a"
+        headers = macos / "Headers/ghostty"
+    else:
+        raise ValueError(f"No pinned libghostty-vt archive for {target}")
+    shutil.copyfile(library, "libghostty-vt.a")
+    shutil.copytree(headers, "Headers/ghostty")
+
+
 def build(target):
     windows = "-windows-" in target
     with tempfile.TemporaryDirectory() as tmp:
         # Zig computes relative paths between the sources and offline packages.
         # Both must use the same canonical root, including on macOS (/private/tmp).
         root = Path(tmp).resolve()
+        if os.environ.get("LOGSEQ_GHOSTTY_PREBUILT") == "1":
+            return install_prebuilt(target, root)
         package = f"libghostty-vt-{VT}"
         unpack(f"{RELEASE}/{package}.tar.gz", SOURCE_HASH, root)
         unpack(f"{RELEASE}/{package}-deps.tar.gz", DEPS_HASH, root)

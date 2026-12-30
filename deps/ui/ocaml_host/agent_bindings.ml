@@ -21,7 +21,7 @@ let () =
   print_endline "export interface Operations {";
   List.iter (fun tool ->
     Printf.printf "  /** %s */\n  %s: {\n    input: %s\n    output: %s\n  }\n"
-      tool.description tool.name (ts tool.input) (ts tool.output)) tools;
+      (tool_description tool) tool.name (ts tool.input) (ts tool.output)) tools;
   print_endline "}";
   let errors = [Invalid ""; Unsupported; Denied; Stale; Missing; Limit; Conflict; Cancelled; Failed] in
   Printf.printf "\nexport type ErrorCode = %s\n" (union (List.map (fun e -> fst (error e)) errors));

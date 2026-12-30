@@ -1,3 +1,4 @@
+val page_ref_close : string -> int -> int option
 val starts_at : string -> int -> string -> bool
 val index_from : string -> int -> string -> int option
 val contains : string -> string -> bool
@@ -27,6 +28,9 @@ type footnote_definition = {
 }
 val footnote_parts : string -> string * footnote_definition list
 val replace_all : string -> pat:string -> rep:string -> string
+val escape_markdown_destination : string -> string
+val markdown_link : label:string -> string -> string
+val markdown_destination : string -> int -> (string * int) option
 val strip_trailing_slashes : string -> string
 val binary_to_u8 : string -> Js.Typed_array.Uint8Array.t
 

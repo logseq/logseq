@@ -13,7 +13,7 @@ val jobj : (string * Js.Json.t) list -> Js.Json.t
 val json_stringify : Js.Json.t -> string
 val boot_trace : bool
 val boot_mark : string -> unit
-type daemon_probe = Probe_missing | Probe_reusable | Probe_embedding_mismatch
+type daemon_probe = Probe_missing | Probe_reusable | Probe_embedding_mismatch | Probe_unresponsive
 val list_repo_names : unit -> Wire.t list
 type invoke_job = {
   job_method : string;

@@ -2034,12 +2034,10 @@ let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
   run_structure ~restore:(Some editing) (discard_library_entry editing.uuid)
     (fun () -> enter_edit ~scope:editing.scope neighbor caret)
 
-let merge_source left right =
+let merge_source ~markup left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
-  let separator =
-    left <> "" && right <> ""
-    && not (whitespace left.[String.length left - 1] || whitespace right.[0])
-    && match List.find_opt
+  let ends_in_link () =
+    match List.find_opt
       (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
       (List.rev (Edit_runs.runs left)) with
       | Some { Edit_runs.cls; _ } ->
@@ -2047,6 +2045,12 @@ let merge_source left right =
             (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
             (String.split_on_char ' ' cls)
       | _ -> false
+  in
+  let separator =
+    markup && left <> "" && right <> ""
+    && not (whitespace left.[String.length left - 1] || whitespace right.[0])
+    (* Some bare tags render as plain text or span multiple runs. *)
+    && (ends_in_link () || (String.contains left '#' && Title_refs.ends_in_bare_tag left))
   in
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
@@ -2188,20 +2192,21 @@ let merge_prev uuid =
                in flight — the debounced save's delta only lands with
                this op, and the model title would drop typed text *)
             let ptitle = S.title_for prev_uuid prev.Model.block_title in
+            let merge = merge_source ~markup:(not (Ops.is_source_block prev)) in
             (* the merged-away row repaints before the delete lands — pin
                its live buffer so it doesn't flash the stale title *)
             S.override_title uuid (Ops.normalized_title uuid buf);
             let context = Runtime.repo (), Runtime.route () in
             let p = (let* sop =
                  Ops.save_block_parsed ~retract_attributes:(not (preserve_empty_title prev))
-                   prev_uuid (fst (merge_source ptitle buf))
+                   prev_uuid (fst (merge ptitle buf))
                in
                let ops =
                  move_children_ops b prev_uuid
                  @ [ Ops.delete_blocks [ uuid ]; sop ]
                in
                let* pbuf = Ops.title_for_edit (String.trim ptitle) in
-               let merged, caret = merge_source pbuf buf in
+               let merged, caret = merge pbuf buf in
               if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->
@@ -2299,7 +2304,7 @@ let merge_next_now uuid =
                    (String.trim
                       (S.title_for next_uuid next.Model.block_title))
                in
-               let merged, caret = merge_source buf nbuf in
+               let merged, caret = merge_source ~markup:(not (Ops.is_source_block b)) buf nbuf in
               if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->
@@ -2385,7 +2390,9 @@ let selection_forest () =
       (fun (p : Model.page) -> match p.page_uuid with
          | Some uuid ->
              [{ (Model.empty_block ~uuid ~title:p.page_title ~is_page:true) with
-                Model.block_db_id = p.page_db_id; block_children = p.page_blocks }]
+                Model.block_db_id = p.page_db_id
+              ; block_icon = p.page_icon
+              ; block_children = p.page_blocks }]
          | None -> p.page_blocks)
       pages
 
@@ -3589,14 +3596,10 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let index_sub hay needle =
-  let n = String.length hay and m = String.length needle in
-  let rec go i =
-    if i + m > n then None
-    else if String.sub hay i m = needle then Some i
-    else go (i + 1)
-  in
-  go 0
+(* Melange String.sub materializes the whole input before slicing. Scan
+   buffer-scale clipboard text with the shared allocation-free matcher
+   instead of copying the payload once per position. *)
+let index_sub hay needle = Str_util.index_from hay 0 needle
 
 let contains_sub hay needle = index_sub hay needle <> None
 
@@ -3708,20 +3711,23 @@ let paste_source_text ~text ~html =
         | Some outline -> outline
         | None -> text)
 
-let selection_within_link source lo hi =
+let link_selection source lo hi =
   let n = String.length source in
-  let rec scan i start destination =
-    if i >= n then false else
-    match source.[i], start, destination with
-    | '\n', _, _ -> scan (i + 1) None false
-    | '[', None, _ -> scan (i + 1) (Some i) false
-    | ']', Some _, false when Str_util.starts_at source i "](" ->
-        scan (i + 2) start true
-    | ')', Some first, true ->
-        (first <= lo && hi <= i + 1) || scan (i + 1) None false
-    | _ -> scan (i + 1) start destination
+  let rec scan i start =
+    if i >= n || (i > lo && start = None) then `Outside else
+    match source.[i], start with
+    | '\n', _ -> scan (i + 1) None
+    | '[', None -> scan (i + 1) (Some i)
+    | ']', Some first when Str_util.starts_at source i "](" ->
+        (match Str_util.markdown_destination source (i + 2) with
+         | Some (_, stop) ->
+             if i + 2 <= lo && hi <= stop then `Destination
+             else if first <= lo && hi <= stop + 1 then `Link
+             else scan (stop + 1) None
+         | None -> scan (i + 2) None)
+    | _ -> scan (i + 1) start
   in
-  scan 0 None false
+  scan 0 None
 
 let enclosed_at source pos left right =
   let left_len = String.length left and right_len = String.length right in
@@ -3746,9 +3752,12 @@ let paste_editor_text (model : Edit_model.t) ~text ~html =
   | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
   | _ ->
   if String.trim selected <> "" && (text_url || selected_url) then
-    if (text_url && selected_url) || selection_within_link model.source lo hi then text
-    else if selected_url then "[" ^ text ^ "](" ^ selected ^ ")"
-    else "[" ^ selected ^ "](" ^ text ^ ")"
+    match link_selection model.source lo hi with
+    | `Destination when text_url -> Str_util.escape_markdown_destination text
+    | `Destination | `Link -> text
+    | `Outside when text_url && selected_url -> text
+    | `Outside when selected_url -> Str_util.markdown_link ~label:text selected
+    | `Outside -> Str_util.markdown_link ~label:selected text
   else paste_source_text ~text ~html
 
 (* cljs edit-last-block-after-inserted! — after a paste, editing moves to

@@ -542,45 +542,55 @@ let test_db_listener_search_sync_for_imported_data () =
   Worker_core.init ();
   check "search deferred handler registered"
     (Hashtbl.mem Db_listener.deferred_handlers "search");
+  let count_rows sdb =
+    match Sqlite.query sdb ~sql:"SELECT COUNT(*) FROM blocks" ~bind:[||] with
+    | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
+    | _ -> -1
+  in
   let run flag =
     let conn = create_conn () in
     let sdb = Sqlite.open_db ~path:":memory:" in
     Search_index.create_tables_and_triggers sdb;
     Worker_state.set_sqlite_conn_of test_repo Worker_state.Search sdb;
-    (try
-       Db_listener.listen_db_changes test_repo conn
-         ~handler_keys:[ "search" ];
-       (* block/uuid is explicit — a raw d/transact! does not assign
-          one and block->index drops uuid-less items *)
-       (match flag with
-        | Some f ->
-            transact conn ~tx_meta:[ f, Bool true ]
-              "[{:db/id -1 :block/uuid #uuid \"11111111-1111-4111-8111-111111111111\" :block/title \"hello-search-block\"}]"
-        | None ->
-            transact conn
-              "[{:db/id -1 :block/uuid #uuid \"11111111-1111-4111-8111-111111111111\" :block/title \"hello-search-block\"}]");
-       (match
-          Sqlite.query sdb ~sql:"SELECT COUNT(*) FROM blocks" ~bind:[||]
-        with
-        | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
-        | _ -> -1)
-     with e ->
-       Worker_state.drop_sqlite_conn_of test_repo Worker_state.Search;
-       Sqlite.close sdb;
-       raise e)
-    |> fun n ->
-    Worker_state.drop_sqlite_conn_of test_repo Worker_state.Search;
-    Sqlite.close sdb;
-    n
+    let callbacks = Queue.create () in
+    let timer () = { Native_test_hooks.cancelled = false } in
+    Native_test_hooks.install_timers
+      ~set_timeout:(fun _ callback ->
+        Queue.push callback callbacks;
+        timer ())
+      ~set_interval:(fun _ _ -> timer ());
+    let finish () =
+      Native_test_hooks.restore_timers ();
+      Worker_state.drop_sqlite_conn_of test_repo Worker_state.Search;
+      Sqlite.close sdb
+    in
+    Fun.protect ~finally:finish (fun () ->
+        Db_listener.listen_db_changes test_repo conn
+          ~handler_keys:[ "search" ];
+        (* block/uuid is explicit — a raw d/transact! does not assign
+           one and block->index drops uuid-less items *)
+        (match flag with
+         | Some f ->
+             transact conn ~tx_meta:[ f, Bool true ]
+               "[{:db/id -1 :block/uuid #uuid \"11111111-1111-4111-8111-111111111111\" :block/title \"hello-search-block\"}]"
+         | None ->
+             transact conn
+               "[{:db/id -1 :block/uuid #uuid \"11111111-1111-4111-8111-111111111111\" :block/title \"hello-search-block\"}]");
+        let before_timer = count_rows sdb in
+        while not (Queue.is_empty callbacks) do
+          Queue.pop callbacks ()
+        done;
+        (before_timer, count_rows sdb))
   in
   List.iter
     (fun flag ->
       check (Printf.sprintf "no search sync for %s" flag)
-        (run (Some flag) = 0))
+        (run (Some flag) = (0, 0)))
     [ "logseq.graph-parser.exporter/imported-data?"; "from-disk?" ];
-  check "sqlite.build EDN import indexes the block"
-    (run (Some "logseq.db.sqlite.export/imported-data?") = 1);
-  check "control: unflagged tx indexes the block" (run None = 1)
+  check "sqlite.build EDN import indexes the block after its timer"
+    (run (Some "logseq.db.sqlite.export/imported-data?") = (0, 1));
+  check "control: unflagged tx indexes the block after its timer"
+    (run None = (0, 1))
 
 (* (deftest db-listener-reports-post-commit-failures-without-blocking-ui-sync-test) *)
 let test_post_commit_failures_dont_block () =

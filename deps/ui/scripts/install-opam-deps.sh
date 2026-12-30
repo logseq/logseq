@@ -55,7 +55,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#1b9ec636afc0335839cbadf472060266a52d5688
+  opam pin add -y -n lui git+https://github.com/logseq/lui.git#bff954484f48132e555058d748c272f9bc15250c
 fi
 moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
 pin_git moji "$moji_source"
@@ -77,7 +77,14 @@ else
   opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
   opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 fi
-opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
+# Desktop builds compile the checked-out SDK in the cached Dune tree.
+if [ "${LUI_DEPS_ONLY:-}" = 1 ]; then
+  opam install -y --deps-only lui
+  set --
+else
+  set -- lui
+fi
+opam install -y logseq-native-http mcp-kit.0.2.0 "$@" moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif spawn eqaf mtime markup base64 bigstringaf httpun httpun-ws ca-certs-nss domain-name tls mirage-crypto-pk
@@ -87,4 +94,4 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirro
 # no-op for already-installed packages, and locked-pin mode deliberately
 # skips update/upgrade). Reinstall them after the dependency solve so
 # dependents always compile against this checkout.
-opam reinstall -y logseq-native-http lui moji moji-melange codemirror-ml logseq-native-modes
+opam reinstall -y logseq-native-http "$@" moji moji-melange codemirror-ml logseq-native-modes

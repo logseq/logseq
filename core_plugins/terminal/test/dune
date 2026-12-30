@@ -3,15 +3,15 @@
  (modules terminal_test)
  (wrapped false)
  (modes melange)
- (libraries logseq_plugin_api_web melange.js plugin_test_support)
+ (libraries unicode_samples logseq_plugin_api_web melange.js plugin_test_support)
  (preprocess (pps melange.ppx)))
 
 (test
  (name ghostty_test)
  (modules ghostty_test)
- (libraries core_terminal_native))
+ (libraries unicode_samples core_terminal_native))
 
 (test
  (name terminal_pty_test)
  (modules terminal_pty_test)
- (libraries core_terminal_native unix))
+ (libraries unicode_samples core_terminal_native unix))

@@ -459,7 +459,7 @@ let command_item svs (c : Svs.cmd) : item =
   ; ihl = false; imouse = false; iq = "" }
 
 let query_is_blank input =
-  Moji.Space.is_blank Ecmascript (Ui_text.of_string_lossy input)
+  Moji.Space.is_blank Ecmascript (Ui_unicode.of_string_lossy input)
 
 (* cljs load-results :commands — locale + English, with initials in zh-CN. *)
 let commands_matched q : Svs.cmd list =
@@ -1640,10 +1640,7 @@ let run_add_property_icon st =
   | [] -> ()
   | uuids ->
       ignore
-        (let* has_icon =
-           st.svs.Svs.entity_has_prop ~uuid:(List.hd uuids)
-             ~prop:"logseq.property/icon"
-         in
+        (let* has_icon = st.svs.Svs.blocks_have_icon uuids in
          st.svs.Svs.pick_icon ~block_uuid:(List.hd uuids) ~del:has_icon
            ~on_chosen:(fun c ->
              let op_for u =
