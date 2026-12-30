@@ -31,6 +31,7 @@ export function parseArgs(argv) {
     clients: 1,
     concurrency: 8,
     maxOps: 0,
+    opDelayMs: 0,
     durationMs: 0,
     seedHistory: false,
     seedBlocksPerDay: 6,
@@ -102,6 +103,9 @@ export function parseArgs(argv) {
         break;
       case "--max-ops":
         opts.maxOps = Number.parseInt(next(), 10);
+        break;
+      case "--op-delay-ms":
+        opts.opDelayMs = Number.parseInt(next(), 10);
         break;
       case "--duration-ms":
         opts.durationMs = Number.parseInt(next(), 10);
@@ -210,6 +214,9 @@ export function parseArgs(argv) {
   if (!Number.isInteger(opts.maxOps) || opts.maxOps < 0) {
     throw new Error("--max-ops must be 0 or a positive integer");
   }
+  if (!Number.isInteger(opts.opDelayMs) || opts.opDelayMs < 0) {
+    throw new Error("--op-delay-ms must be 0 or a positive integer");
+  }
   if (!Number.isInteger(opts.durationMs) || opts.durationMs < 0) {
     throw new Error("--duration-ms must be 0 or a positive integer");
   }
@@ -284,6 +291,7 @@ Options:
   --e2ee-password TEXT  Password used for local sync upload initialization. Default: 11111
   --concurrency N       Parallel workers. Default: 8
   --max-ops N           Stop after N operations. Default: 0, run forever
+  --op-delay-ms N       Fixed delay after each worker operation. Default: 0
   --duration-ms N       Stop after N milliseconds. Default: 0, run forever
   --seed-history        Seed every journal page before starting the stress workers
   --seed-blocks-per-day N
@@ -576,7 +584,9 @@ function expectedHttpRace(parsed, context = {}) {
   return (
     (temporalHistoryOps.has(context.op) &&
       (message === "History timeline does not match the synced graph" ||
-        message === "Graph changed while loading history")) ||
+        message === "Graph changed while loading history" ||
+        message === "History changed during pagination" ||
+        message === "History changed during reference hydration")) ||
     (Number.isInteger(context.id) &&
       parsed?.error?.code === "exception" &&
       message === "Set block property failed: block or property doesn't exist") ||
@@ -1763,7 +1773,12 @@ async function refreshLiveIdsIfNeeded(opts, state, reason) {
 }
 
 function pruneStaleIds(state, response, context) {
-  if (!response.expectedRace) {
+  // Expected races prove the target is gone; invalid-target proves the cached
+  // entity id no longer addresses a block (entity ids are only valid within
+  // one local db generation, and sync snapshot downloads rebuild the db).
+  // Either way the id must not be reused until the next refresh re-proves it.
+  const invalidTarget = response.parsed?.error?.code === "invalid-target";
+  if (!response.expectedRace && !invalidTarget) {
     return;
   }
   for (const id of staleIdsFromContext(context)) {
@@ -2739,6 +2754,59 @@ async function waitForSyncSettled(opts, context = {}, required = false) {
   return false;
 }
 
+export function finalPageHistoryValidationPages(opts) {
+  const journals = journalStressPageNames(opts);
+  return journals.length > 0 ? journals.slice(0, 2) : [opts.page];
+}
+
+async function validateFinalPageHistory(client) {
+  if (!client.opts.sync || !pageHistoryCapable(client.state)) {
+    return;
+  }
+  for (const page of finalPageHistoryValidationPages(client.opts)) {
+    const context = { op: "final-page-history-validation", client: client.opts.clientName, page };
+    const list = await invokeThreadApi(
+      client.opts,
+      client.state,
+      "thread-api/list-page-history",
+      [client.state.repo, page, 2147483647, 8],
+      context,
+    );
+    if (!list.ok) {
+      throw new Error(`Final page history validation failed for ${page} on ${client.opts.clientName}: list-page-history`);
+    }
+    const rows = list.parsed?.result;
+    const versions = Array.isArray(rows)
+      ? rows
+        .map((row) => Number(transitValueGet(row, "t")))
+        .filter((version) => Number.isInteger(version) && version >= 0)
+      : [];
+    if (versions.length === 0) {
+      continue;
+    }
+    const target = versions[0];
+    for (const method of ["thread-api/get-page-history-preview", "thread-api/get-page-history-version"]) {
+      const read = await invokeThreadApi(
+        client.opts,
+        client.state,
+        method,
+        [client.state.repo, page, target],
+        { ...context, target },
+      );
+      if (!read.ok) {
+        throw new Error(`Final page history validation failed for ${page} on ${client.opts.clientName}: ${method} target ${target}`);
+      }
+    }
+    logEvent(client.opts, {
+      event: "final-page-history-validation",
+      level: "info",
+      client: client.opts.clientName,
+      page,
+      versions: versions.length,
+    });
+  }
+}
+
 async function validateClientChecksum(client) {
   if (!client.opts.sync) {
     return;
@@ -3531,6 +3599,9 @@ async function worker(opts, state, workerId) {
       });
     }
     await delay(Math.floor(Math.random() * 40));
+    if (opts.opDelayMs > 0) {
+      await delay(opts.opDelayMs);
+    }
   }
 }
 
@@ -3583,6 +3654,9 @@ async function clusterWorker(opts, cluster, workerId) {
       });
     }
     await delay(Math.floor(Math.random() * 40));
+    if (opts.opDelayMs > 0) {
+      await delay(opts.opDelayMs);
+    }
   }
 }
 
@@ -3737,6 +3811,9 @@ async function main() {
       settleError = settleError || error;
     });
     await validateClientGraph(client, "final").catch((error) => {
+      settleError = settleError || error;
+    });
+    await validateFinalPageHistory(client).catch((error) => {
       settleError = settleError || error;
     });
     try {

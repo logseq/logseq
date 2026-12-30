@@ -17,6 +17,7 @@ import {
   cliCommand,
   createStressInvocationTracker,
   createVolatilePropertyDeleteHistory,
+  finalPageHistoryValidationPages,
   graphValidateArgs,
   isIdleSyncStatus,
   isSettledSyncStatus,
@@ -1035,4 +1036,55 @@ test("seed history options produce dense dated journal markdown", () => {
   assert.match(ordinary, /\[\[CLI Concurrent Stress\]\]/);
   assert.match(ordinary, /#cli-stress-tag-[ab]/);
   assert.equal(seedJournalMarkdown(opts, state, 0, "Jan 1st, 2021"), ordinary);
+});
+
+test("classifies transient page history hydration guards as race outcomes", () => {
+  for (const message of [
+    "History changed during pagination",
+    "History changed during reference hydration",
+    "History timeline does not match the synced graph",
+    "Graph changed while loading history",
+  ]) {
+    for (const op of ["http-list-page-history", "http-page-history-preview", "http-page-history-version"]) {
+      assert.equal(
+        classifyHttpResult(
+          { ok: false, status: 500 },
+          { error: { code: "worker-error", message } },
+          { op, page: "Jan 2nd, 2021", target: 0 },
+        ).outcome,
+        "race-conflict",
+      );
+    }
+  }
+});
+
+test("does not classify history hydration guards as races outside temporal history probes", () => {
+  for (const context of [
+    { op: "final-page-history-validation", page: "Jan 2nd, 2021" },
+    { op: "http-insert-blocks", id: 42 },
+  ]) {
+    assert.equal(
+      classifyHttpResult(
+        { ok: false, status: 500 },
+        { error: { code: "worker-error", message: "History changed during pagination" } },
+        context,
+      ).outcome,
+      "failed",
+    );
+  }
+});
+
+test("parses a fixed per-operation delay for long-running soaks", () => {
+  const opts = parseArgs(["--op-delay-ms", "1500"]);
+  assert.equal(opts.opDelayMs, 1500);
+  assert.equal(parseArgs([]).opDelayMs, 0);
+  assert.throws(() => parseArgs(["--op-delay-ms", "-1"]), /--op-delay-ms must be 0 or a positive integer/);
+});
+
+test("final page history validation prefers never-deleted journal pages", () => {
+  const opts = parseArgs(["--journal-start", "2021-01-01", "--journal-pages", "3"]);
+  assert.deepEqual(finalPageHistoryValidationPages(opts), ["Jan 1st, 2021", "Jan 2nd, 2021"]);
+
+  const noJournals = parseArgs(["--journal-pages", "0"]);
+  assert.deepEqual(finalPageHistoryValidationPages(noJournals), [noJournals.page]);
 });
