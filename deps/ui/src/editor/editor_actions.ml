@@ -2043,8 +2043,9 @@ let merge_source ~markup left right =
       | Some { Edit_runs.cls; _ } ->
           let classes = String.split_on_char ' ' cls in
           if List.mem "ed-url" classes then `Bare_url
+          else if List.mem "ed-tag" classes then `Tag
           else if List.exists
-            (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-link" ])
+            (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-link" ])
             classes
           then `Closed_link
           else `No_link
@@ -2053,18 +2054,26 @@ let merge_source ~markup left right =
   let link_kind = trailing_link_kind () in
   let ends_in_link =
     match link_kind with
-    | `Bare_url | `Closed_link -> true
+    | `Bare_url | `Tag | `Closed_link -> true
     | `No_link -> false
   in
+  let ends_in_bare_tag =
+    String.contains left '#' && Title_refs.ends_in_bare_tag left
+  in
+  let ends_in_tag = link_kind = `Tag || ends_in_bare_tag in
   let separator =
     markup && left <> "" && right <> ""
     && not (whitespace left.[String.length left - 1] || whitespace right.[0])
     (* Some bare tags render as plain text or span multiple runs. *)
-    && (ends_in_link || (String.contains left '#' && Title_refs.ends_in_bare_tag left))
+    && (ends_in_link || ends_in_bare_tag)
     (* Closed refs and tags cannot continue through punctuation. Bare URLs
        can: comma and semicolon are valid URL bytes, so they still need a
-       separator to preserve the original link extent. *)
-    && (link_kind = `Bare_url || not (Title_refs.is_name_end right.[0]))
+       separator to preserve the original link extent. A tag followed by
+       another tag also needs one because save scanning cannot start a bare
+       tag after the first tag's final name byte. *)
+    && (link_kind = `Bare_url
+        || (ends_in_tag && right.[0] = '#')
+        || not (Title_refs.is_name_end right.[0]))
   in
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix

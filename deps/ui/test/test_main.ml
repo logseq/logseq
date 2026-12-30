@@ -452,6 +452,7 @@ let test_merge_source () =
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"
     ; "#tag", ",after", "#tag,after"
+    ; "#tag", "#after", "#tag #after"
     ; "[[node]]", "", "[[node]]"
     ; "", "suffix", "suffix"
     ; "`#tag`", "suffix", "`#tag`suffix" ]
