@@ -1959,9 +1959,8 @@ let test_page_menu () =
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
             (List.mem (I18n.t "publish/dialog-title") (menu_texts ()));
-          check "page history has a distinct menu label"
-            (List.mem (I18n.t "page/history") (menu_texts ())
-             && not (List.mem (I18n.t "page.history/time-machine") (menu_texts ())));
+          check "page menu offers page history once"
+            (List.filter (( = ) (I18n.t "page/history")) (menu_texts ()) = [I18n.t "page/history"]);
           check "non-internal page has no convert-to-tag"
             (not (List.mem (I18n.t "page/convert-to-tag") (menu_texts ()))));
       (* built-in page: delete + convert hidden *)

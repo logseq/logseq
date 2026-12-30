@@ -141,7 +141,7 @@ let prime_temporal_metadata ~rich raw_blocks blocks =
   end
   else List.iter prime_placeholder_block blocks
 
-let down = ref false
+let down = ref None
 let dragged = ref false
 let anchor = ref None
 
@@ -150,11 +150,9 @@ let closest sel target =
 
 let in_history target = closest "[data-history-selection]" target <> None
 
-let interactive target =
-  closest
-    ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button,input,textarea,select,a,[contenteditable],[data-keep-selection]"
-    target
-  <> None
+let row_at target =
+  Option.bind (closest "[data-history-row]" target)
+    (fun el -> el.Ui_services.attr "data-history-row")
 
 let copy_source_sync = ref (fun () -> ())
 
@@ -173,7 +171,7 @@ let clear_selection () =
     set_selected_set S.String_set.empty
 
 let reset () =
-  down := false;
+  down := None;
   dragged := false;
   anchor := None;
   context.version <- None;
@@ -254,48 +252,38 @@ let modifier_select (ev : Ui_services.ev) uuid =
   end
 
 let pointerdown (ev : Ui_services.ev) =
-  down := false;
+  down := None;
   dragged := false;
-  if ev.Ui_services.buttons <> 1 || not (in_history ev.Ui_services.target) then false
-  else if interactive ev.Ui_services.target then true
-  else
-    match closest ".ls-block" ev.Ui_services.target with
-    | Some block_el -> (
-        match block_el.Ui_services.attr "data-blockid" with
-        | Some uuid when uuid <> "" ->
-            if not (modifier_select ev uuid) then select_single uuid;
-            down := true;
-            true
-        | _ -> true)
-    | None -> true
-
-let pointermove (ev : Ui_services.ev) =
-  if ev.Ui_services.buttons land 1 = 0 then begin
-    down := false;
-    false
-  end
-  else if not !down then in_history ev.Ui_services.target
+  if not (in_history ev.target) then false
   else begin
-    (match !anchor, closest ".ls-block" ev.Ui_services.target with
-     | Some first, Some block_el -> (
-         match block_el.Ui_services.attr "data-blockid" with
-         | Some uuid when uuid <> first || !dragged ->
-             let range = range_between first uuid in
-             if range <> [] then begin
-               if List.length range > 1 then begin
-                 dragged := true;
-                 ev.Ui_services.prevent_default ()
-               end;
-               set_selected range
-             end
-         | _ -> ())
-     | _ -> ());
+    if ev.buttons = 1 then
+      Option.iter (fun uuid ->
+        if not (modifier_select ev uuid) then
+          down := Some (uuid, ev.x, ev.y)) (row_at ev.target);
     true
   end
 
+let pointermove (ev : Ui_services.ev) =
+  if ev.buttons land 1 = 0 then down := None;
+  match !down with
+  | None -> in_history ev.target
+  | Some (first, x, y) ->
+      (match row_at ev.target with
+       | Some uuid when !dragged || uuid <> first
+                        || abs_float (ev.x -. x) >= 4. || abs_float (ev.y -. y) >= 4. ->
+           let range = range_between first uuid in
+           if range <> [] then begin
+             dragged := true;
+             anchor := Some first;
+             ev.prevent_default ();
+             set_selected range
+           end
+       | _ -> ());
+      true
+
 let pointerup () =
-  let active = !down in
-  down := false;
+  let active = Option.is_some !down in
+  down := None;
   dragged := false;
   active
 

@@ -1587,6 +1587,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
    | _ -> pv_cancel_show ());
   match ev.Ui_services.target with
   | None -> ()
+  | Some _ when History_selection.in_history ev.target ->
+      ev.prevent_default ();
+      ev.stop_immediate ()
   | Some el when el.Ui_services.closest ".property-k" <> None ->
       ev.Ui_services.prevent_default ()
   | Some el -> (

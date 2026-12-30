@@ -1458,7 +1458,6 @@
  :page.history/load-error "无法加载页面历史。"
  :page.history/no-versions "暂无历史版本。"
  :page.history/oldest "最早"
- :page.history/time-machine "时间机器"
  :page.history/today "今天"
  :page.history/version "版本 {1}"
  :page.history/yesterday "昨天"

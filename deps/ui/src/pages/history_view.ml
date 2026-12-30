@@ -555,7 +555,7 @@ let remember_preview session version snapshot =
 
 let inline_heading session =
   Ui_components.with_props [ Ui_components.Prop.padding_bottom 48 ]
-    (column ~key:"time-machine-page-heading" ~min_width:0
+    (box ~inert:true ~key:"time-machine-page-heading" ~min_width:0
     [ reactive
         (fun target title _revision ->
           match target with
@@ -587,7 +587,7 @@ let inline_heading session =
         (Signal.value session.detail_page_title)
         (Signal.value session.detail_revision) ])
 
-let time_machine_track rows ~scope ~alive ~scrubbed_signal ~historical_signal ~on_scrub ~on_escape =
+let time_machine_track rows ~scope ~alive ~scrubbed_signal ~on_scrub ~on_escape =
   let index = timeline_index rows in
   let track_rect = ref None in
   let dragging = ref false in
@@ -653,7 +653,7 @@ let time_machine_track rows ~scope ~alive ~scrubbed_signal ~historical_signal ~o
     [ "style", "touch-action:none"
     ; "role", "slider"
     ; "tabindex", "0"
-    ; "aria-label", U.t "page.history/time-machine"
+    ; "aria-label", U.t "page/history"
     ; "aria-orientation", "horizontal"
     ; "aria-valuemin", "1"
     ; "aria-valuemax", string_of_int (max 1 count)
@@ -666,18 +666,13 @@ let time_machine_track rows ~scope ~alive ~scrubbed_signal ~historical_signal ~o
   in
   let track_visual =
     row ~key:"tm-track-visual" ~cross:`center ~grow:1. ~min_width:0
-      [ box ~key:"elapsed" ~height:3
-          ~data_attrs:(reactive
-            (fun ratio -> [ "style", "flex-grow:" ^ Printf.sprintf "%.6f" (max 0.001 ratio) ])
-            ratio_signal)
+      [ column ~key:"elapsed" ~height:3 ~grow_signal:ratio_signal
           ~background:Sem.accent ~corner_radius:2 []
       ; box ~key:"knob" ~width:14 ~height:14 ~corner_radius:999
           ~background:Sem.accent ~border_width:2
           ~border_color:Sem.surface_elevated []
-      ; box ~key:"remaining" ~height:3
-          ~data_attrs:(reactive
-            (fun ratio -> [ "style", "flex-grow:" ^ Printf.sprintf "%.6f" (max 0.001 (1. -. ratio)) ])
-            ratio_signal)
+      ; column ~key:"remaining" ~height:3
+          ~grow:(reactive (fun ratio -> 1. -. ratio) ratio_signal)
           ~background:Sem.border_default ~corner_radius:2 [] ]
   in
   column ~key:"time-machine" ~gap:6
@@ -710,13 +705,16 @@ let time_machine_track rows ~scope ~alive ~scrubbed_signal ~historical_signal ~o
         [ Ui_parts.pressable
             ~on_press:(fun _ -> select_row_index (count - 1))
             (text ~key:"oldest" ~font_size:"0.6875rem"
-               ~foreground:Sem.text_muted ~value:(U.t "page.history/oldest") [])
+               ~foreground:(reactive
+                 (fun ratio -> if ratio = 0. then Sem.accent else Sem.text_muted)
+                 ratio_signal)
+               ~value:(U.t "page.history/oldest") [])
         ; Ui_parts.pressable
             ~on_press:(fun _ -> select_row_index 0)
             (text ~key:"latest" ~font_size:"0.6875rem"
                ~foreground:(reactive
-                 (fun historical -> if historical then Sem.accent else Sem.text_muted)
-                 historical_signal)
+                 (fun ratio -> if ratio = 1. then Sem.accent else Sem.text_muted)
+                 ratio_signal)
                ~value:(U.t "page.history/latest") []) ] ]
 
 (* Browser copy accelerators need a real document selection. This invisible
@@ -1009,7 +1007,7 @@ let panel session : t =
                           [ Icons.icon ~key:"icon" ~size:14. "history"
                           ; text ~key:"label" ~font_size:"0.75rem" ~font_weight:600
                               ~foreground:Sem.text_muted
-                              ~value:(U.t "page.history/time-machine") [] ]
+                              ~value:(U.t "page/history") [] ]
                       ; time_machine_metadata index (Signal.value session.scrubbed)
                       ; if_
                           ~test:(reactive
@@ -1018,18 +1016,17 @@ let panel session : t =
                           (Ui_components.button ~key:"tm-copy" ~variant:`ghost
                              ~accessibility_identifier:"time-machine-copy"
                              ~label:(U.t "ui/copy") ~text:(U.t "ui/copy")
-                             ~height:28 ~padding_horizontal:8 ~padding_vertical:0
+                             ~icon:(Icons.name_ref "copy") ~size:`sm ~padding_horizontal:8
                              ~data_attrs:[ "data-keep-selection", "true"; "data-history-copy-button", "true" ]
                              ~on_press:(fun _ -> ignore (History_selection.copy_selected ()))
-                             [ Icons.icon ~key:"copy-icon" ~size:13. "copy" ])
-                      ; Ui_components.button ~key:"tm-close" ~text:"" ~variant:`ghost
+                             [])
+                      ; Ui_components.icon_button ~key:"tm-close" ~icon:(Icons.name_ref "x") ~size:`icon ~variant:`ghost
                           ~accessibility_identifier:"time-machine-close"
                           ~label:(U.t "ui/close") ~width:28 ~height:28 ~min_width:28 ~padding:0 ~gap:0
                           ~on_press:(fun _ -> close_inline ())
-                          [ Icons.icon ~key:"close-icon" ~size:14. "x" ] ]
+                          [] ]
                   ; time_machine_track rows ~scope ~alive
                       ~scrubbed_signal:session.scrubbed
-                      ~historical_signal:(Signal.value session.historical)
                       ~on_scrub:(scrub_version target)
                       ~on_escape:close_inline ]
           in

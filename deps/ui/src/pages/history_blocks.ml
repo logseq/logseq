@@ -20,21 +20,6 @@ let history_block_key (block : Model.block) =
   | Some uuid -> uuid
   | None -> "db-" ^ string_of_int (Option.value block.Model.block_db_id ~default:(-1))
 
-let child_marker =
-  Model.empty_block ~uuid:"history-child-marker" ~title:"" ~is_page:false
-
-(* Flat rows need child metadata only for the production bullet/caret. Keep
-   one inert marker instead of the whole subtree so row identity comparisons
-   stay shallow and cheap. *)
-let shallow_render_block (block : Model.block) children =
-  let base =
-    { block with Model.block_children = []; block_embed_children = [] }
-  in
-  match children, block.Model.block_link with
-  | [], _ -> base
-  | _ :: _, None -> { base with Model.block_children = [ child_marker ] }
-  | _ :: _, Some _ -> { base with Model.block_embed_children = [ child_marker ] }
-
 let canonical_flat_row cache depth key block area_data =
   let candidate =
     { row_depth = depth; row_key = key; row_block = block; row_area_data = area_data }
@@ -48,20 +33,16 @@ let canonical_flat_row cache depth key block area_data =
       Hashtbl.replace cache key candidate;
       candidate
 
-let collapsed_in_history (block : Model.block) collapse =
-  match block.Model.block_uuid with
-  | Some uuid ->
-      S.effective_collapsed_in_view ~scope:"history" uuid
-        block.Model.block_default_collapsed collapse
-  | None -> block.Model.block_default_collapsed
-
-let flatten_history_rows cache area_data blocks collapse =
+let flatten_history_rows cache area_data blocks =
   let rows = ref [] in
   let rec walk depth items =
     List.iter
       (fun item ->
         let children = S.children_of item in
-        let rendered = shallow_render_block item children in
+        (* An inert snapshot has no fold controls. Keep every descendant
+           reachable for recovery and render it once, in its own row. *)
+        let rendered = { item with Model.block_children = []; block_embed_children = [];
+                                   block_default_collapsed = false } in
         let key = history_block_key item in
         let row_area_data =
           match item.Model.block_uuid with
@@ -71,7 +52,7 @@ let flatten_history_rows cache area_data blocks collapse =
           | None -> None
         in
         rows := canonical_flat_row cache depth key rendered row_area_data :: !rows;
-        if children <> [] && not (collapsed_in_history item collapse) then
+        if children <> [] then
           walk (depth + 1) children)
       items
   in
@@ -81,29 +62,22 @@ let flatten_history_rows cache area_data blocks collapse =
     (List.filter_map (fun row -> row.row_block.Model.block_uuid) flattened);
   flattened
 
-let toggle_history_collapse (block : Model.block) () =
-  match block.Model.block_uuid with
-  | Some uuid when S.can_fold_block block ->
-      let collapsed = not (S.effective_collapsed ~scope:"history" block) in
-      S.set_collapsed ~scope:"history" uuid collapsed;
-      Runtime.flush ()
-  | _ -> ()
-
 let history_flat_row (item : flat_row) : t =
   Lui_elements.scoped (fun ctx ->
     let scheduler = ctx.Lui_ui.ui_scheduler in
     let block_source = Signal.constant scheduler item.row_block in
     let depth_signal = Signal.constant scheduler item.row_depth in
-    let on_toggle = toggle_history_collapse item.row_block in
     let static_area_data = item.row_area_data in
     Ui_components.with_props
       [ Ui_components.Prop.position `relative
       ; Ui_components.Prop.padding_left (item.row_depth * Tree.children_indent) ]
       (column ~key:("tm-projection-" ^ item.row_key) ~min_width:0 ~margin_left:(-20)
          ~style_class:"page-blocks-inner"
-         [ Tree.block_row_sig ~scope:"history" ~editable:false ~virtualize:true
-             ~depth:item.row_depth ~depth_signal ~flat:true ~on_toggle
-             ?static_area_data ~include_live_data:false block_source ]))
+         ~data_attrs:[ "data-history-row", item.row_key ]
+         [ box ~inert:true ~min_width:0
+             [ Tree.block_row_sig ~scope:"history" ~editable:false ~virtualize:true
+                 ~depth:item.row_depth ~depth_signal ~flat:true
+                 ?static_area_data ~include_live_data:false block_source ] ]))
 
 let inline_status (session : History_view.session) =
   Lui_elements.scoped (fun ctx ->
@@ -134,21 +108,14 @@ let inline_status (session : History_view.session) =
 let inline_content (session : History_view.session) =
   Lui_elements.scoped (fun ctx ->
     let row_cache = Hashtbl.create 256 in
-    let blocks_with_rev =
-      Signal.own_signal ctx.Lui_ui.ui_scope
-        (Signal.map2
-           (fun blocks rev -> blocks, rev)
-           (Signal.value session.History_view.detail_blocks)
-           (Signal.value session.History_view.detail_revision))
-    in
     let rows =
       Signal.own_signal ctx.Lui_ui.ui_scope
         (Signal.map2
-           (fun (blocks, _rev) collapse ->
+           (fun blocks _rev ->
              if blocks = [] then Hashtbl.reset row_cache;
-             flatten_history_rows row_cache session.History_view.detail_area_data blocks collapse)
-           blocks_with_rev
-           (S.collapse_sig ()))
+             flatten_history_rows row_cache session.History_view.detail_area_data blocks)
+           (Signal.value session.History_view.detail_blocks)
+           (Signal.value session.History_view.detail_revision))
     in
     column ~key:"time-machine-page-content" ~gap:4 ~min_width:0
       ~accessibility_identifier:"time-machine-page-content"

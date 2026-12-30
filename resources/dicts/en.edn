@@ -1472,7 +1472,6 @@
  :page.history/load-error "Unable to load page history."
  :page.history/no-versions "No history versions yet."
  :page.history/oldest "Oldest"
- :page.history/time-machine "Time Machine"
  :page.history/today "Today"
  :page.history/version "Version {1}"
  :page.history/yesterday "Yesterday"
