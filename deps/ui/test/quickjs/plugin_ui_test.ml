@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Declarative UI tree contract: total validation, closed vocabulary. *)
 
 let pass_count = ref 0
@@ -15,7 +17,7 @@ let check_decode name json expected_ok =
     | Json.Object fields ->
         Json.Object (List.map (function
           | (("content" | "label" | "placeholder" | "value") as key), Json.String value ->
-              key, Json.String (value ^ " é𠮷 עברית नमस्ते 👩🏽‍💻🇺🇳")
+              key, Json.String (value ^ (" " ^ U.e_nfd ^ U.yosh ^ " " ^ U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.woman_technologist_medium ^ U.un_flag))
           | key, value -> key, extend value) fields)
     | Json.Array items -> Json.Array (Array.map extend items)
     | value -> value

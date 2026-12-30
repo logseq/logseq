@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Unit tests for the shared editor model layer:
    Edit_runs (byte-exact run splitting over Render_inline tokens) and
    Edit_model (caret arithmetic, reveal, deletes, keymap, IME, shape). *)
@@ -28,9 +30,9 @@ let check_runs name s =
 
 let test_byte_exact () =
   List.iter (fun (name, s) ->
-    check_runs (name ^ " with Unicode") ("𠮷é " ^ s ^ " 👩🏽‍💻العربية"))
-    [ "reference", "[[가🇺🇳]]"; "tag", "#עברית"; "emphasis", "**नमस्ते**"
-    ; "link", "[ภาษาไทย](https://example.org)"; "code", "`中✈️`" ];
+    check_runs (name ^ " with Unicode") ((U.Bytes.rare_nfd ^ " ") ^ s ^ (" " ^ U.Bytes.woman_technologist_medium ^ U.Bytes.arabic)))
+    [ "reference", ("[[" ^ U.Bytes.jamo ^ U.Bytes.un_flag ^ "]]"); "tag", ("#" ^ U.Bytes.hebrew); "emphasis", ("**" ^ U.Bytes.devanagari ^ "**")
+    ; "link", ("[" ^ U.Bytes.thai ^ "](https://example.org)"); "code", ("`" ^ U.Bytes.han ^ U.Bytes.airplane ^ "`") ];
   List.iter
     (fun (name, s) -> check_runs name s)
     [ "plain", "plain text"
@@ -68,7 +70,7 @@ let test_rendered_copy () =
     let source = "before " ^ link ^ " after" in
     eqs "Unicode rendered link preserves destination" link
       (R.rendered_copy ~source ~before:"before " ~selected:label ~after:" after"))
-    ["𠮷é"; "العربية עברית"; "가👩🏽‍💻"; "नमस्तेไทย"];
+    [U.Bytes.rare_nfd; (U.Bytes.arabic ^ " " ^ U.Bytes.hebrew); (U.Bytes.jamo ^ U.Bytes.woman_technologist_medium); U.Bytes.indic_thai];
   let link = "[site](https://example.org)" in
   let source = "中文😀 " ^ link ^ " and **bold** with `code`" in
   let copy = R.rendered_copy ~source in
@@ -274,16 +276,16 @@ let test_caret_moves () =
 
 let test_deletes () =
   List.iter (fun label ->
-    let prefix = "𠮷é " in
+    let prefix = (U.Bytes.rare_nfd ^ " ") in
     let reference = "[[" ^ label ^ "]]" in
-    let m = M.create (prefix ^ reference ^ " 🇺🇳") in
+    let m = M.create (prefix ^ reference ^ (" " ^ U.Bytes.un_flag)) in
     let pos = String.length prefix in
     let back = M.delete_backward {m with M.caret = pos + String.length reference} in
     let forward = M.delete_forward {m with M.caret = pos} in
-    eqs "Unicode atomic backward delete" (prefix ^ " 🇺🇳") back.source;
+    eqs "Unicode atomic backward delete" (prefix ^ (" " ^ U.Bytes.un_flag)) back.source;
     eqs "Unicode atomic forward delete" back.source forward.source;
     eqi "Unicode atomic delete caret" pos back.caret)
-    ["𠮷é"; "العربية עברית"; "가👩🏽‍💻"; "नमस्तेไทย"];
+    [U.Bytes.rare_nfd; (U.Bytes.arabic ^ " " ^ U.Bytes.hebrew); (U.Bytes.jamo ^ U.Bytes.woman_technologist_medium); U.Bytes.indic_thai];
   (* atomic boundary: caret right after [[x]] removes the whole run *)
   let m = { (M.create "a [[x]] b") with M.caret = 7 } in
   let m = M.delete_backward m in
@@ -374,7 +376,7 @@ let test_composition () =
     let committed = M.composition_commit pending text in
     eqs "Unicode commit" ("a" ^ text ^ "c") committed.source;
     eqi "Unicode commit caret" (1 + width) committed.caret)
-    [ M.Bytes, "中é👩🏽‍💻", 21; M.U16, {js|中é👩🏽‍💻|js}, 10 ];
+    [ M.Bytes, U.Bytes.han_nfd_emoji, 21; M.U16, U.han_nfd_emoji, 10 ];
   let m = M.create "ac" in
   let m = M.composition_begin m 1 in
   check "composing" (M.composing m);
@@ -452,8 +454,8 @@ let test_double_click () =
     ; "one  two", 4, 2, Some (3, 5)
     ; "", 0, 2, None
     ; "中文 word", 7, 2, Some (7, 11)
-    ; "𠮷é👩🏽‍💻 word", 23, 2, Some (23, 27)
-    ; "𠮷é👩🏽‍💻 word", 23, 3, Some (0, 27)
+    ; (U.Bytes.rare_nfd_emoji ^ " word"), 23, 2, Some (23, 27)
+    ; (U.Bytes.rare_nfd_emoji ^ " word"), 23, 3, Some (0, 27)
     ; "one two", 4, 3, Some (0, 7)
     ]
 
@@ -483,7 +485,7 @@ let run () =
   test_unicode_sequences ();
   test_set_markup_collapsed_caret ();
   List.iter test_source_replacement
-    ["short", "canonical title"; "가é𠮷", "👩🏽‍💻 עברית 🇺🇳"];
+    ["short", "canonical title"; (U.Bytes.jamo ^ U.Bytes.e_nfd ^ U.Bytes.yosh), (U.Bytes.woman_technologist_medium ^ " " ^ U.Bytes.hebrew ^ " " ^ U.Bytes.un_flag)];
   test_double_click ();
   test_byte_exact ();
   test_run_kinds ();

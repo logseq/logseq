@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Parity regression tests: pin LUI (deps/ui) behavior to the
    Electron/cljs app on origin/master. Coverage is organized by module
    aligned with master's feature areas; each group cites the cljs source
@@ -859,7 +861,7 @@ let test_editor_link () =
     check "mod+l does not open a form" (!Editor_commands.active = None);
     ignore (Editor_commands.click_guard ());
     clear_editing ())
-    [{js|𠮷é👩🏽‍💻 tail|js}, 0, 11, {js|[𠮷é👩🏽‍💻]() tail|js}, 14;
+    [(U.rare_nfd_emoji ^ " tail"), 0, 11, ("[" ^ U.rare_nfd_emoji ^ "]() tail"), 14;
      "Plain first block", 0, 5, "[Plain]() first block", 8;
      "hello", 3, 3, "hel[]()lo", 4;
      "https://example.com", 0, 19, "[](https://example.com)", 1];
@@ -999,7 +1001,7 @@ let test_editor_paste_link () =
     check "Pasted links preserve labels and replace existing link ranges"
       (Editor_actions.live_buffer "b1" = expected);
     clear_editing ())
-    [{js|𠮷é👩🏽‍💻 tail|js}, 0, 11, "https://example.com", {js|[𠮷é👩🏽‍💻](https://example.com) tail|js};
+    [(U.rare_nfd_emoji ^ " tail"), 0, 11, "https://example.com", ("[" ^ U.rare_nfd_emoji ^ "](https://example.com) tail");
      "Plain first block", 0, 5, "https://example.com", "[Plain](https://example.com) first block";
      "hello", 0, 0, "https://example.com", "https://example.comhello";
      "hello", 0, 5, "  ", "  ";
@@ -1024,7 +1026,7 @@ let test_editor_paste_newline_normalization () =
   List.iter (fun (text, expected) ->
     check ("Clipboard newline normalization: " ^ String.escaped text)
       (Editor_actions.paste_editor_text model ~text ~html:"" = expected))
-    [ {js|𠮷é|js} ^ "\r\n" ^ {js|👩🏽‍💻עברית|js}, {js|𠮷é|js} ^ "\n" ^ {js|👩🏽‍💻עברית|js}
+    [ U.rare_nfd ^ "\r\n" ^ (U.woman_technologist_medium ^ U.hebrew), U.rare_nfd ^ "\n" ^ (U.woman_technologist_medium ^ U.hebrew)
     ; "a\r\nb", "a\nb"
     ; "a\rb", "a\nb"
     ; "a\r\rb", "a\n\nb"
@@ -2752,7 +2754,7 @@ let run ~finish =
   test_cm_keynav st s;
   (* B. editor keys *)
   test_add_comment_blank_ctrl_space_scalar_tag ();
-  List.iter test_editor_shift_enter ["Hel", "lo"; {js|é👩🏽‍💻|js}, {js|עברית𠮷|js}];
+  List.iter test_editor_shift_enter ["Hel", "lo"; (U.e_nfd ^ U.woman_technologist_medium), (U.hebrew ^ U.yosh)];
   List.iter test_editor_format_wraps ("hello" :: unicode_texts);
   test_editor_cocoa_key_guards ();
   test_editor_word_nav ();
@@ -2770,7 +2772,7 @@ let run ~finish =
   test_editor_paste_link ();
   test_editor_paste_newline_normalization ();
   List.iter test_editor_paste_source_block
-    ["root\n\tchild"; {js|𠮷é|js} ^ "\n\t" ^ {js|👩🏽‍💻עברית|js}];
+    ["root\n\tchild"; U.rare_nfd ^ "\n\t" ^ (U.woman_technologist_medium ^ U.hebrew)];
   List.iter test_editor_paste_url_over_visual_selection ("label text" :: unicode_texts);
   test_selected_clipboard_target ();
   test_editor_ctrl_np ();

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Pure-logic unit tests for deps/ui, compiled by Melange and run under
    node: node _build/default/test/ui_test/test/ui_test/test_main.js *)
 
@@ -363,7 +365,7 @@ let test_editor_cmds () =
   Runtime.read_model := (fun () ->
       { Model.initial with
         Model.repo = Some "logseq_db_test"
-      ; Model.journals = [ page [ block "c1" "Copy me"; block "c2" {js|𠮷é👩🏽‍💻|js} ] ]
+      ; Model.journals = [ page [ block "c1" "Copy me"; block "c2" U.rare_nfd_emoji ] ]
       });
   Web_dom.on_document_event "ls:open-dialog" (fun ev ->
       match
@@ -8947,7 +8949,7 @@ let () =
     ; Ui_dom_web_regression_test.worker_call_lifetime
     ; Ui_dom_web_regression_test.desktop_create_reservation
     ; Ui_dom_web_regression_test.page_rename_route "New title"
-    ; Ui_dom_web_regression_test.page_rename_route {js|가é 👩🏽‍💻 עברית 𠮷|js}
+    ; Ui_dom_web_regression_test.page_rename_route (U.jamo ^ U.e_nfd ^ " " ^ U.woman_technologist_medium ^ " " ^ U.hebrew ^ " " ^ U.yosh)
     ; Theme_web_test.custom_css_graph_switch
     ; test_page_delta_cyclic_embed_source
     ; test_embedded_undo

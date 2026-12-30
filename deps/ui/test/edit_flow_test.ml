@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Behavior regressions for the shared editing pipeline — the same
    source compiles under Melange (test_main.js) and under the native
    native test entry. Scenarios drive the REAL call path:
@@ -491,7 +493,7 @@ let test_acknowledged_save_before_broadcast (h : host) =
         run rest
   in
   let* () = run ["saved", false; "", false; "saved", true;
-                 {js|𠮷é👩🏽‍💻|js}, false; {js|العربية가🇺🇳|js}, true] in
+                 U.rare_nfd_emoji, false; (U.arabic ^ U.jamo ^ U.un_flag), true] in
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1581,7 +1583,7 @@ let test_external_paste_text_transforms () =
     let link = "[" ^ text ^ "](" ^ youtube ^ ")" in
     eqs "Unicode selection becomes link label" link inserted;
     eqs "Unicode selection preserves suffix" (link ^ " tail") result)
-    [{js|가 é|js}; {js|ניסיון العربية|js}; {js|𠮷👩🏽‍💻🇺🇳|js}];
+    [(U.jamo ^ " " ^ U.e_nfd); (U.rtl_spaced); (U.yosh ^ U.woman_technologist_medium ^ U.un_flag)];
   let selected_source = "great song - Obaluaê!" in
   let inserted, result =
     paste_result selected_source 0 (String.length "great song") ~text:youtube
@@ -7111,8 +7113,8 @@ let test_route_document_title (h : host) =
   in
   check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
     ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
-  check_zoom_title "zoom keeps a fitting flag" 44 {js|🇺🇳x|js} {js|🇺🇳...|js};
-  check_zoom_title "zoom keeps a fitting joined emoji" 41 {js|👩🏽‍💻x|js} {js|👩🏽‍💻...|js};
+  check_zoom_title "zoom keeps a fitting flag" 44 (U.un_flag ^ "x") (U.un_flag ^ "...");
+  check_zoom_title "zoom keeps a fitting joined emoji" 41 (U.woman_technologist_medium ^ "x") (U.woman_technologist_medium ^ "...");
   check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
   check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
   check_zoom_title "zoom never splits a combining sequence" 47 {js|éx|js} "...";
@@ -8198,9 +8200,9 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_slash_cancellation_titles h in
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h ~preview:"zh" ~commit:"中" in
-  let* () = test_composition h ~preview:{js|가|js} ~commit:{js|가é👩🏽‍💻|js} in
+  let* () = test_composition h ~preview:U.jamo ~commit:(U.ga ^ U.e_nfd ^ U.woman_technologist_medium) in
   let* () = test_save_debounce h "x" "y" in
-  let* () = test_save_debounce h {js|𠮷👩🏽‍💻|js} {js|עבריתé|js} in
+  let* () = test_save_debounce h (U.yosh ^ U.woman_technologist_medium) (U.hebrew ^ U.e_nfd) in
   let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in

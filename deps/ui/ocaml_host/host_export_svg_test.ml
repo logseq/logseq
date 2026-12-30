@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Plugin_ui
 
 let failures = ref []
@@ -64,4 +66,4 @@ let test_canvas prefix =
       end;
       print_endline "host export svg ok"
 
-let () = List.iter test_canvas [""; "中文é👩🏽‍💻"; "עברית नमस्ते 𠮷"]
+let () = List.iter test_canvas [""; (U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh)]

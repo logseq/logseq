@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Daemon_client
 
 let () =
@@ -1142,7 +1144,7 @@ let () =
   check_local_graph_gone_detaches_cached_runtime "";
   check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();
-  List.iter check_asset_restore ["中+😀.bin"; "𠮷é👩🏽‍💻.bin"; "עברית العربية नमस्ते 🇺🇳.bin"];
+  List.iter check_asset_restore [(U.han ^ "+😀.bin"); (U.rare_nfd_emoji ^ ".bin"); (U.rtl_spaced ^ " " ^ U.devanagari ^ " " ^ U.un_flag ^ ".bin")];
   check_import_registration_gate ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";

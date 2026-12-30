@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Unit tests for the shared editor view + input layer:
 
    - run-node emit structure: line rows, plain/delim/pill runs, the
@@ -675,7 +677,7 @@ let run ~env =
   test_emit_structure ~env ();
   test_canonical_tag_pill ~env ();
   test_empty_line_pad ~env ();
-  List.iter test_incremental ["X"; "é𠮷👩🏽‍💻"; "עברית가नमस्ते"];
+  List.iter test_incremental ["X"; (U.Bytes.e_nfd ^ U.Bytes.yosh ^ U.Bytes.woman_technologist_medium); (U.Bytes.hebrew ^ U.Bytes.jamo ^ U.Bytes.devanagari)];
   test_shape_gated ~env ();
   test_inline_code_padding ~env ();
   test_overlay ~env ();

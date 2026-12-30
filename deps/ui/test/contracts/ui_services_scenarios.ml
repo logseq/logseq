@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check label condition = if not condition then failwith label
 let invalid f = try f (); false with Invalid_argument _ -> true
 
@@ -500,7 +502,7 @@ let run () =
     check "Unicode clipboard copy" (!copied = text);
     ignore (Ui_services.clipboard_write_text ("paste:" ^ text));
     check "Unicode clipboard write" (!copied = "paste:" ^ text))
-    [{js|中文é👩🏽‍💻|js}; {js|العربية עברית 🇺🇳|js}; {js|가 नमस्ते 𠮷|js}];
+    [(U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.un_flag); (U.jamo ^ " " ^ U.devanagari ^ " " ^ U.yosh)];
 
   (* env facts *)
   check "env publishing" (Ui_services.env_publishing ());

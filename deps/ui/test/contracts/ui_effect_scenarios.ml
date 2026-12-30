@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check label condition = if not condition then failwith label
 
 (* Ui_effect: scope-bound timers/tasks drop their callbacks on dispose,
@@ -71,7 +73,7 @@ let run ~drain () =
     drain ();
     Signal.stabilize sched;
     check "load resolves to Ready" (Signal.get ls = Ui_effect.Ready content))
-    ["content"; {js|中文é👩🏽‍💻|js}; {js|עברית नमस्ते|js}];
+    ["content"; (U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.hebrew ^ " " ^ U.devanagari)];
   let lt2, _, lreject = Ui_task.pending () in
   let ls2 = Ui_effect.load ~sched ~scope lt2 in
   lreject (Failure "nope");

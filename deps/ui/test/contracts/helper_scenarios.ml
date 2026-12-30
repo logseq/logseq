@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Shared pure-helper behavior invariants — runs identically under
    byte/native (task_native_test) and melange (task_web_test), after
    Ui_services_scenarios has installed the fake service surface. *)
@@ -134,9 +136,9 @@ let run () =
     ; {js|中文|js}, {js|中文 café 😀|js}
     ; {js|🧑‍💻|js}, {js|🧑‍💻 notes|js}
     ; {js|İ|js}, {js|i̇ notes|js}
-    ; {js|עברית|js}, {js|ملاحظات עברית|js}
-    ; {js|नमस्ते|js}, {js|नमस्ते 𠮷|js}
-    ; {js|👩🏽‍💻|js}, {js|👩🏽‍💻 🇺🇳|js}
+    ; U.hebrew, (U.arabic ^ " " ^ U.hebrew)
+    ; U.devanagari, (U.devanagari ^ " " ^ U.yosh)
+    ; U.woman_technologist_medium, (U.woman_technologist_medium ^ " " ^ U.un_flag)
     ; {js|ΑΣ|js}, {js|ας notes|js} ];
   List.iter (fun (query, title) ->
     check "fuzzy search cannot assemble a character across UTF-8 boundaries"
@@ -203,7 +205,7 @@ let run () =
     eqs "Unicode title aliases"
       (wj (wmap ["block/uuid", Wire.String "u"; "block/title", Wire.String text]))
       ("{\"uuid\":\"u\",\"title\":\"" ^ text ^ "\",\"content\":\"" ^ text ^ "\",\"fullTitle\":\"" ^ text ^ "\"}"))
-    [{js|é é 𠮷|js}; {js|עברית العربية ไทย|js}; {js|가 👩🏽‍💻 🇺🇳|js}];
+    [(U.e_nfc ^ " " ^ U.e_nfd ^ " " ^ U.yosh); (U.rtl_spaced ^ " " ^ U.thai); (U.jamo ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag)];
   eqs "json order + alias appended"
     (wj
        (wmap

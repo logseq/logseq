@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Command-palette behavior scenarios — run in both runtimes through the
    shared Drive harness, same host record as Shared_scenarios. Covers the
    batch-3c contract: query entry produces ordered results, selection
@@ -551,7 +553,7 @@ let run h =
   results_order h;
   selection_moves h;
   enter_navigates h;
-  List.iter (escape_close h) ["abc"; {js|𠮷é👩🏽‍💻|js}; {js|עברית नमस्ते|js}];
+  List.iter (escape_close h) ["abc"; U.rare_nfd_emoji; (U.hebrew ^ " " ^ U.devanagari)];
   close_does_not_remember h;
   command_palette_filter_does_not_stick h;
   structure_props h;

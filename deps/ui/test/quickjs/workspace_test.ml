@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 module S = Workspace_sdk
 
 let check ok message = if not ok then failwith message
@@ -41,4 +43,4 @@ let contributions first second =
 
 let () =
   contributions "A" "B";
-  contributions "𠮷é" "👩🏽‍💻"
+  contributions U.rare_nfd U.woman_technologist_medium

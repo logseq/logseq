@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Test_check
 module S = Drive.Session
 module M = Drive.Model
@@ -123,7 +125,7 @@ let run ~finish =
     ignore (press "bug-report.inspector/back");
     check "Back from the initial step returns to Bug report"
       (!navigation="#/bug-report" && not (Paste_capture.active ()));
-    let source = source ^ {js| é 가 👩🏽‍💻🇺🇳 עברית नमस्ते 𠮷|js} in
+    let source = source ^ (" " ^ U.e_nfd ^ " " ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh) in
     ignore (press "bug-report.clipboard/action-title");paste source;
     ignore (press "bug-report.inspector/create-issue");
     check "Both issue actions use the same diagnostic URL"

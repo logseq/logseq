@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Theme document and theme-kind manifest validation contracts. *)
 
 let check label condition = if not condition then failwith label
@@ -104,7 +106,7 @@ let test_manifest_kind () =
     match Plugin_manifest.validate (manifest_json fields) with
     | Ok manifest -> check "theme manifest preserves name" (manifest.name = name)
     | Error error -> failwith (Plugin_manifest.error_name error))
-    ["𠮷é👩🏽‍💻"; "עברית العربية"; "नमस्तेไทย"];
+    [U.rare_nfd_emoji; U.rtl_spaced; U.indic_thai];
   (match Plugin_manifest.validate (manifest_json base) with
    | Error error -> failwith ("theme manifest rejected: " ^ Plugin_manifest.error_name error)
    | Ok manifest ->

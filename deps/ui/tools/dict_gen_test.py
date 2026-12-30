@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,8 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(command, check=True)
     assert "中😀x" in output.read_text(encoding="utf-8")
 
-    for label in ("𠮷é👩🏽‍💻", "가 עברית العربية 🇺🇳 नमस्ते"):
+    samples = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    for label in (samples["rare_nfd_emoji"], samples["mixed"]):
         source.write_text('{:label "' + label + '"}', encoding="utf-8")
         subprocess.run(command, check=True)
         assert label in output.read_text(encoding="utf-8")

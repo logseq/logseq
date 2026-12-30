@@ -1,3 +1,4 @@
+import u from "../../../test/fixtures/unicode.json" with {type: "json"};
 // Run with node --test against a freshly built app served by scripts/serve-static.mjs.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
 
 test('Zoom titles preserve complete graphemes without changing the block', async t => {
   const { page, insert } = await openGraph(t);
-  for (const [count, suffix] of [[46, '👩‍💻'], [45, '👩🏽‍💻'], [46, '🇺🇳'], [47, 'é'], [47, '가']]) {
+  for (const [count, suffix] of [[46, u.woman_technologist], [45, u.woman_technologist_medium], [46, u.un_flag], [47, u.e_nfd], [47, u.jamo]]) {
     const prefix = 'a'.repeat(count);
     const title = prefix + suffix + 'x';
     const { uuid } = await insert(title);
@@ -135,7 +136,7 @@ test('Toggling a folded checklist updates its visible item and keeps the hidden 
 
 for (const [kind, prefix, label] of [
   ['a footnote definition', '[^one]: Notes 😀\n', 'Review[^one]'],
-  ['a Unicode footnote', '[^two]: 👩🏽‍💻𠮷é\n', 'עברית 가🇺🇳[^two]'],
+  ['a Unicode footnote', `[^two]: ${u.woman_technologist_medium}${u.rare_nfd}\n`, `${u.hebrew} ${u.jamo}${u.un_flag}[^two]`],
   ['a code fence', '~~~sh\n- [ ] literal\n~~~\n', 'Review'],
 ]) {
   test('A checklist after ' + kind + ' updates the original marker', async t => {
@@ -155,7 +156,7 @@ for (const [kind, prefix, label] of [
 test('Checklist and callout decks keep their Practice buttons', async t => {
   const { page, api, insert } = await openGraph(t);
   for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP',
-    '- [ ] 𠮷é👩🏽‍💻', '#+BEGIN_TIP\nעברית 가 नमस्ते 🇺🇳\n#+END_TIP']) {
+    `- [ ] ${u.rare_nfd_emoji}`, `#+BEGIN_TIP\n${u.hebrew} ${u.jamo} ${u.devanagari} ${u.un_flag}\n#+END_TIP`]) {
     const { uuid } = await insert(title);
     await api('add_block_tag', uuid, 'Cards');
     const row = page.locator('#ls-block-' + uuid);
@@ -165,7 +166,7 @@ test('Checklist and callout decks keep their Practice buttons', async t => {
 
 test('The editable title length counts UTF-16 units and preserves the full text', async t => {
   const { page, api, insert, configure } = await openGraph(t);
-  for (const title of ['中😀', '𠮷é가👩🏽‍💻🇺🇳', 'עברית العربية नमस्ते']) {
+  for (const title of [u.han_grin, `${u.rare_nfd}${u.jamo}${u.woman_technologist_medium}${u.un_flag}`, `${u.rtl_spaced} ${u.devanagari}`]) {
     const limit = await insert(title);
     const large = await insert(title + 'x');
     await configure({ 'block/title-max-length': title.length });

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Focused regression checks for same-flush structural mirroring across
    independently mounted copies of one logical outline. These tests keep
    their Runtime/Editor_state substitutions local and synchronous. *)
@@ -202,7 +204,7 @@ let test_embed_splices (left, right) =
 
 let run () =
   test_embed_splices ("Le", "af");
-  List.iter (fun left -> test_embed_splices (left, {js|𠮷é👩‍💻|js})) unicode_texts;
+  List.iter (fun left -> test_embed_splices (left, (U.rare_nfd ^ U.woman_technologist))) unicode_texts;
   test_split_mirrors_sources_one_flush ();
   test_indent_mirrors_inside_focused_root ();
   test_delete_mirrors_sources ()

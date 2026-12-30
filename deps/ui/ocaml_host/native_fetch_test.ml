@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let failures=ref 0
 let check message value =
   if not value then (incr failures;Printf.eprintf "FAIL: %s\n%!" message)
@@ -1503,7 +1505,7 @@ let () =
        | _ -> false);
     check "Native Fetch preserves created responses"
       (match response with Ok response -> response.Fetch.Response.status=201 && Fetch.Response.ok response | _ -> false) in
-  List.iter exercise ["café 中文 😀"; "𠮷é 👩🏽‍💻🇺🇳 가"; "العربية עברית नमस्ते"];
+  List.iter exercise ["café 中文 😀"; (U.rare_nfd ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.jamo); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.devanagari)];
   let response,_=with_server ~requests:2 (fun request _ _ ->
     if request="GET /redirect HTTP/1.1" then 302,"Location: /final\r\n",""
     else 200,"","redirected") (fun base -> await (Fetch.fetch (base ^ "/redirect"))) in

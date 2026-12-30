@@ -17,7 +17,7 @@ let position xs =
   { bytes = String.length (packed xs)
   ; units = List.fold_left (fun n (_, width) -> n + width) 0 xs }
 
-let run ~alphabet ~target ~seed ~steps apply =
+let run ?(alphabet = alphabet) ~target ~seed ~steps apply =
   (* Keep arithmetic within a signed JS integer, including multiplication. *)
   let state = ref seed in
   let pick n =

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Shared view scenarios for the query/table implementations — the real
    Views_view mount driven through a scripted worker. Everything app-typed
    (Wire, Worker_client, Views_view, Runtime) stays at the entry; this
@@ -240,7 +242,7 @@ let query_error (h : ('m, 'a) host) ~finish =
       finish ())
 
 let run (h : ('m, 'a) host) ~finish =
-  let unicode = {js|𠮷é👩🏽‍💻|js}, {js|עברית العربية|js}, {js|नमस्तेไทย|js}, {js|가🇺🇳|js} in
+  let unicode = U.rare_nfd_emoji, U.rtl_spaced, U.indic_thai, (U.jamo ^ U.un_flag) in
   table_rows_and_switch ("Alpha", "Beta", "Gamma", "Delta") h ~finish:(fun () ->
     table_rows_and_switch unicode h ~finish:(fun () ->
       table_ctx_from_entity h ~finish:(fun () ->

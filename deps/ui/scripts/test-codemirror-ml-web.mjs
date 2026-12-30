@@ -1,3 +1,4 @@
+import u from "../../../test/fixtures/unicode.json" with {type: "json"};
 // Browser contract test for the lazy codemirror-ml editor chunk.
 // Run after `pnpm build:production` or another Vite build that emits static/js/ui-chunks.
 
@@ -165,7 +166,7 @@ try {
   assert(typed.selectionStart === typed.value.length, "selection must track the typed character in UTF-16 units");
   assert(typed.focused, "clicking the content must focus the editor");
 
-  for (const value of ["controlled\r\n😀", "가é𠮷\r\n👩🏽‍💻🇺🇳 עברית नमस्ते"]) {
+  for (const value of ["controlled\r\n😀", `${u.jamo}${u.e_nfd}${u.yosh}\r\n${u.woman_technologist_medium}${u.un_flag} ${u.hebrew} ${u.devanagari}`]) {
     const controlled = await page.evaluate(value => {
       const {CM, editor, changes} = window.fixture;
       const before = changes.length;

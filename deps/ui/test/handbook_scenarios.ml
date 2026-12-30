@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let fixture = {js|{:title "Test Handbook"
  :popular-topics ["1.Start/1.First-Topic"]
  :children ({:key "1.start" :title "Getting started" :description "Start here"
@@ -38,7 +40,7 @@ let html_scenarios ~check =
     ["&#91;&#91;page&#93;&#93; &#40;block&#41;","[[page]] (block)";
      "&#x4E2D;&#25991; &#X1F600;",{js|中文 😀|js};
      "&#128512; &#x10FFFF;",{js|😀 􏿿|js};
-     "&#x20bb7;e&#x301;&#x1f469;&#x1f3fd;&#x200d;&#x1f4bb;",{js|𠮷é👩🏽‍💻|js};
+     "&#x20bb7;e&#x301;&#x1f469;&#x1f3fd;&#x200d;&#x1f4bb;",U.rare_nfd_emoji;
      "&#00000000000000000065;","A";
      "&lt;&gt;&amp;&quot;&apos;&nbsp;",{js|<>&"' |js};
      "&amp;#91; &#91;","&#91; [";

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* No window or desktop session is needed to exercise the selected
    native text backend. Off-platform LUI stubs must not be selected. *)
 module Text = Host_platform.Text
@@ -45,5 +47,5 @@ let () =
     check "shaped glyphs" (!glyph_count > 0);
     check "rasterized glyphs" (!bitmap_count > 0)
   in
-  List.iter exercise ["Logseq"; "中가é𠮷"; "العربية עברית"; "नमस्ते 👩🏽‍💻 🇺🇳"];
+  List.iter exercise ["Logseq"; (U.han ^ U.jamo ^ U.e_nfd ^ U.yosh); (U.arabic ^ " " ^ U.hebrew); (U.devanagari ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag)];
   print_endline "native host platform: OK"

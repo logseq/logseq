@@ -1,7 +1,9 @@
 // Run in the served Web app, using a disposable graph/origin.
-// Load this file in DevTools, then await runEditorBrowserTests().
+// Load this file in DevTools, then pass the parsed test/fixtures/unicode.json
+// as the second argument: await runEditorBrowserTests('', samples).
 // Every assertion drives the production editor and worker, not a mock.
-globalThis.runEditorBrowserTests = async function (filter = '') {
+globalThis.runEditorBrowserTests = async function (filter = '', u) {
+  if (!u) throw new Error('Pass test/fixtures/unicode.json as the second argument');
   const results = [];
   globalThis.editorBrowserProgress = {results, done: false};
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -96,8 +98,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 6, 11, 'world'],
     ['hello **bold** world', 6, 14, '**bold**'],
     ['a😀中z', 1, 4, '😀中'],
-    ['𠮷é👩🏽‍💻🇺🇳z', 2, 15, 'é👩🏽‍💻🇺🇳'],
-    ['aעברית العربيةz', 1, 14, 'עברית العربية'],
+    [`${u.rare_nfd_emoji}${u.un_flag}z`, 2, 15, `${u.e_nfd}${u.woman_technologist_medium}${u.un_flag}`],
+    [`a${u.rtl_spaced}z`, 1, 14, u.rtl_spaced],
     ['first\nsecond', 0, 12, 'first\nsecond'],
   ]) {
     await test('Regression: native context menu exposes selected text ' + JSON.stringify(title), async () => {
@@ -146,7 +148,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     }
     assert(text() === 'baseabcdef', {value: text()});
   });
-  for (const [preview, commit] of [['ni', '你'], ['가', '가'], ['é', 'é👩🏽‍💻𠮷']]) {
+  for (const [preview, commit] of [['ni', '你'], [u.jamo, u.ga], [u.e_nfd, `${u.e_nfd}${u.woman_technologist_medium}${u.yosh}`]]) {
     await test('Regression: composition preview retains the native insertion selection: ' + commit, async () => {
       await fixture(['base']); key('End');
       composition('start');
@@ -788,9 +790,11 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['tag', 'prefix #merge-tag'],
     ['URL', 'prefix https://example.test/path'],
     ['plain', 'prefix'],
-    ['reference', '𠮷 [[עברית 가👩🏽‍💻]]'],
-    ['tag', 'é #中文'],
-    ['plain', '𠮷가🇺🇳'],
+    ['reference', `${u.yosh} [[${u.hebrew} ${u.jamo}${u.woman_technologist_medium}]]`],
+    ['tag', `${u.e_nfd} #${u.chinese}`],
+    ['tag', `prefix #${u.hebrew}`],
+    ['tag', `${u.e_nfd} #merge-tag`],
+    ['plain', `${u.yosh}${u.jamo}${u.un_flag}`],
   ]) for (const direction of ['Backspace', 'Delete']) {
     await test('Merge separator ' + kind + ' ' + direction + ': ' + left, async () => {
       const {page, blocks} = await fixture([left, 'suffix']);
@@ -837,7 +841,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   for (const [title, prefix, lo, hi, remaining] of [
     ['selected suffix', '', 0, 9, 'suffix'],
     ['original', '  ', 2, 2, 'original'],
-    ['𠮷é👩🏽‍💻 עברית🇺🇳', '', 0, 4, 'עברית🇺🇳'],
+    [`${u.rare_nfd_emoji} ${u.hebrew}${u.un_flag}`, '', 0, 4, `${u.hebrew}${u.un_flag}`],
     ['selected suffix', '  ', 2, 11, 'suffix'],
   ]) await test('Enter before nonblank suffix preserves identity ' + prefix + title, async () => {
     const {page, blocks} = await fixture([title], true);
@@ -1930,8 +1934,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 'world'],
     ['hello **bold** finalword', 'finalword'],
     ['hello 世界', '世界'],
-    ['𠮷👩🏽‍💻 café', 'café'],
-    ['🇺🇳 가 かな', 'かな'],
+    [`${u.yosh}${u.woman_technologist_medium} ${u.cafe_nfc}`, 'café'],
+    [`${u.un_flag} ${u.jamo} かな`, 'かな'],
     ['hello finalword!', 'finalword'],
     ['hello finalword  ', 'finalword'],
   ]) {
@@ -1984,6 +1988,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
 // Frame intervals describe the connected display, not a simulated 120 Hz clock.
 globalThis.runEditorBrowserPerf = async function (lineCounts = [1, 100, 500], rich = false) {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  if (!u) throw new Error('Pass test/fixtures/unicode.json as the second argument');
   const results = [];
   const percentile = (xs, fraction) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * fraction) - 1];
   for (const lines of lineCounts) {

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check message condition = if not condition then failwith message
 
 let math_layout tex =
@@ -761,7 +763,7 @@ let () = Native_embed.with_entry_lock (fun () ->
           Outliner_ops.cancel_pending_save ())
           ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
            "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"] in
-      List.iter cut ["a", "lp", "ha"; "𠮷é", "가👩🏽‍💻", "עברית🇺🇳"]);
+      List.iter cut ["a", "lp", "ha"; U.rare_nfd, (U.jamo ^ U.woman_technologist_medium), (U.hebrew ^ U.un_flag)]);
   print_endline "native deferred cut source and owner freshness: OK")
 
 let () = Native_embed.with_entry_lock (fun () ->

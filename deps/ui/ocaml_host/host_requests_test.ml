@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 module Lui_text = Host_platform.Text
 
 open Lui_protocol
@@ -64,7 +66,7 @@ let () =
     let payload = Wire.Array [item; item; Wire.String ("^" ^ text)] in
     check ("Transit preserves repeated Unicode keys and escaped values: " ^ text)
       (Transit.of_string (Transit.to_string payload) = payload))
-    ["é é 가"; "עברית العربية"; "𠮷👩🏽‍💻🇺🇳"; "नमस्ते\000ไทย"];
+    [(U.e_nfc ^ " " ^ U.e_nfd ^ " " ^ U.jamo); U.rtl_spaced; (U.yosh ^ U.woman_technologist_medium ^ U.un_flag); (U.devanagari ^ "\000" ^ U.thai)];
   let rich_payload =
     Wire.Map
       [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
@@ -2104,7 +2106,7 @@ let () =
       expect ("Native paste must not mislabel plain text as " ^ mime)
         (event.Ui_services.clipboard_get mime=""))
       ["text/html";"text/rtf";"application/x-logseq-blocks"])
-    ["";"plain text";"<b>café 中文 😀</b>";"가 é 𠮷 👩🏽‍💻 🇺🇳";"עברית\nالعربية नमस्ते"];
+    ["";"plain text";"<b>café 中文 😀</b>";(U.jamo ^ " " ^ U.e_nfd ^ " " ^ U.yosh ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag);(U.hebrew ^ "\n" ^ U.arabic ^ " " ^ U.devanagari)];
   let no_clipboard=Ui_dom_native.ev_of (Js.Json.JObject []) in
   expect "Non-clipboard events must not expose clipboard text"
     (no_clipboard.Ui_services.clipboard_get "text/plain"="");

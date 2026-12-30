@@ -117,7 +117,7 @@
 (test
  (name host_platform_test)
  (modules host_platform_test)
- (libraries logseq_ocaml_host_platform)
+ (libraries unicode_samples logseq_ocaml_host_platform)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (library
@@ -194,7 +194,7 @@
 (test
  (name host_export_svg_test)
  (modules host_export_svg_test)
- (libraries logseq_ui_native
+ (libraries unicode_samples logseq_ui_native
    logseq_native_host_services logseq_native_entry))
 
 (test

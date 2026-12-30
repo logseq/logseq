@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Lui_protocol
 
 let check message condition = if not condition then failwith message
@@ -58,7 +60,7 @@ let () =
       (preview.marked_text = marked && preview.cursor = 0);
     feed (`Commit marked);
     check "Unicode commit clears the preview" (current () = None))
-    ["가"; "𠮷é👩🏽‍💻"; "עברית العربية नमस्ते 🇺🇳"];
+    [U.jamo; U.rare_nfd_emoji; (U.rtl_spaced ^ " " ^ U.devanagari ^ " " ^ U.un_flag)];
   feed (`Editing ("hen", 3, 0));
   feed (`Editing ("", 0, 0));
   check "Empty preedit clears marked text" (current () = None);

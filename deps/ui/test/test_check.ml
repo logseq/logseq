@@ -1,8 +1,10 @@
+module U = Unicode_samples
+
 (* Shared check helpers + Model builders for the deps/ui unit tests. *)
 
 let unicode_texts =
-  [ {js|中文かな가𠮷|js}; {js|é-é-Å-Å|js}; {js|العربيةעברית|js}
-  ; {js|नमस्तेไทย|js}; {js|👩🏽‍💻🇺🇳✈️|js}; {js|ßİΣ𐐀|js} ]
+  [ U.east_asian; U.accents; U.rtl
+  ; U.indic_thai; U.emoji_run; U.case_run ]
 
 let checks = ref 0
 let failures = ref 0

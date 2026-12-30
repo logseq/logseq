@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-GENERATOR, COMPILER, JSON_SOURCE, NATIVE_COMPILER, ICON_SOURCE, ICON_FIXTURE = [
+GENERATOR, COMPILER, JSON_SOURCE, NATIVE_COMPILER, ICON_SOURCE, ICON_FIXTURE, SAMPLES = [
     str(pathlib.Path(p).resolve()) for p in sys.argv[1:]
 ]
 sys.argv = sys.argv[:1]
@@ -29,9 +29,12 @@ class IconGeneratorTest(unittest.TestCase):
         source = r'''{
             "nested": [["path", {"d": "M0 0\\] }", "nested": "{x: [1, true, null]}"}]],
             "a\"b": [["circle", {"r": "2", "label": "你好\n\t\u0000"}]],
-            "𠮷é👩🏽‍💻": [["text", {"label": "가 עברית العربية 🇺🇳 नमस्ते"}]],
+            "UNICODE_KEY": [["text", {"label": "UNICODE_LABEL"}]],
             "empty": [], "z": [], "z": [["path", {"d": "M1 2"}]]
         }'''
+        samples = json.loads(pathlib.Path(SAMPLES).read_text(encoding="utf-8"))
+        source = source.replace('"UNICODE_KEY"', json.dumps(samples["rare_nfd_emoji"], ensure_ascii=False))
+        source = source.replace('"UNICODE_LABEL"', json.dumps(samples["mixed"], ensure_ascii=False))
         root, result = self.generate(source)
         self.assertEqual(result.returncode, 0, result.stderr)
         (root / "json.ml").write_bytes(pathlib.Path(JSON_SOURCE).read_bytes())
