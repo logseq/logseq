@@ -407,6 +407,20 @@ test("reports bounded volatile property readback candidates without claiming cau
   assert.equal(classification.expectedRace, false);
 });
 
+test("classifies reusable replica graph as an expected setup outcome", () => {
+  assert.equal(
+    classifyCliResult(
+      { code: 1 },
+      {
+        status: "error",
+        error: { code: "graph-exists", message: "graph already exists" },
+      },
+      { op: "sync-download-replica" },
+    ).outcome,
+    "race-conflict",
+  );
+});
+
 test("classifies concurrent volatile tag delete as a race outcome", () => {
   for (const code of ["tag-not-found", "ambiguous-tag-name"]) {
     assert.equal(

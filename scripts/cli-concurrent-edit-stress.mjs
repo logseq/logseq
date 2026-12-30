@@ -443,6 +443,7 @@ function expectedCliRace(parsed, context = {}, result = {}) {
       (parsed?.error?.code === "invalid-source" || String(result.stderr || "").includes("Invalid block position"))) ||
     (context.op === "delete-update-race:update" &&
       String(result.stderr || "").includes("save-block-input source does not exist")) ||
+    (context.op === "sync-download-replica" && parsed?.error?.code === "graph-exists") ||
     (context.op === "property-delete-recreate" &&
       context.phase === "delete" &&
       (parsed?.error?.code === "property-not-found" || parsed?.error?.code === "ambiguous-property-name")) ||
