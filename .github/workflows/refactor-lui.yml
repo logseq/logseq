@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [web, contracts, native, unicode, sdk, package]
+        suite: [web, native, contracts, sdk, package]
     runs-on: ubuntu-24.04
     env:
       SUITE: ${{ matrix.suite }}
@@ -338,7 +338,7 @@ jobs:
 
       - &restore-build
         name: Restore incremental build cache
-        if: env.SUITE != 'sdk' && env.SUITE != 'package'
+        if: env.SUITE != 'package' && (runner.os == 'Linux' || env.SUITE != 'sdk')
         id: build-cache
         uses: actions/cache/restore@v4
         with:
@@ -530,20 +530,22 @@ jobs:
           test -n "$source_url"
           grep -Fq "$source_url" deps/db-worker/dune-project
           grep -Fq "$source_url" cli/dune-project
+
+      # Share the SDK runner's toolchain. Switch to Node 24 only after QuickJS.
       - name: Check Native and Melange text contracts
-        if: matrix.suite == 'unicode'
+        if: matrix.suite == 'sdk'
         run: opam exec -- python3 scripts/unicode/test.py
 
       # The worker suite uses navigator.locks. Keep the build and existing
       # regression lanes on the repository's default Node version.
       - name: Set up Node with Web Locks for the worker tests
-        if: matrix.suite == 'unicode'
+        if: matrix.suite == 'sdk'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Check Unicode in worker responses and UI updates
-        if: matrix.suite == 'unicode'
+        if: matrix.suite == 'sdk'
         run: |
           (cd deps/db-worker && opam exec -- dune build @test/test_node &&
             node --test _build/default/test/test_node/test/test_worker_melange.js) &

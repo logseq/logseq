@@ -10,26 +10,15 @@ permissions:
 # The calling workflow handles CI approval before starting this matrix.
 jobs:
   verify:
-    name: ${{ matrix.name }}
+    name: Veil ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Lean
-            check: Lean
-          - name: Veil db-sync (1/2)
-            check: Veil
-            target: db-sync-1
-          - name: Veil db-sync (2/2)
-            check: Veil
-            target: db-sync-2
-          - name: Veil outliner
-            check: Veil
-            target: outliner
+        target: [db-sync, outliner]
     concurrency:
-      group: rtc-${{ github.workflow }}-${{ matrix.name }}-${{ github.ref }}
+      group: rtc-${{ github.workflow }}-${{ matrix.target }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +36,11 @@ jobs:
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
+      - name: Check standalone Lean models for both projects
+        if: matrix.target == 'db-sync'
+        run: bash deps/db-sync/formal/check.sh Lean
+
       - name: Prepare Veil
-        if: matrix.check == 'Veil'
         id: veil
         run: |
           git clone --branch v4.35.0 --depth 1 https://github.com/verse-lab/veil.git "$RUNNER_TEMP/veil"
@@ -59,11 +51,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld libc++-dev libc++abi-dev
 
       - name: Cache Veil dependencies and build
-        if: matrix.check == 'Veil'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/veil/.lake
           key: veil-${{ runner.os }}-${{ runner.arch }}-${{ steps.veil.outputs.revision }}
 
-      - name: Run ${{ matrix.name }} checks
-        run: bash deps/db-sync/formal/check.sh "${{ matrix.check }}" "$RUNNER_TEMP/veil" ${{ matrix.target }}
+      - name: Run Veil ${{ matrix.target }} checks
+        run: bash deps/db-sync/formal/check.sh Veil "$RUNNER_TEMP/veil" ${{ matrix.target }}
