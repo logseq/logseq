@@ -3715,7 +3715,7 @@ let preserve_outline_refs ~html text markdown =
   | _ when not (markdown_blocks text) -> markdown
   | refs ->
       (* Plain text can lack HTML code delimiters. *)
-      let code =
+      let code_ranges markdown =
         if not (String.contains markdown '`') then []
         else Title_refs.title_ranges markdown
           |> List.filter (fun (start, _) -> markdown.[start] = '`'
@@ -3732,13 +3732,14 @@ let preserve_outline_refs ~html text markdown =
         in
         loop refs (outline_refs rich)
       in
+      let code = code_ranges markdown in
       if matches markdown code then markdown
       else if code = [] then text
       else
         (* Re-render both ends of split emphasis together, keeping code
            delimiters. Splicing a link can leave an unmatched marker. *)
         match Html_to_md.convert ~emphasis:false html with
-        | Some rich when matches rich [] -> rich
+        | Some rich when matches rich (code_ranges rich) -> rich
         | _ -> text
 
 let paste_source_text ~text ~html =

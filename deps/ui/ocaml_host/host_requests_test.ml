@@ -20896,6 +20896,9 @@ let () =
     "<p>- <b>See [[changelog</b>]] <code>[[sample]]</code></p>"
     "- See [[changelog]] `[[sample]]`";
   expect text "<pre>- <b>[</b>[changelog]]</pre>" "```\n- [[changelog]]\n```";
+  expect "- See [[changelog]] [[two  spaces]]"
+    "<p>- <b>See [[changelog</b>]] <code>[[two  spaces]]</code></p>"
+    "- See [[changelog]] `[[two spaces]]`";
   let incomplete = "- unfinished [[\n- [[changelog]]" in
   expect incomplete "<ul><li>unfinished [[</li><li>[[<b>changelog</b>]]</li></ul>" incomplete;
   for seed = 1 to 128 do
