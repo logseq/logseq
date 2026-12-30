@@ -383,6 +383,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
           | Some property_type, Some property ->
               let compatible = match property_type, Wire.get property "logseq.property/type" with
                 | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | "number", Some (Wire.Keyword "datetime") -> true
                 | _, declared -> declared = Some (Wire.kw property_type) in
               if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
@@ -626,11 +627,12 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword "node"), Number_value n when entity_id && Float.floor n = n
-                  && n > 0. && n <= 2147483647. -> Wire.Int (int_of_float n)
+              | Some (Wire.Keyword ("node" | "date" | "asset")), Number_value n
+                  when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
+                    Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
               | Some (Wire.Keyword ("default" | "string" | "url" | "json")), Text_value _
-              | Some (Wire.Keyword "number"), Number_value _
+              | Some (Wire.Keyword ("number" | "datetime")), Number_value _
               | Some (Wire.Keyword "checkbox"), Checkbox_value _ -> fst (property_value value)
               | _ -> stop Unsupported in
             let args = [Wire.Uuid block_uuid; Wire.kw ident] in

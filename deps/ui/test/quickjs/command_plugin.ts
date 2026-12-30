@@ -100,6 +100,19 @@ void logseq.ready(async () => {
       const fields = await editor.getBlockProperties(block.uuid)
       if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
     }
+    await editor.upsertProperty('scheduled_at', { type: 'datetime', cardinality: 'one' })
+    const scheduledMs = 1735430400000
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', scheduledMs)
+    const dtFields = await editor.getBlockProperties(block.uuid)
+    if (dtFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs)
+      throw Error('missing datetime value')
+    await editor.removeBlockProperty(block.uuid, 'scheduled_at')
+    await editor.removeProperty('scheduled_at')
+    const journal = await editor.getPage('portable journal')
+    if (!journal?.id) throw Error('missing portable journal fixture')
+    await editor.upsertProperty('due_date', { type: 'date', cardinality: 'one' })
+    await editor.upsertBlockProperty(block.uuid, 'due_date', journal.id, { entityId: true })
+    await editor.removeProperty('due_date')
     const bulk = await editor.createTag('BulkTag', {
       tagProperties: [
         { name: 'bulk_score', schema: { type: 'number', cardinality: 'one' } },
