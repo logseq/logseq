@@ -188,7 +188,7 @@ let regular_page_title cfg index =
   | Unicode when index mod 9 = 4 ->
       Printf.sprintf "语料 页面 %05d 中文" index
   | Unicode when index mod 9 = 8 ->
-      Printf.sprintf "Corpus emoji %05d 😀👨‍👩‍👧‍👦" index
+      Printf.sprintf "Corpus emoji %05d 😀%s" index (Db_test_util.unicode_sample "family")
   | (Rich | Unicode | Org | Legacy | Malformed) when index mod 17 = 7 ->
       Printf.sprintf "Corpus/Namespace %02d/Leaf %05d" (index mod 23) index
   | _ -> Printf.sprintf "Corpus Page %05d" index
@@ -276,7 +276,7 @@ let tag_reference tag exists relation role =
 let tag_name cfg key =
   match cfg.profile with
   | Unicode ->
-      [| "语料标签"; "混合 mixed 标签"; "表情😀"; "家族👨‍👩‍👧‍👦"; "corpus multi tag" |].(
+      [| "语料标签"; "混合 mixed 标签"; "表情😀"; ("家族" ^ (Db_test_util.unicode_sample "family")); "corpus multi tag" |].(
         random_at cfg.seed 135 key 5)
   | _ ->
       if random_at cfg.seed 135 key 4 = 0 then "corpus multi tag"
@@ -416,8 +416,8 @@ let unicode_text page_index block_index =
      ; "العربية mixed"
      ; "日本語テキスト"
      ; "emoji 😀"
-     ; "family 👨‍👩‍👧‍👦 flag 🇺🇸"
-     ; "combining é marks" |]
+     ; "family " ^ (Db_test_util.unicode_sample "family") ^ " flag " ^ (Db_test_util.unicode_sample "us_flag")
+     ; "combining " ^ (Db_test_util.unicode_sample "e_nfd") ^ " marks" |]
   in
   texts.((page_index + block_index) mod Array.length texts)
 
@@ -439,7 +439,7 @@ let base_title cfg page_index block_index =
   | Rich | Legacy when page_index = 1 && block_index = 0 ->
       base ^ " " ^ repeated_text "very-long-line " 500
   | Unicode when page_index = 1 && block_index = 0 ->
-      base ^ " " ^ repeated_text "中文😀👨‍👩‍👧‍👦 " 600
+      base ^ " " ^ repeated_text ((Db_test_util.unicode_sample "chinese_grin") ^ (Db_test_util.unicode_sample "family") ^ " ") 600
   | _ -> base
 
 let marker_at cfg page_index block_index =
