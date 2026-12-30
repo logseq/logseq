@@ -1212,6 +1212,29 @@ let () =
         let* () = Assert.have_count env books 0 in
         Assert.have_count env block_bullet 1);
 
+    t "remove-icon-from-selected-page-title" (fun env ->
+        let* () = B.new_blocks env [ "plain block" ] in
+        let* () = Util.exit_edit env in
+        let* title = Pw.attr env ".ls-page-title .ls-block" "data-blockid" in
+        let* _ = Api.ls_api_call env "editor.setBlockIcon"
+          [| Api.str (Option.get title); Api.str "emoji"; Api.str "books" |] in
+        let icon = ".ls-page-icon em-emoji[id='books']" in
+        let* () = Pw.wait_for env icon in
+        let* () = Pw.click env ".block-title-wrap:text-is('plain block')" in
+        let* () = K.esc env in
+        let* () = K.shift_arrow_up env in
+        let* () = Assert.have_count env ".ls-page-title .ls-block.selected" 1 in
+        let* () = Assert.have_count env ".ls-block.selected" 2 in
+        let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+        let* () = Pw.click env "[role='menuitem']:has-text('Set icon')" in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let remove = ".ls-icon-picker button[data-action='del']" in
+        let* () = Assert.have_count env remove 1 in
+        let* () = Pw.click env remove in
+        let* () = Assert.have_count env icon 0 in
+        let* _ = Assert.is_visible env ".ls-page-title .ls-block" in
+        Assert.is_visible env ".block-title-wrap:text-is('plain block')");
+
     let remove_from_mixed_selection via env =
       let* () = B.new_blocks env [ "first"; "second" ] in
       let* () = Util.exit_edit env in
