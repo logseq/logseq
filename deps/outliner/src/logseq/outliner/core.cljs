@@ -316,23 +316,32 @@
                                      (:db/ident existing))))
        tx-data])))
 
+(defn- nested-ref-name
+  "Resolve inside out: the indexed name of each enclosing page uses its direct child's UUID."
+  [db page-name]
+  (let [parts (string/split page-name #"(\[\[|\]\])")
+        stack (reduce (fn [stack part]
+                        (cond
+                          (= part page-ref/left-brackets) (conj stack "")
+                          (and (= part page-ref/right-brackets) (> (count stack) 1))
+                          (let [title (peek stack)
+                                id (:block/uuid (ldb/get-page db title))
+                                parent (pop stack)]
+                            (conj (pop parent) (str (peek parent) (page-ref/->page-ref (or id title)))))
+                          :else (conj (pop stack) (str (peek stack) part))))
+                      [""]
+                      parts)]
+    (when (= 1 (count stack)) (peek stack))))
+
 (defn- existing-ref-page
   [db page-name]
   (let [page (ldb/get-page db page-name)]
-    ;; Edited titles store inner refs as UUIDs. Try that indexed name before
-    ;; creating a duplicate or linking to a recycled literal title.
-    (if (and (string/includes? page-name page-ref/left-brackets)
-             (or (nil? page) (ldb/recycled? page)))
-      (let [stored-name (string/replace page-name page-ref/page-ref-without-nested-re
-                                        (fn [[match title]]
-                                          (if-let [id (:block/uuid (ldb/get-page db title))]
-                                            (page-ref/->page-ref id)
-                                            match)))]
-        (or (when (not= stored-name page-name)
-              (let [candidate (ldb/get-page db stored-name)]
-                (when-not (ldb/recycled? candidate) candidate)))
-            page))
-      page)))
+    (or (when (and (string/includes? page-name page-ref/left-brackets)
+                   (or (nil? page) (ldb/recycled? page)))
+          (when-let [stored-name (nested-ref-name db page-name)]
+            (let [candidate (ldb/get-page db stored-name)]
+              (when-not (ldb/recycled? candidate) candidate))))
+        page)))
 
 (defn- resolve-page-ref
   [db ref tag-names]
