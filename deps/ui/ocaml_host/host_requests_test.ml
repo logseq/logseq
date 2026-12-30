@@ -1456,7 +1456,7 @@ let () =
   Hashtbl.replace state.page_sizes 1 (2400., 320.);
   Hashtbl.replace state.page_sizes 2 (240., 360.);
   let frame = Lui_scene.rect 0. 0. 640. 640. in
-  let input = Pdf.handle_input store ~scale:1.
+  let input = Pdf.handle_input store ~scroll_input:Fun.id ~momentum:false ~scale:1.
     ~rect_of:(fun _ -> frame) ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
   let pointer = !Pdf.last_pointer in
   ignore (input (Lui_window.Input.Move (100., 200.)));
@@ -1500,7 +1500,7 @@ let () =
     let top = thumb () in
     check "An overflowing PDF paints a vertical scrollbar" (Option.is_some top);
     let top = Option.get top in
-    let input = Pdf.handle_input store ~scale:1. ~rect_of:(fun _ -> frame)
+    let input = Pdf.handle_input store ~scroll_input:Fun.id ~momentum:false ~scale:1. ~rect_of:(fun _ -> frame)
         ~hit_path:(fun ~x:_ ~y:_ -> [id]) in
     let x = top.x +. top.w /. 2. and bottom = viewport.y +. viewport.h in
     Hashtbl.replace state.page_sizes 1 (1000., 800.);
