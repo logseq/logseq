@@ -282,7 +282,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_desktop_server_test.exe}))
- (libraries logseq_ui_native logseq_native_mcp_runtime mcp-kit str unix threads.posix yojson))
+ (libraries logseq_ui_native core_chats_native logseq_native_mcp_runtime mcp-kit str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)
