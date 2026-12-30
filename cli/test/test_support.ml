@@ -102,7 +102,22 @@ external spawn_sync : string -> string array -> spawn_options -> spawn_result
   = "spawnSync"
 [@@mel.module "child_process"]
 
-let unicode_suffix = {js|中한éعאक्‍ष👩🏽‍💻🇺🇳|js}
+let unicode_sample =
+  let path =
+    Node.Path.join
+      [| Sys.getenv "DUNE_SOURCEROOT"; ".."; "test"; "fixtures"; "unicode.json" |]
+  in
+  let samples =
+    match Node.Fs.readFileAsUtf8Sync path |> parse_json |> Js.Json.decodeObject with
+    | Some samples -> samples
+    | None -> failwith ("Expected a Unicode fixture object in " ^ path)
+  in
+  fun name ->
+    match Option.bind (Js.Dict.get samples name) Js.Json.decodeString with
+    | Some text -> text
+    | None -> failwith ("Missing Unicode string fixture: " ^ name)
+
+let unicode_suffix = unicode_sample "cli_mixed"
 
 (* CJK and Hangul take two columns each, the four following clusters
    one each, the joined emoji and the flag two each. *)

@@ -1352,9 +1352,10 @@ let () =
       expect_equal "mixed text fits" unicode_suffix (truncate unicode_suffix 64);
       expect_int "ascii width" 5 (Cli_text.display_width "Hello");
       expect_int "cjk width" 2 (Cli_text.display_width cjk);
+      let technologist = unicode_sample "woman_technologist" in
       expect_equal "keep joined emoji in two columns"
-        ({js|👩‍💻|js} ^ Cli_platform.Symbols.ellipsis)
-        (truncate {js|👩‍💻xy|js} 3);
+        (technologist ^ Cli_platform.Symbols.ellipsis)
+        (truncate (technologist ^ "xy") 3);
       expect_int "combining width" 1
         (Cli_text.display_width ("e" ^ combining_acute));
       expect_int "latin-1 code point width" 1 (Cli_text.display_width o_umlaut);
@@ -1522,8 +1523,11 @@ let () =
 
   test "CLI parity log truncate preview keeps string length without EDN quotes"
     (fun () ->
-      let joined = Log_types.truncate_preview ~max_len:3
-          (Edn_util.string ({js|A👩🏽‍💻|js} ^ unicode_suffix)) in
+      let joined =
+        Log_types.truncate_preview ~max_len:3
+          (Edn_util.string
+             ("A" ^ unicode_sample "woman_technologist_medium" ^ unicode_suffix))
+      in
       expect_equal "preview stops before a joined emoji" "A" joined.preview;
       let long_value = String.make 50 'a' |> Edn_util.string in
       let long_preview = Log_types.truncate_preview ~max_len:10 long_value in
@@ -7862,8 +7866,8 @@ let () =
       let edn_bytes_path = Node.Path.join [| root; "bytes.edn" |] in
       let sqlite_path = Node.Path.join [| root; "graph.sqlite" |] in
       let db_path = Node.Path.join [| root; "graph.db" |] in
-      let title = ({js|Â£中|js} ^ suffix) in
-      let imported_title = ({js|Â£中|js} ^ suffix ^ {js|é😀x|js}) in
+      let title = unicode_sample "pound_han" ^ suffix in
+      let imported_title = title ^ unicode_sample "accent_grin_x" in
       try
         ignore
           (expect_ok "write edn"
@@ -7887,7 +7891,7 @@ let () =
         expect_equal "edn title" title
           (expect_some "title" (Edn_util.get_string edn_value "title"));
         write_file edn_utf8_path
-          ("{:title \"" ^ ({js|Â£中|js} ^ suffix) ^ {|\u00e9\ud83d\ude00x"}|});
+          ("{:title \"" ^ title ^ {|\u00e9\ud83d\ude00x"}|});
         let edn_utf8_value =
           expect_ok "read utf8 edn"
             (effect_result "read utf8 edn"
