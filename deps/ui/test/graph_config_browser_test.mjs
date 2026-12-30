@@ -1,3 +1,4 @@
+import u from "../../../test/fixtures/unicode.json" with {type: "json"};
 // Run with node --test against a freshly built app served by scripts/serve-static.mjs.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -39,7 +40,7 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
   const identities = async () => {
     const block = await api('get_block', uuid);
     assert.ok(block.pageUuid);
-    for (const name of ['École', 'école', 'E\u0301cole']) {
+    for (const name of ['École', u.ecole, u.uppercase_ecole_nfd]) {
       assert.equal((await api('get_page', name)).uuid, block.pageUuid);
     }
     const tags = block.tags.map(({ title, uuid }) => [title, uuid]).sort();
@@ -56,7 +57,7 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
 test('Zoom titles preserve complete graphemes without changing the block', async t => {
   const { page, insert } = await openGraph(t);
   const prefix = 'a'.repeat(46);
-  const title = prefix + '👩‍💻x';
+  const title = prefix + u.woman_technologist + 'x';
   const { uuid } = await insert(title);
   await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
   await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();

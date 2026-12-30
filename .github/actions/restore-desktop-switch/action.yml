@@ -4,6 +4,9 @@ inputs:
   key:
     description: Full dependency key
     required: true
+  base:
+    description: Exact switch key for builds that compile LUI from source
+    default: ''
   prefix:
     description: Optional prefix for compatible switches
     default: ''
@@ -25,10 +28,10 @@ outputs:
     value: ${{ steps.unpack.outputs.key || steps.cache.outputs.cache-matched-key }}
   cache-hit:
     description: Exact dependency match
-    value: ${{ steps.unpack.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
+    value: ${{ steps.unpack.outputs.key == inputs.key || (inputs.base != '' && steps.unpack.outputs.key == inputs.base) || steps.cache.outputs.cache-hit == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
-    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != inputs.key }}
+    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != (inputs.base || inputs.key) }}
 runs:
   using: composite
   steps:
@@ -37,6 +40,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SWITCH_BASE: ${{ inputs.base }}
         SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}

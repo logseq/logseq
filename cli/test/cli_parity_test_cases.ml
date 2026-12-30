@@ -442,6 +442,109 @@ let () =
       expect_error_code "non numeric id" ":invalid-options"
         (Id_parse.parse_id_string "abc"));
 
+  test "CLI parity id parser enforces positive Int64 bounds" (fun () ->
+      List.iter
+        (fun (raw, expected) ->
+          expect_int64 raw expected
+            (expect_some raw (Id_parse.parse_positive_id raw)))
+        [
+          ("1", 1L);
+          ("+42", 42L);
+          ("007", 7L);
+          ("1_000", 1000L);
+          ("0x2a", 42L);
+          ("0o52", 42L);
+          ("0b101010", 42L);
+          ("0u42", 42L);
+          ("9223372036854775807", Int64.max_int);
+          (String.make 4094 '0' ^ "42", 42L);
+        ];
+      List.iter
+        (fun raw -> expect_none raw (Id_parse.parse_positive_id raw))
+        [
+          "";
+          "0";
+          "-1";
+          "-9223372036854775809";
+          "9223372036854775808";
+          "18446744073709551617";
+          "0x";
+          "0x_2a";
+          " 42";
+          "_1";
+          String.make 4096 '9';
+        ];
+      List.iter
+        (fun raw ->
+          expect_error_code raw "invalid-options" (Id_parse.parse_id_string raw))
+        [ "[1,18446744073709551617]"; "[1,0]"; "[1,-9223372036854775809]" ]);
+
+  test "CLI parity id selectors reject wrapped values before lookup" (fun () ->
+      let removed =
+        expect_parse_ok "typed id" [| "remove"; "page"; "--id=+42" |]
+      in
+      (match removed.command with
+      | Cli_request.Remove (Remove.Parsed_page { id; _ }) ->
+          expect_int64 "typed id" 42L (expect_some "typed id" id)
+      | _ -> fail_test "expected remove page");
+      List.iter
+        (fun argv -> expect_parse_error_code "typed id" "invalid-options" argv)
+        [
+          [| "remove"; "page"; "--id=18446744073709551617" |];
+          [|
+            "upsert";
+            "block";
+            "--target-id=-9223372036854775809";
+            "--content";
+            "X";
+            "--dry-run";
+          |];
+          [| "sync"; "asset"; "download"; "--id"; "--id=18446744073709551617" |];
+          [| "debug"; "pull"; "--id"; "--id=18446744073709551617" |];
+        ];
+      (match
+         Cli_parse.parse
+           (Vec.of_array
+              [| "debug"; "pull"; "--id"; "--id=18446744073709551617" |])
+       with
+      | Error err ->
+          expect_named_contains "id message" err.Error.message
+            "Expected integer between 1 and 9223372036854775807"
+      | Ok _ -> fail_test "expected id error");
+      let stdin_target text =
+        match
+          Cli_parse.parse ~stdin:text (Vec.of_array [| "show"; "--id" |])
+        with
+        | Ok { command = Cli_request.Show (Show.Parsed_show opts); _ } ->
+            Show.resolve_target opts
+        | _ ->
+            fail_test "expected show request";
+            assert false
+      in
+      ignore (expect_ok "stdin vector" (stdin_target "diagnostic\n[1,2]"));
+      List.iter
+        (fun text ->
+          expect_error_code ("stdin " ^ text) "invalid-options"
+            (stdin_target text))
+        [ "18446744073709551617 2"; "diagnostic\n[18446744073709551617,2]" ];
+      let cfg = config ~repo:"demo" () in
+      let build parsed = Remove.build cfg (Global_opts.create ()) parsed in
+      (match
+         build (Remove.Parsed_asset { id_raw = Some "0x2a"; uuid = None })
+       with
+      | Ok (Remove.Remove_asset { target = Selector.Block_id id; _ }) ->
+          expect_int64 "asset id" 42L id
+      | _ -> fail_test "expected asset id");
+      List.iter
+        (fun raw ->
+          expect_error_code "asset id" "invalid-options"
+            (build (Remove.Parsed_asset { id_raw = Some raw; uuid = None })))
+        [ "0"; "18446744073709551617" ];
+      expect_error_code "block id" "invalid-options"
+        (build
+           (Remove.Parsed_block
+              { id_raw = Some "[1,18446744073709551617]"; uuid = None })));
+
   test "CLI parity graph directory names use only standard encoding" (fun () ->
       let padded =
         unicode_text [| 0x00a0 |] ^ "space name" ^ unicode_text [| 0x3000 |]
@@ -1787,6 +1890,34 @@ let () =
       progress "download progress=false"
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
+
+  test "CLI parity parse rejects missing entity selector values" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let reject args =
+        expect_parse_error_code args ":invalid-options" (argv args)
+      in
+      reject "upsert block --id --content X --dry-run";
+      reject "upsert task --id --content X --status todo";
+      reject "upsert block --target-id --target-page Home --content X";
+      reject
+        "upsert task --target-uuid --target-page Home --content X --status todo";
+      reject "upsert block --target-page --content X --dry-run";
+      reject "upsert task --page --content X --status todo";
+      reject "upsert tag --name --id 1";
+      reject "upsert asset --uuid --path /tmp/a";
+      reject "remove page --id --page Home";
+      reject "remove block --uuid --id 1");
+
+  test "CLI parity parse preserves selector controls" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let preserve args = ignore (expect_parse_ok args (argv args)) in
+      preserve "upsert block --content X --dry-run";
+      preserve "upsert block --id 1 --content X";
+      preserve "upsert block --target-page= --content X --dry-run";
+      preserve "upsert block --id 1 --id 2 --content X";
+      preserve "remove page --id 1 -f";
+      preserve "remove asset --id 42";
+      ignore (expect_parse_ok "show id stdin" [| "show"; "--id" |]));
 
   with_unicode test "CLI parity parse supports list tag property task node and asset options"
     (fun suffix ->
@@ -7127,6 +7258,42 @@ let () =
       expect_parse_error_code "graph validate rejects --fields"
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
+
+  test "CLI parity path-specific aliases reject extra positionals" (fun () ->
+      let error_of argv =
+        match Cli_parse.parse (Vec.of_array argv) with
+        | Error err ->
+            Error.code_to_string err.Error.code ^ ": " ^ err.Error.message
+        | Ok _ ->
+            fail_test "expected Error";
+            assert false
+      in
+      let reject name long short =
+        let expected = error_of long in
+        expect_equal name expected (error_of short)
+      in
+      Array.iter
+        (fun (name, long, short) -> reject name long short)
+        [|
+          ( "validate extra",
+            [| "graph"; "validate"; "--fix"; "maybe" |],
+            [| "graph"; "validate"; "-f"; "maybe" |] );
+          ( "validate before",
+            [| "--fix"; "maybe"; "graph"; "validate" |],
+            [| "-f"; "maybe"; "graph"; "validate" |] );
+          ( "validate equals",
+            [| "graph"; "validate"; "--fix=maybe" |],
+            [| "graph"; "validate"; "-f=maybe" |] );
+          ( "remove page extra",
+            [| "remove"; "page"; "--page"; "Home"; "--force"; "maybe" |],
+            [| "remove"; "page"; "--page"; "Home"; "-f"; "maybe" |] );
+        |];
+      List.iter
+        (fun kind ->
+          reject ("list " ^ kind)
+            [| "list"; kind; "--expand"; "maybe" |]
+            [| "list"; kind; "-e"; "maybe" |])
+        [ "page"; "tag"; "property" ]);
 
   with_unicode test "CLI parity zsh completion quotes apostrophes in command descriptions"
     (fun suffix ->
