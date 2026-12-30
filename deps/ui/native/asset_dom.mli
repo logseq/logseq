@@ -64,6 +64,7 @@ val plugin_media_element :
 val preview_images : Wire.t list -> unit
 val apply_lightbox_wheel_anchor : unit -> unit
 val zoom_lightbox_by_wheel :
+  momentum:bool ->
   capture_anchor:(unit -> (unit -> unit) option) -> float -> bool
 val open_image_lightbox :
   numbering:[< `Document_order | `From_clicked ] ->
