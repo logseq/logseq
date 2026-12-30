@@ -93,3 +93,46 @@ let () =
     | _ ->
         Js.Promise.reject
           (Failure "multi-tabs: expected exactly 3 pages"))
+
+let () =
+  Fest.Promise.test "reload recovers when a silent replacement master exits" (fun () ->
+      let* context, browser = Fixtures.open_new_context () in
+      Fixtures.after (fun () -> Playwright.browser_close browser);
+      let* holder = Fixtures.context_open_page context in
+      let env = Env.make holder in
+      let* repo = Pw.eval_js env "(async () => (await logseq.api.get_current_graph()).url)()" in
+      (* Keep the origin but unload the app and its worker. *)
+      let* _ = Playwright.goto holder ~wait_until:"load"
+          (Printf.sprintf "http://localhost:%d/icon.png" Config.port) in
+      let* () = Pw.eval_js_arg env
+          {|async name => {
+            const hold = () => new Promise(acquired =>
+              navigator.locks.request(name, () => new Promise(release => acquired(release))));
+            const waitForWatch = async () => {
+              const deadline = performance.now() + 10000;
+              while (!(await navigator.locks.query()).pending.some(lock => lock.name === name)) {
+                if (performance.now() > deadline) throw Error("No pending watch for " + name);
+                await new Promise(requestAnimationFrame);
+              }
+            };
+            const release = await hold();
+            window.handoff = async () => {
+              await waitForWatch();
+              const replacement = hold();
+              release();
+              const releaseReplacement = await replacement;
+              await waitForWatch();
+              releaseReplacement();
+            };
+          }|} repo in
+      let* page = Playwright.new_page context in
+      let client = Env.make page in
+      let* _ = Pw.navigate client (Fixtures.test_url ()) in
+      (* Neither lock owner acknowledges registration or announces itself. *)
+      let* () = Pw.eval_js env "handoff()" in
+      let* _ = E2e_assert.graph_loaded client in
+      let blocks = [ "saved after failover" ] in
+      let* () = Block.new_blocks client blocks in
+      let* _ = Pw.refresh client in
+      let* _ = E2e_assert.graph_loaded client in
+      Block.assert_blocks_visible client blocks)
