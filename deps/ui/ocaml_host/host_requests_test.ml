@@ -20851,6 +20851,46 @@ let () = with_test_entry (fun () ->
   print_endline "native typed fence newline: OK")
 
 let () =
+  let expect text html expected =
+    let actual = Editor_actions.paste_source_text ~text ~html in
+    if actual <> expected then
+      failwith (Printf.sprintf "Paste %S with %S: expected %S, got %S" text html expected actual)
+  in
+  let reference = "[[changelog]]" in
+  let titles =
+    [ "**What is a [[changelog]]?**"; "[[changelog]]"; "See [[changelog]]"
+    ; "[[changelog]] first"; "*Read [[changelog]]!*"; "~~Old [[changelog]]~~"
+    ; "==New [[changelog]]=="; "**[[changelog]]**"; "更新：[[changelog]]。"
+    ; "[[changelog]] and [[changelog]]"; "[[Release]]: [[changelog]]"; "#[[changelog]]" ]
+  in
+  List.iter (fun title ->
+    let text = "- Content\n    - " ^ title in
+    let rich child = "<ul><li><b>Content</b><ul><li>" ^ child ^ "</li></ul></li></ul>" in
+    let replace rep = Str_util.replace_all title ~pat:reference ~rep in
+    expect text "" text;
+    expect ("- Content\r\n    - " ^ title) "" text;
+    expect text (rich title) ("- **Content**\n\t- " ^ title);
+    expect text (rich (replace "<strong>[[changelog</strong>]]")) text;
+    expect text (rich (replace "changelog")) text)
+    titles;
+  (* Every nonempty formatting span strictly inside or splitting a reference
+     must leave its target intact. A span around the entire link is safe. *)
+  let n = String.length reference in
+  let text = "- " ^ reference in
+  for start = 0 to n - 1 do
+    for stop = start + 1 to n do
+      let html = Printf.sprintf "<p>- %s<em>%s</em>%s</p>"
+        (String.sub reference 0 start) (String.sub reference start (stop - start))
+        (String.sub reference stop (n - stop)) in
+      expect text html (if start = 0 && stop = n then "- *" ^ reference ^ "*" else text)
+    done
+  done;
+  expect "- [[a]] [[b]] [[a]]" "<p>- [[a]] [[b]]</p>" "- [[a]] [[b]] [[a]]";
+  expect "- [[a]] [[b]]" "<p>- [[b]] [[a]]</p>" "- [[a]] [[b]]";
+  expect text "<pre>- [[<b>changelog</b>]]</pre>" "```\n- [[**changelog**]]\n```";
+  print_endline "native outline paste references: OK"
+
+let () =
   List.iter (fun (url, name) ->
     let source = Editor_actions.paste_source_text ~text:url ~html:"" in
     check "Media paste preserves the embed source" (source = "{{" ^ name ^ " " ^ url ^ "}}");

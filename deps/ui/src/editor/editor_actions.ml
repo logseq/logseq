@@ -3535,8 +3535,8 @@ let cut_selection ev =
 (* ---- external paste (handler.paste.cljs/paste-copied-text) ----
 
    text/html runs through the html->markdown port (Html_to_md, the DOM
-   equivalent of extensions/html-parser); the resulting text wins over
-   plain text. A bare pasted url wraps into {{video}}/{{twitter}}.
+   equivalent of extensions/html-parser); prefer it unless it changes
+   outline references. A bare pasted url wraps into {{video}}/{{twitter}}.
    Block-structured text extracts into blocks worker-side; text split
    by blank lines becomes one block per paragraph; anything else is a
    plain text insert. *)
@@ -3690,8 +3690,32 @@ let normalize_clipboard_newlines text =
     loop 0;
     Buffer.contents out
 
-(* the paste payload: html-converted markdown when it yields text, else
-   a macro-wrapped url, else the plain text *)
+(* HTML spans can split [[page]] and put emphasis inside the brackets.
+   Compare occurrences in order, including duplicates and nested names. *)
+let html_changes_outline_refs text markdown =
+  let next s pos =
+    Option.bind (Str_util.index_from s pos "[[") (fun start ->
+      Option.map (fun stop -> start, stop + 2) (Str_util.page_ref_close s (start + 2)))
+  in
+  let rec equal_span i j stop =
+    i = stop || (text.[i] = markdown.[j] && equal_span (i + 1) (j + 1) stop)
+  in
+  let rec changed plain rich =
+    match plain, rich with
+    | None, None -> false
+    | Some (i, stop), Some (j, finish) ->
+        stop - i <> finish - j || not (equal_span i j stop)
+        || changed (next text stop) (next markdown finish)
+    | _ -> true
+  in
+  match next text 0 with
+  | None -> false
+  | Some _ as first ->
+      markdown_blocks text && changed first (next markdown 0)
+      (* A highlighted code sample can look like an outline in plain text. *)
+      && not (String.split_on_char '\n' markdown
+              |> List.exists (fun line -> Str_util.starts_with (ltrim line) "```"))
+
 let paste_source_text ~text ~html =
   let text = normalize_clipboard_newlines text in
   let html_md =
@@ -3700,7 +3724,7 @@ let paste_source_text ~text ~html =
     | _ -> (try Html_to_md.convert html with _ -> None)
   in
   match html_md with
-  | Some s when String.trim s <> "" -> s
+  | Some s when String.trim s <> "" && not (html_changes_outline_refs text s) -> s
   | _ -> (
       if is_url text then
         match wrap_macro_url text with

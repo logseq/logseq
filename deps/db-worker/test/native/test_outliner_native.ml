@@ -5694,8 +5694,71 @@ let test_cut_paste_restores_asset_identity () =
          && Option.map uuid_of (Ldb.ref_ent link "block/link") = Some uuid)
   | _ -> failwith "expected the original asset and one link"
 
+let test_paste_bold_outline_backlinks () =
+  let conn = conn_with_target () in
+  let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let repo = "paste-outline" in
+  let outline link =
+    [ None, "**Content**"
+    ; Some 0, "**What is a " ^ link ^ "?**"
+    ; Some 1, "A " ^ link ^ " is a file."
+    ; Some 0, "**Why keep a " ^ link ^ "?**"
+    ; Some 3, "To track releases."
+    ; Some 0, "**Who needs a " ^ link ^ "?**"
+    ; Some 5, "People do." ]
+  in
+  let text =
+    outline "[[changelog]]"
+    |> List.map (fun (parent, title) ->
+        let indent = match parent with None -> 4 | Some 0 -> 8 | Some _ -> 12 in
+        String.make indent ' ' ^ "- " ^ title)
+    |> String.concat "\n"
+  in
+  Worker_state.set_datascript_conn repo conn;
+  let blocks =
+    Fun.protect ~finally:(fun () -> Worker_state.drop_datascript_conn repo)
+      (fun () ->
+        match await (Dispatcher.invoke "thread-api/paste-extract-blocks"
+          [ Wire.String repo; Wire.String text; Wire.String (uuid_of anchor) ]) with
+        | Wire.Array blocks -> blocks
+        | _ -> Alcotest.fail "Expected extracted blocks")
+  in
+  let opts = Wire.Map
+    [ Wire.Keyword "sibling?", Wire.Bool true
+    ; Wire.Keyword "keep-uuid?", Wire.Bool true
+    ; Wire.Keyword "outliner-op", Wire.Keyword "paste"
+    ; Wire.Keyword "outliner-real-op", Wire.Keyword "paste-text" ] in
+  apply_ops conn [Wire.Array [Wire.Keyword "insert-blocks";
+    Wire.Array [Wire.Array blocks; Wire.Uuid (uuid_of anchor); opts]]];
+  let db = db_of conn in
+  check "one changelog page" (page_count db "changelog" = 1);
+  check "no emphasis in page name" (page_count db "changelog**" = 0);
+  let uuid = uuid_of (Option.get (Ldb.get_page db (String "changelog"))) in
+  let saved = Array.of_list blocks |> Array.map (fun block ->
+    let id = Wire.get_exn "block/uuid" block |> Wire.as_uuid |> Option.get in
+    entity_by_uuid_exn conn id) in
+  let expected = outline (Page_ref.to_page_ref uuid) in
+  Alcotest.(check int) "outline size" (List.length expected) (Array.length saved);
+  List.iteri (fun i (parent, title) ->
+    let block = saved.(i) in
+    Alcotest.(check (option string)) "stored title" (Some title) (ent_title block);
+    Alcotest.(check (list string)) "backlink target"
+      (if List.mem i [1; 2; 3; 5] then [uuid] else []) (ref_uuid_set block);
+    Option.iter (fun p ->
+      check "outline parent" (Ldb.ref_ids block "block/parent" = [saved.(p).id])) parent)
+    expected;
+  let copied = copied_blocks_for db saved.(0) true in
+  paste_copied_tree_bang conn copied anchor
+    { Outliner_core.default_insert_opts with keep_uuid = false };
+  let db = db_of conn in
+  check "copy reuses the original page" (page_count db "changelog" = 1);
+  let page = entity_by_uuid_exn conn uuid in
+  Alcotest.(check int) "four original and four copied backlinks" 8
+    (List.length (Ldb.ref_ents page "block/_refs"))
+
 let copy_paste_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
+  [ Alcotest.test_case "paste-bold-outline-backlinks" `Quick test_paste_bold_outline_backlinks;
+    Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
     Alcotest.test_case "copy-paste-with-keep-uuid-false-duplicates-nested-tree" `Quick test_copy_paste_with_keep_uuid_false_duplicates_nested_tree;
     Alcotest.test_case "copy-paste-into-copied-tree-clones" `Quick test_copy_paste_into_copied_tree_clones;
