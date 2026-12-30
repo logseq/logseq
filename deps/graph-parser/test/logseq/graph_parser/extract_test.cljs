@@ -1,5 +1,5 @@
 (ns logseq.graph-parser.extract-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :as u :refer [sample]]
             [cljs.test :refer [deftest is are]]
             [datascript.core :as d]
             [logseq.graph-parser.extract :as extract]))
@@ -9,7 +9,7 @@
 
 ;; Stuffs should be parsable (don't crash) when users dump some random files
 (deftest page-name-parsing-tests
-  (is (= "探𠮷👩🏽‍💻/עברית" (#'extract/tri-lb-title-parsing "探𠮷👩🏽‍💻___עברית")))
+  (is (= (str u/page-label "/" u/hebrew) (#'extract/tri-lb-title-parsing (str u/page-label "___" u/hebrew))))
   (is (string? (#'extract/tri-lb-title-parsing  "___-_-_-_---___----")))
   (is (string? (#'extract/tri-lb-title-parsing  "_____///____---___----")))
   (is (string? (#'extract/tri-lb-title-parsing  "/_/////---/_----")))
@@ -19,13 +19,13 @@
   (is (string? (#'extract/tri-lb-title-parsing  "dsa&amp&semi;l dsalfjk jkl"))))
 
 (deftest uri-decoding-tests
-  (is (= "中😀e\u0301" (#'extract/safe-url-decode "%E4%B8%AD%F0%9F%98%80e%CC%81")))
+  (is (= u/han-grin-nfd (#'extract/safe-url-decode "%E4%B8%AD%F0%9F%98%80e%CC%81")))
   (is (= (#'extract/safe-url-decode "%*-sd%%%saf%=lks") "%*-sd%%%saf%=lks")) ;; Contains %, but invalid
   (is (= (#'extract/safe-url-decode "%2FDownloads%2FCNN%3AIs%5CAll%3AYou%20Need.pdf") "/Downloads/CNN:Is\\All:You Need.pdf"))
   (is (= (#'extract/safe-url-decode "asldkflksdaf啦放假啦睡觉啦啊啥的都撒娇浪费；dla") "asldkflksdaf啦放假啦睡觉啦啊啥的都撒娇浪费；dla")))
 
 (deftest page-name-sanitization-backward-tests
-  (is (= "中😀/العربية" (#'extract/tri-lb-title-parsing "中😀%2Fالعربية")))
+  (is (= (str u/han-grin "/" u/arabic) (#'extract/tri-lb-title-parsing (str u/han-grin "%2F" u/arabic))))
   (is (= "abc.def.ghi.jkl" (#'extract/tri-lb-title-parsing "abc.def.ghi.jkl")))
   (is (= "abc/def/ghi/jkl" (#'extract/tri-lb-title-parsing "abc%2Fdef%2Fghi%2Fjkl")))
   (is (= "abc%/def/ghi/jkl" (#'extract/tri-lb-title-parsing "abc%25%2Fdef%2Fghi%2Fjkl")))
@@ -120,8 +120,8 @@
                (mapcat #(->> % :block/refs (map :block/name)))
                set))
 
-    ["a.md" "foo:: [[探𠮷👩🏽‍💻]]" {:user-config {:property-pages/enabled? false}}]
-    #{"探𠮷👩🏽‍💻"}
+    ["a.md" (str "foo:: [[" u/page-label "]]") {:user-config {:property-pages/enabled? false}}]
+    #{u/page-label}
 
     ["a.md" "foo:: #bar\nbaz:: #bing" {:user-config {:property-pages/enabled? true}}]
     #{"bar" "bing" "foo" "baz"}
@@ -138,7 +138,7 @@
      - line4"))))))
 
 (deftest extract-file-links-with-formatted-labels
-  (is (= ["探𠮷👩🏽‍💻"] (map :block/name (:block/refs (first (:blocks (extract "note.md" "- [**探𠮷👩🏽‍💻**](a.md)")))))))
+  (is (= [u/page-label] (map :block/name (:block/refs (first (:blocks (extract "note.md" (str "- [**" u/page-label "**](a.md)"))))))))
   (doseq [content ["- [k](a.md)"
                    "- [~~k~~](a.md)"
                    "- [**k**](a.md)"

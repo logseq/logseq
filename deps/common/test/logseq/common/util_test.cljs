@@ -1,12 +1,13 @@
 (ns logseq.common.util-test
-  (:require [clojure.test :refer [deftest are testing is]]
+  (:require [logseq.test-text :as u]
+            [clojure.test :refer [deftest are testing is]]
             [logseq.common.util :as common-util]))
 
 (deftest valid-edn-keyword?
   (are [x y]
        (= (common-util/valid-edn-keyword? x) y)
 
-    ":探𠮷한글👩🏽‍💻" true
+    (str ":" u/rare-han u/hangul u/technologist) true
     ":foo-bar"  true
     ":foo!"     true
     ":foo,bar"  false
@@ -17,7 +18,7 @@
 (deftest extract-file-extension?
   (are [x y]
        (= (common-util/path->file-ext x) y)
-    "العربية/हिन्दी👨‍👩‍👧‍👦.mp3" "mp3"
+    (str u/arabic "/" u/hindi u/family ".mp3") "mp3"
     "foo.bar" "bar"
     "foo"     nil
     "foo.bar.baz" "baz"
@@ -36,7 +37,7 @@
 (deftest url?
   (are [x y]
        (= (common-util/url? x) y)
-    "https://logseq.com/探𠮷🇺🇳" true
+    (str "https://logseq.com/" u/rare-han u/un-flag) true
     "http://logseq.com" true
     "prop:: value" false
     "a:" false))
@@ -45,7 +46,7 @@
   (testing "ensure the result is a valid regex string"
     (are [x]
          (some? (re-find (re-pattern  (common-util/escape-regex-chars x)) x))
-      "[[探𠮷e\u0301👩🏽‍💻]]"
+      (str "[[" u/rare-han u/e-nfd u/technologist "]]")
       "[[page-name]]"
       "end-with-backslash\\"
       "\\[]{}().+*?|$^")))
@@ -54,14 +55,14 @@
   (testing "behaves like subs for in-range indices"
     (are [args y]
          (= (apply common-util/safe-subs args) y)
-      ["中😀e\u0301א" 1 5] "😀e\u0301"
+      [(str u/han-grin-nfd u/aleph) 1 5] u/grin-nfd
       ["hello" 1 3] "el"
       ["hello" 2]   "llo"
       ["hello" 0 5] "hello"))
   (testing "clamps out-of-range indices instead of throwing"
     (are [args y]
          (= (apply common-util/safe-subs args) y)
-      ["中👩🏽‍💻" 1 99] "👩🏽‍💻"
+      [(str u/han u/technologist) 1 99] u/technologist
       ["hello" 0 99]  "hello"
       ["hello" 99 99] ""
       ["hello" 99]    ""))

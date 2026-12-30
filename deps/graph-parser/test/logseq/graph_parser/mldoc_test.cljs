@@ -1,5 +1,5 @@
 (ns logseq.graph-parser.mldoc-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :as u :refer [sample]]
             [cljs.test :refer [testing deftest are is]]
             [logseq.graph-parser.mldoc :as gp-mldoc]
             [logseq.graph-parser.text :as text]))
@@ -8,11 +8,11 @@
 
 (deftest src-test
   (is (= [["Src"
-           {:lines ["中😀e\u0301" "\n"]
+           {:lines [u/han-grin-nfd "\n"]
             :pos_meta {:start_pos 4 :end_pos 15}
-            :full_content "```\n中😀e\u0301\n```"}]
+            :full_content (str "```\n" u/han-grin-nfd "\n```")}]
           {:start_pos 0 :end_pos 18}]
-         (first (gp-mldoc/->edn "```\n中😀e\u0301\n```" md-config))))
+         (first (gp-mldoc/->edn (str "```\n" u/han-grin-nfd "\n```") md-config))))
   (is (= [["Src"
            {:lines [": hello" "\n"],
             :pos_meta {:start_pos 4, :end_pos 12},
@@ -47,8 +47,8 @@
 (deftest md-properties-test
   (are [x y] (= y (get-properties x))
 
-    "property:: [[探𠮷👩🏽‍💻]], [[עברית]]"
-    {:property #{"探𠮷👩🏽‍💻" "עברית"}}
+    (str "property:: [[" u/page-label "]], [[" u/hebrew "]]")
+    {:property #{u/page-label u/hebrew}}
 
     ;; reference values
     "property:: [[foo]], [[bar]]"

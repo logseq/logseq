@@ -1,7 +1,6 @@
-const prefix = process.env.LOGSEQ_TEST_UNICODE === "1"
-  ? "é探𠮷한글かなالعربيةעבריתनमस्तेก้q\u0301👩🏽‍💻🏳️‍🌈🇺🇳"
-  : "";
+const { deps_rich, deps_short } = require("../../test/fixtures/unicode.json");
+const enabled = process.env.LOGSEQ_TEST_UNICODE === "1";
 
-module.exports = text => prefix + text;
+module.exports = text => enabled ? deps_rich + text : text;
 // Keep encoded directory components below the filesystem limit for worker tests.
-module.exports.short = text => prefix ? "探𠮷עברית👩🏽‍💻" + text : text;
+module.exports.short = text => enabled ? deps_short + text : text;
