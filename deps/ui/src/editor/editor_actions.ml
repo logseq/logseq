@@ -2385,7 +2385,9 @@ let selection_forest () =
       (fun (p : Model.page) -> match p.page_uuid with
          | Some uuid ->
              [{ (Model.empty_block ~uuid ~title:p.page_title ~is_page:true) with
-                Model.block_db_id = p.page_db_id; block_children = p.page_blocks }]
+                Model.block_db_id = p.page_db_id
+              ; block_icon = p.page_icon
+              ; block_children = p.page_blocks }]
          | None -> p.page_blocks)
       pages
 
@@ -3589,14 +3591,10 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let index_sub hay needle =
-  let n = String.length hay and m = String.length needle in
-  let rec go i =
-    if i + m > n then None
-    else if String.sub hay i m = needle then Some i
-    else go (i + 1)
-  in
-  go 0
+(* Melange String.sub materializes the whole input before slicing. Scan
+   buffer-scale clipboard text with the shared allocation-free matcher
+   instead of copying the payload once per position. *)
+let index_sub hay needle = Str_util.index_from hay 0 needle
 
 let contains_sub hay needle = index_sub hay needle <> None
 
@@ -3708,20 +3706,23 @@ let paste_source_text ~text ~html =
         | Some outline -> outline
         | None -> text)
 
-let selection_within_link source lo hi =
+let link_selection source lo hi =
   let n = String.length source in
-  let rec scan i start destination =
-    if i >= n then false else
-    match source.[i], start, destination with
-    | '\n', _, _ -> scan (i + 1) None false
-    | '[', None, _ -> scan (i + 1) (Some i) false
-    | ']', Some _, false when Str_util.starts_at source i "](" ->
-        scan (i + 2) start true
-    | ')', Some first, true ->
-        (first <= lo && hi <= i + 1) || scan (i + 1) None false
-    | _ -> scan (i + 1) start destination
+  let rec scan i start =
+    if i >= n || (i > lo && start = None) then `Outside else
+    match source.[i], start with
+    | '\n', _ -> scan (i + 1) None
+    | '[', None -> scan (i + 1) (Some i)
+    | ']', Some first when Str_util.starts_at source i "](" ->
+        (match Str_util.markdown_destination source (i + 2) with
+         | Some (_, stop) ->
+             if i + 2 <= lo && hi <= stop then `Destination
+             else if first <= lo && hi <= stop + 1 then `Link
+             else scan (stop + 1) None
+         | None -> scan (i + 2) None)
+    | _ -> scan (i + 1) start
   in
-  scan 0 None false
+  scan 0 None
 
 let enclosed_at source pos left right =
   let left_len = String.length left and right_len = String.length right in
@@ -3746,9 +3747,12 @@ let paste_editor_text (model : Edit_model.t) ~text ~html =
   | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
   | _ ->
   if String.trim selected <> "" && (text_url || selected_url) then
-    if (text_url && selected_url) || selection_within_link model.source lo hi then text
-    else if selected_url then "[" ^ text ^ "](" ^ selected ^ ")"
-    else "[" ^ selected ^ "](" ^ text ^ ")"
+    match link_selection model.source lo hi with
+    | `Destination when text_url -> Str_util.escape_markdown_destination text
+    | `Destination | `Link -> text
+    | `Outside when text_url && selected_url -> text
+    | `Outside when selected_url -> Str_util.markdown_link ~label:text selected
+    | `Outside -> Str_util.markdown_link ~label:selected text
   else paste_source_text ~text ~html
 
 (* cljs edit-last-block-after-inserted! — after a paste, editing moves to

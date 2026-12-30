@@ -2819,7 +2819,10 @@ let run_views ~registry ~profile ~finish =
        && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
     ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
+    (Render_inline.parse "![Fixture](https://example.invalid/fixture(1).png)after-image-fixture")) in
+  check "A Markdown image keeps the balanced source URL"
+    (List.exists (fun node -> M.string_prop node "url" = Some "https://example.invalid/fixture(1).png")
+      (nodes inline_image));
   check "A Markdown image commits its render transaction and preserves following content"
     (List.exists (fun node -> M.string_prop node "text"=Some "after-image-fixture")
       (nodes inline_image));

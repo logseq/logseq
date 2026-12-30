@@ -23,6 +23,14 @@ val apply_theme : string -> int -> (Ghostty.t -> unit) -> unit
 val input_key : string -> Lui_window.Input.key -> Lui_window.Input.mods -> unit
 val input_text : string -> string -> unit
 val paste : string -> string -> unit
+
+(** Clipboard access belongs to the host platform. The native host installs
+    these operations once at startup; without installation clipboard actions
+    are inert rather than bound to a platform-specific shell backend. *)
+val set_clipboard_io : read:(unit -> string option) -> write:(string -> bool) -> unit
+val paste_clipboard : string -> unit
+val copy_to_clipboard : string -> unit
+
 val focus : string -> bool -> unit
 val scroll_rows : string -> int -> unit
 val scroll_bottom : string -> unit

@@ -44,6 +44,10 @@ let utf16_units s =
 let of_utf16_units units =
   Moji.Utf16.of_units_lossy units |> Moji.Utf16.to_js_string
 
+let search_mapped ~remove_accents s =
+  let key, project = Unicode_common.search_mapped ~remove_accents (Moji.Utf16.of_js_string_lossy s) in
+  Moji.Utf16.to_js_string key, project
+
 let lowercase_source_range s =
   Unicode_common.lowercase_source_range (Moji.Utf16.of_js_string_lossy s)
 

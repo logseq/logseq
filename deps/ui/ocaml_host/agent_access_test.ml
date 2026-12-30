@@ -6,6 +6,7 @@ open J.Util
 
 let source = "11111111-1111-4111-8111-111111111111"
 let selected = "22222222-2222-4222-8222-222222222222"
+let following = "33333333-3333-4333-8333-333333333333"
 let initial =
   {window="window"; generation=1; repo="/not-for-disclosure/private"; workspace=1; focus=3;
    panes=[{id=2; kind="page"; document=Some source}; {id=3; kind="chats"; document=None}];
@@ -72,12 +73,31 @@ let () =
   assert (run ~read_state:(fun () -> other) allowed "getAppContext" [] |> member "selection" = `List []);
   let bounded = session ~root:(Subtree source) [App_read;Graph_read] in
   assert (run bounded "getAppContext" [] |> member "selection" = `List []);
+  let navigated =
+    {initial with
+     panes=List.map (fun pane -> if pane.id = 2 then {pane with document=Some following} else pane) initial.panes;
+     selection=2,[following]; revision=8} in
+  let tracking = session ~root:(Subtree source) [App_read;Graph_read] in
+  let before_move = context_arg tracking in
+  let moved = run ~read_state:(fun () -> navigated) tracking "getAppContext" [] in
+  assert (member "documentId" moved = `String following);
+  assert (member "selection" moved = `List [`String following]);
+  expect "staleContext" (run ~read_state:(fun () -> navigated) tracking "listPanes" before_move);
+  assert (Atomic.get tracking.access.live);
+  assert (List.length (run ~read_state:(fun () -> navigated) tracking "listPanes"
+    ["context", member "context" moved] |> member "panes" |> to_list) = 2);
+  let fixed = session ~principal:Mcp ~root:(Subtree source) [App_read;Graph_read] in
+  expect "staleContext" (run ~read_state:(fun () -> navigated) fixed "getAppContext" []);
+  assert (not (Atomic.get fixed.access.live));
+  let ineligible =
+    {initial with
+     panes=List.map (fun pane -> if pane.id = 2 then {pane with kind="plugin"; document=None} else pane) initial.panes} in
   List.iter (fun changed ->
     let s = session [App_read] in
     expect "staleContext" (run ~read_state:(fun () -> changed) s "getAppContext" []);
     expect "denied" (run s "getAppContext" []))
     [{initial with generation=2}; {initial with window="another"}; {initial with repo="other"};
-     {initial with workspace=2}; {initial with panes=[]}; {initial with enabled=[]}];
+     {initial with workspace=2}; {initial with panes=[]}; ineligible; {initial with enabled=[]}];
   expect "denied" (run ~read_state:(fun () -> reject Denied) read "getAppContext" []);
   expect "cancelled" (run ~valid:(fun () -> false) read "getAppContext" []);
   let after = ref false in

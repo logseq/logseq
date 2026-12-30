@@ -106,6 +106,16 @@ let run path =
        Wire.kw "logseq.property.class/extends", Wire.Set [Wire.kw "logseq.class/Root"];
        Wire.kw "logseq.property/built-in?", Wire.Bool true]]; Wire.Nil; Wire.Nil]);
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+    Wire.Map [Wire.kw "block/uuid", Wire.Uuid "00000000-0000-0000-0000-000000000117";
+      Wire.kw "block/title", Wire.String "portable asset";
+      Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Asset"];
+      Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1;
+      Wire.kw "block/order", Wire.String "a2";
+      Wire.kw "block/parent", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid page_uuid];
+      Wire.kw "block/page", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid page_uuid];
+      Wire.kw "logseq.property.asset/type", Wire.String "png";
+      Wire.kw "logseq.property.asset/checksum", Wire.String "fixture";
+      Wire.kw "logseq.property.asset/size", Wire.Int 42];
     special_page "portable url" "114" "logseq.class/Property"
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/url";
        Wire.kw "logseq.property/type", Wire.kw "url";

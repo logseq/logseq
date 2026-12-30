@@ -218,7 +218,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
-  ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:env.commands_desktop ()))
+  ; commands = (fun () ->
+      let model = Runtime.model () in
+      let hidden = Plugin_slots.navigation () |> List.filter_map (fun (item : Plugin_slots.navigation) ->
+        if item.enabled model then None else Some item.shortcut) in
+      Commands_data.current_table ~desktop:env.commands_desktop ()
+      |> List.filter_map (fun (c : Commands_data.cmd) ->
+           if List.mem c.id hidden then None else Some (cmd_of c)))
   ; plugin_commands =
       (fun () -> List.map cmd_of (Plugin_host.palette_commands ()))
   ; installed_themes = env.installed_themes
@@ -259,15 +265,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; apply_ops =
       (fun ops -> env.task_of (Outliner_ops.apply_and_refresh ops))
   ; refresh_page = (fun () -> ignore (Outliner_ops.refresh_page ()))
-  ; entity_has_prop =
-      (fun ~uuid ~prop ->
+  ; blocks_have_icon =
+      (fun uuids ->
         env.task_of
           (Js.Promise.then_
-             (fun first ->
-               Js.Promise.resolve
-                 (Properties_data.getf (Properties_data.untag first) prop
-                  <> None))
-             (Properties_data.entity_by_uuid uuid)))
+             (fun blocks ->
+               Js.Promise.resolve (List.exists (fun block -> Node_icon.own block <> None) blocks))
+             (Editor_cmds.get_blocks (Runtime.repo ()) uuids)))
   ; open_tag_dialog = Dialogs_state.open_tag
   ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =

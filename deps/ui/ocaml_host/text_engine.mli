@@ -30,7 +30,8 @@ type flow_body = {
   flow_range_table : (int, flow_projection) Hashtbl.t;
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
-  mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
+  mutable title_layout :
+    (float * Lui_text.font * float * int option * Lui_text.layout) option;
   mutable flow_results :
     (float * float * Lui_text.font * float option * int option
      * Lui_paint.text_flow_layout) list;
@@ -55,6 +56,7 @@ type font_cache = {
   fonts : Lui_text.font Int_tbl.t;
   font_specs : font_spec Int_tbl.t;
   font_metrics : Lui_text.metrics Int_tbl.t;
+  line_heights : float option Int_tbl.t;
   mutable last_font : (string option * int * bool * float * Lui_text.font) option;
   mutable font_stamp : (Lui_store.t * int * int) option;
 }

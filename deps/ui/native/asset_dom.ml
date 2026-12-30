@@ -1131,9 +1131,15 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
+let pdf_requires_browser uuid url =
+  let file = uuid ^ ".pdf" in
+  http_media_url url &&
+  not (String.ends_with ~suffix:("/" ^ file) (Uri.path (Uri.of_string url))
+       && local_asset_exists (Runtime.repo ()) file)
+
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
+  | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
@@ -1508,15 +1514,16 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
 
 let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
   let b = Decode.block_of_wire value in
-  let open_local () =
-    if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+  let open_file () =
+    if ext = "pdf" then open_pdf_asset ~shift ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
-      if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
+      if ext = "pdf" && (http_media_url url || Option.is_some (Pdf_assets.external_pdf_path url))
+      then open_file ()
+      else if http_media_url url then Plugin_slots.open_link ~shift url
   | _ ->
-      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_local ()
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_file ()
       else request_asset_download (Runtime.repo ()) uuid
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
@@ -1787,7 +1794,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
             Platform.request_prevent ();
             Platform.request_stop ();
             (match b.block_asset_url with
-             | Some url when http_media_url url -> Platform.open_url url
+             | Some url when pdf_requires_browser uuid url -> Platform.open_url url
              | _ -> !Pdf_state.open_tab uuid)
         | _ -> ())
     [ (if is_pdf then

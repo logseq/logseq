@@ -1542,6 +1542,23 @@ let test_external_paste_text_transforms () =
   eqs "paste text preserves multiline plaintext" "a\n\na"
     (A.paste_source_text ~text:"a\n\na" ~html:"");
   let url = "https://logseq.com" in
+  let prefix = "[Preview](https://example.org/item(1)?next=" in
+  let start = String.length prefix in
+  let inserted, _ = paste_result (prefix ^ "REPLACE)") start (start + 7) ~text:url in
+  eqs "URL paste after a nested parenthesis stays inside its link" url inserted;
+  List.iter (fun suffix ->
+    let target = url ^ suffix in
+    let _, replaced = paste_result ("[x](" ^ url ^ ")") 4 (4 + String.length url) ~text:target in
+    check "replacement destinations round-trip inside a link"
+      (Editor_keys.link_at_caret replaced 1 = Some (`Url target));
+    let _, plain = paste_result url 0 (String.length url) ~text:target in
+    eqs "bare URLs stay plain" target plain;
+    let _, link = paste_result "#123" 0 4 ~text:target in
+    check "pasted destinations round-trip with a hashtag label"
+      (Editor_keys.link_at_caret link 2 = Some (`Url target));
+    let _, tags, _ = Title_refs.scan_title link in
+    check "pasted link label does not become a tag" (tags = []))
+    ["/search?q=foo("; "/search?q=foo)"; "/foo(1)bar"];
   let link = "[logseq](" ^ url ^ ") is awesome" in
   let url_start = 9 and url_end = 9 + String.length url in
   let inserted, result = paste_result link url_start url_end ~text:"logseq" in

@@ -64,7 +64,8 @@ def main():
         prefix = None
     else:
         family = "toolchain-" + os.environ["SWITCH_FAMILY"]
-        prefix = family + os.environ["SWITCH_PREFIX"]
+        switch_prefix = os.environ["SWITCH_PREFIX"]
+        prefix = family + switch_prefix if switch_prefix else None
     key = family + os.environ["SWITCH_KEY"]
     runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
                event=event, per_page=100)["workflow_runs"]

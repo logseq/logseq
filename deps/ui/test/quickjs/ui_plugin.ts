@@ -284,7 +284,22 @@ void logseq.ready(async () => {
     ]) as never
   })
 
-  await logseq.UI.pane({ key: 'study', title: 'Study' }, () => ui.text(text.value))
+  await logseq.UI.registerLayout('pair', {
+    widths: ({ width, count }) => Array(count).fill(width >= 400 ? width / 2 : width),
+    layout({ width, sizes }) {
+      const [a, b] = sizes
+      const side = width >= 400
+      return {
+        height: side ? Math.max(a.height, b.height) : a.height + b.height,
+        frames: [{ x: 0, y: 0, ...a }, { x: side ? a.width : 0, y: side ? 0 : a.height, ...b }],
+      }
+    },
+  })
+  await logseq.UI.pane({ key: 'study', title: 'Study' }, () =>
+    ui.column({ layout: 'pair' }, [
+      ui.column({ height: 37 }, [ui.text(text.value)]),
+      ui.column({ height: 42 }, [ui.text('Notes')]),
+    ]))
   await logseq.UI.popup(
     { key: 'late-popup', title: 'Late popup', width: 0.5, height: 0.5, chrome: 'frameless' },
     () => logseq.ui.text(latePopup.value)

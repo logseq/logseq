@@ -140,7 +140,7 @@ type bullet_threading_config =
   ; threading_color : string option
   }
 
-type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
+type workspace_slot = [ `Column_layout | `Layout | `Sidebar | `Tab | `Answer_footer ]
 
 type request =
   | Get_editing_context
@@ -862,6 +862,7 @@ let command_callback_id ~owner ~slot =
   if slot < 1 || slot > max_callback_slots then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
+let layout_token callback = Printf.sprintf "%d:%d" callback.owner callback.slot
 let valid_surface_key key =
   let valid c =
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
@@ -1810,7 +1811,8 @@ let reply_value = function
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
           "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "Workspace.snapshot"; "Workspace.onChanged";
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout";
+              "Workspace.snapshot"; "Workspace.onChanged";
               "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane";
               "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget";
               "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout";

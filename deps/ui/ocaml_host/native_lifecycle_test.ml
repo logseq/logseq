@@ -1294,3 +1294,40 @@ let () = Native_embed.with_entry_lock (fun () ->
     Ui_services.dom_dispatch_json "ls:toast" (Json.Object ["key", Json.String "unrelated"]);
     pick ["files", Js.Json.JArray [|Js.Json.JObject ["name", Js.Json.JString "note.md"]|]];
     check "A directory retry clears only the import error" (!accepted && !errors = [Some "unrelated"])))
+
+let () =
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{ backend_profile = profile MacOS GenericHost;
+    apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let app = Lui_app.create backend () (fun () _ -> ())
+    (fun _ _ _ -> Lui_elements.column ~width:400 [
+      Lui_elements.column ~height:20 []; Lui_elements.column ~height:20 [] ]) in
+  let callback = Result.get_ok (Plugin_protocol.command_callback_id ~owner:923 ~slot:1) in
+  let calls = ref 0 and clock = ref 0. in
+  let project ~seconds:_ request =
+    incr calls;
+    if !calls = 1 then clock := 0.006;
+    let frame x = Json.Object ["x", Number x; "y", Number 0.; "width", Number 200.; "height", Number 20.] in
+    match Json.get "method" request with
+    | Some (String "widths") -> Some (Json.Array [| Number 200.; Number 200. |])
+    | _ -> Some (Json.Object ["height", Number 20.; "frames", Array [|frame 0.; frame 200.|]]) in
+  let uninstall = Plugin_layout.install callback ~project in
+  Fun.protect ~finally:(fun () -> uninstall (); ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let layout = Lui_layout.create () in
+    let budget = Plugin_layout.create ~now:(fun () -> !clock) in
+    let parent = List.find (fun id -> List.length (Lui_store.child_ids store id) = 2)
+        (Lui_store.preorder store) in
+    let right = List.nth (Lui_store.child_ids store parent) 1 in
+    Lui_layout.set_custom_layout_provider layout (Some (fun id ->
+      if id <> parent then None else Some {
+        Lui_layout.sizing = (fun _ -> Lui.Custom_layout.Constrained);
+        algorithm = (fun _ -> Plugin_layout.algorithm budget (Plugin_protocol.layout_token callback)) }));
+    let invalidations = ref 0 in
+    let frame () =
+      Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations; Lui_layout.invalidate layout) budget;
+      Lui_layout.sync ~width:400. ~height:200. layout store;
+      (Option.get (Lui_layout.rect layout right)).x in
+    check "budget fallback stacks children" (frame () = 0.);
+    check "same-width frame retries skipped placement" (frame () = 200.);
+    check "retry reuses completed widths and settles" (frame () = 200. && !calls = 2 && !invalidations = 1))

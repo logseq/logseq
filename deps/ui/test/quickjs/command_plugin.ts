@@ -51,9 +51,10 @@ void logseq.ready(async () => {
     await editor.addTagExtends(tag.uuid, parent.uuid)
     await editor.removeTagExtends(tag.uuid, parent.uuid)
     await editor.addTagProperty(tag.uuid, 'rating')
+    const blockId = (await editor.getBlock(block.uuid))!.id!
     stopWindow = await logseq.DB.watchQuery({
       query: '[:find ?e ?title :in $ ?e :where [?e :block/title ?title]]',
-      inputs: [(await editor.getBlock(block.uuid))!.id!], limit: 1,
+      inputs: [blockId], limit: 1,
     }, update => {
       if (windowUpdates === 0 && (!update.reset || update.rows[0]?.[1] !== 'plain title'))
         throw Error('initial query projection')
@@ -100,6 +101,36 @@ void logseq.ready(async () => {
       const fields = await editor.getBlockProperties(block.uuid)
       if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
     }
+    await editor.upsertProperty('scheduled_at', { type: 'datetime', cardinality: 'one' })
+    const scheduledMs = 1735430400000
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', scheduledMs)
+    const dtFields = await editor.getBlockProperties(block.uuid)
+    if (dtFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs)
+      throw Error('missing datetime value')
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', [scheduledMs + 1])
+    const updatedFields = await editor.getBlockProperties(block.uuid)
+    if (updatedFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs + 1)
+      throw Error('datetime array assignment failed')
+    await editor.removeBlockProperty(block.uuid, 'scheduled_at')
+    await editor.removeProperty('scheduled_at')
+    for (const [type, suffix] of [['date', '113'], ['asset', '117']] as const) {
+      const target = await editor.getBlock(`00000000-0000-0000-0000-000000000${suffix}`)
+      if (!target?.id) throw Error('missing ' + type + ' fixture')
+      const key = 'example-' + type
+      await editor.upsertProperty(key, { type, cardinality: 'one' })
+      try {
+        await editor.upsertBlockProperty(block.uuid, key, target.id + 0.5, { entityId: true })
+        throw Error('accepted fractional ' + type + ' ID')
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'Invalid_request') throw error
+      }
+      await editor.upsertBlockProperty(block.uuid, key, target.id, { entityId: true })
+      const stored = await logseq.DB.q(
+        `[:find ?v . :in $ ?b :where [?b :plugin.property.command-probe/${key} ?v]]`, blockId
+      )
+      if (stored !== target.id) throw Error('wrong ' + type + ' reference')
+      await editor.removeProperty(key)
+    }
     const bulk = await editor.createTag('BulkTag', {
       tagProperties: [
         { name: 'bulk_score', schema: { type: 'number', cardinality: 'one' } },
@@ -118,6 +149,44 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!builtinRejected) throw Error('built-in tag mutation allowed')
+    const taskTag = await editor.getTag(':logseq.class/Task')
+    if (!taskTag?.uuid) throw Error('missing built-in Task tag')
+    await editor.addBlockTag(block.uuid, taskTag.uuid)
+    if (!(await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not attached')
+    await editor.removeBlockTag(block.uuid, taskTag.uuid)
+    if ((await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not removed')
+    const privateTagAddRejected = await editor
+      .addBlockTag(block.uuid, ':logseq.class/Journal')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagAddRejected) throw Error('private built-in tag attach allowed')
+    const privateTagRemoveRejected = await editor
+      .removeBlockTag(page.uuid, ':logseq.class/Page')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagRemoveRejected) throw Error('private built-in tag detach allowed')
+    for (const structural of [':logseq.class/Comments', ':logseq.class/Comment', ':logseq.class/Code-block']) {
+      const addRejected = await editor
+        .addBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!addRejected) throw Error('structural built-in tag attach allowed: ' + structural)
+      const removeRejected = await editor
+        .removeBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!removeRejected) throw Error('structural built-in tag detach allowed: ' + structural)
+    }
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })

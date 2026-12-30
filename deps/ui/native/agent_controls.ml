@@ -7,16 +7,27 @@ let tr = I18n.t
 let hint value =
   text ~font_size:"0.8125rem" ~foreground:Ui_components.control_secondary ~value []
 
+let truncate_title title =
+  Ui_unicode.truncate_utf16 title (Ui_unicode.utf16_budget 38)
+
+let pane_label layout id =
+  match Layout_model.find_leaf id (Layout_model.active layout).root with
+  | None -> I18n.t "agent-access/pane-missing"
+  | Some leaf ->
+      let title =
+        Pane_content.payload_title (Pane_items.find_item leaf.leaf_id) leaf.payload
+        |> truncate_title in
+      let total = Layout_model.leaf_count layout in
+      match Layout_model.column_index layout id with
+      | Some index when total > 1 ->
+          I18n.tf "agent-access/pane-position"
+            [title; string_of_int (index + 1); string_of_int total]
+      | _ -> title
+
 let pane_name id =
-  let label = I18n.t1 "agent-access/pane" (string_of_int id) in
   match !Layout_state.st_ref with
-  | None -> label
-  | Some st ->
-      match Layout_model.find_leaf_in (Runtime.signal_get st.layout) id with
-      | Some leaf ->
-          let title = Pane_content.payload_title None leaf.payload in
-          label ^ " · " ^ Ui_unicode.truncate_utf16 title (Ui_unicode.utf16_budget 38)
-      | None -> label
+  | None -> I18n.t "agent-access/pane-missing"
+  | Some st -> pane_label (Runtime.signal_get st.layout) id
 
 let checkbox ~key ~label state =
   Ui_components.checkbox ~key ~accessibility_identifier:("agent-" ^ key)
@@ -34,7 +45,8 @@ let source_picker source =
       column ~gap:3 (List.map (fun (leaf : Layout_model.leaf) ->
         let key = "source-" ^ string_of_int leaf.leaf_id in
         Ui_components.button ~key ~accessibility_identifier:("agent-" ^ key)
-          ~variant:`ghost ~size:`sm ~text_alignment:`start ~text:(pane_name leaf.leaf_id)
+          ~variant:`ghost ~size:`sm ~text_alignment:`start
+          ~text:(reactive (fun _gen -> pane_label layout leaf.leaf_id) (Signal.value st.gen))
           ~icon_signal:(reactive (fun selected ->
             `app (if selected = Some leaf.leaf_id then "circle-check" else "circle"))
             (Signal.value source))
@@ -119,15 +131,28 @@ let view principal ~on_grant =
             Js.Promise.resolve ()))
       with Reject Denied -> Signal.set status (tr "agent-access/choose-document")
          | Reject _ -> Signal.set status (tr "agent-access/unavailable") in
+    let subtree_key = if chat then "agent-access/chat-subtree" else "agent-access/subtree" in
     let grant_row (s : A.session) =
       let key = "revoke-" ^ s.id in
       let lifetime = if s.once then tr (if chat then "agent-access/chat-once" else "agent-access/single")
         else tr "agent-access/session" in
       column ~gap:3 ~padding_vertical:6
         [(match s.pending with None -> spacer [] | Some a -> confirmation s a);
-         text ~font_weight:550 ~value:(pane_name s.access.source.id ^ " · " ^ lifetime) [];
+         (match principal, s.access.source.document, !Layout_state.st_ref with
+          | Mcp, Some uuid, _ ->
+              let payload = if s.access.source.kind = "block" then Layout_model.Block uuid
+                else Layout_model.Page uuid in
+              let title = truncate_title (Pane_content.payload_title None payload) in
+              text ~font_weight:550 ~value:(title ^ " · " ^ lifetime) []
+          | Chats _, _, Some st ->
+              text ~font_weight:550
+                ~value:(reactive (fun layout _gen ->
+                  pane_label layout s.access.source.id ^ " · " ^ lifetime)
+                  (Signal.value st.layout) (Signal.value st.gen)) []
+          | _ ->
+              text ~font_weight:550 ~value:(pane_name s.access.source.id ^ " · " ^ lifetime) []);
          if allows s.access Graph_read then
-           hint (tr (match s.access.root with Whole_graph -> "agent-access/graph-wide" | Subtree _ -> "agent-access/subtree"))
+           hint (tr (match s.access.root with Whole_graph -> "agent-access/graph-wide" | Subtree _ -> subtree_key))
          else spacer [];
          hint (String.concat " · " (List.map scope s.access.permissions));
          action ~variant:`outline key (tr "agent-access/revoke")
@@ -143,7 +168,7 @@ let view principal ~on_grant =
        if_ ~test:(Signal.value graph)
          (column ~margin_left:18 ~gap:4
            [checkbox ~key:"whole" ~label:(tr "agent-access/graph-wide") whole;
-            if_ ~test:(reactive not (Signal.value whole)) (hint (tr "agent-access/subtree"));
+            if_ ~test:(reactive not (Signal.value whole)) (hint (tr subtree_key));
             checkbox ~key:"write" ~label:(tr "agent-access/write") write]);
        checkbox ~key:"navigate" ~label:(tr "agent-access/focus") navigate;
        checkbox ~key:"once" ~label:(tr (if chat then "agent-access/chat-once" else "agent-access/once")) once;
