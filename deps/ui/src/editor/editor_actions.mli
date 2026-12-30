@@ -120,7 +120,7 @@ val move_children_ops : Model.block -> string -> Wire.t list
 val is_parent_of : Model.block -> string -> bool
 val same_parent : String.t -> String.t -> bool
 val boundary_merge_allowed : Model.block -> Model.block -> bool
-val merge_source : string -> string -> string * int
+val merge_source : markup:bool -> string -> string -> string * int
 val can_backspace_optimistically : String.t -> bool
 val move_children_except_ops : Model.block -> string -> string -> Wire.t list
 val merge_next : repeat:bool -> String.t -> unit
