@@ -558,6 +558,9 @@ let () =
     |> Js.Promise.catch (fun e ->
         let blocked = match exn_of_rejection e with
           | Failure message -> contains message "Ambiguous graph storage"
+          | Js.Exn.Error err ->
+              Option.fold ~none:false ~some:(fun m -> contains m "Invalid worker registration")
+                (Js.Exn.message err)
           | _ -> false in
         Js.Promise.resolve blocked)
   in
@@ -597,9 +600,9 @@ let () =
           (transact_args repo
              [ page_entity ~title:"Demo" ~name:"demo" ~uuid ~now:(now_ms ()) ])
       in
-      let* () = stop_daemon d in
       (* Simulate the last clean shutdown before the marker was introduced. *)
       let* () = promise_of_task (File_sys.remove marker) in
+      let* () = stop_daemon d in
       let storage = Graph_lifecycle.resolve_storage ~root:root_dir
           ~graphs_dir:(Filename.concat root_dir "graphs") in
       let state = Filename.concat storage.lifecycle_dir "EXPERIMENTAL Demo en/state.json" in

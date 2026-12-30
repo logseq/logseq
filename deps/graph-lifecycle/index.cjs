@@ -195,6 +195,35 @@ function runtimeFile(ctx, ticket) {
   if (!/^[\w-]+$/.test(ticket)) fail('Invalid admission ticket');
   return path.join(ctx.dir, `runtime-${ticket}.json`);
 }
+// Verify before cleanup discards the previous worker. A preserved mtime
+// alone cannot distinguish the original database from a restored copy.
+function verifyPlainGraph(ctx, current, { opening, handle } = {}) {
+  if (current.phase !== 'available') return;
+  if (!/ [0-9A-F]/.test(ctx.repo) || path.basename(ctx.graphDir) !== ctx.repo) return;
+  const marker = path.join(ctx.graphDir, '.logseq-utf8-key');
+  const db = path.join(ctx.graphDir, 'db.sqlite');
+  if (fs.existsSync(marker) || !fs.existsSync(db)) return;
+  const lock = handle || acquireOwnership(ctx);
+  try {
+    const record = current.workers.length === 1 && current.workers[0];
+    const previous = record && readRuntime(ctx, record);
+    if (previous?.phase === 'closed' && Number.isSafeInteger(previous.port) && previous.port > 0) {
+      const closed = fs.lstatSync(runtimeFile(ctx, record.ticket), { bigint: true });
+      const dir = fs.lstatSync(ctx.graphDir, { bigint: true });
+      const file = fs.lstatSync(db, { bigint: true });
+      const unchanged = st => st.mtimeNs <= closed.mtimeNs && st.ctimeNs <= closed.mtimeNs;
+      if (closed.isFile() && fs.lstatSync(ctx.dir).isDirectory() && fs.lstatSync(ctx.stateFile).isFile()
+          && dir.isDirectory() && file.isFile() && unchanged(dir) && unchanged(file)) {
+        fs.writeFileSync(marker, ctx.repo, { flag: 'wx' });
+        return;
+      }
+    }
+    if (opening) throw new Error(`Ambiguous graph storage at ${ctx.graphDir}. Verify the original graph and restore from a verified copy.`);
+  } finally {
+    if (!handle) lock.release();
+  }
+}
+
 async function admit({ storage, repo, ticket, generation, owner }) {
   const ctx = context(storage, repo);
   if (!owner) fail('Worker owner is required');
@@ -214,7 +243,7 @@ async function admit({ storage, repo, ticket, generation, owner }) {
     const handle = acquireOwnership(ctx);
     try {
       if (!record) {
-        await cleanup(ctx, current, previous);
+        await cleanup(ctx, current, previous, { opening: true, handle });
         record = runtimeRecord({ ...ctx, ticket: id(), generation: current.generation, pid: process.pid, owner,
           'ownership-protocol': PROTOCOL });
         current.workers = [record];
@@ -668,7 +697,8 @@ async function stopOutdatedWorkers(storage, revision, repo) {
   if (errors.length) throw new AggregateError(errors, `Outdated worker cleanup failed: ${errors.map(error => error.message).join('; ')}`);
   return results.flatMap(result => result.value);
 }
-async function cleanup(ctx, current, targets) {
+async function cleanup(ctx, current, targets, options) {
+  verifyPlainGraph(ctx, current, options);
   for (const root of new Set([ctx.root, ...targets.map(target => target.root)]))
     await removeEntries(root, targets);
   for (const target of targets) {
@@ -856,7 +886,7 @@ async function startGraph({ storage, repo, script, binary, owner = 'cli', create
       if (previous && !existing) fail('Worker stopped before becoming ready', 'server-start-failed');
       // Retire only the verified worker and register its successor under the same lease.
       for (const target of targets) await terminate(ctx, target, false, target === existing);
-      await cleanup(ctx, current, targets);
+      await cleanup(ctx, current, targets, { opening: true });
       const ticket = id();
       const workerArgs = ['--repo', `logseq_db_${ctx.repo}`, '--root-dir', ctx.root, '--graphs-dir', ctx.graphsDir, '--lifecycle-dir', ctx.lifecycleDir, '--owner-source', owner,
         '--admission-ticket', ticket, '--graph-generation', current.generation];
