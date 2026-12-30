@@ -706,7 +706,6 @@
     "shared-cache-token"
   ],
   "test/native/test_publishing_native.ml": [
-    "Café 搜索",
     "Linked page content",
     "Nested published child",
     "Parent",
@@ -925,7 +924,6 @@
     "which team is Manu in?"
   ],
   "test/test_platform_native.ml": [
-    "bye 中",
     "going away"
   ],
   "test/test_query_melange.ml": [
