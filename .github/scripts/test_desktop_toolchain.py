@@ -463,6 +463,30 @@ class CompilerToolchainTest(unittest.TestCase):
                     self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if artifact == exact else "")
 
 
+class DesktopJavaScriptTest(unittest.TestCase):
+    def test_both_installs_must_succeed(self):
+        script = Path(__file__).resolve().with_name("desktop-js.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            pnpm = Path(tmp, "pnpm")
+            pnpm.write_text("""#!/usr/bin/env bash
+if [[ $1 == --dir ]]; then
+  touch ui
+  exit "$UI_STATUS"
+fi
+touch root
+exit "$ROOT_STATUS"
+""")
+            pnpm.chmod(0o755)
+            for root, ui in [(0, 0), (1, 0), (0, 2), (1, 2)]:
+                with self.subTest(root=root, ui=ui):
+                    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                               ROOT_STATUS=str(root), UI_STATUS=str(ui))
+                    result = subprocess.run(["bash", script], cwd=tmp, env=env)
+                    self.assertEqual(result.returncode, ui or root)
+                    for marker in ("root", "ui"):
+                        Path(tmp, marker).unlink()
+
+
 class ArchiveToolchainTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -472,9 +496,10 @@ class ArchiveToolchainTest(unittest.TestCase):
         for path in self.files:
             path.parent.mkdir()
 
-    def archive(self, operation, *, check=True):
+    def archive(self, operation, *, check=True, omit_sources=False):
         script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
-        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux",
+                   OMIT_OPAM_SOURCES=str(omit_sources).lower())
         return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
                               check=check, capture_output=True)
 
@@ -491,6 +516,23 @@ class ArchiveToolchainTest(unittest.TestCase):
             self.archive("restore")
             for path in self.files:
                 self.assertEqual(path.read_text(), version)
+
+    def test_installed_only_restore_preserves_full_archive(self):
+        switch = self.files[1].parent
+        source = switch / ".opam-switch/sources/dune/source.ml"
+        installed = switch / "lib/dune/sources/installed.ml"
+        for path in (source, installed):
+            path.parent.mkdir(parents=True)
+            path.write_text("package")
+        self.save_and_clear("original")
+        self.archive("restore", omit_sources=True)
+        self.assertFalse(source.exists())
+        self.assertEqual(installed.read_text(), "package")
+        for path in self.files:
+            self.assertEqual(path.read_text(), "original")
+            shutil.rmtree(path.parent)
+        self.archive("restore")
+        self.assertEqual(source.read_text(), "package")
 
     def test_restore_preserves_an_existing_switch(self):
         self.save_and_clear("original")
