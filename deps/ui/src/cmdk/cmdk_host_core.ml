@@ -218,7 +218,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
-  ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:env.commands_desktop ()))
+  ; commands = (fun () ->
+      let model = Runtime.model () in
+      let hidden = Plugin_slots.navigation () |> List.filter_map (fun (item : Plugin_slots.navigation) ->
+        if item.enabled model then None else Some item.shortcut) in
+      Commands_data.current_table ~desktop:env.commands_desktop ()
+      |> List.filter_map (fun (c : Commands_data.cmd) ->
+           if List.mem c.id hidden then None else Some (cmd_of c)))
   ; plugin_commands =
       (fun () -> List.map cmd_of (Plugin_host.palette_commands ()))
   ; installed_themes = env.installed_themes
