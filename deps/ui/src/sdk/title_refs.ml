@@ -26,6 +26,10 @@ let source_ranges title =
   let n = String.length title in
   let rec inline_code i stop ranges =
     if i >= stop then ranges
+    else if Str_util.starts_at title i "[[" then
+      match find_close title (i + 2) with
+      | Some j when j < stop -> inline_code (j + 2) stop ranges
+      | _ -> ranges
     else if title.[i] <> '`' then inline_code (i + 1) stop ranges
     else
       match String.index_from_opt title (i + 1) '`' with
