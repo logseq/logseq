@@ -8149,8 +8149,9 @@ let test_independent_concurrent_property_writes_merge () =
         in
         let set_value conn block_uuid property_title value =
           let ops =
-            Printf.sprintf "[[:set-block-property [%s :%s %S]]]"
-              (uuid_lit block_uuid) (ident conn property_title) value
+            Printf.sprintf "[[:set-block-property [%s :%s %s]]]"
+              (uuid_lit block_uuid) (ident conn property_title)
+              (Ds_wire.edn_of_transit (Wire.String value))
           in
           ignore
             (Outliner_op.apply_ops conn (edn_wire ops)
@@ -8612,8 +8613,8 @@ module History_preservation = struct
       let define = if create then Printf.sprintf
           "[:upsert-property [:%s {:logseq.property/type :string :db/cardinality :db.cardinality/one} {:property-name \"Priority\"}]]"
           ident else "" in
-      let ops = Printf.sprintf "[%s [:set-block-property [%s :%s %S]]]"
-          define (uuid_lit uuid) ident value in
+      let ops = Printf.sprintf "[%s [:set-block-property [%s :%s %s]]]"
+          define (uuid_lit uuid) ident (Ds_wire.edn_of_transit (Wire.String value)) in
       ignore (Outliner_op.apply_ops conn (edn_wire ops)
         (wire_map ["gen-undo-ops?", Wire.Bool (conn == a)])) in
     with_test_repos
