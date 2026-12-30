@@ -152,7 +152,6 @@ jobs:
         with:
           node-version: '22'
           cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
-      - uses: ./.github/actions/setup-query-sci
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -341,6 +340,9 @@ jobs:
           path: &dune-path ${{ runner.temp }}/native-build
           key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ github.sha }}
           restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
+      - uses: ./.github/actions/setup-query-sci
+        with:
+          cache-read-only: ${{ steps.dune.outputs.cache-matched-key != '' }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v6
