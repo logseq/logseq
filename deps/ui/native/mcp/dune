@@ -15,10 +15,6 @@
    idna.intranges
    idna.tables
    idna
-   domain-name
-   macaddr
-   ipaddr
-   ptime
    ecma-regex
    mcp-kit.jsonschema-core
    mcp-kit.jsonschema-validation

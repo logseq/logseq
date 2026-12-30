@@ -8,8 +8,6 @@
  (embed_in_plugin_libraries
    spawn
    fmt
-   logs
-   ptime
    ptime.clock
    ptime.clock.os
    mirage-ptime
@@ -17,9 +15,6 @@
    gmap
    ohex
    asn1-combinators
-   domain-name
-   macaddr
-   ipaddr
    kdf.hkdf
    kdf.pbkdf
    mirage-crypto-ec
