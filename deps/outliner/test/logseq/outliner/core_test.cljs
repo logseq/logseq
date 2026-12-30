@@ -165,17 +165,27 @@
       (is (ldb/recycled? (ldb/get-page after older))))))
 
 (deftest pasted-nested-ref-resolves-each-enclosing-page
-  (doseq [literal-middle? [true false]]
-    (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
-          [_ inner] (outliner-page/create! conn "C" {})
-          [_ literal] (outliner-page/create! conn "B [[C]]" {})
-          middle (if literal-middle?
-                   literal
-                   (do (outliner-page/delete! conn literal)
-                       (second (outliner-page/create! conn (str "B [[" inner "]]") {}))))
-          [_ outer] (outliner-page/create! conn (str "A [[" middle "]]") {})]
-      (check-pasted-ref @conn "[[A [[B [[C]]]]]]" outer))))
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
+        [_ inner] (outliner-page/create! conn "C" {})
+        [_ literal] (outliner-page/create! conn "B [[C]]" {})
+        [_ stored] (outliner-page/create! conn (str "B [[" inner "]]") {})
+        [_ first-page] (outliner-page/create! conn (str "A [[" literal "]]") {})
+        [_ second-page] (outliner-page/create! conn (str "D [[" stored "]]") {})
+        [_ both] (outliner-page/create! conn (str "E [[" literal "]] and [[" stored "]]") {})]
+    (check-pasted-ref @conn "[[A [[B [[C]]]]]]" first-page)
+    (let [after (check-pasted-ref @conn "[[D [[B [[C]]]]]]" second-page)]
+      (is (empty? (page-uuids-named after "D [[B [[C]]]]"))))
+    (check-pasted-ref @conn "[[E [[B [[C]]]] and [[B [[C]]]]]]" both)
+    (outliner-page/delete! conn literal)
+    (check-pasted-ref @conn "[[D [[B [[C]]]]]]" second-page)))
+
+(deftest pasted-nested-ref-keeps-resolved-descendants-without-a-middle-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
+        [_ inner] (outliner-page/create! conn "C" {})
+        [_ outer] (outliner-page/create! conn (str "A [[B [[" inner "]]]]") {})]
+    (check-pasted-ref @conn "[[A [[B [[C]]]]]]" outer)))
 
 (deftest insert-blocks-reuses-page-created-after-reference-parsing
   (let [conn (db-test/create-conn-with-blocks
