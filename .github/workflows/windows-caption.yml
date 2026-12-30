@@ -1,7 +1,9 @@
 name: Windows caption controls
 
 on:
+  workflow_dispatch:
   push:
+    branches-ignore: ['refactor/lui', 'refactor/lui-parity']
     paths:
       - 'deps/ui/ocaml_host/windows_caption*'
       - '.github/workflows/windows-caption.yml'

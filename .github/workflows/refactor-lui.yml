@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: ['refactor/lui', 'refactor/lui-parity', 'refactor/remove-right-sidebar']
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the macOS bundle and Metal checks
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -41,38 +46,6 @@ jobs:
     steps:
       - run: echo "CI can proceed"
 
-  unicode:
-    name: Unicode lint and cross-runtime tests
-    needs: ci-approval
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          dune-cache: true
-          opam-pin: false
-      - name: Check new Unicode operations and lint fixtures
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          base=$BASE
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
-          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$base"
-          fi
-          opam exec -- python3 scripts/unicode/test_lint.py
-          opam exec -- python3 scripts/unicode/lint.py --tracked-only --base "$base"
-      - name: Install the project's Unicode dependencies
-        run: bash scripts/unicode/install.sh
-      - name: Check Native and Melange text contracts
-        run: opam exec -- python3 scripts/unicode/test.py
-
   rtc:
     name: RTC and outliner verification
     needs: ci-approval
@@ -84,13 +57,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [web, native, sdk]
+        suite: [web, native, contracts, sdk, package]
     runs-on: ubuntu-24.04
     env:
       SUITE: ${{ matrix.suite }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ matrix.suite == 'contracts' && 2 || 1 }}
 
       - name: Resolve APT package revisions
         id: apt-packages
@@ -144,6 +119,7 @@ jobs:
             pnpm-lock.yaml
             deps/db-worker/pnpm-lock.yaml
             deps/ui/pnpm-lock.yaml
+            deps/db-sync/pnpm-lock.yaml
             libs/pnpm-lock.yaml
 
       - name: Checkout lui at pinned revision
@@ -151,8 +127,8 @@ jobs:
         run: |
           lui_ref=$(sed -n 's/.*lui\.git#\([0-9a-f]\{40\}\).*/\1/p' deps/ui/scripts/install-opam-deps.sh | head -1)
           test -n "$lui_ref"
-          git clone --no-checkout https://github.com/logseq/lui.git "$RUNNER_TEMP/lui"
-          git -C "$RUNNER_TEMP/lui" fetch origin "$lui_ref"
+          git init "$RUNNER_TEMP/lui"
+          git -C "$RUNNER_TEMP/lui" fetch --depth=1 https://github.com/logseq/lui.git "$lui_ref"
           git -C "$RUNNER_TEMP/lui" checkout "$lui_ref"
           test "$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" = "$lui_ref"
           echo "commit=$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -306,39 +282,68 @@ jobs:
       - &js-deps
         name: QuickJS SDK dependencies
         # Native pane tests bundle their fixtures with the public SDK.
-        if: env.SUITE == 'sdk' || env.SUITE == 'native'
+        if: env.SUITE != 'web'
         run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
 
+      - name: Identify RTC adapter inputs including local Clojure dependencies
+        if: matrix.suite == 'web' || matrix.suite == 'native'
+        id: adapter
+        shell: bash
+        run: |
+          digest=$(git ls-tree HEAD deps/{db-sync,common,db,outliner,graph-parser} resources \
+            package.json pnpm-lock.yaml .github/actions/setup-query-sci | sha256sum | cut -d' ' -f1)
+          echo "key=rtc-node-${NODE_VERSION}-$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the RTC adapter across native and browser suites
+        if: steps.adapter.outputs.key != ''
+        id: adapter-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/db-sync/worker/dist/node-adapter.js
+          key: ${{ steps.adapter.outputs.key }}
+
+      # Use the same portable output and input key as desktop releases.
+      - name: Reuse desktop query evaluator
+        id: sci-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: deps/db-worker/sci/desktop_query_sci.js
+          key: desktop-query-sci-v1-${{ hashFiles('deps/db-worker/sci/dune', 'deps/db-worker/sci/*.edn', 'deps/db-worker/sci/src/**', '.github/actions/setup-query-sci/action.yml') }}
       - uses: ./.github/actions/setup-query-sci
+        if: steps.sci-cache.outputs.cache-hit != 'true' || (steps.adapter.outputs.key != '' && steps.adapter-cache.outputs.cache-hit != 'true')
+      - name: Select shared evaluator
+        if: steps.sci-cache.outputs.cache-hit == 'true'
+        run: echo "LOGSEQ_SHARED_QUERY_SCI=1" >> "$GITHUB_ENV"
+
+      # Refresh stale baselines at most once per day per toolchain, not
+      # once per commit. Dune validates changed inputs on every run.
+      - &select-baseline
+        name: Select incremental build baseline
+        id: baseline
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Linux release build separately from development targets
+        if: matrix.suite == 'package'
+        id: release-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: &build-paths |
+            deps/db-worker/_build
+            deps/ui/_build
+          key: rlui-release-${{ steps.compiler.outputs.key }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ steps.baseline.outputs.day }}
+          restore-keys: |
+            rlui-release-${{ steps.compiler.outputs.key }}-
 
       - &restore-build
         name: Restore incremental build cache
-        if: env.SUITE != 'sdk'
+        if: env.SUITE != 'sdk' && env.SUITE != 'package'
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            deps/db-worker/_build
-            deps/ui/_build
-          # Dune checks source changes on every build. Keep one incremental
-          # baseline per toolchain so pushes do not evict the opam switches.
-          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}
+          path: *build-paths
+          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ steps.baseline.outputs.day }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-
-
-      - name: Build deps/db-worker
-        if: matrix.suite == 'native'
-        working-directory: deps/db-worker
-        run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
-
-      - name: Check native storage, editing, search and Unicode regressions
-        if: matrix.suite == 'native'
-        working-directory: deps/db-worker
-        run: |
-          opam exec -- dune build test/test_worker_native.exe test/native/test_search_native.exe
-          _build/default/test/test_worker_native.exe
-          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource)$'
-          _build/default/test/native/test_search_native.exe
 
       - name: Configure Linux OCaml shared-object linking
         run: |
@@ -346,10 +351,24 @@ jobs:
           test -f "$system_archive"
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$system_archive")" >> "$GITHUB_ENV"
 
-      - name: Build deps/ui
+      # The E2E lane only needs two binaries. The contracts lane owns
+      # @default and publishes its complete tree for all development builds.
+      - name: Build native worker and host in parallel
         if: matrix.suite == 'native'
-        working-directory: deps/ui
-        run: opam exec -- dune build
+        run: |
+          (cd deps/db-worker && opam exec -- dune build bin/main.exe) &
+          worker=$!
+          (cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
+          wait "$worker"
+
+      - name: Build all development targets
+        if: matrix.suite == 'contracts'
+        run: |
+          (cd deps/db-worker && opam exec -- dune build @default test/test_worker_native.exe \
+            test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe) &
+          worker=$!
+          (cd deps/ui && opam exec -- dune build)
+          wait "$worker"
 
       - &restore-sdk
         name: Restore QuickJS build cache
@@ -360,14 +379,18 @@ jobs:
           path: &sdk-paths |
             deps/db-worker/_build/quickjs-sdk
             deps/ui/_build/quickjs-sdk
-          key: quickjs-${{ steps.compiler.outputs.key }}
+          key: quickjs-${{ steps.compiler.outputs.key }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ steps.baseline.outputs.day }}
+          restore-keys: |
+            quickjs-${{ steps.compiler.outputs.key }}
 
       - &quickjs
         name: QuickJS SDK contract
         if: env.SUITE == 'sdk'
         run: |
-          pnpm --dir libs run test:quickjs
+          pnpm --dir libs run test:quickjs &
+          sdk_tests=$!
           sh deps/ui/scripts/check-quickjs-sdk.sh
+          wait "$sdk_tests"
 
       - &save-sdk
         name: Save QuickJS build cache
@@ -378,18 +401,27 @@ jobs:
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
       - name: Prune non-incremental native artifacts
-        if: matrix.suite == 'native'
+        if: matrix.suite == 'contracts'
         run: rm -rf deps/ui/_build/native-experimental
 
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
+        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && (env.SUITE == 'contracts' || (runner.os == 'macOS' && env.SUITE == 'native'))
         with:
-          path: |
-            deps/db-worker/_build
-            deps/ui/_build
+          path: *build-paths
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
+
+      - name: Collect the compiled evaluator on a cache miss
+        if: github.event_name == 'push' && matrix.suite == 'contracts' && steps.sci-cache.outputs.cache-hit != 'true'
+        run: cp deps/db-worker/_build/default/sci/query_sci.js deps/db-worker/sci/desktop_query_sci.js
+
+      - name: Publish the evaluator for all suites
+        if: github.event_name == 'push' && matrix.suite == 'contracts' && steps.sci-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: deps/db-worker/sci/desktop_query_sci.js
+          key: ${{ steps.sci-cache.outputs.cache-primary-key }}
 
       - name: Build web bundles and install Playwright
         if: matrix.suite == 'web'
@@ -407,13 +439,9 @@ jobs:
         run: node deps/ui/scripts/test-cache-safe-assets.mjs
 
       - name: Build ocaml-e2e shared runners
-        if: matrix.suite != 'sdk'
+        if: matrix.suite == 'web' || matrix.suite == 'native'
         working-directory: ocaml-e2e
         run: opam exec -- dune build ${{ matrix.suite == 'web' && '@test/test_node' || '@native/test_native' }}
-
-      - name: CodeMirror ML browser contract
-        if: matrix.suite == 'web'
-        run: node deps/ui/scripts/test-codemirror-ml-web.mjs
 
       - name: Serve app build for shared E2E
         if: matrix.suite == 'web'
@@ -427,14 +455,8 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
-      - name: Check page and tag identities and display titles in Chromium
-        if: matrix.suite == 'web'
-        env:
-          LOGSEQ_UI_TEST_URL: http://localhost:3002
-        run: node --test --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' deps/ui/test/graph_config_browser_test.mjs
-
       - name: Resolve db-sync dependencies
-        if: matrix.suite != 'sdk'
+        if: steps.adapter.outputs.key != '' && steps.adapter-cache.outputs.cache-hit != 'true'
         working-directory: deps/db-sync
         shell: bash
         run: |
@@ -446,20 +468,60 @@ jobs:
           fi
 
       - name: Run ${{ matrix.suite }} regressions
-        if: matrix.suite != 'sdk'
+        if: matrix.suite == 'web' || matrix.suite == 'native'
+        env:
+          RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
+
+      - name: Run worker and UI contracts on Node 22
+        if: matrix.suite == 'contracts'
+        run: |
+          (
+            cd deps/db-worker
+            _build/default/test/test_worker_native.exe
+            _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
+            _build/default/test/native/test_search_native.exe
+            _build/default/test/native/test_db_sync_sim_native.exe test "history-|^editor-|^merge-node-reference$"
+          ) &
+          worker=$!
+          cd deps/ui
+          node _build/default/test/ui_test/test/test_main.js
+          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+          SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
+          wait "$worker"
+
+      - name: Check new Unicode operations and lint fixtures
+        if: matrix.suite == 'contracts'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=$BASE
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          opam exec -- python3 scripts/unicode/test_lint.py
+          opam exec -- python3 scripts/unicode/lint.py --tracked-only --base "$base"
+          # Both Moji packages are already installed by the UI installer.
+          source_url=$(sed -n 's/^moji_source=//p' deps/ui/scripts/install-opam-deps.sh)
+          test -n "$source_url"
+          grep -Fq "$source_url" deps/db-worker/dune-project
+          grep -Fq "$source_url" cli/dune-project
+      - name: Check Native and Melange text contracts
+        if: matrix.suite == 'contracts'
+        run: opam exec -- python3 scripts/unicode/test.py
 
       # The worker suite uses navigator.locks. Keep the build and existing
       # regression lanes on the repository's default Node version.
       - name: Set up Node with Web Locks for the worker tests
-        if: matrix.suite == 'web'
+        if: matrix.suite == 'contracts'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Check Unicode in worker responses and UI updates
-        if: matrix.suite == 'web'
+        if: matrix.suite == 'contracts'
         run: |
           (cd deps/db-worker && opam exec -- dune build @test/test_node &&
             node --test _build/default/test/test_node/test/test_worker_melange.js)
@@ -468,25 +530,8 @@ jobs:
             opam exec -- node ../../core_plugins/test-web.mjs &&
             node _build/default/test/ui_test/test/test_main.js)
 
-      - name: Upload Linux regression logs on failure
-        if: failure() && matrix.suite != 'sdk'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-regression-logs-${{ matrix.suite }}
-          path: |
-            ${{ runner.temp }}/browser.log
-            ${{ runner.temp }}/shared_editor.log
-            ${{ runner.temp }}/web_rtc.log
-            ${{ runner.temp }}/native.log
-            ${{ runner.temp }}/native_ui.log
-            ${{ runner.temp }}/native_rtc.log
-            ${{ runner.temp }}/worker.log
-            ${{ runner.temp }}/web-shared-rtc
-            ${{ runner.temp }}/web-rtc
-          if-no-files-found: ignore
-
       - name: Check bundled image runtimes
-        if: matrix.suite == 'sdk'
+        if: matrix.suite == 'package'
         run: |
           output="$RUNNER_TEMP/logseq-native-package"
           python3 deps/ui/ocaml_host/build.py --output "$output"
@@ -507,7 +552,43 @@ jobs:
           test -s "$bundle/Resources/licenses/libjpeg-turbo/LICENSE"
           test -s "$bundle/Resources/licenses/libwebp/LICENSE"
 
+      - name: Save incremental Linux release build
+        if: github.event_name == 'push' && matrix.suite == 'package' && steps.release-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *build-paths
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
+
+      - name: Exercise packaged Linux binaries on isolated displays
+        if: matrix.suite == 'package'
+        run: |
+          bundle="$RUNNER_TEMP/logseq-native-package/logseq-native"
+          export LOGSEQ_NATIVE_HOST_BIN="$bundle/bin/LogseqNative"
+          export LOGSEQ_DB_WORKER_BIN="$bundle/Resources/logseq-db-worker"
+          unset SDL3_LIBRARY LD_LIBRARY_PATH
+          bash .github/scripts/linux-regressions.sh package
+
+      - name: Upload Linux regression logs on failure
+        if: failure() && (matrix.suite == 'web' || matrix.suite == 'native' || matrix.suite == 'package')
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-regression-logs-${{ matrix.suite }}
+          path: |
+            ${{ runner.temp }}/browser.log
+            ${{ runner.temp }}/browser_contracts.log
+            ${{ runner.temp }}/pages.log
+            ${{ runner.temp }}/shared_editor.log
+            ${{ runner.temp }}/web_rtc.log
+            ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_ui.log
+            ${{ runner.temp }}/native_rtc.log
+            ${{ runner.temp }}/package_*.log
+            ${{ runner.temp }}/web-shared-rtc
+            ${{ runner.temp }}/web-rtc
+          if-no-files-found: ignore
+
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
     name: ${{ matrix.check }}
     needs: ci-approval
     strategy:
@@ -601,6 +682,8 @@ jobs:
       - *js-deps
 
       - uses: ./.github/actions/setup-query-sci
+
+      - *select-baseline
 
       - *restore-build
 

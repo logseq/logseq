@@ -30,6 +30,10 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            deps/db-sync/formal
+            deps/outliner/formal
 
       - name: Install Elan
         working-directory: ${{ runner.temp }}
