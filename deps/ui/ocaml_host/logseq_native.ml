@@ -10022,7 +10022,14 @@ let () =
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
                 Text_engine.Int_tbl.reset text_engine.flow_bodies;
+                Text_engine.Int_tbl.reset text_engine.flow_placements;
+                Text_engine.Int_tbl.reset text_engine.foreground_memo;
+                Text_engine.Int_tbl.reset text_engine.editing_layouts;
                 Text_engine.Int_tbl.reset measure_memo;
+                Hashtbl.reset text_engine.slot_buckets;
+                text_engine.slot_total <- 0;
+                text_engine.last_slot_bucket <- None;
+                Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
