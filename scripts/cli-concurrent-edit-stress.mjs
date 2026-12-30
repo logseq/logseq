@@ -1313,16 +1313,21 @@ function graphServerRepo(opts, graphServer) {
 }
 
 async function detectWorkerInvokeProtocol(baseUrl) {
-  const health = await fetchJson(`${baseUrl}/healthz`, 2500).catch(() => null);
-  if (!health?.ok || !health.text) {
-    return "json-envelope-v1";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const health = await fetchJson(`${baseUrl}/healthz`, 10000).catch(() => null);
+    if (health?.ok && health.text) {
+      try {
+        const payload = JSON.parse(health.text);
+        return payload["invoke-protocol"] === "bare-transit-v1" ? "bare-transit-v1" : "json-envelope-v1";
+      } catch {
+        return "json-envelope-v1";
+      }
+    }
+    if (attempt < 2) {
+      await delay(1000);
+    }
   }
-  try {
-    const payload = JSON.parse(health.text);
-    return payload["invoke-protocol"] === "bare-transit-v1" ? "bare-transit-v1" : "json-envelope-v1";
-  } catch {
-    return "json-envelope-v1";
-  }
+  return "json-envelope-v1";
 }
 
 async function discoverPublishedGraphServer(opts) {
@@ -1384,7 +1389,7 @@ async function startDbWorkerNode(opts) {
   if (!graphServer || !String(graphServer["base-url"] || "").startsWith("http://127.0.0.1:")) {
     throw new Error(`No local db-worker-node server found for graph ${opts.graph} on ${opts.clientName || "client-1"}`);
   }
-  graphServer["invoke-protocol"] = await detectWorkerInvokeProtocol(graphServer["base-url"]);
+  graphServer["invoke-protocol"] = graphServer["invoke-protocol"] || await detectWorkerInvokeProtocol(graphServer["base-url"]);
   logEvent(opts, { event: "db-worker-node", level: "info", client: opts.clientName, server: graphServer });
   return graphServer;
 }
