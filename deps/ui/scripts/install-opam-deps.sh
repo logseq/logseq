@@ -55,7 +55,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#213917ae6721408b48fa9eccf7c4acd5f62d0a07
+  opam pin add -y -n lui git+https://github.com/logseq/lui.git#c07a5b5afc91097b2859240f89ec03228efbf224
 fi
 moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
 pin_git moji "$moji_source"

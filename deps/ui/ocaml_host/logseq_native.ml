@@ -1632,6 +1632,7 @@ let () =
   let init_sdl () =
     let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
     sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_ALLOW_SCREENSAVER" "1" priority);
+    if Host_platform.is_macos then Sdl.request_scroll_momentum ();
     sdl_ok (Sdl.init Sdl.Init.(video + events))
   in
   let prefers_dark =
