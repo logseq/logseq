@@ -20,5 +20,5 @@ val port : t -> int option
 val session_count : t -> int
 
 (** Register an in-memory loopback MCP grant. Revoke on disable or server stop. *)
-val register_agent : t -> live:bool Atomic.t -> requests:Native_mcp_transport.requests -> Mcp_kit.Server.t ->
+val register_agent : t -> live:bool Atomic.t -> create_transport:(host:string -> port:int -> Native_mcp_backend.transport) ->
   (string * (unit -> unit), string) result

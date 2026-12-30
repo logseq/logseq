@@ -1609,6 +1609,7 @@ let () =
      else Sys.executable_name) in
   Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
   Native_chats_backend.set_loader (fun () -> Chats_loader.load ~exe_dir);
+  Native_mcp_backend.set_loader (fun () -> Mcp_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
   let accessory = capture_window || Settings_window.accessory in

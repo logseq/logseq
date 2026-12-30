@@ -128,6 +128,22 @@
  (enabled_if (= %{system} macosx)))
 
 (library
+ (name logseq_native_mcp_dynlink)
+ (wrapped false)
+ (modules native_mcp_dynlink)
+ (libraries dynlink)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_native_mcp_loader)
+ (wrapped false)
+ (modules mcp_loader)
+ (libraries
+  (select mcp_loader.ml from
+   (logseq_native_mcp_dynlink -> mcp_loader.macos.ml)
+   (logseq_native_mcp_runtime -> mcp_loader.static.ml))))
+
+(library
  (name logseq_native_chats_dynlink)
  (wrapped false)
  (modules native_chats_dynlink)
@@ -191,6 +207,7 @@
    core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    logseq_native_chats_loader
+   logseq_native_mcp_loader
    lui
    lui.store
    lui.scene
@@ -216,7 +233,7 @@
    yojson
    unix
    threads.posix)
- (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files ../core_plugins/chats/plugin/logseq_chats_plugin.cmxs) (glob_files LogseqCapture))
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files ../core_plugins/chats/plugin/logseq_chats_plugin.cmxs) (glob_files ../native/mcp/logseq_mcp_plugin.cmxs) (glob_files LogseqCapture))
  (modes native (native shared_object))
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
@@ -265,7 +282,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_desktop_server_test.exe}))
- (libraries logseq_ui_native mcp-kit str unix threads.posix yojson))
+ (libraries logseq_ui_native logseq_native_mcp_runtime mcp-kit str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)

@@ -209,7 +209,7 @@ let shutdown () =
   | Some t -> Native_desktop_server.stop t.server
   | None -> ()
 
-let register_agent ~live ~requests server =
+let register_agent ~live ~create_transport =
   match !control with
   | None -> Error "Desktop server unavailable"
-  | Some t -> Native_desktop_server.register_agent t.server ~live ~requests server
+  | Some t -> Native_desktop_server.register_agent t.server ~live ~create_transport
