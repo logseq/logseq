@@ -58,7 +58,7 @@ class GraphDeletionLifecycle(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="logseq-deletion-"))
         self.children = []
         self.pids = set()
-        self.graph = "lifecycle"
+        self.graph = "lifecycle" + os.environ.get("CLI_E2E_UNICODE", "")
 
     def tearDown(self):
         for root in [self.root, self.root / "other-root"]:

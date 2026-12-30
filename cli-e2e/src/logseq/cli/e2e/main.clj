@@ -141,6 +141,12 @@
         (.shutdown executor)
         (.awaitTermination executor 1 TimeUnit/MINUTES)))))
 
+(defn- unicode-case
+  [{:keys [graph id] :as case}]
+  (-> case
+      (assoc :graph (str (or graph (str "cli-e2e-" id)) "-東京👩🏽‍💻"))
+      (assoc-in [:vars :unicode] "𠮷한글שָׁלוֹם👩🏽‍💻")))
+
 (defn run!
   [{:keys [inventory cases skip-build run-command jobs]
     :as opts}]
@@ -161,7 +167,8 @@
           cases (or cases (manifests/load-cases suite))]
       (when on-preflight-complete
         (on-preflight-complete preflight-result))
-      (let [selected-cases (select-cases cases opts)
+      (let [selected-cases (cond->> (select-cases cases opts)
+                             (:unicode opts) (mapv unicode-case))
             coverage-result (when-not targeted-run?
                               (coverage/coverage-report inventory selected-cases))]
         (when (and coverage-result
@@ -326,6 +333,7 @@
     (println "  -h, --help           Show this help and exit")
     (println "      --skip-build     Skip build preflight steps")
     (println "  -i, --include TAG    Run only cases with matching tag (repeatable)")
+    (println "      --unicode        Exercise Unicode graph names and text fixtures")
     (println "      --case ID        Run a single case by id")
     (println (format "      --jobs N         %s (Default: %d)"
                      (if sync-suite?

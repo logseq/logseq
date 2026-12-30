@@ -100,6 +100,11 @@ def main():
     run("server", "restart")
     assert page_state() == before
     assert query(f"[:find (count ?b) . :where [?b :block/refs {page_id}]]") == 2
+    title = "École 𠮷 हिन्दी 👩🏽‍💻"
+    run("upsert", "page", "--id", str(page_id), "--rename", title)
+    renamed = page_state()
+    assert renamed["block/title"] == title
+    assert renamed["block/name"] == title.lower()
     print("Page rename preserves identity, lookup names and references; rejected writes leave no changes.")
 
 

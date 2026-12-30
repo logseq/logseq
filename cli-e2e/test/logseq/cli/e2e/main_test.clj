@@ -38,8 +38,28 @@
             :dry-run :boolean
             :skip-build :boolean
             :verbose :boolean
+            :unicode :boolean
             :timings :boolean
             :jobs :long}})
+
+(deftest unicode-fixtures-are-opt-in
+  (doseq [args [[] ["--unicode"]]
+          :let [opts (cli/parse-opts args cli-parse-config)
+                selected (atom [])]]
+    (main/run! (merge opts {:inventory complete-inventory
+                            :cases sample-cases
+                            :include ["smoke"]
+                            :skip-build true
+                            :jobs 1
+                            :run-case (fn [case _]
+                                        (swap! selected conj case)
+                                        {:id (:id case) :status :ok})}))
+    (is (= 2 (count @selected)))
+    (doseq [case @selected]
+      (if (seq args)
+        (do (is (re-find #"東京" (:graph case)))
+            (is (re-find #"𠮷" (get-in case [:vars :unicode]))))
+        (is (nil? (get-in case [:vars :unicode])))))))
 
 (deftest cli-opts-parses-jobs-as-integer
   (is (= 3

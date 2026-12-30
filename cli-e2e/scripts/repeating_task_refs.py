@@ -3,6 +3,7 @@
 import argparse
 import datetime
 import json
+import os
 import subprocess
 
 
@@ -11,6 +12,7 @@ def main():
     for name in ("cli", "root-dir", "config", "graph"):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
+    suffix = os.environ.get("CLI_E2E_UNICODE", "")
     command = ["node", args.cli, "--root-dir", args.root_dir,
                "--config", args.config, "--graph", args.graph, "--output", "json"]
 
@@ -36,7 +38,7 @@ def main():
         property_ident = ":logseq.property/" + property_name
         initial = datetime.datetime(2026, 11, 8, 12).astimezone().isoformat()
         task_id = run("upsert", "task", "--target-page", "Home", "--content",
-                      "Repeating " + property_name, "--status", "todo",
+                      "Repeating " + property_name + suffix, "--status", "todo",
                       "--" + property_name, initial, "--repeat", "+1w",
                       "--repeat-when", "Status")["result"][0]
         for day in (20261115, 20261122):

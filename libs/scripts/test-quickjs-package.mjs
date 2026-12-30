@@ -67,11 +67,11 @@ test('packed starters compile and activate without a repo path mapping', async t
     type Matches<T extends never> = T
     type Check = Matches<Exclude<QuickjsCapability, Documented> | Exclude<Documented, QuickjsCapability>>
     import { logseq, ui } from '@logseq/libs/quickjs'
-    const view = async () => ui.text('Ready')
+    const view = async () => ui.text('Ready 한글 مَرْحَبًا')
     void logseq.ready(async () => {
       await logseq.Workspace.registerSidebar('notes', view)
-      await logseq.UI.pane({ key: 'notes', title: 'Notes' }, view)
-      await logseq.UI.paneFactory({ key: 'review', title: 'Review' }, () => view)
+      await logseq.UI.pane({ key: 'notes', title: 'Notes 𠮷 é 👩🏽‍💻' }, view)
+      await logseq.UI.paneFactory({ key: 'review', title: 'Review हिन्दी שלום 🇯🇵' }, () => view)
     })
   `)
   execFileSync(tsc, ['--noEmit', '--strict', '--lib', 'es2022', '--module', 'esnext',

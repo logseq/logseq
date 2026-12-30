@@ -151,7 +151,8 @@
                   (str "cli-e2e-" (:id case)))]
     (fs/create-dirs (fs/path root-dir "graphs"))
     (spit config-path "{:output-format :json}\n")
-    {:tmp-dir tmp-dir
+    {:unicode ""
+     :tmp-dir tmp-dir
      :tmp-dir-arg (shell-escape tmp-dir)
      :root-dir root-dir
      :root-dir-arg (shell-escape root-dir)
@@ -175,7 +176,7 @@
   [command context {:keys [run-command stdin allow-failure phase step-index step-total case-id]}]
   (run-command {:cmd (render-string command context)
                 :dir (paths/repo-root)
-                :env e2e-env
+                :env (assoc e2e-env "CLI_E2E_UNICODE" (:unicode context))
                 :stdin (some-> stdin (render-string context))
                 :phase phase
                 :step-index step-index

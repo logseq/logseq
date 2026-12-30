@@ -7,6 +7,8 @@ const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const http = require('node:http');
 const lifecycle = require('../../deps/graph-lifecycle');
+
+const demo = 'demo' + (process.env.CLI_E2E_UNICODE || '');
 const execFileAsync = require('node:util').promisify(require('node:child_process').execFile);
 const cli = path.resolve(__dirname, '../../static/logseq-cli.js');
 
@@ -30,7 +32,7 @@ function fixture(t) {
 }
 async function worker(t, storage, options = {}) {
   const child = fork(path.join(__dirname, 'db-worker-upgrade-fixture.cjs'),
-    [JSON.stringify({ ...storage, repo: 'demo', revision: 'old', ...options })],
+    [JSON.stringify({ ...storage, repo: demo, revision: 'old', ...options })],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -113,15 +115,15 @@ test('startup tolerates dead publications and removes them', async t => {
 
 test('startup stops registered outdated workers and preserves graph generation', async t => {
   const storage = fixture(t);
-  const generation = await lifecycle.createGraph(storage, 'demo');
-  const target = await lifecycle.startGraph({ storage, repo: 'demo', owner: 'cli',
+  const generation = await lifecycle.createGraph(storage, demo);
+  const target = await lifecycle.startGraph({ storage, repo: demo, owner: 'cli',
     script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'),
     extraArgs: ['--mode', 'normal', '--health-field', 'revision', '--health-value', '"old"'] });
   t.after(() => { if (lifecycle.pidExists(target.pid)) process.kill(target.pid, 'SIGKILL'); });
   await lifecycle.stopOutdatedWorkers(storage, 'current');
   assert.equal(lifecycle.pidExists(target.pid), false);
-  assert.equal(lifecycle.snapshot(storage, 'demo').generation, generation);
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers.length, 0);
+  assert.equal(lifecycle.snapshot(storage, demo).generation, generation);
+  assert.equal(lifecycle.snapshot(storage, demo).workers.length, 0);
 });
 
 test('startup does not signal an unresponsive live publication with unknown revision', async t => {
@@ -156,7 +158,7 @@ test('targeted retirement ignores an unrelated unverifiable worker and reports t
   const storage = fixture(t);
   const target = await worker(t, storage, { owner: 'electron', omitLockId: true });
   const unrelated = await worker(t, storage, { repo: 'unrelated', health: { pid: 1 } });
-  const stopped = await lifecycle.stopOutdatedWorkers(storage, 'current', 'logseq_db_demo');
+  const stopped = await lifecycle.stopOutdatedWorkers(storage, 'current', `logseq_db_${demo}`);
   assert.deepEqual(stopped.map(item => item.pid), [target.pid]);
   assert.equal(lifecycle.pidExists(target.pid), false);
   assert.ok(lifecycle.pidExists(unrelated.pid));
@@ -164,34 +166,34 @@ test('targeted retirement ignores an unrelated unverifiable worker and reports t
 
 test('targeted retirement tolerates a worker exiting mid-health-check', async t => {
   const storage = fixture(t);
-  await lifecycle.createGraph(storage, 'demo');
-  const target = await lifecycle.startGraph({ storage, repo: 'demo', owner: 'cli',
+  await lifecycle.createGraph(storage, demo);
+  const target = await lifecycle.startGraph({ storage, repo: demo, owner: 'cli',
     script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'),
     extraArgs: ['--mode', 'teardown-exit'] });
   fs.writeFileSync(path.join(storage.root, 'begin-teardown'), '');
-  const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
+  const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', demo);
   assert.deepEqual(retired.map(worker => worker.ticket), [target.ticket]);
   assert.equal(lifecycle.pidExists(target.pid), false);
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers.length, 0);
+  assert.equal(lifecycle.snapshot(storage, demo).workers.length, 0);
   assert.equal(fs.readFileSync(path.join(storage.root, 'server-list'), 'utf8'), '');
 });
 
 test('targeted retirement still rejects a live worker it cannot verify', async t => {
   const storage = fixture(t);
-  await lifecycle.createGraph(storage, 'demo');
-  const target = await lifecycle.startGraph({ storage, repo: 'demo', owner: 'cli',
+  await lifecycle.createGraph(storage, demo);
+  const target = await lifecycle.startGraph({ storage, repo: demo, owner: 'cli',
     script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'),
     extraArgs: ['--mode', 'teardown-stuck'] });
   fs.writeFileSync(path.join(storage.root, 'begin-teardown'), '');
-  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'));
+  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', demo));
   assert.ok(lifecycle.pidExists(target.pid));
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, target.ticket);
+  assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, target.ticket);
 });
 
 test('targeted retirement migrates matching legacy revisions and skips absent graphs', async t => {
   const storage = fixture(t);
   const current = await worker(t, storage, { revision: 'current' });
-  assert.deepEqual((await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo')).map(x => x.pid), [current.pid]);
+  assert.deepEqual((await lifecycle.stopOutdatedWorkers(storage, 'current', demo)).map(x => x.pid), [current.pid]);
   assert.deepEqual(await lifecycle.stopOutdatedWorkers(storage, 'current', 'missing'), []);
   assert.equal(lifecycle.pidExists(current.pid), false);
 });
@@ -203,17 +205,17 @@ for (const owner of ['cli', 'electron']) {
       const target = await worker(t, storage, { owner, omitLockId: true });
       const unrelated = await worker(t, storage, { repo: 'unrelated', health: { pid: 1 } });
       const { stdout } = await execFileAsync(process.execPath,
-        [cli, ...command, '--root-dir', storage.root, '--graph', 'demo', '--output', 'json'], { timeout: 45000 });
+        [cli, ...command, '--root-dir', storage.root, '--graph', demo, '--output', 'json'], { timeout: 45000 });
       assert.equal(JSON.parse(stdout).error, undefined, stdout);
       assert.equal(lifecycle.pidExists(target.pid), false);
       assert.ok(lifecycle.pidExists(unrelated.pid));
       if (command[1] === 'start') {
-        const [record] = lifecycle.snapshot(storage, 'demo').workers;
+        const [record] = lifecycle.snapshot(storage, demo).workers;
         assert.notEqual(record.pid, target.pid);
         assert.ok(lifecycle.pidExists(record.pid));
-        await lifecycle.stopGraph(storage, 'demo', 'cli');
+        await lifecycle.stopGraph(storage, demo, 'cli');
       } else if (command[1] === 'remove') {
-        assert.equal(lifecycle.snapshot(storage, 'demo').phase, 'deleted');
+        assert.equal(lifecycle.snapshot(storage, demo).phase, 'deleted');
       } else assert.equal(fs.existsSync(target.directory), true);
     });
   }
@@ -222,36 +224,36 @@ for (const owner of ['cli', 'electron']) {
 for (const options of [{ malformedLock: '' }, { malformedLock: '{broken' }, { noLock: true }]) {
   test(`registered legacy evidence permits retirement with damaged disk artifact ${JSON.stringify(options)}`, async t => {
     const storage = fixture(t);
-    const generation = await lifecycle.createGraph(storage, 'demo');
+    const generation = await lifecycle.createGraph(storage, demo);
     const target = await worker(t, storage, { registered: true, ...options });
-    await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
+    await lifecycle.stopOutdatedWorkers(storage, 'current', demo);
     assert.equal(lifecycle.pidExists(target.pid), false);
-    assert.equal(lifecycle.snapshot(storage, 'demo').generation, generation);
+    assert.equal(lifecycle.snapshot(storage, demo).generation, generation);
     assert.equal(fs.existsSync(path.join(target.directory, 'db-worker.lock')), false);
   });
 }
 
 test('legacy cleanup preserves a registration replaced during shutdown', async t => {
   const storage = fixture(t);
-  await lifecycle.createGraph(storage, 'demo');
+  await lifecycle.createGraph(storage, demo);
   const target = await worker(t, storage, { registered: true, replaceRegistration: true });
-  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'), /registration changed/);
+  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', demo), /registration changed/);
   assert.equal(lifecycle.pidExists(target.pid), false);
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, 'replacement-ticket');
+  assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, 'replacement-ticket');
   assert.ok(fs.existsSync(path.join(target.directory, 'db-worker.lock')));
 });
 
 test('a legacy artifact restored after successful migration is classified again', async t => {
   const storage = fixture(t);
   const target = await worker(t, storage);
-  await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
+  await lifecycle.stopOutdatedWorkers(storage, 'current', demo);
   const file = path.join(target.directory, 'db-worker.lock');
   fs.writeFileSync(file, '');
-  await assert.rejects(lifecycle.startGraph({ storage, repo: 'demo' }), /offline recovery/);
+  await assert.rejects(lifecycle.startGraph({ storage, repo: demo }), /offline recovery/);
   assert.equal(fs.readFileSync(file, 'utf8'), '');
 });
 
-async function sqliteWorker(storage, repo = 'demo', revision = 'current', mode = 'normal') {
+async function sqliteWorker(storage, repo = demo, revision = 'current', mode = 'normal') {
   await lifecycle.createGraph(storage, repo);
   return lifecycle.startGraph({ storage, repo,
     script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'),
@@ -268,18 +270,18 @@ async function healthRequested(storage) {
 
 test('a slow healthy worker is verified without holding the upgrade lease', async t => {
   const storage = fixture(t);
-  const target = await sqliteWorker(storage, 'demo', 'current', 'slow-health');
+  const target = await sqliteWorker(storage, demo, 'current', 'slow-health');
   fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', 'demo').then(
+  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', demo).then(
     value => ({ value }), error => ({ error }));
   await healthRequested(storage);
   const started = performance.now();
-  await lifecycle.withLease(lifecycle.context(storage, 'demo'), 'concurrent-management', () => {});
+  await lifecycle.withLease(lifecycle.context(storage, demo), 'concurrent-management', () => {});
   assert.ok(performance.now() - started < 1000, 'A slow health endpoint must not monopolize the management lease');
   const result = await checking;
   assert.equal(result.error, undefined);
   assert.deepEqual(result.value, []);
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, target.ticket);
+  assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, target.ticket);
   assert.ok(lifecycle.pidExists(target.pid));
 });
 
@@ -287,9 +289,9 @@ for (const revision of ['current', 'old']) {
   test(`eight concurrent ensures preserve one worker after slow health, revision=${revision}`, async t => {
     const storage = fixture(t);
     const mode = revision === 'old' ? 'hold-first-health' : 'slow-health';
-    const target = await sqliteWorker(storage, 'demo', revision, mode);
+    const target = await sqliteWorker(storage, demo, revision, mode);
     fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-    const ensure = () => lifecycle.startGraph({ storage, repo: 'demo', revision: 'current',
+    const ensure = () => lifecycle.startGraph({ storage, repo: demo, revision: 'current',
       script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'), extraArgs: ['--mode', 'normal'] });
     const first = Promise.allSettled([ensure()]);
     await healthRequested(storage);
@@ -299,21 +301,21 @@ for (const revision of ['current', 'old']) {
     const pids = new Set(results.map(result => result.value.pid));
     assert.equal(pids.size, 1);
     assert.equal(pids.has(target.pid), revision === 'current');
-    assert.equal(lifecycle.snapshot(storage, 'demo').workers.length, 1);
-    assert.equal(lifecycle.snapshot(storage, 'demo').owner, undefined);
+    assert.equal(lifecycle.snapshot(storage, demo).workers.length, 1);
+    assert.equal(lifecycle.snapshot(storage, demo).owner, undefined);
   });
 }
 
 test('upgrade rechecks generation after an unlocked health probe and preserves replacement evidence', async t => {
   const storage = fixture(t);
-  const target = await sqliteWorker(storage, 'demo', 'old', 'slow-health');
+  const target = await sqliteWorker(storage, demo, 'old', 'slow-health');
   fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', 'demo').then(
+  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', demo).then(
     value => ({ value }), error => ({ error }));
   await healthRequested(storage);
-  const ctx = lifecycle.context(storage, 'demo');
+  const ctx = lifecycle.context(storage, demo);
   await lifecycle.withLease(ctx, 'replacement', () => {
-    const current = lifecycle.snapshot(storage, 'demo');
+    const current = lifecycle.snapshot(storage, demo);
     current.generation = 'replacement-generation';
     current.workers = [];
     fs.writeFileSync(ctx.stateFile, JSON.stringify(current));
@@ -321,15 +323,15 @@ test('upgrade rechecks generation after an unlocked health probe and preserves r
   const result = await checking;
   assert.ok(result.error);
   assert.ok(lifecycle.pidExists(target.pid));
-  assert.equal(lifecycle.snapshot(storage, 'demo').generation, 'replacement-generation');
-  assert.deepEqual(lifecycle.snapshot(storage, 'demo').workers, []);
+  assert.equal(lifecycle.snapshot(storage, demo).generation, 'replacement-generation');
+  assert.deepEqual(lifecycle.snapshot(storage, demo).workers, []);
 });
 
 test('upgrade ignores stale health when ticket and publication change within the same generation', async t => {
   const storage = fixture(t);
-  const target = await sqliteWorker(storage, 'demo', 'old', 'slow-health');
+  const target = await sqliteWorker(storage, demo, 'old', 'slow-health');
   fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', 'demo').then(
+  const checking = lifecycle.stopOutdatedWorkers(storage, 'current', demo).then(
     value => ({ value }), error => ({ error }));
   await healthRequested(storage);
   const ticket = 'replacement-ticket';
@@ -340,10 +342,10 @@ test('upgrade ignores stale health when ticket and publication change within the
   endpoint.listen(0, '127.0.0.1');
   await once(endpoint, 'listening');
   t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
-  const ctx = lifecycle.context(storage, 'demo');
+  const ctx = lifecycle.context(storage, demo);
   let replacement;
   await lifecycle.withLease(ctx, 'replace-publication', () => {
-    const current = lifecycle.snapshot(storage, 'demo');
+    const current = lifecycle.snapshot(storage, demo);
     replacement = { ...current.workers[0], ticket };
     current.workers = [replacement];
     fs.writeFileSync(path.join(ctx.dir, `runtime-${ticket}.json`), JSON.stringify({
@@ -356,7 +358,7 @@ test('upgrade ignores stale health when ticket and publication change within the
   assert.equal(result.error, undefined);
   assert.deepEqual(result.value, []);
   assert.ok(lifecycle.pidExists(target.pid));
-  assert.deepEqual(lifecycle.snapshot(storage, 'demo').workers, [replacement]);
+  assert.deepEqual(lifecycle.snapshot(storage, demo).workers, [replacement]);
 });
 
 test('upgrade discovery ignores noncanonical directories without changing them', async t => {
@@ -378,11 +380,11 @@ test('upgrade discovery ignores noncanonical directories without changing them',
 for (const owner of ['cli', 'electron']) for (const registered of [false, true]) {
   test(`direct stop reports a retired legacy ${owner} worker with registration=${registered}`, async t => {
     const storage = fixture(t);
-    if (registered) await lifecycle.createGraph(storage, 'demo');
+    if (registered) await lifecycle.createGraph(storage, demo);
     const target = await worker(t, storage, { owner, registered });
-    assert.deepEqual(await lifecycle.stopGraph(storage, 'demo', owner), { repo: 'demo' });
+    assert.deepEqual(await lifecycle.stopGraph(storage, demo, owner), { repo: demo });
     assert.equal(lifecycle.pidExists(target.pid), false);
-    await assert.rejects(lifecycle.stopGraph(storage, 'demo', owner), { code: 'server-not-found' });
+    await assert.rejects(lifecycle.stopGraph(storage, demo, owner), { code: 'server-not-found' });
   });
 }
 
@@ -413,10 +415,10 @@ for (const legacy of [false, true]) {
 for (const revision of ['old', 'current']) {
   test(`targeted upgrade recovers a published endpoint without runtime metadata, revision=${revision}`, async t => {
     const storage = fixture(t);
-    const target = await sqliteWorker(storage, 'demo', revision);
-    const ctx = lifecycle.context(storage, 'demo');
+    const target = await sqliteWorker(storage, demo, revision);
+    const ctx = lifecycle.context(storage, demo);
     fs.unlinkSync(path.join(ctx.dir, `runtime-${target.ticket}.json`));
-    const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
+    const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', demo);
     assert.equal(lifecycle.pidExists(target.pid), revision === 'current');
     assert.deepEqual(retired.map(x => x.pid), revision === 'old' ? [target.pid] : []);
   });
@@ -424,57 +426,57 @@ for (const revision of ['old', 'current']) {
 
 test('targeted upgrade rejects a live owner without any published endpoint', async t => {
   const storage = fixture(t);
-  const target = await sqliteWorker(storage, 'demo', 'old');
-  const ctx = lifecycle.context(storage, 'demo');
+  const target = await sqliteWorker(storage, demo, 'old');
+  const ctx = lifecycle.context(storage, demo);
   fs.unlinkSync(path.join(ctx.dir, `runtime-${target.ticket}.json`));
   fs.writeFileSync(path.join(storage.root, 'server-list'), '');
   t.after(async () => {
     if (lifecycle.pidExists(target.pid)) process.kill(target.pid, 'SIGKILL');
     while (lifecycle.pidExists(target.pid)) await new Promise(resolve => setTimeout(resolve, 10));
   });
-  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'), /endpoint/i);
+  await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', demo), /endpoint/i);
   assert.ok(lifecycle.pidExists(target.pid));
-  assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, target.ticket);
+  assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, target.ticket);
 });
 
 test('targeted upgrade rejects pending publication without blocking its later completion', async t => {
   const storage = fixture(t);
-  const starting = sqliteWorker(storage, 'demo', 'current', 'before-publication');
+  const starting = sqliteWorker(storage, demo, 'current', 'before-publication');
   try {
     const deadline = Date.now() + 5000;
     while (!fs.existsSync(path.join(storage.root, 'before-publication'))) {
       assert.ok(Date.now() < deadline, 'Worker must reach the publication barrier');
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    const before = lifecycle.snapshot(storage, 'demo').workers[0];
-    await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'), /endpoint/i);
-    assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, before.ticket);
+    const before = lifecycle.snapshot(storage, demo).workers[0];
+    await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', demo), /endpoint/i);
+    assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, before.ticket);
   } finally {
     fs.writeFileSync(path.join(storage.root, 'release-before-publication'), 'release');
     await starting;
   }
-  assert.deepEqual(await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'), []);
+  assert.deepEqual(await lifecycle.stopOutdatedWorkers(storage, 'current', demo), []);
 });
 
 test('CLI start retires an old published worker whose runtime metadata was lost', async t => {
   const storage = fixture(t);
-  const target = await sqliteWorker(storage, 'demo', 'old');
-  const ctx = lifecycle.context(storage, 'demo');
+  const target = await sqliteWorker(storage, demo, 'old');
+  const ctx = lifecycle.context(storage, demo);
   fs.unlinkSync(path.join(ctx.dir, `runtime-${target.ticket}.json`));
   // The protocol fixture writes a sentinel WAL rather than a real database.
   fs.rmSync(path.join(ctx.graphDir, 'db.sqlite-wal'));
   const { stdout } = await execFileAsync(process.execPath,
-    [cli, 'server', 'start', '--root-dir', storage.root, '--graph', 'demo', '--output', 'json'], { timeout: 45000 });
+    [cli, 'server', 'start', '--root-dir', storage.root, '--graph', demo, '--output', 'json'], { timeout: 45000 });
   assert.equal(JSON.parse(stdout).error, undefined, stdout);
   assert.equal(lifecycle.pidExists(target.pid), false);
-  assert.notEqual(lifecycle.snapshot(storage, 'demo').workers[0].pid, target.pid);
+  assert.notEqual(lifecycle.snapshot(storage, demo).workers[0].pid, target.pid);
 });
 
 for (const damage of ['conflicting-port', 'malformed-runtime', 'missing-publication']) {
   test(`targeted upgrade preserves invalid or unverified evidence: ${damage}`, async t => {
     const storage = fixture(t);
-    const target = await sqliteWorker(storage, 'demo', 'old');
-    const ctx = lifecycle.context(storage, 'demo');
+    const target = await sqliteWorker(storage, demo, 'old');
+    const ctx = lifecycle.context(storage, demo);
     const runtimeFile = path.join(ctx.dir, `runtime-${target.ticket}.json`);
     const listFile = path.join(storage.root, 'server-list');
     if (damage === 'conflicting-port') fs.appendFileSync(listFile, `${target.pid} 1\n`);
@@ -483,9 +485,9 @@ for (const damage of ['conflicting-port', 'malformed-runtime', 'missing-publicat
       fs.unlinkSync(runtimeFile);
       fs.writeFileSync(listFile, `${target.pid} 1\n`);
     }
-    await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', 'demo'));
+    await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current', demo));
     assert.ok(lifecycle.pidExists(target.pid));
-    assert.equal(lifecycle.snapshot(storage, 'demo').workers[0].ticket, target.ticket);
+    assert.equal(lifecycle.snapshot(storage, demo).workers[0].ticket, target.ticket);
   });
 }
 
@@ -493,10 +495,10 @@ test('upgrade discovery correlates a registration published under another root',
   const storage = fixture(t);
   const other = fixture(t);
   const shared = lifecycle.resolveStorage(other.root, storage.graphsDir);
-  const target = await sqliteWorker(shared, 'demo', 'old');
-  const ctx = lifecycle.context(storage, 'demo');
+  const target = await sqliteWorker(shared, demo, 'old');
+  const ctx = lifecycle.context(storage, demo);
   fs.unlinkSync(path.join(ctx.dir, `runtime-${target.ticket}.json`));
-  const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
+  const retired = await lifecycle.stopOutdatedWorkers(storage, 'current', demo);
   assert.deepEqual(retired.map(x => x.pid), [target.pid]);
   assert.equal(lifecycle.pidExists(target.pid), false);
 });
@@ -504,8 +506,8 @@ test('upgrade discovery correlates a registration published under another root',
 test('upgrade discovery still rejects a live unregistered publication', async t => {
   const storage = fixture(t);
   const target = await sqliteWorker(storage);
-  const ctx = lifecycle.context(storage, 'demo');
-  const state = lifecycle.snapshot(storage, 'demo');
+  const ctx = lifecycle.context(storage, demo);
+  const state = lifecycle.snapshot(storage, demo);
   state.workers = [];
   fs.writeFileSync(ctx.stateFile, JSON.stringify(state));
   await assert.rejects(lifecycle.stopOutdatedWorkers(storage, 'current'), /unregistered/);

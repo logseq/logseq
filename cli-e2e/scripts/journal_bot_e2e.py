@@ -11,7 +11,9 @@ import time
 
 
 BOT = "journal-e2e"
-REPLY = "Journal bot received the request"
+SUFFIX = os.environ.get("CLI_E2E_UNICODE", "")
+REQUEST = "Report from an isolated graph" + SUFFIX
+REPLY = "Journal bot received the request" + SUFFIX
 
 
 def run_agent_stub():
@@ -30,7 +32,7 @@ def run_agent_stub():
             continue
         prompt = request["params"]["input"][0]["text"]
         revision = re.search(r'Set "revision" in your final JSON to "(\d+)"', prompt)[1]
-        assert "Report from an isolated graph" in prompt
+        assert REQUEST in prompt
         params = {"threadId": "journal-e2e-thread", "turnId": "journal-e2e-turn"}
         reply = {"revision": revision, "conclusion": REPLY, "details": [],
                  "tasks": [], "memory": [], "markdown_asset": ""}
@@ -71,7 +73,7 @@ def run_test(cli_bin, root_dir, config, graph):
             assert duplicate.returncode != 0, duplicate.stdout
             assert "already holds" in duplicate.stdout + duplicate.stderr
             subprocess.run([*cli, "upsert", "block", "--content",
-                            f"Report from an isolated graph [[{BOT}]]"],
+                            f"{REQUEST} [[{BOT}]]"],
                            check=True, capture_output=True, text=True, timeout=15)
 
             def reply_published():

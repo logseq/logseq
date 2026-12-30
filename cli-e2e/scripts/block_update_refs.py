@@ -126,6 +126,9 @@ def main():
     run("upsert", "block", "--id", str(heading), "--content", "No page reference")
     assert query(backlinks_query) == []
     assert query(reviewed_query) is True, "Removing the last link must preserve page properties"
+    title = "資料 𠮷 שלום 👩🏽‍💻"
+    update(f"é हिन्दी [[{title}]]", [title])
+    update("مَرْحَبًا 🇵🇹", [], selector="--uuid")
     print("block update page refs: passed")
 
 

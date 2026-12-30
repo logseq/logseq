@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -13,6 +14,7 @@ def main():
     for name in ("cli", "root-dir", "config", "graph", "case"):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
+    suffix = os.environ.get("CLI_E2E_UNICODE", "")
     command = ["node", args.cli, "--root-dir", args.root_dir,
                "--config", args.config, "--graph", args.graph]
 
@@ -56,12 +58,12 @@ def main():
         original = entity(empty)
         assert original["block/title"] == "", original
 
-        ids = run("upsert", "block", *position, "--blocks", "- One\n- Two")["result"]
+        ids = run("upsert", "block", *position, "--blocks", f"- One{suffix}\n- Two{suffix}")["result"]
         assert len(set(ids)) == 2 and empty not in ids, ids
         run("server", "restart")
         assert entity(empty) == original, "Append changed the original untitled block"
         blocks = [entity(entity_id) for entity_id in ids]
-        assert [block["block/title"] for block in blocks] == ["One", "Two"], blocks
+        assert [block["block/title"] for block in blocks] == [f"One{suffix}", f"Two{suffix}"], blocks
         assert all(block["block/parent"]["db/id"] == parent for block in blocks), blocks
         assert original["block/order"] < blocks[0]["block/order"] < blocks[1]["block/order"], blocks
         return
@@ -73,11 +75,11 @@ def main():
     if args.case in ("task", "asset"):
         extra = ["--status", "todo"]
         if args.case == "asset":
-            asset = pathlib.Path(args.root_dir) / "result.txt"
-            asset.write_text("Created entity result fixture\n")
+            asset = pathlib.Path(args.root_dir) / f"result{suffix}.txt"
+            asset.write_text(f"Created entity result fixture{suffix}\n")
             extra = ["--path", str(asset)]
         ids = run("upsert", args.case, "--target-page", "Home", "--content",
-                  "Requested [[ExistingReference]]", *extra)["result"]
+                  f"Requested{suffix} [[ExistingReference]]", *extra)["result"]
         print(f"{args.case} create result: {ids}; reference: {reference}", flush=True)
         assert entity(reference) == before, "Creation changed the reference page"
         if args.case == "task":
@@ -111,7 +113,7 @@ def main():
     for source in ("--blocks", "--blocks-file"):
         for output in ("json", "edn"):
             for refs in (False, True):
-                marker = uuid.uuid4().hex
+                marker = uuid.uuid4().hex + suffix
                 new_page = "AutoReference" + uuid.uuid4().hex
                 titles = [title + " " + marker
                           for title in ("Root", "Child", "Grandchild", "Sibling")]
@@ -141,7 +143,7 @@ def main():
                     stored_titles = [title.replace("[[ExistingReference]]", f"[[{existing_uuid}]]")
                                      .replace(f"[[{new_page}]]", f"[[{new_uuid}]]") for title in titles]
                 expected = [query('[:find ?e . :where [?e :block/title ?title] '
-                                  f'[(clojure.string/starts-with? ?title {json.dumps(title.split(" [[", 1)[0])})]]')
+                                  f'[(clojure.string/starts-with? ?title {json.dumps(title.split(" [[", 1)[0], ensure_ascii=False)})]]')
                             for title in titles]
                 print(f"{args.case} {source} {output} refs={refs}: {ids}; expected {expected}", flush=True)
                 assert all(expected), expected

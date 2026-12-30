@@ -12,6 +12,7 @@ Shell-first end-to-end tests for logseq CLI.
 ## Run non-sync suite
 - List declared non-sync case ids: `bb list-cases`
 - Run non-sync cases with build preflight unless `--skip-build` is provided: `bb test`
+  - Add `--unicode` to exercise mixed-script graph names and text fixtures without replacing the default cases. Also supported by `bb test-sync`.
   - `bb test --help` for options
   - Increase case-level parallelism with `--jobs N` (default: `4`), for example: `bb test --skip-build --jobs 4`
   - Parallelism is case-scoped only; each case still runs setup/main/cleanup sequentially in the existing ephemeral shell model
