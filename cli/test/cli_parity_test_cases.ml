@@ -7167,6 +7167,42 @@ let () =
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
 
+  test "CLI parity path-specific aliases reject extra positionals" (fun () ->
+      let error_of argv =
+        match Cli_parse.parse (Vec.of_array argv) with
+        | Error err ->
+            Error.code_to_string err.Error.code ^ ": " ^ err.Error.message
+        | Ok _ ->
+            fail_test "expected Error";
+            assert false
+      in
+      let reject name long short =
+        let expected = error_of long in
+        expect_equal name expected (error_of short)
+      in
+      Array.iter
+        (fun (name, long, short) -> reject name long short)
+        [|
+          ( "validate extra",
+            [| "graph"; "validate"; "--fix"; "maybe" |],
+            [| "graph"; "validate"; "-f"; "maybe" |] );
+          ( "validate before",
+            [| "--fix"; "maybe"; "graph"; "validate" |],
+            [| "-f"; "maybe"; "graph"; "validate" |] );
+          ( "validate equals",
+            [| "graph"; "validate"; "--fix=maybe" |],
+            [| "graph"; "validate"; "-f=maybe" |] );
+          ( "remove page extra",
+            [| "remove"; "page"; "--page"; "Home"; "--force"; "maybe" |],
+            [| "remove"; "page"; "--page"; "Home"; "-f"; "maybe" |] );
+        |];
+      List.iter
+        (fun kind ->
+          reject ("list " ^ kind)
+            [| "list"; kind; "--expand"; "maybe" |]
+            [| "list"; kind; "-e"; "maybe" |])
+        [ "page"; "tag"; "property" ]);
+
   test "CLI parity zsh completion quotes apostrophes in command descriptions"
     (fun () ->
       let registry = (Cli.make_app_context ()).Cli.registry in
