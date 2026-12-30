@@ -110,17 +110,17 @@ let () =
   let page = "be420d00-51e9-4719-8e53-184df8ade682" in
   let block = "bf420d00-51e9-4719-8e53-184df8ade682" in
   let lookup id =
-    if id = page then Some {js|路线图😀|js}
+    if id = page then Some U.roadmap
     else if id = block then Some ("Review [[" ^ page ^ "]]")
     else None in
   eqs "tab tooltip resolves page, tag and nested block references"
-    {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
+    ("Review " ^ U.roadmap ^ {js| · #|js} ^ U.roadmap ^ {js| · |js} ^ U.roadmap)
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
   eqs "block labels use readable reference names and preserve literal code"
     ("See " ^ U.han_grin ^ "x and `[[literal]]` [[unfinished")
     (Layout_view.block_label ("See [[" ^ U.han_grin ^ "x]] and `[[literal]]` [[unfinished"));
-  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+  eqs "block labels still resolve stored IDs" ("See " ^ U.roadmap)
     (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
@@ -222,7 +222,7 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
+     U.han_grin_email,U.masked_email;
      (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
      (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
      (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")]

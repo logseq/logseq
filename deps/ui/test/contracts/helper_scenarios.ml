@@ -140,7 +140,7 @@ let run () =
   List.iter (fun (query, title) ->
     check "fuzzy search cannot assemble a character across UTF-8 boundaries"
       (Fuzzy.score query title = 0.))
-    [ {js|甲|js}, {js|申串|js}; {js|😀|js}, {js|😁🌀|js} ];
+    [ {js|甲|js}, {js|申串|js}; {js|😀|js}, U.face_pair ];
   check "fuzzy scores count characters consistently across scripts"
     (Fuzzy.score {js|😀|js} {js|a😀|js} = Fuzzy.score "a" "ba"
      && Fuzzy.score {js|中|js} {js|a中|js} = Fuzzy.score "a" "ba");
