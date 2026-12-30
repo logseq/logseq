@@ -1877,6 +1877,57 @@ let () =
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
 
+  test "CLI parity list and search builds honor explicit false flags" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let list_options text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.List parsed ->
+            (expect_ok text
+               (List_command.build (config ~repo:"demo" ())
+                  (Global_opts.create ()) parsed))
+              .List_command.options
+        | _ ->
+            fail_test (text ^ ": expected list request");
+            assert false
+      in
+      let list_absent text flags =
+        let options = list_options text in
+        List.iter
+          (fun flag ->
+            expect_none (text ^ " " ^ flag) (Edn_util.get_bool options flag))
+          flags
+      in
+      list_absent
+        "list page --expand=false --journal-only=false --include-hidden=false"
+        [ "expand"; "journal-only"; "include-hidden" ];
+      list_absent
+        "list tag --expand=false --with-properties=false --with-extends=false"
+        [ "expand"; "with-properties"; "with-extends" ];
+      list_absent "list property --expand=false --with-classes=false"
+        [ "expand"; "with-classes" ];
+      let search_action text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.Search parsed ->
+            expect_ok text
+              (Search.build (config ~repo:"demo" ()) (Global_opts.create ())
+                 parsed)
+        | _ ->
+            fail_test (text ^ ": expected search request");
+            assert false
+      in
+      List.iter
+        (fun kind ->
+          let text =
+            Printf.sprintf "search %s --content q --include-hidden=false" kind
+          in
+          let action = search_action text in
+          expect_bool (text ^ " include-hidden") false
+            action.Search.include_hidden)
+        [ "block"; "page"; "property"; "tag" ];
+      let bare = search_action "search tag --content q --include-hidden" in
+      expect_bool "search tag bare include-hidden" true
+        bare.Search.include_hidden);
+
   test "CLI parity parse rejects missing entity selector values" (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
       let reject args =
@@ -9220,6 +9271,126 @@ let () =
              (Cli_result.Message "Line 1\nLine 2"))
           (config ())
       in
-      expect_equal "show text payload" "Line 1\nLine 2" show_output)
+      expect_equal "show text payload" "Line 1\nLine 2" show_output);
+
+  test "CLI parity list bounds reject invalid values and preserve controls"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let common argv =
+        match (expect_parse_ok "list bounds" (args argv)).command with
+        | Cli_request.List (List_command.Parsed_page opts) -> opts.common
+        | _ -> failwith "expected list page"
+      in
+      let fields argv =
+        let common = common argv in
+        (common.limit, common.offset)
+      in
+      let omitted = common "list page" in
+      if omitted.limit = None && omitted.offset = None then pass
+      else fail_test "omitted bounds";
+      expect_bool "list signed zero" true
+        (fields "list page --limit=-0 --offset=-0" = (Some 0, Some 0));
+      expect_bool "list prefixed max" true
+        (fields "list page --limit 0x10 --offset 2147483647"
+        = (Some 16, Some 2147483647));
+      expect_bool "list duplicate later value" true
+        (fields "list page --limit --limit 3 --offset --offset 0"
+        = (Some 3, Some 0));
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "list bounds" "invalid-options" (args argv))
+        [
+          "list page --limit 2147483648";
+          "list page --limit=-1";
+          "list page --limit";
+        ];
+      expect_int "zero limit window" 0
+        (List_command.apply_offset_limit
+           { empty_common_opts with limit = Some 0 }
+           (Vec.of_array [| entity ~id:1L (); entity ~id:2L () |])
+        |> Vec.length));
+
+  test "CLI parity show level bounds preserve omitted and zero error" (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let opts argv =
+        match (expect_parse_ok "show level" (args argv)).command with
+        | Cli_request.Show (Show.Parsed_show opts) -> opts
+        | _ -> failwith "expected show"
+      in
+      expect_none "omitted level" (opts "show --page Home").level;
+      expect_int "level duplicate later value" 3
+        (expect_some "level duplicate"
+           (opts "show --page Home --level --level 3").level);
+      List.iter
+        (fun level ->
+          let result =
+            Show.validate_parsed
+              (Show.Parsed_show (opts ("show --page Home --level=" ^ level)))
+          in
+          expect_error_code "zero level" "invalid-options" result;
+          match result with
+          | Error err ->
+              expect_named_contains "zero level message" err.Error.message
+                "level must be >= 1"
+          | Ok _ -> fail_test "expected zero level error")
+        [ "0"; "-0" ];
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "show level" "invalid-options" (args argv))
+        [
+          "show --page Home --level 2147483648";
+          "show --page Home --level=-1";
+          "show --page Home --level";
+        ]);
+
+  test "CLI parity time parse rejects out of range epochs and integer wrap"
+    (fun () ->
+      let epoch input expected =
+        expect_int64 input expected
+          (Time.time_to_epoch_ms (expect_some input (Time.parse_time input)))
+      in
+      let rejected input = expect_none input (Time.parse_time input) in
+      epoch "0" 0L;
+      epoch "+1" 1L;
+      epoch "-1" (-1L);
+      epoch "-0x10" (-16L);
+      epoch "-1_000" (-1000L);
+      epoch "8640000000000000" 8_640_000_000_000_000L;
+      epoch "+8640000000000000" 8_640_000_000_000_000L;
+      epoch "-8640000000000000" (-8_640_000_000_000_000L);
+      rejected "8640000000000001";
+      rejected "-8640000000000001";
+      rejected "18446744073709551616";
+      rejected "-18446744073709551616";
+      rejected "184467440737095516150";
+      rejected "--0";
+      rejected "-+1";
+      rejected "+-1";
+      rejected "1e3");
+
+  test
+    "CLI parity parse rejects out of range time options with structured errors"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let invalid text =
+        expect_parse_error_code "time option" "invalid-options" (args text)
+      in
+      let valid text = ignore (expect_parse_ok "time option" (args text)) in
+      invalid "list page --updated-after 8640000000000001";
+      invalid "list page --updated-after=-8640000000000001";
+      invalid "list page --created-after 18446744073709551616";
+      invalid
+        "upsert task --target-page Plan --content Ship --scheduled \
+         8640000000000001";
+      invalid
+        "upsert task --target-page Plan --content Ship --deadline \
+         18446744073709551616";
+      invalid "list task --scheduled-from 8640000000000001";
+      invalid "list task --deadline-to=-8640000000000001";
+      valid "list page --updated-after 8640000000000000";
+      valid "list page --updated-after=-8640000000000000";
+      valid "list page --updated-after=-0x10";
+      valid "list page --updated-after 2026-12-19";
+      valid "list task --scheduled-from 2026-12-19")
 
 let touch = ()
