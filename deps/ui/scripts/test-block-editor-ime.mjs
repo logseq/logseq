@@ -11,16 +11,17 @@ try {
   await page.goto(`http://localhost:${port}/?rtc-test=true`);
   await page.waitForSelector(".page-blocks-inner");
   await page.waitForFunction(() => typeof window.logseq?.api?.create_page === "function");
-  const id = await page.evaluate(async () => {
-    const name = "Block IME " + crypto.randomUUID();
+  const createBlock = text => page.evaluate(async text => {
+    const name = "Block input " + crypto.randomUUID();
     const page = await logseq.api.create_page(name, {}, {});
-    const block = await logseq.api.append_block_in_page(name, "🦉中", {});
+    const block = await logseq.api.append_block_in_page(name, text, {});
     location.hash = "#/page/" + page.uuid;
     return block.uuid;
-  });
-  const edit = async () => {
+  }, text);
+  const id = await createBlock("🦉中");
+  const edit = async id => {
     await page.locator("#block-content-" + id).click();
-    await page.waitForFunction(() => document.activeElement?.matches(".ed-input"));
+    await page.waitForFunction(id => document.activeElement?.id === "edit-block-" + id, id);
     await page.keyboard.press("End");
   };
   const cdp = await page.context().newCDPSession(page);
@@ -32,7 +33,7 @@ try {
     document.querySelector(".block-editor")?.textContent.replaceAll("\u200b", "") === expected &&
     document.querySelector(".ed-input")?.__lsEd.caret_off === expected.length, text);
 
-  await edit();
+  await edit(id);
   await expectText("🦉中");
   await mark("ni");
   await expectText("🦉中ni");
@@ -60,8 +61,25 @@ try {
   await page.waitForFunction(async ([id, expected]) =>
     (await logseq.api.get_block(id)).content === expected, [id, saved]);
   await page.reload();
-  await edit();
+  await edit(id);
   await expectText(saved);
+  const editorText = () => page.locator(".block-editor").evaluate(el => el.textContent.replaceAll("\u200b", ""));
+  for (const collapse of [false, true]) {
+    const uuid = await createBlock("one two");
+    await edit(uuid);
+    for (const key of ["Home", "Shift+ArrowRight", "Shift+ArrowRight", "x"])
+      await page.keyboard.press(key);
+    assert.equal(await editorText(), "xe two");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.waitForSelector(".ed-sel");
+    if (collapse) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("q");
+    const expected = collapse ? "onqe two" : "qe two";
+    assert.equal(await editorText(), expected);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(async ([id, text]) =>
+      (await logseq.api.get_block(id)).content === text, [uuid, expected]);
+  }
   assert.deepEqual(errors, []);
   console.log("Block composition, selection and persistence passed");
 } finally {
