@@ -3,6 +3,9 @@
 open Fest.Promise
 module Json = Js.Json
 
+(* The SDL host reports caret offsets in UTF-8 bytes, not JS code units. *)
+external utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"]
+
 external promise_error_code : Js.Promise.error -> string option = "code"
 [@@mel.get]
 
@@ -458,7 +461,7 @@ let of_fixture fixture =
         booted := true;
         Js.Promise.resolve ()
     in
-    let title = "page " ^ Native_fixture.random_uuid () in
+    let title = Const.name ("page " ^ Native_fixture.random_uuid ()) in
     let* () = search title in
     let* () = click_search_result (Printf.sprintf "Create page called '%s'" title) in
     let* _ = await_page title in
@@ -473,7 +476,7 @@ let of_fixture fixture =
         match optional snapshot "editing" with
         | Some editor
           when string editor "uuid" = uuid
-               && int editor "caret" = String.length (string editor "text") ->
+               && int editor "caret" = utf8_length (string editor "text") ->
             Js.Promise.resolve (Some ())
         | _ -> Js.Promise.resolve None)
     in

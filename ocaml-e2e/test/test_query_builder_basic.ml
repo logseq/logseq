@@ -128,7 +128,7 @@ let () =
       let* source = Api.ls_api_call env "editor.createPage" [| Api.str "Query settings tasks" |] in
       let* _ = Api.ls_api_call env "editor.insertBatchBlock"
           [| Api.str (Option.get (Api.get_string source "uuid"))
-           ; Api.arr [| Api.obj [ "content", Api.str "Example #Task" ] |] |] in
+           ; Api.arr [| Api.obj [ "content", Api.str (Const.text "Example" ^ " #Task") ] |] |] in
       let* () = Fixtures.new_logseq_page env in
       let* () = Block.new_block env "(tags [[Task]])" in
       let* host_uuid = Util.wait_editing_uuid env in
@@ -279,9 +279,10 @@ let () =
 let () =
   Fest.Promise.test "query-builder-displays-embedded-references-in-full-text" (fun () ->
     Fixtures.with_page_open (fun env ->
-      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Alex Chen" |] in
+      let name = Const.name "Alex Chen" in
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
       let ref_text = "@[[" ^ Option.get (Api.get_string page "uuid") ^ "]]" in
-      let display = "@[[Alex Chen]]" in
+      let display = "@[[" ^ name ^ "]]" in
       let stored = ref_text ^ " " ^ display in
       let* () = Fixtures.new_logseq_page env in
       let* () = Block.new_block env "" in
@@ -309,7 +310,7 @@ let () =
         let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:text clause) in
         let* block = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get host) |] in
         let query = Api.get_raw (Api.get_raw block "properties") ":logseq.property/query" in
-        Fest.equal (Api.get_string query "rawTitle") (Some (Printf.sprintf "%S" raw)) Fest.expect;
+        Fest.equal (Api.get_string query "rawTitle") (Some (Js.Json.stringify (Js.Json.string raw))) Fest.expect;
         Js.Promise.resolve ()
       in
       let* () = check_saved ("from " ^ repeated) ("from " ^ stored) in

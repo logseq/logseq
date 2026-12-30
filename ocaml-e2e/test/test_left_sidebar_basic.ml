@@ -121,7 +121,7 @@ let () =
     let suffix = Util.random_uuid () in
     (* The short title must fit in the default sidebar, even with page actions. *)
     let page_a = "kb-" ^ List.hd (String.split_on_char '-' suffix) in
-    let page_b = "kb-away-" ^ suffix in
+    let page_b = Const.name ("kb-away-" ^ suffix) in
     let long_page =
       "kb-truncated-" ^ suffix
       ^ "-with-a-very-long-title-that-overflows-the-sidebar-width"

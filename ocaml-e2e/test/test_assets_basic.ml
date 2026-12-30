@@ -110,7 +110,7 @@ let () =
       | [] -> ()
     in
     Playwright.on_event page "filechooser" chooser_handler;
-    let* () = Block.new_block env "image uploads" in
+    let* () = Block.new_block env (Const.text "image uploads") in
     let rec upload i =
       if i > Array.length files then Js.Promise.resolve ()
       else
@@ -233,7 +233,7 @@ let () =
   Fest.Promise.test "non-media-asset-upload-and-reuse-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let title = "logseq e2e notes " ^ Util.random_uuid () in
+    let title = Const.name ("logseq e2e notes " ^ Util.random_uuid ()) in
     let txt_file = "/tmp/" ^ title ^ ".txt" in
     write_file_sync txt_file "notes payload";
     let page = Env.page env in
@@ -283,7 +283,7 @@ let () =
       ignore (Playwright.file_chooser_set_files fc [| file |])
     in
     Playwright.on_event page "filechooser" chooser_handler;
-    let* () = Block.new_block env "image to delete" in
+    let* () = Block.new_block env (Const.text "image to delete") in
     let* () = Util.input_command env "Upload an asset" in
     let* () = E2e_assert.have_count env img_q 1 in
     Playwright.off_event page "filechooser" chooser_handler;
@@ -413,7 +413,7 @@ let () =
   Fest.Promise.test "local-graph-delete-removes-retained-asset-test"
     (fun () -> Fixtures.with_page_open (fun env ->
     let page = Env.page env in
-    let graph_name = "asset-cleanup-" ^ random_uuid () in
+    let graph_name = Const.name ("asset-cleanup-" ^ random_uuid ()) in
     let* () = Graph.new_graph env graph_name ~enable_sync:false () in
     let* () = Fixtures.new_logseq_page env in
     let file = asset_path_abs "resources/icons/logseq.png" in
@@ -421,7 +421,7 @@ let () =
       ignore (Playwright.file_chooser_set_files fc [| file |])
     in
     Playwright.on_event page "filechooser" chooser_handler;
-    let* () = Block.new_block env "image retained for graph deletion" in
+    let* () = Block.new_block env (Const.text "image retained for graph deletion") in
     let* () = Util.input_command env "Upload an asset" in
     let* () = E2e_assert.have_count env img_q 1 in
     Playwright.off_event page "filechooser" chooser_handler;

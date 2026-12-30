@@ -318,6 +318,11 @@ async function withHost(run, { prepare } = {}) {
   }
 }
 
+function fixtureText(text) {
+  return process.env.E2E_UNICODE === '1' ? text + require('../../test/fixtures/unicode.json').app_native : text;
+}
+
 module.exports = {
+  fixtureText,
   request, waitFor, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
 };
