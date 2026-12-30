@@ -7058,7 +7058,7 @@ let () =
         component_input := false;
         let event = Sdl.Event.value e in
         (match event.kind with
-         | Sdl.Event.Mouse_button_down _ | Key_down _ | Mouse_motion _
+         | Sdl.Event.Mouse_button_down _ | Key_down _
          | Window (Focus_lost, _, _) -> Wheel.cancel wheel_motion
          | _ -> ());
         if event.window_id = Sdl.get_window_id !win then
@@ -7186,7 +7186,16 @@ let () =
             | Some (Input.Move (x, y)), _ ->
                 if event.window_id = Sdl.get_window_id !win then
                   note_window_motion x y;
-                Some (Input.Move (window_to_layout x, window_to_layout y))
+                let x, y = window_to_layout x, window_to_layout y in
+                if Wheel.active wheel_motion then begin
+                  let target (x, y) =
+                    dom_hit_path ~x ~y () |> List.find_opt (fun id ->
+                      Ui.scrollable store id || Lui_store.kind store id = "extension:logseq-pdf"
+                      || Option.is_some (Lui_query.data_attr store id "data-plugin-canvas-wheel"))
+                  in
+                  if target (Ui.pointer ui) <> target (x, y) then Wheel.cancel wheel_motion
+                end;
+                Some (Input.Move (x, y))
             | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
                 Some (Input.Button_down
                   (window_to_layout x, window_to_layout y, button, clicks, mods))
