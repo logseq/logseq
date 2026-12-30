@@ -79,7 +79,7 @@ let test_chat_drafts mixed =
   let padded n c = String.make (n - Chats_client.size mixed) c ^ mixed in
   let file : Chats_client.file =
     {filename=sample "log" ^ ".txt"; mime="text/plain"; data=""; size=600 * 1024} in
-  let prompt_text = sample {js|中😀|js} in
+  let prompt_text = sample Unicode_samples.han_grin in
   let prompt = [{Chats_graph.role=User; text=prompt_text}] in
   let module D = Chats_draft in
   let module P = Chats_picker in
@@ -98,7 +98,7 @@ let test_chat_drafts mixed =
        let two = next one "[" "[[" in
        match step "[[" two (sample "[[page") with
        | Some (Mention m, query) -> query = sample "page" && m.prefix ^ m.suffix = prefix ^ suffix
-       | _ -> false) [" with [figure]"; "[figure]"; {js|中😀 [[other]]|js}]);
+       | _ -> false) [" with [figure]"; "[figure]"; Unicode_samples.han_grin ^ " [[other]]"]);
   check "only an open double bracket starts a chat reference"
     (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
        [sample "@page"; sample "name@example.com"; sample "[one"; sample "[[closed" ^ "]]"; sample "[[first\nsecond"]);
@@ -106,7 +106,7 @@ let test_chat_drafts mixed =
   check "chat paste threshold uses UTF-8 bytes including multibyte characters"
     (D.pasted (paste_prefix ^ "123456") = None &&
      Option.map (fun (f:Ui_services.file) -> f.file_size)
-       (D.pasted (paste_prefix ^ {js|中😀|js})) = Some 32768.);
+       (D.pasted (paste_prefix ^ Unicode_samples.han_grin)) = Some 32768.);
   let m : Chats_client.model =
     {provider=Ollama; slug="text"; name=sample "Text"; pdf=false; vision=false; window=4096} in
   let photo = {file with mime="image/jpeg"} in
@@ -160,7 +160,7 @@ let test_chat_drafts mixed =
     (Context.tokens ctx 300 = 200);
   Context.bind ctx m;
   check "changing models resets usage estimates" (Context.tokens ctx 300 = 100);
-  let transcript = String.concat "" (List.init 30 (fun _ -> sample {js|中😀é|js})) in
+  let transcript = String.concat "" (List.init 30 (fun _ -> sample Unicode_samples.han_grin_nfd)) in
   let chunks = Context.batches 32 [{Chats_graph.role=Assistant; text=transcript}] in
   let label = "\nAssistant: " in
   let body s = String.sub s (String.length label) (String.length s - String.length label) in
@@ -169,15 +169,15 @@ let test_chat_drafts mixed =
      List.for_all (fun s -> String.starts_with ~prefix:label s && Chats_client.size s <= 32) chunks &&
      String.concat "" (List.map body chunks) = transcript);
   check "Chat history preserves Unicode text and provider separators"
-    (Chats_graph.strip (Chats_graph.prefix "Claude") (sample {js|Claude · 中😀|js}) = Some (sample {js|中😀|js}));
+    (Chats_graph.strip (Chats_graph.prefix "Claude") (sample ({js|Claude · |js} ^ Unicode_samples.han_grin)) = Some (sample Unicode_samples.han_grin));
   check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace (sample {js|　👩‍💻|js} ^ {js| |js}) = sample {js|👩‍💻|js});
+    (Ui_unicode.trim_js_whitespace ({js|　|js} ^ sample Unicode_samples.woman_technologist ^ {js| |js}) = sample Unicode_samples.woman_technologist);
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample {js|a👩‍💻中|js}) (Ui_unicode.utf16_budget 3) = "a")
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample Unicode_samples.chat_truncate) (Ui_unicode.utf16_budget 3) = "a")
 
 let () = Plugin_test.run (fun ~finish ->
   List.iter (fun suffix ->
     test_chat_references suffix;
     test_chat_registration ("user" ^ suffix);
-    test_chat_drafts suffix) [""; {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js}];
+    test_chat_drafts suffix) [""; Unicode_samples.plugin_mixed];
   finish ())

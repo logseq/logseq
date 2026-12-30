@@ -6,7 +6,7 @@ open Plugin_test
 open Test_check
 module L = Layout_model
 
-let page_suffixes = [""; {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js}]
+let page_suffixes = [""; Unicode_samples.plugin_mixed]
 
 let page suffix name = L.Page (name ^ suffix)
 
@@ -143,7 +143,7 @@ let test_workspace_history suffix =
   let first = L.of_page (pg "start") in
   let source = L.new_workspace first in
   let mid = focus_of source in
-  let file = L.File ("notes/" ^ suffix ^ {js|中😀 100%.edn|js}) in
+  let file = L.File ("notes/" ^ suffix ^ Unicode_samples.han_grin ^ " 100%.edn") in
   let between_visits payload =
     let st = L.navigate source mid payload in
     L.go_back (L.navigate st mid file) mid

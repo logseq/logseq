@@ -315,17 +315,17 @@ let chat_preview_probe suffix =
   check "short text pastes inline and 32 KiB becomes a UTF-8 attachment"
     (D.pasted (prefix ^ "123456") = None &&
      Option.map (fun (f:Ui_services.file) -> f.file_size)
-       (D.pasted (prefix ^ {js|中😀|js})) = Some 32768.);
+       (D.pasted (prefix ^ Unicode_samples.han_grin)) = Some 32768.);
   let left = sample {js|中|js} and right = sample {js|😀|js} in
   check "native chat brackets preserve Unicode on both sides"
     (Chats_picker.mention ~before:(left ^ "[" ^ right) Closed (left ^ "[[" ^ sample "page" ^ right)
      = Some (Mention {prefix=left; suffix=right}, sample "page"));
   check "Chat history preserves Unicode text and provider separators"
-    (Chats_graph.strip (Chats_graph.prefix "Claude") (sample {js|Claude · 中😀|js}) = Some (sample {js|中😀|js}));
+    (Chats_graph.strip (Chats_graph.prefix "Claude") (sample ({js|Claude · |js} ^ Unicode_samples.han_grin)) = Some (sample Unicode_samples.han_grin));
   check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace (sample {js|　👩‍💻|js} ^ {js| |js}) = sample {js|👩‍💻|js});
+    (Ui_unicode.trim_js_whitespace ({js|　|js} ^ sample Unicode_samples.woman_technologist ^ {js| |js}) = sample Unicode_samples.woman_technologist);
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample {js|a👩‍💻中|js}) (Ui_unicode.utf16_budget 3) = "a");
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample Unicode_samples.chat_truncate) (Ui_unicode.utf16_budget 3) = "a");
   let module S = Chats_stream in
   let stream = S.create () in
   check "publish the first text delta immediately" (S.append stream (sample "Hello"));
@@ -373,4 +373,4 @@ let () =
     chat_preview_probe suffix;
     chat_context_probe suffix;
     chat_save_probe suffix)
-    [""; "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷"]
+    [""; Unicode_samples.plugin_mixed]

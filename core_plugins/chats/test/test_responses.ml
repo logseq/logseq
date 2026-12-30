@@ -250,5 +250,5 @@ let () =
     test_preflight_usage_and_overflow sample;
     test_tool_loop_and_usage sample;
     test_tool_rejections_and_cancellation sample)
-    [""; "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷"];
+    [""; Unicode_samples.plugin_mixed];
   print_endline "OpenAI Responses regression tests: OK"

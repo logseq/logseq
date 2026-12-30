@@ -19,6 +19,6 @@ let test_terminal_ids page a b =
 
 let () = Plugin_test.run (fun ~finish ->
   test_terminal_ids "first" "terminal-a" "terminal-b";
-  let mixed = {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js} in
+  let mixed = Unicode_samples.plugin_mixed in
   test_terminal_ids mixed (mixed ^ "a") (mixed ^ "b");
   finish ())

@@ -30,7 +30,7 @@ let test_chat_sign_in_across_windows () =
   check (C.str "client" verified = "verified" && C.str "subject" verified = "user"
          && C.field "reconsent" verified = Js.Json.boolean true)
     "retry missed the verified account in another window";
-  let subject = "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷" in
+  let subject = Unicode_samples.plugin_mixed in
   let registration = Printf.sprintf {|{"client":"verified","subject":"%s","reconsent":true}|} subject in
   let retry = retry_after_write C.registration registration in
   check (C.str "subject" retry = subject) "retry changed the stored subject";

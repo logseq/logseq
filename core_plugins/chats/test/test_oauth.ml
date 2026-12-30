@@ -400,6 +400,6 @@ let () =
     test_registration_after_failed_exchange suffix;
     test_authorize suffix;
     test_invalid_grant_retry suffix;
-    test_rejections suffix) [""; "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷"];
+    test_rejections suffix) [""; Unicode_samples.plugin_mixed];
   test_refresh ();
   test_revoke ()

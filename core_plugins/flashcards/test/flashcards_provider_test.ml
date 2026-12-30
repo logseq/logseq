@@ -39,7 +39,7 @@ let regressions () =
     check (grade block "good" = grade empty "good") "content changed the schedule" in
   let title = String.make 1_000_000 'x' in
   check_title title;
-  check_title ("é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷" ^ title)
+  check_title (Unicode_samples.plugin_mixed ^ title)
 
 let benchmarks () =
   let card = grade empty "good" in

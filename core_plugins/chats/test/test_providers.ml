@@ -128,5 +128,5 @@ let () =
     ollama suffix;
     anthropic suffix;
     if not Sys.win32 then cli suffix;
-    completed_stream suffix) [""; "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷"];
+    completed_stream suffix) [""; Unicode_samples.plugin_mixed];
   print_endline "Ollama HTTP, Anthropic streaming and isolated CLI tests passed"

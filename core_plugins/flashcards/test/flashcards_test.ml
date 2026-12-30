@@ -14,7 +14,7 @@ let test_cards_state () =
      = "x [[A]] #[[B C]] and #u3");
   check "refs_to_names untouched"
     (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
-  let title = {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js} in
+  let title = Unicode_samples.plugin_mixed in
   let tag = title ^ " B" in
   check "Unicode prose and titles survive reference expansion"
     (Cards_state.refs_to_names (title ^ " [[u1]] #[[u2]] and #u3")
@@ -148,4 +148,4 @@ let () = run (fun ~finish ->
   test_cards_state ();
   let exercise suffix ~finish =
     test_cards_retry suffix ~finish:(fun () -> test_shared_card_grade suffix ~finish) in
-  exercise "" ~finish:(fun () -> exercise {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js} ~finish))
+  exercise "" ~finish:(fun () -> exercise Unicode_samples.plugin_mixed ~finish))

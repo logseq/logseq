@@ -135,11 +135,11 @@ let test_favorite_atomic_mutations repo ~finish =
         finish ())))
 
 let () = run (fun ~finish ->
-  let mixed = {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js} in
+  let mixed = Unicode_samples.plugin_mixed in
   test_sidebar_recents "first" "second";
-  test_sidebar_recents (mixed ^ {js|é|js}) (mixed ^ {js|é|js});
+  test_sidebar_recents (mixed ^ Unicode_samples.e_nfc) (mixed ^ Unicode_samples.e_nfd);
   test_sidebar_favorite_order "a" "b" "c";
-  test_sidebar_favorite_order {js|é|js} {js|é|js} mixed;
+  test_sidebar_favorite_order Unicode_samples.e_nfc Unicode_samples.e_nfd mixed;
   test_sidebar_state "B";
   test_sidebar_state mixed;
   test_favorite_atomic_mutations "favorite-atomic-fixture" ~finish:(fun () ->

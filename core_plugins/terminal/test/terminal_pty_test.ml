@@ -84,4 +84,4 @@ let () =
   List.iter (fun suffix ->
     run ~exit:true suffix;
     run ~exit:false suffix;
-    clipboard_roundtrip suffix) [""; "é-é-漢字-한글-👩🏽‍💻-🇯🇵-𠮷"]
+    clipboard_roundtrip suffix) [""; Unicode_samples.terminal_pty]

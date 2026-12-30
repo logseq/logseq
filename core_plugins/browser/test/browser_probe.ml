@@ -37,4 +37,4 @@ let browser_commit_probe scheduler suffix =
 let () =
   install ();
   browser_commit_probe (Signal.scheduler ()) "";
-  browser_commit_probe (Signal.scheduler ()) "é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷"
+  browser_commit_probe (Signal.scheduler ()) Unicode_samples.plugin_mixed
