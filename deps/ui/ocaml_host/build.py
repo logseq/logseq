@@ -443,7 +443,11 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
         libraries = lui_build / "install/default/lib"
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
-    run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
+    host_library = run("opam", "exec", "--", "ocamlfind", "query", "lui.host",
+                       env=build_environment, stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(host_library)
+    if lui_source is not None and not (libraries / "lui/host").samefile(host_library):
+        raise RuntimeError(f"Expected lui.host from {libraries}, found {host_library}")
     worker_build = dune_build(ROOT / "deps/db-worker", ["bin/main.exe"], build_environment,
                               build_root / "db" if build_root is not None else None)
     host_target = "ocaml_host/logseq_native.so" if sys.platform == "darwin" else "ocaml_host/logseq_native.exe"

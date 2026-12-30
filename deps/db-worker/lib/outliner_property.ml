@@ -1629,10 +1629,7 @@ let rec convert_ref_property_value conn (property_id : string) (v : Wire.t)
       let v' =
         match v with
         | Wire.String s when number_property ->
-            (* cljs (parse-double v) = js/parseFloat — NaN -> nil *)
-            (match Common_util.parse_float s with
-             | Some f -> Wire.Float f
-             | None -> Wire.Nil)
+            Wire.Float (fail_parse_double s)
         | _ -> v
       in
       (match v' with

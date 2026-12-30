@@ -37,25 +37,13 @@ let tag_char c =
 let scan_tok s i =
   (* at i s.[i] is '[' or '#'; returns (kind, name, end_idx excl) *)
   let n = S.length s in
-  if i + 1 < n && s.[i] = '[' && s.[i + 1] = '[' then (
-    (* [[name]] *)
-    let j = ref (i + 2) in
-    while !j + 1 < n && not (s.[!j] = ']' && s.[!j + 1] = ']') do
-      incr j
-    done;
-    if !j + 1 < n then
-      Some (`Page, S.sub s (i + 2) (!j - i - 2), !j + 2)
-    else None)
+  let bracketed kind start =
+    Option.map (fun j -> kind, S.sub s start (j - start), j + 2)
+      (Str_util.page_ref_close s start)
+  in
+  if Str_util.starts_at s i "[[" then bracketed `Page (i + 2)
   else if s.[i] = '#' then
-    if i + 1 < n && s.[i + 1] = '[' && i + 2 < n && s.[i + 2] = '[' then (
-      (* #[[name]] *)
-      let j = ref (i + 3) in
-      while !j + 1 < n && not (s.[!j] = ']' && s.[!j + 1] = ']') do
-        incr j
-      done;
-      if !j + 1 < n then
-        Some (`Tagref, S.sub s (i + 3) (!j - i - 3), !j + 2)
-      else None)
+    if Str_util.starts_at s i "#[[" then bracketed `Tagref (i + 3)
     else if
       (* #name — skip heading markers (`# ` / `## `) and a bare '#' *)
       i + 1 >= n || s.[i + 1] = ' ' || s.[i + 1] = '#'

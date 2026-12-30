@@ -30,7 +30,9 @@ let ambiguous key =
 
 let marker = ".logseq-utf8-key"
 
-let check ~graphs_dir ~repo ~create =
+type access = Admission | Open | Create
+
+let check ~graphs_dir ~repo access =
   let open Db_worker_effect in
   let open Infix in
   let refuse dir =
@@ -51,8 +53,12 @@ let check ~graphs_dir ~repo ~create =
         if link then refuse dir else
         File_sys.read_text path >>= fun owner ->
         if owner = key then pure () else refuse dir
-      else if List.exists ((<>) "log") files then refuse dir
-      else if canonical && create then File_sys.write_file_exclusive path key
+      else if List.exists ((<>) "log") files then
+        (* Only admission can verify the last worker under the lifecycle lease. *)
+        if access = Admission && canonical && not (String.contains key '~')
+           && List.mem "db.sqlite" files then pure ()
+        else refuse dir
+      else if canonical && access = Create then File_sys.write_file_exclusive path key
       else pure ()
   in
   match Graph_dir.repo_to_graph_dir_key repo with

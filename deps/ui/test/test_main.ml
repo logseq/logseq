@@ -110,17 +110,17 @@ let () =
   let page = "be420d00-51e9-4719-8e53-184df8ade682" in
   let block = "bf420d00-51e9-4719-8e53-184df8ade682" in
   let lookup id =
-    if id = page then Some {js|路线图😀|js}
+    if id = page then Some U.roadmap
     else if id = block then Some ("Review [[" ^ page ^ "]]")
     else None in
   eqs "tab tooltip resolves page, tag and nested block references"
-    {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
+    ("Review " ^ U.roadmap ^ {js| · #|js} ^ U.roadmap ^ {js| · |js} ^ U.roadmap)
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
   eqs "block labels use readable reference names and preserve literal code"
     ("See " ^ U.han_grin ^ "x and `[[literal]]` [[unfinished")
     (Layout_view.block_label ("See [[" ^ U.han_grin ^ "x]] and `[[literal]]` [[unfinished"));
-  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+  eqs "block labels still resolve stored IDs" ("See " ^ U.roadmap)
     (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
@@ -222,7 +222,7 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
+     U.han_grin_email,U.masked_email;
      (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
      (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
      (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")]
@@ -425,16 +425,30 @@ let test_editor_cmds () =
     }
 
 let test_merge_source () =
+  check "merge literal source without a tag separator"
+    (Editor_actions.merge_source ~markup:false "#!/usr/bin/" "env bash"
+     = ("#!/usr/bin/env bash", String.length "#!/usr/bin/"));
   List.iter (fun left ->
-    let merged, caret = Editor_actions.merge_source left "suffix" in
+    let merged, caret = Editor_actions.merge_source ~markup:true left "suffix" in
     check ("merge token separator " ^ left)
       (merged = left ^ " suffix" && caret = String.length left + 1)
   ) [ "[[node]]"; "#tag"; "#[[tag name]]"; "https://example.test/path"
+    ; "#A+B"; "#+"; "#!"
+    ; U.e_nfd ^ " #" ^ U.chinese; "prefix #" ^ U.hebrew
+    ; "notes,#" ^ U.chinese
     ; "[label](https://example.test)"; "**[[node]]**" ];
   List.iter (fun (left, right, expected) ->
     check ("merge literal boundary " ^ left ^ right)
-      (fst (Editor_actions.merge_source left right) = expected)
+      (fst (Editor_actions.merge_source ~markup:true left right) = expected)
   ) [ "plain", "suffix", "plainsuffix"
+    ; U.chinese, "suffix", U.chinese ^ "suffix"
+    ; "#" ^ U.hebrew, " suffix", "#" ^ U.hebrew ^ " suffix"
+    ; "#+ ", "suffix", "#+ suffix"
+    ; "#!", " suffix", "#! suffix"
+    ; "C#" ^ U.chinese, "suffix", "C#" ^ U.chinese ^ "suffix"
+    ; "#" ^ U.chinese ^ ",", "suffix", "#" ^ U.chinese ^ ",suffix"
+    ; "[[#" ^ U.chinese, "suffix]]", "[[#" ^ U.chinese ^ "suffix]]"
+    ; "`#" ^ U.chinese ^ "`", "suffix", "`#" ^ U.chinese ^ "`suffix"
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"
     ; "[[node]]", "", "[[node]]"
