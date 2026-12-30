@@ -23,6 +23,11 @@ external set_metal_layer_style : int -> float -> int * int * int * int -> unit
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"
 external software_begin : int -> int * int * int -> unit = "logseq_native_software_begin"
 external software_tile : int -> int * int * int * bytes -> unit = "logseq_native_software_tile"
+type scroll_bands
+val scroll_phase : scroll_bands -> int
+val scroll_bands : unit -> scroll_bands
+val scroll_tiles : scroll_bands -> int -> width:int -> height:int -> rows:int ->
+  dy:int -> (int * int * int * bytes -> unit)
 external software_present : int -> unit = "logseq_native_software_present"
 external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
