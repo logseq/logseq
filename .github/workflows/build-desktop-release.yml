@@ -159,8 +159,43 @@ jobs:
         if: runner.os == 'macOS'
         with:
           xcode-version: '26.3'
+      - name: Identify native build inputs
+        id: inputs
+        env:
+          PINS: ${{ needs.prepare.outputs.pins }}
+          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/dune-project', '.release-lui/lui.opam', '.release-lui/tooling/install_sdl3.py', '.github/scripts/desktop-opam.sh', '.github/actions/setup-desktop-compiler/action.yml') }}
+        run: |
+          test -n "$PINS"
+          echo "$PINS" | base64 --decode > release-pins.txt
+          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
+          bash .github/scripts/desktop-build-key.sh >> "$GITHUB_OUTPUT"
+      - name: Find native build artifact
+        id: tree
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE_KEY: ${{ steps.inputs.outputs.key }}
+        run: python .github/scripts/desktop_toolchain.py --tree "$TREE_KEY"
+      - name: Download native build artifact
+        id: download
+        if: steps.tree.outputs.artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ steps.tree.outputs.artifact }}
+          run-id: ${{ steps.tree.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Restore Dune build tree and pinned SDL3
+        id: dune
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        env:
+          MSYS: winsymlinks:nativestrict
+        run: bash .github/scripts/desktop-tree.sh restore
       - name: Restore pinned SDL3
-        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success'
         uses: actions/cache/restore@v5
         id: sdl
         with:
@@ -206,7 +241,7 @@ jobs:
           sudo apt-get install -y pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
       - name: Build pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true'
         run: python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3"
       - name: Configure pinned SDL3
         if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
@@ -220,7 +255,7 @@ jobs:
             if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
           } >> "$GITHUB_ENV"
       - name: Save pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/sdl3
@@ -257,20 +292,14 @@ jobs:
       - name: Select opam cache
         id: switch
         env:
-          PINS: ${{ needs.prepare.outputs.pins }}
           PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
           RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
-        run: |
-          test -n "$PINS"
-          echo "$PINS" | base64 --decode > release-pins.txt
-          # Both installers run two directories below the checkout. A relative
-          # path works in Git Bash and in the Cygwin shell selected by opam.
-          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
-          bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
       - name: Restore OCaml dependencies
         id: deps
         uses: ./.github/actions/restore-desktop-switch
         with:
+          base: &switch-base ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
           root: ${{ steps.switch.outputs.root }}
           family: ${{ steps.switch.outputs.family }}
           prefix: ${{ steps.switch.outputs.prefix }}
@@ -318,6 +347,7 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         working-directory: deps/ui
         env:
+          LUI_DEPS_ONLY: '1'
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: sh scripts/install-opam-deps.sh
       - name: Preserve completed Windows worker dependencies on UI setup failure
@@ -328,21 +358,19 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
-      - name: Validate and prune the switch
+      - name: Prune the switch
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
-          opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Restore Dune build tree
-        id: dune
-        uses: actions/cache/restore@v5
-        with:
-          path: &dune-path ${{ runner.temp }}/native-build
-          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ github.sha }}
-          restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
+      - name: Check native build SDK
+        if: steps.dune.outcome == 'success'
+        id: build-tree
+        env:
+          SDK: ${{ steps.switch.outputs.sdk }}
+        run: bash .github/scripts/desktop-tree.sh activate >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-query-sci
         with:
-          cache-read-only: ${{ steps.dune.outputs.cache-matched-key != '' }}
+          cache-read-only: ${{ steps.build-tree.outputs.hit == 'true' }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v6
@@ -376,7 +404,7 @@ jobs:
           DUNE_CACHE: disabled
         run: |
           mkdir -p builds
-          arguments=(--build-root "$RUNNER_TEMP/native-build")
+          arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
           if [[ "$RUNNER_OS" == Windows ]]; then
             for target in ${WINDOWS_TERMINAL_TESTS:?}; do
               arguments+=(--host-target "$target")
@@ -402,14 +430,25 @@ jobs:
         if: steps.deps.outputs.persist == 'true'
         uses: ./.github/actions/save-desktop-switch
         with:
-          key: ${{ steps.switch.outputs.key }}
+          key: *switch-base
           family: ${{ steps.switch.outputs.family }}
-      - name: Save Dune build tree
-        if: steps.dune.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+      - name: Pack native build tree
+        id: pack
+        if: steps.build-tree.outputs.hit != 'true' || steps.tree.outputs.sha != github.sha
+        env:
+          SDK: ${{ steps.switch.outputs.sdk }}
+        continue-on-error: true
+        run: bash .github/scripts/desktop-tree.sh save
+      - name: Persist native build tree
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
         with:
-          path: *dune-path
-          key: ${{ steps.dune.outputs.cache-primary-key }}
+          name: native-tree-${{ steps.inputs.outputs.key }}
+          path: ${{ runner.temp }}/native-tree.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: Archive Linux bundle
         if: runner.os == 'Linux'
         run: |
