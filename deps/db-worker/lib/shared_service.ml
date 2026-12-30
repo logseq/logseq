@@ -202,7 +202,7 @@ let watch_master_lock service_name =
   end
 
 let check_master_or_slave_client ~service_name ~common ~on_become_master
-    ~on_become_slave () =
+    ~on_master_failed ~on_become_slave () =
   E.async (fun () ->
       Navigator_locks.request ~name:service_name ~mode:"exclusive"
         ~if_available:true (fun lock ->
@@ -214,7 +214,10 @@ let check_master_or_slave_client ~service_name ~common ~on_become_master
                 master_client := true;
                 let held, resolver = E.wait () in
                 master_client_lock := Some resolver;
-                E.bind (on_become_master ()) (fun () -> held)
+                E.bind
+                  (E.catch (on_become_master ()) (fun exn ->
+                       E.bind (on_master_failed exn) (fun () -> E.error exn)))
+                  (fun () -> held)
             | None ->
                 master_client := false;
                 (* A winner can exit before announcing itself. Every lost
@@ -223,18 +226,21 @@ let check_master_or_slave_client ~service_name ~common ~on_become_master
                 if Option.is_some !client_channel then E.pure ()
                 else on_become_slave ()))
 
-let clear_old_service () =
-  release_master_client_lock ();
-  master_client := false;
+let close_master_slave_channels () =
   List.iter
     (fun (_, ch) -> Broadcast_channel.close ch)
     !master_slave_channels;
+  master_slave_channels := []
+
+let clear_old_service () =
+  release_master_client_lock ();
+  master_client := false;
+  close_master_slave_channels ();
   List.iter
     (fun ch -> Broadcast_channel.close ch)
     (List.filter_map Fun.id [ !common_channel; !client_channel ]);
   common_channel := None;
   client_channel := None;
-  master_slave_channels := [];
   common_channel_listener := None;
   client_channel_listener := None;
   requests_in_flight := [];
@@ -453,13 +459,27 @@ let create_service ~service_name ~target ~on_become_master_handler
     let common = ensure_common_channel service_name in
     let replay_pending = ref false in
     (* The initial slave readiness stays resolved during promotion. Local
-       and forwarded requests must wait for this master's database. *)
-    let master_ready, master_ready_r = E.wait () in
+       and forwarded requests must wait for this master's database. Each
+       promotion gets a fresh gate: a failed attempt must not poison a later
+       successful promotion. *)
+    let initial_master_ready, _ = E.wait () in
+    let master_ready = ref initial_master_ready in
+    (* A failed promotion must not disable the tab, but persistent database
+       open failures should not spin the election lock. *)
+    let master_failure_count = ref 0 in
     let serve method_name args =
-      E.bind master_ready (fun () -> target method_name args)
+      E.bind !master_ready (fun () -> target method_name args)
     in
     let initialize name =
-      settle_status_ready master_ready_r (fun () -> on_become_master_handler name)
+      let current_master_ready, master_ready_r = E.wait () in
+      master_ready := current_master_ready;
+      let initialization =
+        settle_status_ready master_ready_r (fun () -> on_become_master_handler name)
+      in
+      E.on_any initialization
+        (fun () -> master_failure_count := 0)
+        (fun _ -> ());
+      initialization
     in
     (* cljs broadcast-to-clients! also relays every broadcast onto the
        common channel so slave clients' UI threads see them. *)
@@ -474,26 +494,51 @@ let create_service ~service_name ~target ~on_become_master_handler
                       ; Wire.String "data", Wire.String transit_payload ])
              | None -> ())));
     E.bind (ensure_client_id ()) (fun cid ->
+        let become_slave () =
+          on_become_slave ~slave_client_id:cid ~service_name
+            ~common_channel:common ~broadcast_data_types ~replay_pending
+            ~status_ready:ready_r ()
+        in
+        let master_failed exn =
+          if not (is_current_common_channel common) then E.pure ()
+          else begin
+            Worker_log.error "shared-service/master-initialization-failed"
+              [ "error", Printexc.to_string exn ];
+            release_master_client_lock ();
+            master_client := false;
+            close_master_slave_channels ();
+            replay_pending := true;
+            incr master_failure_count;
+            watch_master_lock service_name;
+            let recovery = become_slave () in
+            E.on_any recovery (fun () -> ()) (fun recovery_exn ->
+                Worker_log.error "shared-service/recover-master-failure"
+                  [ "error", Printexc.to_string recovery_exn ]);
+            E.pure ()
+          end
+        in
         let check_master_slave () =
           check_master_or_slave_client ~service_name ~common
             ~on_become_master:(fun () ->
               on_become_master ~master_client_id:cid ~service_name
                 ~common_channel:common ~target:serve ~on_become_master_handler:initialize
                 ~status_ready:ready_r ())
-            ~on_become_slave:(fun () ->
-              on_become_slave ~slave_client_id:cid ~service_name
-                ~common_channel:common ~broadcast_data_types ~replay_pending
-                ~status_ready:ready_r ())
+            ~on_master_failed:master_failed
+            ~on_become_slave:become_slave
             ()
         in
         Worker_log.info "shared-service/create-client"
           [ "service", service_name; "client-id", cid
           ; "import?", string_of_bool import ];
         let recheck () =
+          let delay =
+            if !master_failure_count = 0 then 100.
+            else min 5000. (1000. *. Float.of_int !master_failure_count)
+          in
           E.async (fun () ->
               E.map
                 (fun () -> if is_current_common_channel common then check_master_slave ())
-                (E.sleep 100.))
+                (E.sleep delay))
         in
         if is_current_common_channel common then begin
           active_election := Some (service_name, recheck);
