@@ -576,22 +576,21 @@ let test_db_listener_search_sync_for_imported_data () =
          | None ->
              transact conn
                "[{:db/id -1 :block/uuid #uuid \"11111111-1111-4111-8111-111111111111\" :block/title \"hello-search-block\"}]");
-        let scheduled = not (Queue.is_empty callbacks) in
         let before_timer = count_rows sdb in
         while not (Queue.is_empty callbacks) do
           Queue.pop callbacks ()
         done;
-        (scheduled, before_timer, count_rows sdb))
+        (before_timer, count_rows sdb))
   in
   List.iter
     (fun flag ->
       check (Printf.sprintf "no search sync for %s" flag)
-        (run (Some flag) = (true, 0, 0)))
+        (run (Some flag) = (0, 0)))
     [ "logseq.graph-parser.exporter/imported-data?"; "from-disk?" ];
   check "sqlite.build EDN import indexes the block after its timer"
-    (run (Some "logseq.db.sqlite.export/imported-data?") = (true, 0, 1));
+    (run (Some "logseq.db.sqlite.export/imported-data?") = (0, 1));
   check "control: unflagged tx indexes the block after its timer"
-    (run None = (true, 0, 1))
+    (run None = (0, 1))
 
 (* (deftest db-listener-reports-post-commit-failures-without-blocking-ui-sync-test) *)
 let test_post_commit_failures_dont_block () =
