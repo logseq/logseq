@@ -1016,7 +1016,23 @@ let apply_alias_override overrides token =
               replacement ^ String.sub token index (String.length token - index)
           | None -> token))
 
-let parse ?stdin argv =
+let parse ?stdin ?stdin_reader argv =
+  let read_stdin =
+    let cached = ref None in
+    fun () ->
+      match stdin with
+      | Some text -> Some text
+      | None -> (
+          match !cached with
+          | Some text -> Some text
+          | None -> (
+              match stdin_reader with
+              | None -> None
+              | Some read ->
+                  let text = read () in
+                  cached := Some text;
+                  Some text))
+  in
   let tokenize tokens =
     let options, positional = parse_tokens tokens in
     (options, positional, Vec.to_array positional)
@@ -1033,11 +1049,14 @@ let parse ?stdin argv =
       (max 0 (Array.length positional_array - start))
       (fun index -> positional_array.(index + start))
   in
-  let make_vec path command =
+  let make_with path
+      (build_command : unit -> (Cli_request.parsed_command, Error.t) result) =
     Error.bind (validate_options path options) (fun () ->
-        let globals = globals_of_options options in
-        Ok (Cli_request.make ~globals ~path ~command ~raw_args:argv))
+        Error.bind (build_command ()) (fun command ->
+            let globals = globals_of_options options in
+            Ok (Cli_request.make ~globals ~path ~command ~raw_args:argv)))
   in
+  let make_vec path command = make_with path (fun () -> Ok command) in
   let make path command = make_vec (Vec.of_array path) command in
   if option_present "version" options then make [||] Cli_request.Version
   else if
@@ -1147,17 +1166,25 @@ let parse ?stdin argv =
         | Some command -> make [| "remove"; kind |] command
         | None ->
             Error (Error.unknown_command ("unknown command: remove " ^ kind)))
-    | [| "upsert"; "batch" |] -> (
-        let batch text = make [| "upsert"; "batch" |] (Batch text) in
-        match option_value "file" options, bool_option_value "stdin" options with
-        | Some file, None ->
-            (match Cli_unix.read_text_file file with
-             | text -> batch text
-             | exception _ -> Error (Error.invalid_options ("Cannot read batch file " ^ file)))
-        | None, Some true when not (option_present "file" options) ->
-            (match stdin with Some text -> batch text
-             | None -> Error (Error.invalid_options "Missing batch input"))
-        | _ -> Error (Error.invalid_options "Provide exactly one of --file or --stdin"))
+    | [| "upsert"; "batch" |] ->
+        make_with (Vec.of_array [| "upsert"; "batch" |]) (fun () ->
+            let batch text = Ok (Cli_request.Batch text) in
+            match option_value "file" options, bool_option_value "stdin" options with
+            | Some file, None -> (
+                match Cli_unix.read_text_file file with
+                | text -> batch text
+                | exception _ ->
+                    Error
+                      (Error.invalid_options
+                         ("Cannot read batch file " ^ file)))
+            | None, Some true when not (option_present "file" options) -> (
+                match read_stdin () with
+                | Some text -> batch text
+                | None -> Error (Error.invalid_options "Missing batch input"))
+            | _ ->
+                Error
+                  (Error.invalid_options
+                     "Provide exactly one of --file or --stdin"))
     | [| "upsert"; kind |] -> (
         let parsed =
           try Ok (parsed_upsert_command options kind)
@@ -1224,29 +1251,33 @@ let parse ?stdin argv =
                   inputs_edn = option_value "inputs" options;
                 }))
     | [| "show" |] ->
-        let stdin_id =
-          if
-            option_present "id" options
-            && Option.is_none (option_value "id" options)
-          then stdin
-          else None
-        in
-        make [| "show" |]
-          (Show
-             (Show.Parsed_show
-                {
-                  id_raw = option_value "id" options;
-                  uuid = option_value "uuid" options;
-                  page = option_value "page" options;
-                  page_hierarchy =
-                    Option.value
-                      (bool_option_value "page-hierarchy" options)
-                      ~default:false;
-                  linked_references = optional_flag "linked-references" options;
-                  ref_id_footer = optional_flag "ref-id-footer" options;
-                  level = int_option "level" options;
-                  stdin_id;
-                }))
+        make_with (Vec.of_array [| "show" |]) (fun () ->
+            let id_raw = option_value "id" options in
+            let opts : Show.opts =
+              {
+                id_raw;
+                uuid = option_value "uuid" options;
+                page = option_value "page" options;
+                page_hierarchy =
+                  Option.value
+                    (bool_option_value "page-hierarchy" options)
+                    ~default:false;
+                linked_references = optional_flag "linked-references" options;
+                ref_id_footer = optional_flag "ref-id-footer" options;
+                level = int_option "level" options;
+                stdin_id = None;
+              }
+            in
+            let parsed =
+              if option_present "id" options && Option.is_none id_raw then
+                Error.bind
+                  (Show.validate_parsed (Show.Parsed_show opts))
+                  (fun () ->
+                    let stdin_id = read_stdin () in
+                    Ok (Show.Parsed_show { opts with stdin_id }))
+              else Ok (Show.Parsed_show opts)
+            in
+            Error.bind parsed (fun parsed -> Ok (Cli_request.Show parsed)))
     | [| "server"; "list" |] ->
         make [| "server"; "list" |] (Server Server_command.Parsed_list)
     | [| "server"; "cleanup" |] ->

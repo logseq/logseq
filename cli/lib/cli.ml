@@ -121,15 +121,6 @@ let parse_tokens argv =
   in
   loop Vec.empty Vec.empty argv
 
-let stdin_required_for_show_id argv =
-  let options, positional = parse_tokens argv in
-  Vec.length positional = 1
-  && Vec.peek_front positional = "show"
-  && option_present "id" options
-  && Option.is_none (option_value "id" options)
-
-let read_stdin_all () = Cli_unix.read_stdin_all ()
-
 let output_mode_of_options options =
   Option.bind (option_value "output" options) Output_mode.of_string
 
@@ -278,7 +269,9 @@ type ('phase, 'final) state =
 
 let make_error_state err = Error_state err
 let make_raw_argv_state _ input = Raw_argv_state input
-let parse_request _ input = Cli_parse.parse ?stdin:input.stdin input.argv
+let parse_request _ input =
+  Cli_parse.parse ?stdin:input.stdin
+    ~stdin_reader:Cli_unix.read_stdin_all input.argv
 
 let parse_args : type marker.
     app_context ->
@@ -314,21 +307,6 @@ let parse_args : type marker.
               |> set_pending_message_output mode;
               Error (Error.unknown_command "")
           | None -> (
-              let input =
-                match input.stdin with
-                | Some _ -> input
-                | None
-                  when (not version)
-                       && Vec.to_array positional = [| "upsert"; "batch" |]
-                       && Cli_parse.bool_option_value "stdin" options
-                          = Some true
-                       && not (option_present "file" options) ->
-                    { input with stdin = Some (read_stdin_all ()) }
-                | None
-                  when (not version) && stdin_required_for_show_id input.argv ->
-                    { input with stdin = Some (read_stdin_all ()) }
-                | None -> input
-              in
               match parse_request app input with
               | Ok request -> Ok (Parsed_argv_state (input, request))
               | Error err ->
