@@ -441,6 +441,7 @@ let test_merge_source () =
     ; "#" ^ U.hebrew, " suffix", "#" ^ U.hebrew ^ " suffix"
     ; "C#" ^ U.chinese, "suffix", "C#" ^ U.chinese ^ "suffix"
     ; "#" ^ U.chinese ^ ",", "suffix", "#" ^ U.chinese ^ ",suffix"
+    ; "[[#" ^ U.chinese, "suffix]]", "[[#" ^ U.chinese ^ "suffix]]"
     ; "`#" ^ U.chinese ^ "`", "suffix", "`#" ^ U.chinese ^ "`suffix"
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"

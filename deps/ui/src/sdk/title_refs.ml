@@ -113,15 +113,11 @@ let in_source ranges i = source_end_containing ranges i <> None
    (verified against the cljs reference: appending `x with #tag`
    yields one Tag-class entity, a tagged block, and a `#[[uuid]]`
    title). *)
-let scan_title ?(ranges = title_ranges) (title : string) =
+let scan_tokens ~ranges (title : string) =
   let n = String.length title in
   let protected = ranges title in
-  let dedupe xs =
-    List.rev (List.fold_left (fun a x -> if List.mem x a then a else x :: a)
-                [] xs)
-  in
   let rec go i refs tags hash =
-    if i >= n then (refs, tags, hash)
+    if i >= n then (refs, tags, hash, None)
     else
       match source_end_containing protected i with
       | Some finish -> go finish refs tags hash
@@ -153,13 +149,23 @@ let scan_title ?(ranges = title_ranges) (title : string) =
             incr j
           done;
           let name = String.sub title (i + 1) (!j - i - 1) in
-          go (max (i + 1) !j)
-            (if name = "" then refs else name :: refs)
-            (if name = "" then tags else name :: tags)
-            (if name = "" then hash else name :: hash)
+          if name = "" then go !j refs tags hash
+          else if !j = n then (name :: refs, name :: tags, name :: hash, Some name)
+          else go !j (name :: refs) (name :: tags) (name :: hash)
       else go (i + 1) refs tags hash
   in
-  let refs, tags, hash = go 0 [] [] [] in
+  go 0 [] [] []
+
+let trailing_bare_tag title =
+  let _, _, _, trailing = scan_tokens ~ranges:title_ranges title in
+  trailing
+
+let scan_title ?(ranges = title_ranges) title =
+  let dedupe xs =
+    List.rev (List.fold_left (fun a x -> if List.mem x a then a else x :: a)
+                [] xs)
+  in
+  let refs, tags, hash, _ = scan_tokens ~ranges title in
   (dedupe refs, dedupe tags, dedupe hash)
 
 let lc name = String.lowercase_ascii (String.trim name)

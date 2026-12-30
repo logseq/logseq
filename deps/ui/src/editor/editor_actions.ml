@@ -2039,12 +2039,10 @@ let merge_source left right =
   (* Inline rendering leaves non-ASCII bare tags as plain text. Use the
      save parser's name boundaries without changing existing tag links. *)
   let ends_in_unicode_tag () =
-    match String.rindex_opt left '#' with
-    | Some i when i = 0 || (left.[i - 1] <> '#' && Title_refs.is_name_end left.[i - 1]) ->
-        let name = String.sub left (i + 1) (String.length left - i - 1) in
-        not (String.exists Title_refs.is_name_end name)
-        && String.exists (fun c -> Char.code c >= 0x80) name
-    | _ -> false
+    String.contains left '#'
+    && match Title_refs.trailing_bare_tag left with
+       | Some name -> String.exists (fun c -> Char.code c >= 0x80) name
+       | None -> false
   in
   let separator =
     left <> "" && right <> ""
