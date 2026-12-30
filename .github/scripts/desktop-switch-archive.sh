@@ -26,7 +26,12 @@ case "${1:?Missing archive operation}" in
     trap 'rm -rf "$staged_root" "${staged_switch:-}"' EXIT
     staged_switch=$(mktemp -d _opam.XXXXXX)
     zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -
-    zstd -dc "$archive/switch.tar.zst" | tar -C "$staged_switch" -xf -
+    switch_tar=(tar)
+    if [[ "$RUNNER_OS" == macOS && "${RUNNER_ARCH:-}" == X64 && "${EXACT_DEPENDENCY_SWITCH:-}" == true ]]; then
+      switch_tar+=(--exclude='./.opam-switch/sources')
+    fi
+    switch_tar+=(-C "$staged_switch" -xf -)
+    zstd -dc "$archive/switch.tar.zst" | "${switch_tar[@]}"
     mv "$staged_root" "$root"
     if ! mv "$staged_switch" _opam; then
       mv "$root" "$staged_root"

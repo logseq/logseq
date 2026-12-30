@@ -285,11 +285,21 @@ jobs:
       - name: Use the macOS SDK libffi for the Intel switch
         if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
         run: opam option --switch=. 'depext-bypass+="libffi"'
-      - name: Install native theme and core plugin build dependencies
-        # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
-        run: pnpm install --ignore-scripts --frozen-lockfile
-      - name: Install UI JavaScript dependencies
-        run: pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile
+      - name: Install JavaScript dependencies
+        run: |
+          # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
+          core=(pnpm install --ignore-scripts --frozen-lockfile)
+          ui=(pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile)
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then
+            "${core[@]}" &
+            pid=$!
+            status=0
+            "${ui[@]}" || status=$?
+            wait "$pid"
+            exit "$status"
+          fi
+          "${core[@]}"
+          "${ui[@]}"
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
