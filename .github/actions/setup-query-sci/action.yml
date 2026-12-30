@@ -5,7 +5,7 @@ runs:
   steps:
     - uses: actions/setup-java@v4
       with:
-        distribution: zulu
+        distribution: ${{ runner.os == 'macOS' && runner.arch == 'X64' && 'temurin' || 'zulu' }}
         java-version: '21'
         cache: maven
         cache-dependency-path: 'deps/**/deps.edn'
