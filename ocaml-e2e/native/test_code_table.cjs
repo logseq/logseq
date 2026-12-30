@@ -24,6 +24,29 @@ async function tableFixture(fixture) {
   return { send, nodes, journal, kw, invoke, pull, insert };
 }
 
+test('yesterday’s deadline and scheduled times survive reopening the graph', () => withHost(async fixture => {
+  const { nodes, kw, invoke, insert } = await tableFixture(fixture);
+  const task = { uuid: randomUUID() };
+  await insert([{ map: [
+    [kw('block/uuid'), task], [kw('block/title'), 'Prepare the field report'],
+    [kw('block/tags'), [kw('logseq.class/Task')]],
+  ] }]);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const op = kw('set-block-property');
+  for (const [key, hour] of [['deadline', 17], ['scheduled', 13]]) {
+    const time = yesterday.setHours(hour, 0, 0, 0);
+    await invoke('apply-outliner-ops', [[op, [task, kw('logseq.property/' + key), time]]],
+      { map: [[kw('outliner-op'), op]] });
+  }
+  await fixture.restart();
+  const labels = await waitFor('both date pills', 5000, async () => {
+    const text = (await nodes()).map(n => n.text);
+    return text.includes('17:00') && text.includes('13:00') && text;
+  });
+  for (const time of ['17:00', '13:00']) assert.equal(labels[labels.indexOf(time) - 1], 'Yesterday');
+}));
+
 test('native task table shows one line for a multiline logbook and edits the full title', () => withHost(async fixture => {
   const { send, nodes, kw, insert, pull } = await tableFixture(fixture);
   const source = 'Due\n<2022-04-15 Fri>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
