@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -6,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
 from unittest.mock import patch
 
+import desktop_download
 from desktop_toolchain import CI, api, main, select_toolchain
 
 REPO = "logseq/logseq"
@@ -53,6 +57,79 @@ class ToolchainApiTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     api("artifacts")
                 self.assertEqual(request.call_count, attempts)
+
+
+class IntelDownloadTest(unittest.TestCase):
+    def test_independent_downloads(self):
+        for failing in (None, "tree", "switch"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                ready = threading.Barrier(2)
+
+                def fetch(name):
+                    ready.wait(timeout=5)
+                    if name == failing:
+                        raise ValueError("bad digest")
+
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="1", SWITCH_ARTIFACT="2"), \
+                     patch.object(desktop_download, "restore_tree", lambda _: fetch("tree")), \
+                     patch.object(desktop_download, "download", lambda *_: fetch("switch")):
+                    with patch("sys.stdout", io.StringIO()) as log:
+                        desktop_download.main()
+                    if failing:
+                        self.assertIn(f"Could not restore {failing}", log.getvalue())
+                expected = {name + "=true" for name in ("tree", "switch") if name != failing}
+                self.assertEqual(set(output.read_text().splitlines()), expected)
+
+    def test_verify_archive_before_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REPOSITORY=REPO):
+            destination = Path(tmp, "switch")
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("root.tar.zst", b"root")
+                bundle.writestr("switch.tar.zst", b"switch")
+            payload = archive.getvalue()
+            metadata = {"name": "switch", "digest": "sha256:invalid"}
+            names = ["switch.tar.zst", "root.tar.zst"]
+
+            def request(command, **kwargs):
+                self.assertEqual(command[-1], "repos/logseq/logseq/actions/artifacts/42/zip")
+                kwargs["stdout"].write(payload)
+
+            with patch.object(desktop_download, "api", return_value=metadata), \
+                 patch.object(subprocess, "run", request):
+                with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+                    desktop_download.download("42", destination, names)
+                metadata["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+                with self.assertRaisesRegex(ValueError, "Unexpected files"):
+                    desktop_download.download("42", destination, ["native-tree.tar.zst"])
+                self.assertFalse(destination.exists())
+                desktop_download.download("42", destination, names)
+                self.assertEqual((destination / "root.tar.zst").read_bytes(), b"root")
+                self.assertEqual((destination / "switch.tar.zst").read_bytes(), b"switch")
+
+    def test_preserve_configured_sdl_and_check_sdk(self):
+        script = Path(__file__).resolve().with_name("desktop-tree.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="macOS", SDK="current")
+            tree, sdk = Path(tmp, "native-build"), Path(tmp, "sdl3")
+            tree.mkdir()
+            sdk.mkdir()
+            (tree / ".db").write_text("dune")
+            (sdk / "lib").write_text("archived")
+            subprocess.run(["bash", script, "save"], env=env, check=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertFalse(Path(tmp, "native-candidate").exists())
+            shutil.rmtree(tree)
+            (sdk / "lib").write_text("configured")
+            subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertEqual((sdk / "lib").read_text(), "configured")
+            subprocess.run(["bash", script, "activate"], env=dict(env, SDK="changed"), check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=env, check=True)
+            self.assertEqual((tree / ".db").read_text(), "dune")
 
 
 class DesktopBuildTest(unittest.TestCase):
