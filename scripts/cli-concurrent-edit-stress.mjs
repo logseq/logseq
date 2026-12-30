@@ -1325,11 +1325,62 @@ async function detectWorkerInvokeProtocol(baseUrl) {
   }
 }
 
+async function discoverPublishedGraphServer(opts) {
+  if (!opts.rootDir) {
+    return null;
+  }
+  let lines = [];
+  try {
+    lines = readFileSync(join(opts.rootDir, "server-list"), "utf8").split("\n");
+  } catch {
+    return null;
+  }
+  for (const line of lines) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)$/);
+    if (!match) {
+      continue;
+    }
+    const pid = Number(match[1]);
+    const port = Number(match[2]);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const health = await fetchJson(`${baseUrl}/healthz`, 10000).catch(() => null);
+    if (!health?.ok || !health.text) {
+      continue;
+    }
+    try {
+      const value = JSON.parse(health.text);
+      if (value.repo === `logseq_db_${opts.graph}` && value.status === "ready" && value.pid === pid) {
+        return {
+          ...value,
+          graph: opts.graph,
+          "base-url": baseUrl,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 async function startDbWorkerNode(opts) {
   await runCli(opts, ["server", "start", "--graph", opts.graph], { op: "server-start", client: opts.clientName });
   const serverList = await runCli(opts, ["server", "list"], { op: "server-list", client: opts.clientName });
   const servers = serverList.parsed?.data?.servers || [];
-  const graphServer = servers.find((server) => server.graph === opts.graph);
+  let graphServer = servers.find((server) => server.graph === opts.graph);
+  if (!graphServer) {
+    graphServer = await discoverPublishedGraphServer(opts);
+    if (graphServer) {
+      logEvent(opts, {
+        event: "db-worker-node",
+        level: "warn",
+        status: "server-list-missed-ready-worker",
+        client: opts.clientName,
+        pid: graphServer.pid,
+        port: graphServer.port,
+      });
+    }
+  }
   if (!graphServer || !String(graphServer["base-url"] || "").startsWith("http://127.0.0.1:")) {
     throw new Error(`No local db-worker-node server found for graph ${opts.graph} on ${opts.clientName || "client-1"}`);
   }
