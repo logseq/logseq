@@ -51,9 +51,10 @@ void logseq.ready(async () => {
     await editor.addTagExtends(tag.uuid, parent.uuid)
     await editor.removeTagExtends(tag.uuid, parent.uuid)
     await editor.addTagProperty(tag.uuid, 'rating')
+    const blockId = (await editor.getBlock(block.uuid))!.id!
     stopWindow = await logseq.DB.watchQuery({
       query: '[:find ?e ?title :in $ ?e :where [?e :block/title ?title]]',
-      inputs: [(await editor.getBlock(block.uuid))!.id!], limit: 1,
+      inputs: [blockId], limit: 1,
     }, update => {
       if (windowUpdates === 0 && (!update.reset || update.rows[0]?.[1] !== 'plain title'))
         throw Error('initial query projection')
@@ -106,13 +107,30 @@ void logseq.ready(async () => {
     const dtFields = await editor.getBlockProperties(block.uuid)
     if (dtFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs)
       throw Error('missing datetime value')
+    await editor.upsertBlockProperty(block.uuid, 'scheduled_at', [scheduledMs + 1])
+    const updatedFields = await editor.getBlockProperties(block.uuid)
+    if (updatedFields?.[':plugin.property.command-probe/scheduled_at'] !== scheduledMs + 1)
+      throw Error('datetime array assignment failed')
     await editor.removeBlockProperty(block.uuid, 'scheduled_at')
     await editor.removeProperty('scheduled_at')
-    const journal = await editor.getPage('portable journal')
-    if (!journal?.id) throw Error('missing portable journal fixture')
-    await editor.upsertProperty('due_date', { type: 'date', cardinality: 'one' })
-    await editor.upsertBlockProperty(block.uuid, 'due_date', journal.id, { entityId: true })
-    await editor.removeProperty('due_date')
+    for (const [type, suffix] of [['date', '113'], ['asset', '117']] as const) {
+      const target = await editor.getBlock(`00000000-0000-0000-0000-000000000${suffix}`)
+      if (!target?.id) throw Error('missing ' + type + ' fixture')
+      const key = 'example-' + type
+      await editor.upsertProperty(key, { type, cardinality: 'one' })
+      try {
+        await editor.upsertBlockProperty(block.uuid, key, target.id + 0.5, { entityId: true })
+        throw Error('accepted fractional ' + type + ' ID')
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'Invalid_request') throw error
+      }
+      await editor.upsertBlockProperty(block.uuid, key, target.id, { entityId: true })
+      const stored = await logseq.DB.q(
+        `[:find ?v . :in $ ?b :where [?b :plugin.property.command-probe/${key} ?v]]`, blockId
+      )
+      if (stored !== target.id) throw Error('wrong ' + type + ' reference')
+      await editor.removeProperty(key)
+    }
     const bulk = await editor.createTag('BulkTag', {
       tagProperties: [
         { name: 'bulk_score', schema: { type: 'number', cardinality: 'one' } },
