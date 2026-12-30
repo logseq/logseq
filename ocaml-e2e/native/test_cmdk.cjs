@@ -605,7 +605,8 @@ test('native-split-wraps-page-properties', () => withHost(async fixture => {
     return rows();
   };
   const start = pointIn(await divider()).x;
-  const narrow = await resize(start + 360);
+  const { scale } = await send('tree', { visible: true });
+  const narrow = await resize(start + Math.round(360 * scale));
   assert.ok(narrow.a.height >= 3 * wide.a.height);
   assert.ok(narrow.b.height > wide.b.height);
   assert.ok(narrow.b.y >= narrow.a.y + narrow.a.height);
