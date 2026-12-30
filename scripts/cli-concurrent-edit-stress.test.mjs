@@ -15,6 +15,7 @@ import {
   completeVolatilePropertyDelete,
   checksumDiagnosticsMatch,
   cliCommand,
+  cliGraphAlreadyExists,
   createStressInvocationTracker,
   createVolatilePropertyDeleteHistory,
   finalPageHistoryValidationPages,
@@ -1113,4 +1114,15 @@ test("journal completeness compares lowercase persisted page names", () => {
   const pages = ["Jan 1st, 2021", "Jan 2nd, 2021", "Jan 3rd, 2021"];
   assert.deepEqual(missingJournalPageNames([["jan 1st, 2021"], ["jan 3rd, 2021"]], pages), ["Jan 2nd, 2021"]);
   assert.deepEqual(missingJournalPageNames(null, pages), pages);
+});
+
+test("recognizes an existing replica graph as reusable", () => {
+  assert.equal(cliGraphAlreadyExists({
+    ok: false,
+    parsed: { error: { code: "graph-exists", message: "graph already exists: graph" } },
+  }), true);
+  assert.equal(cliGraphAlreadyExists({
+    ok: false,
+    parsed: { error: { code: "download-failed", message: "network unavailable" } },
+  }), false);
 });

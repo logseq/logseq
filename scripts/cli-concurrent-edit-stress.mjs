@@ -1459,11 +1459,27 @@ async function ensureLocalServers(opts) {
   return graphServer;
 }
 
+export function cliGraphAlreadyExists(response) {
+  const error = response?.parsed?.error;
+  return !response?.ok && (
+    error?.code === "graph-exists" ||
+    String(error?.message || "").startsWith("graph already exists")
+  );
+}
+
 async function ensureReplicaLocalServers(opts) {
   await ensureLocalSyncServer(opts);
   const download = await runCli(opts, syncDownloadArgs(opts), { op: "sync-download-replica", client: opts.clientName });
   if (!download.ok) {
-    throw new Error(`Failed to download remote sync graph ${opts.graph} for ${opts.clientName}`);
+    if (!cliGraphAlreadyExists(download)) {
+      throw new Error(`Failed to download remote sync graph ${opts.graph} for ${opts.clientName}`);
+    }
+    logEvent(opts, {
+      event: "sync-download-replica",
+      level: "warn",
+      status: "reuse-existing-graph",
+      client: opts.clientName,
+    });
   }
   const graphServer = await startDbWorkerNode(opts);
   const start = await runSyncStart(opts, {
