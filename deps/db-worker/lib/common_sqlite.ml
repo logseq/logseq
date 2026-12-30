@@ -59,7 +59,7 @@ let sanitize_db_name (db_name : string) : string =
 (* Storage components have a byte budget even when Melange strings use UTF-16. *)
 let fits_storage_component name =
   let max_bytes = 255 in
-  String.length name <= max_bytes && Worker_text.truncate_utf8 ~max_bytes name = name
+  String.length name <= max_bytes && Unicode.truncate_utf8 ~max_bytes name = name
 
 (* get-db-full-path — [graph-dir-name, <graphs-dir>/<graph-dir>/db.sqlite].
    Raises like cljs node-path/join when the name can't be encoded. *)

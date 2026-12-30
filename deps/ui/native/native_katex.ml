@@ -70,10 +70,10 @@ let compound_graphemes tex =
     if Moji.offset_to_int span.stop - Moji.offset_to_int span.start > 1 then begin
       let cluster = Result.get_ok (Moji.slice Bytes text span) in
       if Moji.length_to_int (Moji.measure Scalars cluster) > 1 then
-        clusters := Moji.Utf8.to_string cluster :: !clusters
+        clusters := cluster :: !clusters
     end) text;
-  List.sort_uniq (fun a b -> String.compare b a) !clusters
-  |> List.map (fun cluster -> `String cluster)
+  List.sort_uniq (fun a b -> String.compare (Moji.Utf8.to_string b) (Moji.Utf8.to_string a)) !clusters
+  |> List.map (fun cluster -> `String (Moji.Utf8.to_string cluster))
   |> fun values -> Yojson.Safe.to_string (`List values)
 
 let float_member json name =

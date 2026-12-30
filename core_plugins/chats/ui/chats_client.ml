@@ -158,7 +158,7 @@ let sign_in provider endpoint receive =
 
 let text_limit = 512 * 1024
 
-let size text = Ui_text.of_string_lossy text |> Moji.measure Bytes |> Moji.length_to_int
+let size text = Ui_unicode.of_string_lossy text |> Moji.measure Bytes |> Moji.length_to_int
 let text_size messages files =
   let total = List.fold_left (fun n (m:Chats_graph.message) -> n + size m.text) 0 messages in
   List.fold_left (fun n f ->

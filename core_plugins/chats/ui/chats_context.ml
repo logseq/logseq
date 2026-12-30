@@ -96,7 +96,7 @@ let batches cap messages =
     else Moji.iter (fun scalar ->
       let width = Uchar.utf_8_byte_length scalar in
       if !used + width > cap then (flush (); header ());
-      add (Ui_text.to_string (Moji.of_scalar scalar)) width) (Ui_text.of_string_lossy m.text)) messages;
+      add (Ui_unicode.to_string (Moji.of_scalar scalar)) width) (Ui_unicode.of_string_lossy m.text)) messages;
   flush ();
   List.rev !parts
 

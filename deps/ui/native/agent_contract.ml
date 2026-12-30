@@ -26,7 +26,7 @@ type shape =
 type tool = {
   op : operation;
   name : string;
-  description : string;
+  description : Moji.t;
   permissions : permission list;
   input : shape;
   output : shape;
@@ -114,11 +114,14 @@ let limits = Fields ["rows", id; "depth", id; "bytes", id; "milliseconds", id]
 let metadata = Fields ["name", Text 48; "version", id; "scopes", Array (0, 4, Text 32)]
 let receipt = Fields ["key", handle; "changed", Array (0, max_rows, Uuid); "revision", handle]
 
+let tool_description tool = Moji.Utf8.to_string tool.description
+
 let tools =
   let tool op name description permissions fields output =
     let fields = match op with
       | Discover | Context -> fields
       | _ -> ("context", handle) :: fields in
+    let description = Result.get_ok (Moji.Utf8.of_string description) in
     { op; name; description; permissions; input = Fields fields; output }
   in
   let read op name description inputs =

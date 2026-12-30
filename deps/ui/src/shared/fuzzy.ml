@@ -2,7 +2,7 @@
    and uses byte offsets for substring bonuses on both platforms. *)
 let utf8_bytes text =
   if String.for_all (fun c -> Char.code c < 0x80) text then text
-  else Ui_text.of_string_lossy text |> Moji.Utf8.encode |> Bytes.unsafe_to_string
+  else Ui_unicode.of_string_lossy text |> Moji.Utf8.encode |> Bytes.unsafe_to_string
 
 let hanzi_initials text =
   let result = Buffer.create (String.length text) in
@@ -11,7 +11,7 @@ let hanzi_initials text =
     let cp = Uchar.to_int scalar in
     if (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) then begin
       let initial = Pinyin_data.initials.[cp - 0x3400] in
-      if initial = '.' then Buffer.add_string result (Ui_text.to_string (Moji.of_scalar scalar))
+      if initial = '.' then Buffer.add_string result (Ui_unicode.to_string (Moji.of_scalar scalar))
       else Buffer.add_char result initial;
       word_start := true
     end else if cp = 0x20 then word_start := true
@@ -20,7 +20,7 @@ let hanzi_initials text =
       if !word_start then Buffer.add_char result (Char.lowercase_ascii (Char.chr cp));
       word_start := false
     end
-  ) (Ui_text.of_string_lossy text);
+  ) (Ui_unicode.of_string_lossy text);
   Buffer.contents result
 
 (* The old search tables mapped each scalar independently, without
@@ -32,7 +32,7 @@ let map_non_ascii transform ascii s =
     Moji.iter (fun scalar ->
       if Uchar.to_int scalar < 0x80 then Buffer.add_char b (ascii (Uchar.to_char scalar))
       else Moji.of_scalar scalar |> transform |> Moji.Utf8.encode |> Buffer.add_bytes b)
-      (Ui_text.of_utf8 s);
+      (Ui_unicode.of_utf8 s);
     Buffer.contents b
 
 let nfkd = map_non_ascii (Moji.Normalize.apply NFKD) Fun.id
@@ -47,7 +47,7 @@ let lowercase s =
   end else r
 
 let lowercase_host s =
-  utf8_bytes s |> lowercase |> Ui_text.of_utf8 |> Ui_text.to_string
+  utf8_bytes s |> lowercase |> Ui_unicode.of_utf8 |> Ui_unicode.to_string
 
 let strip_combining s =
   let n = String.length s in

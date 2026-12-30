@@ -475,8 +475,8 @@ let accent_candidates =
   List.iter
     (fun (key, replacement) ->
        (* OCaml literals contain UTF-8 bytes even on Melange. *)
-       let key = Worker_text.decode_utf8 key in
-       let replacement = Worker_text.decode_utf8 replacement in
+       let key = Unicode.decode_utf8 key in
+       let replacement = Unicode.decode_utf8 replacement in
        let first = key.[0] in
        let candidates = Option.value (Hashtbl.find_opt buckets first) ~default:[] in
        Hashtbl.replace buckets first ((key, replacement) :: candidates))
@@ -668,8 +668,7 @@ let scalar_subsequence query text =
 
 (* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. Native
    decodes those units on demand so a long candidate does not allocate a
-   second array as large as its title. Melange keeps its array-backed text
-   representation behind the same cursor contract. *)
+   second array as large as its title. Melange reads the original JS units. *)
 let score_normalized_units (qu : int array) (original_s : string) : float =
   let qlen = Array.length qu and slen = utf16_length original_s in
   (* .indexOf original_s query at unit level. KMP preserves the first-match

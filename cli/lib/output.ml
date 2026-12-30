@@ -84,12 +84,12 @@ module Human_output = struct
            Vec.init width (fun index ->
                max
                  (Option.value (Vec.nth_opt widths index) ~default:0)
-                 (Display_width.width
+                 (Cli_text.display_width
                     (Option.value (Vec.nth_opt row index) ~default:""))))
          Vec.empty
 
   let pad_right width value =
-    let padding = width - Display_width.width value in
+    let padding = width - Cli_text.display_width value in
     if padding <= 0 then value else value ^ String.make padding ' '
 
   let render_row widths row =

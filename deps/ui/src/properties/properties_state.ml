@@ -297,6 +297,8 @@ type area_data =
   ; hidden : W.t list
   ; class_rows : W.t list
   ; bidi : W.t list
+  ; owner_bg_color : string option
+  ; owner_heading : [ `Auto | `Level of int ] option
   }
 
 let panel_row_height = 28
@@ -316,7 +318,8 @@ let block_properties_height data =
 
 let empty_area_data =
   { left = []; right = []; below = []; rows = []; hidden = []
-  ; class_rows = []; bidi = []; task_time = None }
+  ; class_rows = []; bidi = []; task_time = None
+  ; owner_bg_color = None; owner_heading = None }
 
 (* One entry per surface key. Its signal and fetch are shared until the
    last consuming view scope is disposed. *)
@@ -435,6 +438,26 @@ let class_schema_row prop =
            ; (W.Keyword "value", W.Nil) ])
   | None -> None
 
+let rec owner_color_of_wire = function
+  | W.String s | W.Keyword s -> Some s
+  | W.Tagged (_, inner) -> owner_color_of_wire inner
+  | W.Map _ as m -> (
+      match D.entity_title_of m with
+      | Some _ as title -> title
+      | None -> D.gets m "block/name")
+  | _ -> None
+
+let rec owner_heading_of_wire = function
+  | W.Bool true -> Some `Auto
+  | W.Int n when n >= 1 && n <= 6 -> Some (`Level n)
+  | W.Int64 n when n >= 1L && n <= 6L -> Some (`Level (Int64.to_int n))
+  | W.Tagged (_, inner) -> owner_heading_of_wire inner
+  | W.Map _ as m -> (
+      match W.get m "logseq.property/value" with
+      | Some value -> owner_heading_of_wire value
+      | None -> None)
+  | _ -> None
+
 let fetch_page_area ~uuid ~is_tag ~db_id =
   let owner = D.uuid_ref uuid in
   let display =
@@ -453,12 +476,25 @@ let fetch_page_area ~uuid ~is_tag ~db_id =
   let* class_properties = class_properties in
   let* bidirectional = bidirectional in
   let rows, hidden = D.split_display wire in
+  let state_properties =
+    match W.get wire "entity-state-properties" with
+    | Some properties -> properties
+    | None -> W.Nil
+  in
   Js.Promise.resolve
     { empty_area_data with
       rows = List.filter is_panel_row rows
     ; hidden
     ; class_rows = List.filter_map class_schema_row (W.elems class_properties)
-    ; bidi = W.elems bidirectional }
+    ; bidi = W.elems bidirectional
+    ; owner_bg_color =
+        (match W.get state_properties "logseq.property/background-color" with
+         | Some value -> owner_color_of_wire value
+         | None -> None)
+    ; owner_heading =
+        (match W.get state_properties "logseq.property/heading" with
+         | Some value -> owner_heading_of_wire value
+         | None -> None) }
 
 let prepare_page_area (page : Model.page) =
   match page.page_uuid with

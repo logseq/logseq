@@ -410,16 +410,27 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
       true
     |> List.filter (fun (id, _) -> id <> "logseq.property/query")
   in
+  let entity_state_properties =
+    List.filter_map
+      (fun ident ->
+        match Plain_value.map_get ident properties with
+        | Some value when value <> Wire.Nil -> Some (field ident value)
+        | _ -> None)
+      [ "logseq.property/background-color"; "logseq.property/heading" ]
+  in
   Wire.Map
-    [ field "full-properties"
-        (Wire.Array (sort_display_property_pairs ~cache db full_properties))
-    ; field "hidden-properties"
-        (Wire.Array (sort_display_property_pairs ~cache db hidden_properties))
-    ; field "description-property"
-        (match display_property_map ~cache db "logseq.property/description" with
-         | Some m -> m
-         | None -> Wire.Nil)
-    ; field "class-properties-property"
-        (match display_property_map ~cache db "logseq.property.class/properties" with
-         | Some m -> m
-         | None -> Wire.Nil) ]
+    ((if page_title then
+        [ field "entity-state-properties" (Wire.Map entity_state_properties) ]
+      else [])
+     @ [ field "full-properties"
+           (Wire.Array (sort_display_property_pairs ~cache db full_properties))
+       ; field "hidden-properties"
+           (Wire.Array (sort_display_property_pairs ~cache db hidden_properties))
+       ; field "description-property"
+           (match display_property_map ~cache db "logseq.property/description" with
+            | Some m -> m
+            | None -> Wire.Nil)
+       ; field "class-properties-property"
+           (match display_property_map ~cache db "logseq.property.class/properties" with
+            | Some m -> m
+            | None -> Wire.Nil) ])
