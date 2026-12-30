@@ -875,13 +875,15 @@ let prewarm target : unit =
       ignore (ensure_attached repo)
   | Some _ -> boot_mark "prewarm skipped (missing database)"
 
-(* Native_embed.initialize already runs on a background domain while the
-   main domain initializes SDL, so a systhread overlaps worker startup
-   with SDL window creation without allocating an extra permanent OCaml 5
-   domain slot (~2-3 MB of minor heap and remembered-set tables). *)
+(* prewarm on a real domain, not a systhread: the OCaml thread
+   scheduler cannot preempt long foreign calls (SDL window creation
+   blocks ~100ms), so a systhread spawn stalls until the first yield
+   and loses the whole point of overlapping the cold spawn. Start after
+   embedded runtime startup restores the host signal mask, so neither
+   the domain nor its worker process inherits the temporary mask. *)
 let start_prewarm =
   let once = State_cell.Once.make () in
-  fun target -> State_cell.Once.run once (fun () -> ignore (Thread.create (fun () -> prewarm target) ()))
+  fun target -> State_cell.Once.run once (fun () -> ignore (Domain.spawn (fun () -> prewarm target)))
 
 (* ---------- ipc (was window.apis.doAction) ---------- *)
 
