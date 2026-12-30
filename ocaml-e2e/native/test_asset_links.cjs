@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
-const { writeFileSync, readFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, writeFileSync, readFileSync } = require('node:fs');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
@@ -113,10 +113,10 @@ test('an image selected from autocomplete has a menu and an editable reference',
   assert.ok(multiple.some(n => n.text?.trim() === 'secondref'), 'adjacent text remains visible');
 }));
 
-async function remotePdf(fixture, repo, journal, url) {
+async function remotePdf(fixture, repo, journal, url, uuid = randomUUID()) {
   const kw = kw => ({ kw });
   const block = { map: [
-    ['block/uuid', { uuid: randomUUID() }], ['block/title', 'Remote paper'],
+    ['block/uuid', { uuid }], ['block/title', 'Remote paper'],
     ['block/tags', [kw('logseq.class/Asset')]], ['logseq.property.asset/type', 'pdf'],
     ['logseq.property.asset/size', 0], ['logseq.property.asset/external-url', url],
     ['logseq.property.asset/checksum', createHash('sha256').update(url).digest('hex')],
@@ -162,3 +162,19 @@ for (const pdf of [false, true]) {
     });
   });
 }
+
+test('a web URL naming a local PDF asset opens the internal reader',
+  { skip: process.platform !== 'darwin' }, () => withHost(async fixture => {
+    const { repo, journal, nodes, input } = await journalEditor(fixture);
+    const uuid = randomUUID();
+    const file = uuid + '.pdf';
+    const assets = join(dirname(fixture.socketPath), 'graphs', 'Demo', 'assets');
+    mkdirSync(assets, { recursive: true });
+    copyFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf'),
+      join(assets, file));
+    await remotePdf(fixture, repo, journal, 'https://example.invalid/docs/' + file + '?edition=2#page=1', uuid);
+    const link = await waitFor('PDF link', 5000, async () => (await nodes()).find(n => n.text === 'Remote paper'));
+    await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+    await waitFor('native PDF toolbar', 5000, async () =>
+      (await nodes()).some(n => n.identifier === 'native-pdf-page-input'));
+  }));
