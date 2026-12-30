@@ -8,11 +8,14 @@ import { after, before, test } from 'node:test'
 import { chromium, expect } from '@playwright/test'
 import JSZip from 'jszip'
 
-const title = 'Review 中文😀'
-const parent = 'Parent中😀'
-const child = 'Childé😀'
-const assets = { 'flat.bin': [0, 128, 255], 'a/x.txt': [1], 'b/x.txt': [2], 'b/中+😀.txt': [3],
-  [`a/${samples.mixed}.txt`]: [4] }
+const title = `Review ${samples.chinese_grin}`
+const parent = `Parent${samples.han_grin}`
+const child = `Child${samples.accent_grin}`
+const assets = {
+  'flat.bin': [0, 128, 255], 'a/x.txt': [1], 'b/x.txt': [2],
+  [`b/${samples.han_plus_grin}.txt`]: [3],
+  [`a/${samples.mixed}.txt`]: [4]
+}
 let browser, dir
 
 before(async () => {
