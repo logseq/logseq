@@ -79,18 +79,30 @@ class DesktopBuildTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp, "output")
             with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
-                            GITHUB_OUTPUT=str(out), SWITCH_BASE="base-win-sdk", SWITCH_FAMILY="sdk-",
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
                             SWITCH_KEY="full", SWITCH_PREFIX="win-"), \
                     patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
                 request.side_effect = [{"workflow_runs": [make_run()]},
-                                       {"artifacts": [make_artifact("toolchain-base-win-sdk")]}]
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-new")]}]
                 main()
-            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=base-win-sdk\n")
+            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=win-base-new\n")
+
+    def test_pin_change_restores_compatible_base_without_claiming_an_exact_hit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH, GITHUB_RUN_ID="2",
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="win-full", SWITCH_PREFIX="win-"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run()]}, {"artifacts": []}, {"artifacts": []},
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-old")]}]
+                main()
+            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=win-base-old\n")
 
     def test_tree_round_trip_and_corrupt_archive(self):
         script = Path(__file__).resolve().with_name("desktop-tree.sh")
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="Linux")
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="Linux", SDK="current")
             tree = Path(tmp, "native-build")
             sdk = Path(tmp, "sdl3")
             tree.mkdir()
@@ -102,6 +114,10 @@ class DesktopBuildTest(unittest.TestCase):
             shutil.rmtree(tree)
             shutil.rmtree(sdk)
             subprocess.run(["bash", script, "restore"], env=env, check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=dict(env, SDK="other"), check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=env, check=True)
             self.assertEqual((tree / ".db").read_text(), "dune")
             self.assertTrue((sdk / "link").is_symlink())
             self.assertEqual((sdk / "link").read_text(), "sdl")
@@ -112,7 +128,6 @@ class DesktopBuildTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(tree.exists())
             self.assertFalse(sdk.exists())
-
 
     def test_build_snapshot_requires_exact_key_and_trusted_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:

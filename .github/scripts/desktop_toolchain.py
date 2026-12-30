@@ -85,10 +85,8 @@ def main():
 
     # A fully pinned switch can seed the source-based build on the first run.
     base = os.environ.get("SWITCH_BASE") if not (args.tree or args.compiler or args.ci) else None
-    match = exact("toolchain-" + base) if base else None
-    if match:
-        family = "toolchain-"
-    else:
+    match = exact(family + base) if base else None
+    if not match:
         match = exact(key)
     if not match and prefix:
         # Reuse the compiler after a pin change. The caller reinstalls the
