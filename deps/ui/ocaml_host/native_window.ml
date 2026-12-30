@@ -13,6 +13,7 @@ external updater_auto : bool -> unit = "logseq_updater_auto"
 
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"
 external watch_expose : int -> bool -> unit = "logseq_native_watch_expose"
+external wheel_line : int -> int64 -> bool = "logseq_native_wheel_line"
 external performance_time : unit -> float = "logseq_native_performance_time"
 external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"

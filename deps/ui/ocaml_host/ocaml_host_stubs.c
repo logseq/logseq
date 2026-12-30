@@ -866,6 +866,10 @@ typedef struct {
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
   double webview_x, webview_y;
+#if defined(__APPLE__)
+  Uint64 wheel_lines[128];
+  unsigned wheel_line_index;
+#endif
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -1141,9 +1145,37 @@ CAMLprim value logseq_native_drag_regions(value id, value regions) {
   CAMLreturn(Val_unit);
 }
 
+CAMLprim value logseq_native_wheel_line(value window_id, value timestamp) {
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id));
+  LogseqWindowState *state = window ? logseq_get_window_data(window, logseq_window_key) : NULL;
+  if (state && Int64_val(timestamp) != 0) {
+    for (size_t i = 0; i < SDL_arraysize(state->wheel_lines); ++i)
+      if (state->wheel_lines[i] == (Uint64)Int64_val(timestamp)) return Val_true;
+  }
+#else
+  (void)window_id;
+  (void)timestamp;
+#endif
+  return Val_false;
+}
+
 static bool logseq_expose_watch(void *userdata, SDL_Event *event) {
   LogseqWindowState *state = userdata;
 #if defined(__APPLE__)
+  /* SDL drops hasPreciseScrollingDeltas. Capture line events during
+     scrollWheel:, before polling a batch changes NSApp.currentEvent. */
+  if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.windowID == state->window_id
+      && SDL_GetCurrentThreadID() == state->thread) {
+    id app = ((id (*)(Class, SEL))objc_msgSend)(
+        objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    id current = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("currentEvent"));
+    if (((unsigned long (*)(id, SEL))objc_msgSend)(current, sel_registerName("type")) == 22 &&
+        !((BOOL (*)(id, SEL))objc_msgSend)(current, sel_registerName("hasPreciseScrollingDeltas"))) {
+      state->wheel_lines[state->wheel_line_index++ % SDL_arraysize(state->wheel_lines)] =
+          event->wheel.timestamp;
+    }
+  }
   if (SDL_GetCurrentThreadID() == state->thread && event->type == SDL_EVENT_WINDOW_FOCUS_LOST
       && event->window.windowID == state->window_id) {
     logseq_cancel_titlebar_drag(state);

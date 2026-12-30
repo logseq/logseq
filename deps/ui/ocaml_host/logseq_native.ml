@@ -3910,6 +3910,19 @@ let () =
     window_id = Sdl.get_window_id !win &&
     pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
       (if image then `Png data else `Text (data, Some url)));
+  let module Wheel = Lui_scroll.Wheel in
+  let wheel_motion = Wheel.create () in
+  let native_wheel = ref None in
+  (* Only normalize scrollable content. Terminals, plugin canvases and
+     zoom commands consume the original event, not animation frames. *)
+  let scroll_input = function
+    | Input.Wheel_mods (dx, dy, mods) when Option.is_some !native_wheel ->
+        let precise = Option.get !native_wheel in
+        let dx, dy = Wheel.feed wheel_motion ~now:(perf_s ()) ~precise
+          ~reduced_motion:(not precise && Native_window.reduced_motion ()) ~dx ~dy ~mods in
+        Input.Wheel_mods (dx, dy, mods)
+    | input -> input
+  in
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -4075,7 +4088,7 @@ let () =
       | Input.Wheel _ | Input.Wheel_mods _ ->
         let x, y = Ui.pointer ui in
         let spatial = spatial_index_at ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
-        Ui.handle ~spatial ~on_component_input ui store rects input
+        Ui.handle ~spatial ~on_component_input ui store rects (scroll_input input)
       | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
         on_component_input ();
         []
@@ -6454,12 +6467,15 @@ let () =
       let drag grab y =
         let r, thumb = track () in
         request ~thumb:true ((y *. !scale_cell -. r.y -. grab) *. cap /. max 1. (r.h -. thumb)) in
-      let wheel dx dy =
+      let wheel dy =
         let x, y = Ui.pointer ui in
         if dy = 0. || not (on_scroll x y) then false
         else begin
+          let dx, dy = match scroll_input input with
+            | Input.Wheel (x, y) | Input.Wheel_mods (x, y, _) -> x, y
+            | _ -> assert false in
           if dx <> 0. then apply_actions (handle_input (Input.Wheel (dx, 0.)));
-          request (target -. dy *. 44. *. !scale_cell)
+          request (target -. Wheel.points dy *. !scale_cell)
         end in
       match input with
       | Input.Move (_, y) when !window_drag <> None ->
@@ -6480,8 +6496,8 @@ let () =
             window_drag := Some (list, grab);
             drag grab y
           end
-      | Input.Wheel (dx, dy) -> wheel dx dy
-      | Input.Wheel_mods (dx, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dx dy
+      | Input.Wheel (_, dy) -> wheel dy
+      | Input.Wheel_mods (_, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dy
       | Input.Key_down (key, mods, _)
         when not (Keyboard_capture.active ())
              && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
@@ -6919,6 +6935,10 @@ let () =
     let handle_event ~injected e =
         component_input := false;
         let event = Sdl.Event.value e in
+        (match event.kind with
+         | Sdl.Event.Mouse_button_down _ | Key_down _ | Mouse_motion _
+         | Window (Focus_lost, _, _) -> Wheel.cancel wheel_motion
+         | _ -> ());
         if event.window_id = Sdl.get_window_id !win then
           (match event.kind with
            | Sdl.Event.Drop_begin -> dropped_files := []
@@ -7294,6 +7314,11 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
+            | _, Input.Wheel_mods (_, _, mods) when Host_platform.is_macos && not injected
+                && not (mods.ctrl || mods.meta || mods.alt) ->
+                native_wheel := Some (not (Native_window.wheel_line event.window_id event.timestamp_ns));
+                dispatch_input ?key_name input;
+                native_wheel := None
             | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
@@ -9148,6 +9173,9 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
+    (match Wheel.advance wheel_motion ~now:(perf_s ()) with
+     | None -> ()
+     | Some (dx, dy, mods) -> dispatch_input (Input.Wheel_mods (dx, dy, mods)));
     if mac_main_window then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
@@ -9777,7 +9805,8 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
-        let timeout = if mac_main_window then min timeout 500 else timeout in
+        let timeout = if Wheel.active wheel_motion then min timeout 8
+          else if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
