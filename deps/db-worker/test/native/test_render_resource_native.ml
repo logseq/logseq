@@ -831,6 +831,18 @@ let test_property_choices_resource_tracks_choice_entity_updates () =
          slot_get (kw "block/title") choice = Some (Wire.String "High")
      | _ -> false)
 
+let test_recycle_roots_same_timestamp () =
+  let conn = seeded_conn () in
+  let uuids = List.init 3 (fun _ -> next_uuid ()) in
+  tx conn
+    ("[" ^ String.concat " " (List.map (fun u ->
+         Printf.sprintf "{:block/uuid %s :block/title \"Deleted together\" :logseq.property/deleted-at 2000}" (quid u)) uuids) ^ "]");
+  let db = db_of conn in
+  let r = call_resource db (wkey [ kw "recycle-roots" ]) in
+  check "blocks deleted together keep their order"
+    (List.map (slot_get (kw "block/uuid")) (match r.value with Wire.Array xs -> xs | _ -> [])
+     = List.map (fun u -> Some (wu u)) uuids)
+
 (* recycle-roots-resource-returns-newest-first-canonical-blocks-test *)
 let test_recycle_roots_resource_returns_newest_first_canonical_blocks () =
   let conn = seeded_conn () in
@@ -5038,6 +5050,7 @@ let cases : unit Alcotest.test_case list =
       test_query_macro_isolates_unserializable_result
   ; Alcotest.test_case "property-choices-resource-tracks-choice-entity-updates-test" `Quick
       test_property_choices_resource_tracks_choice_entity_updates
+  ; Alcotest.test_case "recycle-roots-same-timestamp" `Quick test_recycle_roots_same_timestamp
   ; Alcotest.test_case "recycle-roots-resource-returns-newest-first-canonical-blocks-test" `Quick
       test_recycle_roots_resource_returns_newest_first_canonical_blocks
   ; Alcotest.test_case "render-snapshots-validates-bounded-unique-requests-test" `Quick

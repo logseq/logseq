@@ -458,6 +458,30 @@ let test_all_pages_row_limit_keeps_full_count () =
   str_list_eq' "window titles" (result_titles (db_of conn) result)
     [ "alpha"; "beta" ]
 
+let test_property_window_snapshot_lifetime () =
+  let snapshot = Weak.create 1 in
+  let read_windows () =
+    let db =
+      db_with_string
+        "[[:db/add 10001 :db/ident :user.property/score]
+          [:db/add 10002 :user.property/score 10]
+          [:db/add 10003 :user.property/score 20]]"
+        (db_of (create_conn ()))
+    in
+    let window db offset =
+      Db_view.first_window_feature_row_data db "property-objects" (Some 10001)
+        [ { s_id = "user.property/score"; s_asc = true } ] (Some 1) (Some offset)
+    in
+    check "first property window" (window db 0 = Some (2, [ 10002 ]));
+    check "next property window" (window db 1 = Some (2, [ 10003 ]));
+    let updated = db_with_string "[[:db/add 10002 :user.property/score 30]]" db in
+    check "new snapshot reorders rows" (window updated 0 = Some (2, [ 10003 ]));
+    Weak.set snapshot 0 (Some updated)
+  in
+  read_windows ();
+  Gc.full_major ();
+  check "property windows release the database" (not (Weak.check snapshot 0))
+
 let test_class_objects_row_limit_keeps_full_count () =
   let conn =
     create_conn_with_blocks
@@ -2621,7 +2645,8 @@ let test_closed_numeric_property_choices () =
 let () =
   Alcotest.run "db_view"
     [ ( "view_test"
-      , [ Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
+      , [ Alcotest.test_case "property-window-snapshot-lifetime" `Quick test_property_window_snapshot_lifetime
+        ; Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
         ; Alcotest.test_case "class-objects-property-default-skips-non-members" `Quick test_class_objects_property_default_skips_non_members
         ; Alcotest.test_case "closed-numeric-property-choices" `Quick test_closed_numeric_property_choices
         ; Alcotest.test_case "node-choices-keep-distinct-targets" `Quick test_node_choices_keep_distinct_targets

@@ -2625,7 +2625,9 @@ let test_cmdk_files_cache_regression ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
   let timers = ref [] and file_queries = ref 0 in
+  let pending, release, _ = Ui_task.pending () in
   let scheduler = Signal.scheduler () in
+  let ( let* ) schedule f = schedule f in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
   let services = { (Cmdk_host.services ()) with
     repo = (fun () -> Some "cmdk-cache-fixture");
@@ -2634,16 +2636,19 @@ let test_cmdk_files_cache_regression ~finish =
     set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
     scroll_row_index = (fun _ -> ());
     reset_search_scroll = (fun _ -> ());
+    console_error = (fun _ _ -> ());
     invoke = (fun name args ->
-      let answer = match name, args with
+      match name, args with
         | "thread-api/q", [ _; Wire.Array [ Wire.String q ] ]
           when q = "[:find [?path ...] :where [?file :file/path ?path]]" ->
             incr file_queries;
-            Wire.Array [ Wire.String "assets/alpha.pdf"; Wire.String "pages/alpha.md"; Wire.String "assets/alpine.png" ]
+            if !file_queries = 1 then pending
+            else if !file_queries = 3 then Ui_task.reject (Failure "file query failed")
+            else Ui_task.resolve (Wire.Array
+              [ Wire.String "assets/alpha.pdf"; Wire.String "pages/alpha.md"; Wire.String "assets/alpine.png" ])
         | "thread-api/search-blocks", _ ->
-            wmap ["items", Wire.Array []; "matched-count", Wire.Int 0]
-        | _ -> Wire.Array [] in
-      Ui_task.resolve answer) } in
+            Ui_task.resolve (wmap ["items", Wire.Array []; "matched-count", Wire.Int 0])
+        | _ -> Ui_task.resolve (Wire.Array [])) } in
   C.services_ref := Some services;
   let st = C.make ~register:false scheduler services in
   let run_debounced q =
@@ -2652,53 +2657,60 @@ let test_cmdk_files_cache_regression ~finish =
     List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers) in
   C.open_palette st;
   run_debounced "a";
-  settle (fun () ->
+  let* () = settle in
   run_debounced "al";
-  settle (fun () ->
+  let* () = settle in
+  eqi "Cmd+K shares the pending file query across keystrokes" 1 !file_queries;
+  C.close st;
+  C.open_palette st;
+  release (Wire.Array [Wire.String "assets/alpha-old.pdf"]);
+  let* () = settle in
   run_debounced "alp";
-  settle (fun () ->
-  eqi "Cmd+K caches :file/path query across keystrokes in one open session"
-    1 !file_queries;
+  let* () = settle in
+  eqi "Cmd+K reopens with a fresh query after a late response" 2 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K reuses the completed file query across keystrokes" 2 !file_queries;
   check "Cmd+K cached file search keeps non-markdown hits and excludes .md"
     (List.exists (fun (it : C.item) -> it.act = C.Open_file "assets/alpha.pdf") (C.get st).files
      && not (List.exists (fun (it : C.item) -> it.act = C.Open_file "pages/alpha.md") (C.get st).files));
   C.close st;
   C.open_palette st;
   run_debounced "alp";
-  settle (fun () ->
+  let* () = settle in
   eqi "Cmd+K invalidates :file/path cache on close/reopen"
-    2 !file_queries;
+    3 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K retries a failed file query" 4 !file_queries;
   C.close st;
   C.open_palette ~move:true st;
   run_debounced "alp";
-  settle (fun () ->
+  let* () = settle in
   eqi "Cmd+K move_mode never queries :file/path"
-    2 !file_queries;
+    4 !file_queries;
   C.services_ref := previous_services;
   Signal.stabilize scheduler;
-  finish ())))))
+  finish ()
 
-let make_patch_counter_app init reducer view =
-  let ops = ref 0 and creates = ref 0 and drops = ref 0 in
-  let record (b : Lui_protocol.patch_batch) =
-    List.iter (fun op ->
-      incr ops;
-      match op with
-      | Lui_protocol.CreateNode _ | Lui_protocol.CreateExtension _ -> incr creates
-      | Lui_protocol.DropNode _ | Lui_protocol.DetachSubtree _ -> incr drops
-      | _ -> ()) b.Lui_protocol.ops
-  in
+let make_patch_app init reducer view =
+  let patches = ref [] in
   let backend =
     { Lui_protocol.backend_profile = Logseq_el.web_profile
-    ; apply_batch = (fun b -> record b; true)
+    ; apply_batch = (fun batch ->
+        patches := List.rev_append batch.Lui_protocol.ops !patches;
+        true)
     }
   in
-  let registry = Views_drive.registry () in
-  let app = Lui_app.create_with_extensions backend registry init reducer view in
+  let app = Lui_app.create_with_extensions backend (Views_drive.registry ()) init reducer view in
   ignore (Lui_app.start app);
-  ignore (Lui_app.flush app);
-  let reset () = ops := 0; creates := 0; drops := 0 in
-  (app, ops, creates, drops, reset)
+  let flush () =
+    ignore (Lui_app.flush app);
+    let ops = List.rev !patches in
+    patches := [];
+    ops
+  in
+  app, flush
 
 let test_views_table_patch_perf_regression () =
   let module V = Views_state in
@@ -2727,26 +2739,26 @@ let test_views_table_patch_perf_regression () =
     inst_ref := Some inst;
     Views_table.row_stream inst cols uuids
   in
-  let app, ops, creates, drops, reset =
-    make_patch_counter_app () (fun () () -> ()) view
-  in
+  let app, flush = make_patch_app () (fun () () -> ()) view in
+  let open Lui_protocol in
+  let initial = flush () in
   let inst = Option.get !inst_ref in
-  reset ();
+  let title_cell row =
+    let name = Printf.sprintf "table-%d-cell-perf-row-%d-block/title" inst.V.id row in
+    List.find_map (function
+      | SetProp (id, AccessibilityIdentifier, StringValue ident) when ident = name -> Some id
+      | _ -> None) initial |> Option.get
+  in
+  let style row value = SetProp (title_cell row, StyleClass, StringValue value) in
   V.update inst (fun s -> { s with V.items_count = 21; search_open = true });
-  ignore (Lui_app.flush app);
-  eqi "Views_table unrelated vstate update emits 0 patch ops" 0 !ops;
-  eqi "Views_table unrelated vstate update emits 0 creates" 0 !creates;
-  eqi "Views_table unrelated vstate update emits 0 drops" 0 !drops;
-  reset ();
+  check "Views_table unrelated vstate update emits no patches" (flush () = []);
   V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-0", "block/title") });
-  ignore (Lui_app.flush app);
-  check "Views_table initial cell focus updates O(1) ops with 0 remounts"
-    (!ops <= 2 && !creates = 0 && !drops = 0);
-  reset ();
+  check "Views_table focus only selects the first title cell"
+    (flush () = [ style 0 "ls-table-cell selected" ]);
   V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-1", "block/title") });
-  ignore (Lui_app.flush app);
-  check "Views_table moving cell focus updates <= 2 cells with 0 remounts"
-    (!ops <= 2 && !creates = 0 && !drops = 0);
+  check "Views_table moving focus only deselects the old cell and selects the new one"
+    (List.sort compare (flush ()) =
+     List.sort compare [ style 0 "ls-table-cell"; style 1 "ls-table-cell selected" ]);
   ignore (Lui_app.dispose app)
 
 let test_journal_section_patch_perf_regression () =
@@ -2780,14 +2792,11 @@ let test_journal_section_patch_perf_regression () =
     Editor_state.field_sigs_opt := None;
     Settings_state.st := None;
     let view _ctx ms _send = Page.journals_view_ms ms in
-    let app, ops, creates, drops, reset = make_patch_counter_app init reducer view in
+    let app, flush = make_patch_app init reducer view in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
-      reset ();
+      ignore (flush ());
       ignore (Lui_app.send app (fun m -> { m with Model.left_sidebar_open = not m.left_sidebar_open; appearance = not m.appearance; toast_next = m.toast_next + 1 }));
-      ignore (Lui_app.flush app);
-      eqi "Page.journals_view_ms unrelated Model.t update emits 0 patch ops" 0 !ops;
-      eqi "Page.journals_view_ms unrelated Model.t update emits 0 creates" 0 !creates;
-      eqi "Page.journals_view_ms unrelated Model.t update emits 0 drops" 0 !drops))
+      check "Page.journals_view_ms unrelated Model.t update emits no patches" (flush () = [])))
 
 let test_cmdk_search_completion ~finish =
   let module C = Cmdk_state in

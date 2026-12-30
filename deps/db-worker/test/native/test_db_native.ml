@@ -4671,7 +4671,7 @@ let test_perf_zero_q_string_hot_paths () =
       ; attrs =
           [ "block/tags", One_value (Ref_to (Ident "logseq.class/Tag"))
           ; "block/title", One_value (String title)
-          ; "block/name", One_value (String (String.lowercase_ascii title))
+          ; "block/name", One_value (String (Ldb.page_name_sanity_lc title))
           ; "block/uuid", One_value (Uuid u) ] }
   in
   ignore
