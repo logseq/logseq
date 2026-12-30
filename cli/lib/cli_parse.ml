@@ -15,6 +15,11 @@ let option_value key options =
 
 let option_present key options = Vec.mem_assoc key options
 
+let bool_option_value key options =
+  match option_value key options with
+  | Some value -> Some (String.lowercase_ascii (String.trim value) = "true")
+  | None -> if option_present key options then Some true else None
+
 let validate_graph_option options =
   let count =
     Vec.fold_left
@@ -108,8 +113,8 @@ let globals_of_options options =
          (Option.bind (option_value "timeout-ms" options) Int64.of_string_opt))
     ?output_format:
       (Option.bind (option_value "output" options) Output.Mode.of_string)
-    ~verbose:(option_present "verbose" options)
-    ~profile:(option_present "profile" options)
+    ~verbose:(bool_option_value "verbose" options = Some true)
+    ~profile:(bool_option_value "profile" options = Some true)
     ()
 
 let parse_csv value =
@@ -131,11 +136,6 @@ let id_option key options =
 
 let time_option key options =
   Option.bind (option_value key options) Time.parse_time
-
-let bool_option_value key options =
-  match option_value key options with
-  | Some value -> Some (String.lowercase_ascii (String.trim value) = "true")
-  | None -> if option_present key options then Some true else None
 
 let common_list_opts options =
   {

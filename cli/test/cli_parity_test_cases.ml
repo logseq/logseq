@@ -1748,6 +1748,31 @@ let () =
       | Some (Output.Mode.Packed Output.Mode.Json) -> pass
       | _ -> fail_test "expected json output mode");
 
+  test "CLI parity globals honor explicit false for verbose and profile"
+    (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let check name text verbose profile =
+        let globals = (expect_parse_ok name (argv text)).Cli_request.globals in
+        expect_bool (name ^ " verbose") verbose globals.Global_opts.verbose;
+        expect_bool (name ^ " profile") profile globals.Global_opts.profile
+      in
+      check "omitted" "--version" false false;
+      check "equals false" "--verbose=false --profile=false --version" false
+        false;
+      check "separate false" "--verbose false --profile false --version" false
+        false;
+      check "alias false" "-v=false --profile=false --version" false false;
+      check "bare true" "--verbose --profile --version" true true;
+      check "equals true" "--verbose=true --profile=true --version" true true;
+      check "first false wins"
+        "--verbose=false --verbose=true --profile=false --profile=true \
+         --version"
+        false false;
+      expect_parse_error_code "verbose invalid" ":invalid-options"
+        (argv "--verbose=maybe --version");
+      expect_parse_error_code "profile empty" ":invalid-options"
+        (argv "--profile= --version"));
+
   test "CLI parity parse skips an earlier duplicate option without a value"
     (fun () ->
       let request =
