@@ -117,11 +117,15 @@ jobs:
           lookup-only: ${{ inputs.cold-build }}
       - uses: ./.github/actions/setup-query-sci
         if: &compile-sci inputs.cold-build || steps.sci-cache.outputs.cache-hit != 'true'
+        with:
+          # Other suites can populate the deps.edn-only cache without running the SCI compiler.
+          cache-dependency-path: deps/db-worker/sci/*.edn
       - name: Compile query evaluator for all desktop targets
         if: *compile-sci
         working-directory: deps/db-worker/sci
         run: |
-          clojure -Srepro -M -m cljs.main -co build.edn -c logseq.query-sci
+          clojure -Srepro -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' \
+            -M -m cljs.main -co build.edn -c logseq.query-sci
           mv query_sci.js desktop_query_sci.js
       - name: Check query evaluation
         working-directory: deps/db-worker/sci
@@ -494,15 +498,30 @@ jobs:
             echo "Running $target"
             opam exec -- "$build/$target"
           done
+      - name: Submit macOS application for notarization
+        id: submit
+        if: &notarize runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
+        env: &notary-credentials
+          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          app="$DIST/LogseqNative.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --no-wait --output-format json |
+            tee "$RUNNER_TEMP/submission.json"
+      # Save the build while Apple processes it, even if submission failed.
       - name: Pack native build tree
         id: pack
-        if: steps.build-tree.outputs.hit != 'true' || steps.tree.outputs.sha != github.sha
+        if: >-
+          ${{ !cancelled() && (success() || steps.submit.outcome == 'failure') &&
+              (steps.build-tree.outputs.hit != 'true' || steps.tree.outputs.sha != github.sha) }}
         env:
           SDK: ${{ steps.switch.outputs.sdk }}
         continue-on-error: true
         run: bash .github/scripts/desktop-tree.sh save
       - name: Persist native build tree
-        if: steps.pack.outcome == 'success'
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
@@ -518,15 +537,12 @@ jobs:
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
           tar -czf "builds/Logseq-linux-$ARCH-$TAG.tar.gz" -C "$DIST" logseq-native
       - name: Notarize and staple macOS application
-        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        if: *notarize
+        env: *notary-credentials
         run: |
           app="$DIST/LogseqNative.app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait --output-format json |
+          submission=$(jq -er '.id | strings | select(length > 0)' "$RUNNER_TEMP/submission.json")
+          xcrun notarytool wait "$submission" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --output-format json |
             tee "$RUNNER_TEMP/notary.json"
           jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
           xcrun stapler staple "$app"
