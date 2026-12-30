@@ -378,6 +378,8 @@ let graph_assets encoded =
       |> fun entries -> Transit.to_string (Wire.Array entries)
   | Wire.Array [Wire.String repo; Wire.String path] ->
       Transit.to_string (Wire.Binary (Graph_assets.read (dir repo) path))
+  | Wire.Array [Wire.String repo; Wire.Keyword "repair"; Wire.String name; Wire.Binary data] ->
+      Transit.to_string (Wire.Bool (Graph_assets.repair (dir repo) name data))
   | Wire.Array [Wire.String repo; Wire.String path; Wire.Binary data] ->
       Graph_assets.restore (dir repo) path data;
       nil_transit

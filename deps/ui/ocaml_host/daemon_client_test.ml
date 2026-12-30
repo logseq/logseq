@@ -995,6 +995,11 @@ let check_asset_restore () =
     List.iter (fun name -> Unix.rmdir (Filename.concat root name)) ["a"; "b"];
     Unix.rmdir root) (fun () ->
     assert (Graph_assets.backup root = []);
+    assert (Graph_assets.repair root file payload);
+    assert (Graph_assets.repair root file payload);
+    assert (not (Graph_assets.repair root file "replacement"));
+    assert (Graph_assets.backup root = ["assets/" ^ file, payload]);
+    Sys.remove (Filename.concat root file);
     List.iter (fun path -> Graph_assets.restore root path payload) paths;
     Graph_assets.validate_paths root paths;
     let case_insensitive = Sys.file_exists (Filename.concat root "A") in

@@ -71,14 +71,29 @@ let read dir path =
   in
   walk dir (components path)
 
+let ensure_directory dir =
+  match Unix.lstat dir with
+  | { Unix.st_kind = Unix.S_DIR; _ } -> ()
+  | _ -> failwith "Invalid graph asset directory"
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Unix.mkdir dir 0o755
+
+let repair dir name payload =
+  (match components name with
+   | [_] -> ()
+   | _ -> invalid_arg "Expected an asset filename");
+  ensure_directory dir;
+  let matches () = read dir name = payload in
+  match matches () with
+  | same -> same
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
+      let staged, output = Filename.open_temp_file ~temp_dir:dir ~mode:[Open_binary] ".asset-" ".tmp" in
+      Fun.protect ~finally:(fun () -> close_out_noerr output; Sys.remove staged) (fun () ->
+        output_string output payload;
+        close_out output;
+        try Unix.link staged (Filename.concat dir name); true
+        with Unix.Unix_error (Unix.EEXIST, _, _) -> matches ())
+
 let restore dir path payload =
-  (* Restore only into real directories and never replace an existing file. *)
-  let ensure_directory dir =
-    match Unix.lstat dir with
-    | { Unix.st_kind = Unix.S_DIR; _ } -> ()
-    | _ -> failwith "Invalid graph asset directory"
-    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Unix.mkdir dir 0o755
-  in
   let rec write dir = function
     | [] -> invalid_arg "Missing graph asset filename"
     | [name] ->

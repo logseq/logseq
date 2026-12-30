@@ -299,7 +299,15 @@ let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   Js.Promise.resolve (Buffer.contents b)
 
 let repair_asset ~repo ~name ~checksum ~u8 =
-  with_asset_writer ~repo ~name (fun write ->
+  if Lui_web_desktop.available () then
+    let* result = desktop_assets repo
+        [Wire.Keyword "repair"; Wire.String name; Wire.Binary (Bytes.to_string (Web_dom.u8_to_bytes u8))] in
+    match result with
+    | Wire.Bool ready ->
+        if ready then (invalidate (cache_key repo name); !on_asset_written ~repo ~name);
+        Js.Promise.resolve ready
+    | _ -> failwith "Invalid native asset repair result"
+  else with_asset_writer ~repo ~name (fun write ->
     let path = asset_path repo name in
     let* existing =
       (let* current = read_asset ~repo ~name in Js.Promise.resolve (Some current))
