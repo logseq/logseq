@@ -35,3 +35,5 @@
 (def han-grin-nfd (fixture "han_grin_nfd"))
 (def technologist (fixture "woman_technologist_medium"))
 (def page-label (str rare-han technologist))
+(def sync-page (fixture "sync_page"))
+(def sync-title (fixture "sync_title"))

@@ -1,5 +1,5 @@
 (ns logseq.db-sync.checksum-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :refer [sample sync-page sync-title]]
             ["fs" :as fs]
             [cljs.reader :as reader]
             [cljs.test :refer [deftest is testing]]
@@ -76,8 +76,8 @@
   ;; The OCaml Native and Melange checksum tests use the same logical data.
   (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
         base (d/db-with (d/empty-db db-schema/schema)
-                        [{:db/id 1 :block/uuid u :block/name "𐐷-café"
-                          :block/title "中文🙂 café e\u0301"}])
+                        [{:db/id 1 :block/uuid u :block/name sync-page
+                          :block/title sync-title}])
         initial (checksum/recompute-checksum base)
         edited (assert-incremental=full! base initial [[:db/add 1 :block/title "漢字🚀 hélène"]])
         encrypted (assert-incremental=full! (:db edited) (:checksum edited)

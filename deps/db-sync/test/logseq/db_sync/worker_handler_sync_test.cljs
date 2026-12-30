@@ -1,5 +1,5 @@
 (ns logseq.db-sync.worker-handler-sync-test
-  (:require [logseq.test-text :refer [sample]]
+  (:require [logseq.test-text :refer [sample sync-page sync-title]]
             ["better-sqlite3" :as sqlite3]
             [cljs.test :refer [async deftest is testing]]
             [clojure.string :as string]
@@ -388,8 +388,8 @@
                   finish (p/deferred)
                   recompute sync-checksum/<recompute-checksum-in-mode]
               (d/transact! conn [{:block/uuid (uuid "0180a55d-0000-7000-0000-000000000001")
-                                 :block/name "𐐷-café"
-                                 :block/title "中文🙂 café e\u0301"}]
+                                 :block/name sync-page
+                                 :block/title sync-title}]
                            {:db-sync/skip-tx-log? true})
               (storage/set-meta! sql :snapshot-uploading? false)
               (storage/set-verified-checksum! sql old)
