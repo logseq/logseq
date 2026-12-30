@@ -106,6 +106,25 @@ let parse_date_as_utc text =
     parse_rfc3339 (text ^ "T00:00:00Z")
   else None
 
+let max_epoch_ms = 8_640_000_000_000_000L
+
+let parse_epoch_ms text =
+  let negative = String.starts_with ~prefix:"-" text in
+  let magnitude =
+    if negative then String.sub text 1 (String.length text - 1) else text
+  in
+  let double_signed =
+    negative
+    && String.length magnitude > 0
+    && (magnitude.[0] = '+' || magnitude.[0] = '-')
+  in
+  if double_signed then None
+  else
+    Option.bind
+      (Cli_primitive.parse_nonnegative_int64 ~min:0L ~max:max_epoch_ms magnitude)
+      (fun ms ->
+        valid_parsed_ms (Int64.to_float (if negative then Int64.neg ms else ms)))
+
 let parse_time text =
   let text = String.trim text in
   if text = "" then None
@@ -113,6 +132,6 @@ let parse_time text =
     match parse_rfc3339 text with
     | Some _ as time -> time
     | None -> (
-        match Int64.of_string_opt text with
-        | Some ms -> Some (time_of_epoch_ms ms)
+        match parse_epoch_ms text with
+        | Some _ as time -> time
         | None -> parse_date_as_utc text)
