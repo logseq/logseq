@@ -320,7 +320,8 @@ let parse_args : type marker.
                 | None
                   when (not version)
                        && Vec.to_array positional = [| "upsert"; "batch" |]
-                       && option_value "stdin" options = Some "true"
+                       && Cli_parse.bool_option_value "stdin" options
+                          = Some true
                        && not (option_present "file" options) ->
                     { input with stdin = Some (read_stdin_all ()) }
                 | None
