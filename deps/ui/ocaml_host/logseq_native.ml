@@ -7638,6 +7638,9 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = initial_patches () in
+  (match window with
+   | Boot.Main | Settings _ -> Host.enqueue (fun () -> Native_embed.start_plugins `Window_ready)
+   | Quick_capture _ -> ());
   if Host_platform.is_macos && not capture_window then begin
     native_install_menus (not Settings_window.is_child);
     if not Settings_window.is_child then begin
