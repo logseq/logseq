@@ -2068,7 +2068,7 @@ a.page-title {
 }
 
 .ls-table-cell:focus-visible .table-date-link,
-.ls-table-cell :is(.table-date-link, .block-tag a.tag):focus-visible {
+.ls-table-cell :is(a.lui-link, [data-property-chip]):focus-visible {
   --lui-current-hover-fg: var(--lui-hover-fg);
   --lui-current-hover-opacity: var(--lui-hover-opacity);
 }

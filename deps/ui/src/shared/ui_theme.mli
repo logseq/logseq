@@ -277,6 +277,7 @@ module Semantic : sig
   val text_secondary : string
   val text_muted : string
   val text_link : string
+  val text_body : string
   val text_strong : string
   val surface_canvas : string
   val surface_raised : string

@@ -804,6 +804,8 @@ module Semantic = struct
 
   let text_link = "var(--lx-accent-11, var(--ls-link-text-color))"
 
+  let text_body = "var(--ls-primary-text-color)"
+
   let text_strong =
     "var(--ls-title-text-color, var(--ls-primary-text-color, hsl(var(--foreground))))"
 

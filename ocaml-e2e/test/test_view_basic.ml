@@ -711,6 +711,58 @@ let () =
       check "updated-at" ~from:(cell "title") ~key:"ArrowRight"))
 
 let () =
+  Fest.Promise.test "table-link-colors-follow-custom-property-types" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+          const api = logseq.api;
+          const tag = await api.create_tag("Events", {tagProperties: [
+            {name: "Day", schema: {type: "date"}},
+            {name: "Starts", schema: {type: "datetime"}},
+            {name: "Milestones", schema: {type: "date", cardinality: "many"}},
+            {name: "Location", schema: {type: "node"}},
+            {name: "Participants", schema: {type: "node", cardinality: "many"}}
+          ]});
+          const day = await api.create_journal_page("2026-11-12");
+          const end = await api.create_journal_page("2026-11-15");
+          const host = await api.create_page("Conference", {}, {redirect: false});
+          await api.insert_block(host.uuid, "Workshop #Events", {properties: {
+            Day: day.id, Starts: new Date(2026, 10, 12, 15, 30).getTime(),
+            Milestones: [day.id, end.id], Location: host.id, Participants: [host.id, tag.id]
+          }});
+        })()|} in
+      let* () = Ls_page.goto_page env "Events" in
+      let cell name = ".ls-table-row .ls-table-cell[id$='/" ^ name ^ "'] " in
+      let color selector = Pw.eval_on_element env selector "el => getComputedStyle(el).color" in
+      let tag = cell "tags" ^ "a.tag" in
+      let* () = Pw.hover_l (Pw.q env tag) in
+      let* link_color = color tag in
+      let* date_color = color (cell "created-at" ^ "a") in
+      let check selector ~date =
+        let target = Playwright.locator_first (Pw.q env selector) in
+        let expect_color expected =
+          let* _ = Playwright.wait_for_function_value (Pw.page env)
+            (Printf.sprintf "getComputedStyle(document.querySelector(%S)).color === %S" selector expected) in
+          Js.Promise.resolve () in
+        let* initial = color selector in
+        if date then Fest.equal initial date_color Fest.expect;
+        Fest.equal (initial <> link_color) true Fest.expect;
+        let* () = Pw.hover_l target in
+        let* () = expect_color link_color in
+        let* () = Pw.hover_l (Pw.q env tag) in
+        let* () = expect_color initial in
+        let* () = Pw.press env "Tab" in
+        let* () = Playwright.focus target in
+        let* () = expect_color link_color in
+        let* () = Playwright.focus (Pw.q env tag) in
+        expect_color initial in
+      let* () = check (cell "Day" ^ "a") ~date:true in
+      let* () = check (cell "Starts" ^ "a") ~date:true in
+      let* () = check (cell "Milestones" ^ "a") ~date:true in
+      let* () = check (cell "Location" ^ "[data-property-chip]") ~date:false in
+      check (cell "Participants" ^ "a") ~date:false))
+
+let () =
   Fest.Promise.test "all-pages-search-keeps-bulk-actions-in-scope" (fun () ->
     let* env = env in
     let create title = Api.ls_api_call env "editor.createPage" [| Api.str title |] in

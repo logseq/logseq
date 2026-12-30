@@ -638,9 +638,6 @@ let datetime_ms_of blk (c : V.column) =
   | W.Int64 ms | W.Date_ms ms -> Some (Int64.to_float ms)
   | _ -> None
 
-let date_link =
-  Ui_components.with_props [Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link]
-
 let datetime_cell ?bind_toggle ms =
   let url, date_text, time_text = datetime_parts ms in
   let activate () =
@@ -649,8 +646,9 @@ let datetime_cell ?bind_toggle ms =
   Lui_elements.scoped (fun context ->
     Option.iter (fun bind -> bind context.ui_scope activate) bind_toggle;
     row ~gap:4 ~cross:`center ~min_width:0
-    [ date_link @@ link ~style_class:"page-ref table-date-link" ~url ~target:`self_ ~text:date_text
-        ~data_attrs:["tabindex", "-1"] ~foreground:"var(--ls-primary-text-color)"
+    [ Properties_value.table_date_link @@
+      link ~style_class:"page-ref table-date-link" ~url ~target:`self_ ~text:date_text
+        ~data_attrs:["tabindex", "-1"]
         ~on_press:(fun _ -> activate ()) []
     ; text ~value:time_text ~white_space:`nowrap ~overflow:`hidden
         ~text_overflow:`ellipsis [] ])
@@ -671,16 +669,21 @@ let recycled_datetime_cell ~bind_toggle item (c : V.column) =
     bind_toggle context.ui_scope activate;
     if_ ~test:(reactive Option.is_some parts)
       (row ~gap:4 ~cross:`center ~min_width:0
-         [ date_link @@ link ~style_class:"page-ref table-date-link"
+         [ Properties_value.table_date_link @@
+           link ~style_class:"page-ref table-date-link"
              ~url:(reactive (function Some (u, _, _) -> u | None -> "") parts)
              ~target:`self_
              ~text:(reactive (function Some (_, d, _) -> d | None -> "") parts)
              ~data_attrs:["tabindex", "-1"]
-             ~foreground:"var(--ls-primary-text-color)"
              ~on_press:(fun _ -> activate ()) []
          ; text
              ~value:(reactive (function Some (_, _, t) -> t | None -> "") parts)
              ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis [] ]))
+
+let table_ref_link =
+  Ui_components.with_props
+    [ Ui_components.Prop.position `relative
+    ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link ]
 
 let recycled_ref_cell item (c : V.column) =
   Lui_elements.scoped (fun context ->
@@ -694,8 +697,7 @@ let recycled_ref_cell item (c : V.column) =
         | _ -> None) item
     in
     if_ ~test:(reactive Option.is_some ref_info)
-      (Ui_components.with_props
-         [ Ui_components.Prop.position `relative ]
+      (table_ref_link
          (link ~style_class:"page-ref"
             ~text:(reactive (function Some (t_, _) -> t_ | None -> "") ref_info)
             ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
@@ -714,8 +716,7 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
   | W.Map _ as v when Wr.ref_uuid v <> None ->
       let t_ = Option.value (Wr.ref_title v) ~default:"" in
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
-      Ui_components.with_props
-        [ Ui_components.Prop.position `relative ]
+      table_ref_link
         (link ~style_class:"page-ref" ~text:t_ ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
            ~data_attrs:
              [ ("data-uuid", href); ("tabindex", "0")
@@ -758,8 +759,7 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
                        [])) ])
             else
               box
-                    [ Ui_components.with_props
-                        [ Ui_components.Prop.position `relative ]
+                    [ table_ref_link
                         (link ~style_class:"page-ref" ~text:t_ ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
                         ~data_attrs:
                           ([ ("tabindex", "0"); ("draggable", "true")
