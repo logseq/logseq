@@ -24,15 +24,25 @@ let find_close = Str_util.page_ref_close
 (* Literal source does not contribute links or tags to block metadata. *)
 let source_ranges title =
   let n = String.length title in
+  let rec inline_code i stop ranges =
+    if i >= stop then ranges
+    else if title.[i] <> '`' then inline_code (i + 1) stop ranges
+    else
+      match String.index_from_opt title (i + 1) '`' with
+      | Some j when j < stop && j > i + 1 ->
+          inline_code (j + 1) stop ((i, j + 1) :: ranges)
+      | Some j when j = i + 1 -> inline_code j stop ranges
+      | _ -> ranges
+  in
+  let has_code = String.contains title '`' in
   let rec go i ranges =
     if i >= n then List.rev ranges
     else
       match Str_util.source_fence_at title i with
       | Some fence -> go fence.stop ((i, fence.stop) :: ranges)
       | None ->
-          match String.index_from_opt title i '\n' with
-          | Some newline -> go (newline + 1) ranges
-          | None -> List.rev ranges
+          let stop = Option.value (String.index_from_opt title i '\n') ~default:n in
+          go (stop + 1) (if has_code then inline_code i stop ranges else ranges)
   in
   let fences = go 0 [] in
   (* A Markdown link owns its label and destination. In particular, issue
