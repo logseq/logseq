@@ -9290,6 +9290,56 @@ let () =
           "show --page Home --level 2147483648";
           "show --page Home --level=-1";
           "show --page Home --level";
-        ])
+        ]);
+
+  test "CLI parity time parse rejects out of range epochs and integer wrap"
+    (fun () ->
+      let epoch input expected =
+        expect_int64 input expected
+          (Time.time_to_epoch_ms (expect_some input (Time.parse_time input)))
+      in
+      let rejected input = expect_none input (Time.parse_time input) in
+      epoch "0" 0L;
+      epoch "+1" 1L;
+      epoch "-1" (-1L);
+      epoch "-0x10" (-16L);
+      epoch "-1_000" (-1000L);
+      epoch "8640000000000000" 8_640_000_000_000_000L;
+      epoch "+8640000000000000" 8_640_000_000_000_000L;
+      epoch "-8640000000000000" (-8_640_000_000_000_000L);
+      rejected "8640000000000001";
+      rejected "-8640000000000001";
+      rejected "18446744073709551616";
+      rejected "-18446744073709551616";
+      rejected "184467440737095516150";
+      rejected "--0";
+      rejected "-+1";
+      rejected "+-1";
+      rejected "1e3");
+
+  test
+    "CLI parity parse rejects out of range time options with structured errors"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let invalid text =
+        expect_parse_error_code "time option" "invalid-options" (args text)
+      in
+      let valid text = ignore (expect_parse_ok "time option" (args text)) in
+      invalid "list page --updated-after 8640000000000001";
+      invalid "list page --updated-after=-8640000000000001";
+      invalid "list page --created-after 18446744073709551616";
+      invalid
+        "upsert task --target-page Plan --content Ship --scheduled \
+         8640000000000001";
+      invalid
+        "upsert task --target-page Plan --content Ship --deadline \
+         18446744073709551616";
+      invalid "list task --scheduled-from 8640000000000001";
+      invalid "list task --deadline-to=-8640000000000001";
+      valid "list page --updated-after 8640000000000000";
+      valid "list page --updated-after=-8640000000000000";
+      valid "list page --updated-after=-0x10";
+      valid "list page --updated-after 2026-12-19";
+      valid "list task --scheduled-from 2026-12-19")
 
 let touch = ()
