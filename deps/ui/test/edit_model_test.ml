@@ -608,6 +608,9 @@ let run () =
   test_set_markup_collapsed_caret ();
   test_document_transactions M.Bytes "中" "🦉" "文";
   test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
+  let lone = Js.String.fromCharCode 0xd800 ^ "x" in
+  check "a lone high surrogate does not consume the next character"
+    (M.cp_len M.U16 lone 0 = 1 && M.decode_cp M.U16 lone 0 = Char.code lone.[0]);
   test_source_replacement ();
   test_double_click ();
   test_byte_exact ();

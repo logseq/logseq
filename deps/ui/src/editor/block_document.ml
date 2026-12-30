@@ -34,20 +34,13 @@ let decode units doc =
       let text = Cm.Text.to_string doc in
       String.init (Cm.Utf16.length text) (fun i -> Char.unsafe_chr (Cm.Utf16.get text i))
 
-(* unit length of the codepoint starting at i; malformed leading units
-   decode as length 1 so stepping never loops *)
-let cp_len u s i =
+let utf8_width s i =
   let b = Char.code s.[i] in
-  match u with
-  | Bytes ->
-    if b < 0xC2 then 1
-    else if b < 0xE0 then 2
-    else if b < 0xF0 then 3
-    else if b < 0xF8 then 4
-    else 1
-  | U16 ->
-    if b >= 0xD800 && b <= 0xDBFF && i + 1 < String.length s then 2
-    else 1
+  if b < 0xC2 then 1
+  else if b < 0xE0 then 2
+  else if b < 0xF0 then 3
+  else if b < 0xF8 then 4
+  else 1
 
 (* Arguments are already clamped to scalar boundaries by the edit model.
    Count the shorter side for native text. ASCII and web offsets are free. *)
@@ -57,7 +50,7 @@ let position units source state off =
   else
     let rec count i stop total =
       if i = stop then total else
-      let width = cp_len Bytes source i in
+      let width = utf8_width source i in
       count (i + width) stop (total + if width = 4 then 2 else 1)
     in
     if off <= n / 2 then count 0 off 0 else length - count off n 0

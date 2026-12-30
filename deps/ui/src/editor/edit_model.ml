@@ -29,8 +29,6 @@ let is_cont u s i =
   | Bytes -> b land 0xC0 = 0x80
   | U16 -> b >= 0xDC00 && b <= 0xDFFF
 
-let cp_len = Block_document.cp_len
-
 let decode_cp u s i =
   let n = String.length s in
   let b = Char.code s.[i] in
@@ -48,9 +46,16 @@ let decode_cp u s i =
       lor cont 3
     else b
   | U16 ->
-    if b >= 0xD800 && b <= 0xDBFF && i + 1 < n then
-      0x10000 + ((b - 0xD800) lsl 10) + (Char.code s.[i + 1] - 0xDC00)
-    else b
+    if Uchar.is_valid b || i + 1 = n then b
+    else
+      match Moji.Utf16.scalar ~first:b ~second:(Some (Char.code s.[i + 1])) with
+      | Ok scalar -> Uchar.to_int scalar
+      | Error _ -> b
+
+let cp_len u s i =
+  match u with
+  | Bytes -> Block_document.utf8_width s i
+  | U16 -> if decode_cp U16 s i > 0xFFFF then 2 else 1
 
 (* start offset of the codepoint whose last unit is at/left of c - 1 *)
 let prev_cp u s c =
