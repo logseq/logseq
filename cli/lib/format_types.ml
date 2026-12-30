@@ -286,7 +286,7 @@ let title_max_display_width config =
 
 let truncate_title_cell max_width value =
   let first_line = Vec.split_on_char '\n' value |> Vec.peek_front in
-  Display_width.truncate first_line max_width
+  Cli_text.truncate_columns ~ellipsis:Cli_platform.Symbols.ellipsis first_line max_width
 
 let is_list_command = function
   | Command_id.List_page | List_tag | List_property | List_task | List_node

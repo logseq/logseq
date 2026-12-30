@@ -21,4 +21,3 @@ val slash_asset_creators :
 val entry_url : instance -> string
 val name : instance -> string
 val detach : string -> unit
-val install : unit -> unit

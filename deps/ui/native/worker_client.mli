@@ -10,6 +10,7 @@ val invoke : t -> string -> Wire.t list -> Wire.t Js.Promise.t
 val await_idle : unit -> unit Js.Promise.t
 val recover_validation_error :
   (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t -> 'a Js.Promise.t
+val recover_notification_rejection : unit Js.Promise.t -> unit Js.Promise.t
 val notify_worker_failure : (unit -> unit) ref
 val create : unit -> t
 val json_field : string -> Js.Json.t -> Js.Json.t option

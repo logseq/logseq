@@ -183,6 +183,7 @@ type env = {
 }
 
 type timers = {
+  after_paint : (unit -> unit) -> unit;
   timeout : (unit -> unit) -> int -> int;
   clear_timeout : int -> unit;
   interval : (unit -> unit) -> int -> int;
@@ -521,6 +522,7 @@ val dom_scroll_row_into_view : scroller:el -> row:el -> unit
 val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
 
+val after_paint : (unit -> unit) -> unit
 val timers_timeout : (unit -> unit) -> int -> int
 
 (* Wait up to four ticks for native geometry. Callers own the fallback

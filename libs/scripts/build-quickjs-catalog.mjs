@@ -80,6 +80,7 @@ group('Flashcards', 'registerAnswerFooter', ui, 'activation', 'Arrange host-owne
 group('Flashcards', 'addReviewWidget', ui, 'activation', 'Add content after a review card')
 group('UI', 'writeClipboardText showMsg setTree setPopupVisible setPopupAnchor exportSurfacePng exportSurfaceSvg', ui, 'invocation', 'Update or export native UI')
 group('UI', 'onKey', [], 'package', 'Receive keyboard events')
+group('UI', 'registerLayout', ui, 'activation', 'Place measured children of a plugin column')
 group('UI', 'pane', ui, 'activation', 'Add a shared pane', { example: 'counter', limit: '1024 actions' })
 group('UI', 'paneFactory', ui, 'opening', 'Add a pane with private state', { example: 'independent-panes', limit: '1024 actions' })
 group('UI', 'popup', ui, 'activation', 'Add a toolbar popup')

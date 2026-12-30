@@ -1639,10 +1639,7 @@ let run_add_property_icon st =
   | [] -> ()
   | uuids ->
       ignore
-        (let* has_icon =
-           st.svs.Svs.entity_has_prop ~uuid:(List.hd uuids)
-             ~prop:"logseq.property/icon"
-         in
+        (let* has_icon = st.svs.Svs.blocks_have_icon uuids in
          st.svs.Svs.pick_icon ~block_uuid:(List.hd uuids) ~del:has_icon
            ~on_chosen:(fun c ->
              let op_for u =

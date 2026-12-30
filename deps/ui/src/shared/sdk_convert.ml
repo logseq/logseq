@@ -98,6 +98,14 @@ and json_of_wire ?(camel = true) (w : Wire.t) : Json.t =
       |> with_content_alias w
       |> fun kvs -> Json.Object kvs
 
+(* IDatom attributes retain the namespace that entity keys drop. *)
+let tx_data_json datoms =
+  let datom = function
+    | Wire.Array (eid :: Wire.Keyword attr :: rest) ->
+        Wire.Array (eid :: Wire.String (":" ^ attr) :: rest)
+    | value -> value in
+  json_of_wire (Wire.Array (List.map datom datoms))
+
 (* sdk-utils/property-refs->ids: on every map node, values under keys
    that are :block/tags or keep-json-keyword? (ns not in {block,db,file},
    or unqualified) get ref-value->ids — maps carrying :db/id collapse to

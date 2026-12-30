@@ -37,6 +37,9 @@
 #include <fcntl.h>
 #endif
 #include <SDL3/SDL.h>
+#if defined(_WIN32)
+#include "windows_caption.h"
+#endif
 #include <webp/decode.h>
 #include <webp/demux.h>
 #if defined(__linux__)
@@ -844,6 +847,38 @@ static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
 }
 #endif
 
+CAMLprim value logseq_install_windows_caption(value id_v) {
+#if defined(_WIN32)
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
+  if (!hwnd || !install_caption(hwnd))
+    caml_failwith("Cannot install Windows caption buttons");
+#else
+  (void)id_v;
+  caml_failwith("Windows caption buttons require Windows");
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_windows_caption_size(value id_v, value dark_v) {
+#if defined(_WIN32)
+  CAMLparam2(id_v, dark_v);
+  CAMLlocal1(pair);
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
+  SIZE size;
+  if (!caption_bounds(hwnd, &size)) CAMLreturn(Val_none);
+  BOOL dark = Bool_val(dark_v);
+  set_caption_theme(hwnd, dark);
+  pair = caml_alloc_tuple(2);
+  Store_field(pair, 0, Val_long(size.cx));
+  Store_field(pair, 1, Val_long(size.cy));
+  CAMLreturn(caml_alloc_some(pair));
+#else
+  (void)id_v;
+  (void)dark_v;
+  caml_failwith("Windows caption buttons require Windows");
+#endif
+}
+
 CAMLprim value logseq_native_ax_window(value id_v) {
   CAMLparam1(id_v);
 #if defined(_WIN32)
@@ -866,6 +901,10 @@ typedef struct {
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
   double webview_x, webview_y;
+#if defined(__APPLE__)
+  struct { Uint64 timestamp; bool momentum; } wheel_sources[128];
+  unsigned wheel_source_index;
+#endif
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -1141,9 +1180,41 @@ CAMLprim value logseq_native_drag_regions(value id, value regions) {
   CAMLreturn(Val_unit);
 }
 
+CAMLprim value logseq_native_wheel_source(value window_id, value timestamp) {
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id));
+  LogseqWindowState *state = window ? logseq_get_window_data(window, logseq_window_key) : NULL;
+  if (state && Int64_val(timestamp) != 0) {
+    for (size_t i = 0; i < SDL_arraysize(state->wheel_sources); ++i)
+      if (state->wheel_sources[i].timestamp == (Uint64)Int64_val(timestamp))
+        return Val_int(state->wheel_sources[i].momentum ? 2 : 1);
+  }
+#else
+  (void)window_id;
+  (void)timestamp;
+#endif
+  return Val_int(0);
+}
+
 static bool logseq_expose_watch(void *userdata, SDL_Event *event) {
   LogseqWindowState *state = userdata;
 #if defined(__APPLE__)
+  /* SDL drops precision and phase. Capture line and momentum events during
+     scrollWheel:, before polling a batch changes NSApp.currentEvent. */
+  if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.windowID == state->window_id
+      && SDL_GetCurrentThreadID() == state->thread) {
+    id app = ((id (*)(Class, SEL))objc_msgSend)(
+        objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    id current = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("currentEvent"));
+    if (((unsigned long (*)(id, SEL))objc_msgSend)(current, sel_registerName("type")) == 22) {
+      bool momentum = ((unsigned long (*)(id, SEL))objc_msgSend)(current, sel_registerName("momentumPhase")) != 0;
+      if (momentum || !((BOOL (*)(id, SEL))objc_msgSend)(current, sel_registerName("hasPreciseScrollingDeltas"))) {
+        unsigned i = state->wheel_source_index++ % SDL_arraysize(state->wheel_sources);
+        state->wheel_sources[i].timestamp = event->wheel.timestamp;
+        state->wheel_sources[i].momentum = momentum;
+      }
+    }
+  }
   if (SDL_GetCurrentThreadID() == state->thread && event->type == SDL_EVENT_WINDOW_FOCUS_LOST
       && event->window.windowID == state->window_id) {
     logseq_cancel_titlebar_drag(state);
@@ -2777,7 +2848,8 @@ typedef struct {
 typedef struct {
   id view;
   LogseqSoftwareBand *bands;
-  int w, h, rows, count;
+  int w, h, rows, count, phase, first;
+  bool moved;
   double scale_x, scale_y;
   size_t owned_bytes;
 } LogseqSoftwareSurface;
@@ -2990,6 +3062,7 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     logseq_software_clear(surface);
     surface->w = w; surface->h = h; surface->rows = rows;
     surface->count = count;
+    surface->phase = surface->first = 0;
     surface->bands = bands;
     id root = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
     for (int i=0; i<surface->count; i++) {
@@ -3005,6 +3078,37 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
   CAMLreturn(Val_unit);
 }
 
+/* Keep the interior bands aligned with the document. The two boundary
+   bands absorb the fractional-band displacement without extra layers. */
+static int logseq_band_top(const LogseqSoftwareSurface *surface, int index) {
+  if (index == 0) return 0;
+  if (index == surface->count) return surface->h;
+  return index * surface->rows - surface->phase;
+}
+
+static LogseqSoftwareBand *logseq_band_at(LogseqSoftwareSurface *surface, int index) {
+  return &surface->bands[(surface->first + index) % surface->count];
+}
+
+CAMLprim value logseq_native_software_shift(value id_v, value delta_v) {
+  CAMLparam2(id_v, delta_v);
+  LogseqSoftwareSurface *surface = logseq_get_window_data(logseq_software_window(id_v), logseq_software_key);
+  if (!surface) caml_invalid_argument("Software surface is not initialized");
+  int delta = Int_val(delta_v);
+  /* Window maintenance can repaint between wheel events. Keep the
+     document-aligned band origins until the next shift or resize. */
+  if (!delta) CAMLreturn(Val_int(surface->phase));
+  int offset = delta > -surface->h && delta < surface->h
+    ? surface->phase + delta : 0;
+  int rows = surface->rows, count = surface->count;
+  int phase = (offset % rows + rows) % rows;
+  int shift = (offset - phase) / rows;
+  surface->first = (surface->first + shift + count) % count;
+  surface->phase = phase;
+  surface->moved = true;
+  CAMLreturn(Val_int(phase));
+}
+
 CAMLprim value logseq_native_software_tile(value id_v, value band_v) {
   CAMLparam2(id_v, band_v);
   LogseqSoftwareSurface *surface = logseq_get_window_data(logseq_software_window(id_v), logseq_software_key);
@@ -3012,12 +3116,14 @@ CAMLprim value logseq_native_software_tile(value id_v, value band_v) {
   int y0 = Int_val(Field(band_v,0)), h = Int_val(Field(band_v,1));
   int stride = Int_val(Field(band_v,2));
   value payload = Field(band_v,3);
-  if (y0 < 0 || y0 >= surface->h || y0 % surface->rows || h <= 0 ||
-      h != (surface->h - y0 < surface->rows ? surface->h - y0 : surface->rows) ||
+  if (y0 < 0 || y0 >= surface->h) caml_invalid_argument("Invalid software image origin");
+  int index = (y0 + surface->phase) / surface->rows;
+  if (index >= surface->count || y0 != logseq_band_top(surface, index) ||
+      h != logseq_band_top(surface, index+1) - y0 ||
       stride != surface->w * 4 || caml_string_length(payload) < (size_t)stride * h)
     caml_invalid_argument("Invalid software image band");
   const unsigned char *source = (const unsigned char *)Bytes_val(payload);
-  LogseqSoftwareBand *band = &surface->bands[y0 / surface->rows];
+  LogseqSoftwareBand *band = logseq_band_at(surface, index);
   if (logseq_software_matches(band, source, stride, h)) CAMLreturn(Val_unit);
   /* Each solid span has its own color. A modal's flat interior must not
      become an image just because its surrounding backdrop is different. */
@@ -3112,20 +3218,20 @@ CAMLprim value logseq_native_software_present(value id_v) {
   CGRect bounds = logseq_get_rect(surface->view, "bounds");
   double scale_y = bounds.size.height / surface->h;
   double scale_x = bounds.size.width / surface->w;
-  /* A resize can move even an unchanged band. Otherwise leave its layers
-     untouched when only the caret or a few rows were repainted. */
+  /* Move retained layers in the same transaction that replaces dirty spans. */
   bool resized = surface->scale_x != scale_x || surface->scale_y != scale_y;
   for (int i=0; i<surface->count; i++) {
-    LogseqSoftwareBand *band = &surface->bands[i];
-    if (!resized && !band->changed) continue;
-    int height = surface->h - i*surface->rows;
-    if (height > surface->rows) height = surface->rows;
+    LogseqSoftwareBand *band = logseq_band_at(surface, i);
+    if (!resized && !surface->moved && !band->changed) continue;
+    int top = logseq_band_top(surface, i);
+    int height = logseq_band_top(surface, i+1) - top;
     for (int part=0; part<5; part++) {
-      ls_nsrect rect = {band->edges[part]*scale_x, i*surface->rows*scale_y,
+      ls_nsrect rect = {band->edges[part]*scale_x, top*scale_y,
                        (band->edges[part+1]-band->edges[part])*scale_x, height*scale_y};
       id layer = band->layers[part];
       ((void (*)(id, SEL, ls_nsrect))objc_msgSend)(layer, sel_registerName("setFrame:"), rect);
-      ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), 1./scale_x);
+      if (resized || band->changed)
+        ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), 1./scale_x);
       if (band->changed) {
         if (part % 2)
           ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContents:"),
@@ -3137,6 +3243,7 @@ CAMLprim value logseq_native_software_present(value id_v) {
     }
     band->changed = false;
   }
+  surface->moved = false;
   surface->scale_x = scale_x;
   surface->scale_y = scale_y;
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
@@ -3157,7 +3264,7 @@ CAMLprim value logseq_native_software_image_ids(value id_v) {
   if (!surface) caml_invalid_argument("Software surface is not initialized");
   ids = caml_alloc(surface->count * 5, 0);
   for (int i=0; i<surface->count; i++) {
-    LogseqSoftwareBand *band = &surface->bands[i];
+    LogseqSoftwareBand *band = logseq_band_at(surface, i);
     for (int part=0; part<3; part++)
       Store_field(ids, i*5+part, Val_long((intnat)band->backgrounds[part]));
     for (int part=0; part<2; part++)
@@ -3174,12 +3281,12 @@ CAMLprim value logseq_native_software_read(value id_v) {
     if (!surface->bands[i].ready) caml_invalid_argument("Software frame is incomplete");
   out = caml_alloc_string((size_t)surface->w * surface->h * 4);
   for (int index=0; index<surface->count; index++) {
-    LogseqSoftwareBand *band = &surface->bands[index];
-    int height = surface->h - index*surface->rows;
-    if (height > surface->rows) height = surface->rows;
+    LogseqSoftwareBand *band = logseq_band_at(surface, index);
+    int top = logseq_band_top(surface, index);
+    int height = logseq_band_top(surface, index+1) - top;
     for (int y=0; y<height; y++) {
       unsigned char *row = (unsigned char *)Bytes_val(out)
-        + ((size_t)index*surface->rows+y)*surface->w*4;
+        + ((size_t)top+y)*surface->w*4;
       for (int part=0; part<5; part+=2)
         for (int x=band->edges[part]; x<band->edges[part+1]; x++)
           memcpy(row+(size_t)x*4, &band->pixels[part/2], 4);
@@ -3193,7 +3300,7 @@ CAMLprim value logseq_native_software_read(value id_v) {
       int left = band->edges[part*2+1], right = band->edges[part*2+2];
       for (int y=0; y<height; y++) {
         unsigned char *row = (unsigned char *)Bytes_val(out)
-          + ((size_t)index*surface->rows+y)*surface->w*4;
+          + ((size_t)top+y)*surface->w*4;
         memcpy(row+(size_t)left*4, source+row_bytes*y, (size_t)(right-left)*4);
       }
       if (IOSurfaceUnlock(image, kIOSurfaceLockReadOnly, NULL))
@@ -4577,6 +4684,9 @@ CAMLprim value logseq_native_input_chain(value id_v) {
 
 CAMLprim value logseq_native_software_begin(value id, value dimensions) {
   (void)id; (void)dimensions; caml_failwith("CoreGraphics presentation requires macOS");
+}
+CAMLprim value logseq_native_software_shift(value id, value delta) {
+  (void)id; (void)delta; caml_failwith("CoreGraphics presentation requires macOS");
 }
 CAMLprim value logseq_native_software_tile(value id, value tile) {
   (void)id; (void)tile; caml_failwith("CoreGraphics presentation requires macOS");
@@ -7147,12 +7257,17 @@ CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_
   CAMLreturn(Val_none);
 }
 
-CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
-  CAMLparam1(window_id_v);
+CAMLprim value logseq_native_cpu_presenter_present(value window_id_v, value caption_v) {
+  CAMLparam2(window_id_v, caption_v);
   LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
   if (!presenter) caml_invalid_argument("CPU presenter present requires a live presenter");
   if (!SDL_RenderTexture(presenter->renderer, presenter->texture, NULL, NULL))
     caml_failwith(SDL_GetError());
+#if defined(_WIN32)
+  int width = Int_val(Field(caption_v, 0)), height = Int_val(Field(caption_v, 1));
+  if (width && !reveal_caption(presenter->renderer, width, height, Bool_val(Field(caption_v, 2))))
+    caml_failwith(SDL_GetError());
+#endif
   if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
   CAMLreturn(Val_unit);
 }

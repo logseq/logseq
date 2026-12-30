@@ -1402,6 +1402,44 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
     (current.S.buffer = title && current.S.model.EM.caret = String.length title);
   Js.Promise.resolve ()
 
+let test_quick_add_markup_conversion (h : host) =
+  let* () = settle h 40 in
+  let previous_quick_add = Quick_add_state.value () in
+  let uuid = "quick-note" in
+  let editor_owner = Signal.signal_owner (S.editing_sig ()) in
+  ignore (Quick_add_state.get_or_init editor_owner Quick_add_state.empty);
+  let quick_owner = Signal.signal_owner (Quick_add_state.signal ()) in
+  let scope = Signal.scope "quick-add" in
+  S.bind_edit_markup scope (Quick_add_state.signal ());
+  Quick_add_state.set (fun _ ->
+    { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid "[[x]]"] });
+  S.set (fun st ->
+    { st with S.editing =
+        Some (S.mk_editing ~uuid ~buffer:"[[x]]" ~base:"[[x]]"
+          ~scope:"quick-add" ~caret:0 ()) });
+  Signal.stabilize editor_owner;
+  Signal.enqueue_effect quick_owner (fun () ->
+    let e = editing_now () in
+    let typed = S.with_model e (EM.insert_text e.model "a") in
+    S.set (fun st -> { st with S.editing = Some typed }));
+  Quick_add_state.set (fun state ->
+    { state with Quick_add_state.blocks =
+        [{(Test_check.block uuid "[[x]]") with Model.block_display_type = Some "math"}] });
+  Signal.stabilize quick_owner;
+  Signal.stabilize quick_owner;
+  let converted = editing_now () in
+  check "Quick Add display-type conversion updates the active editor markup mode"
+    (not converted.model.markup);
+  eqs "Quick Add conversion keeps input staged during the same update" "a[[x]]" converted.buffer;
+  Signal.dispose_scope scope;
+  Quick_add_state.set (fun state ->
+    { state with Quick_add_state.blocks = [Test_check.block uuid "[[x]]"] });
+  Signal.stabilize quick_owner;
+  check "Closing Quick Add stops tracking display changes" (not (editing_now ()).S.model.EM.markup);
+  reset_editor ();
+  Quick_add_state.set (fun _ -> previous_quick_add);
+  Js.Promise.resolve ()
+
 let test_undo_redo_resync (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "undone-title" ];
@@ -1504,6 +1542,23 @@ let test_external_paste_text_transforms () =
   eqs "paste text preserves multiline plaintext" "a\n\na"
     (A.paste_source_text ~text:"a\n\na" ~html:"");
   let url = "https://logseq.com" in
+  let prefix = "[Preview](https://example.org/item(1)?next=" in
+  let start = String.length prefix in
+  let inserted, _ = paste_result (prefix ^ "REPLACE)") start (start + 7) ~text:url in
+  eqs "URL paste after a nested parenthesis stays inside its link" url inserted;
+  List.iter (fun suffix ->
+    let target = url ^ suffix in
+    let _, replaced = paste_result ("[x](" ^ url ^ ")") 4 (4 + String.length url) ~text:target in
+    check "replacement destinations round-trip inside a link"
+      (Editor_keys.link_at_caret replaced 1 = Some (`Url target));
+    let _, plain = paste_result url 0 (String.length url) ~text:target in
+    eqs "bare URLs stay plain" target plain;
+    let _, link = paste_result "#123" 0 4 ~text:target in
+    check "pasted destinations round-trip with a hashtag label"
+      (Editor_keys.link_at_caret link 2 = Some (`Url target));
+    let _, tags, _ = Title_refs.scan_title link in
+    check "pasted link label does not become a tag" (tags = []))
+    ["/search?q=foo("; "/search?q=foo)"; "/foo(1)bar"];
   let link = "[logseq](" ^ url ^ ") is awesome" in
   let url_start = 9 and url_end = 9 + String.length url in
   let inserted, result = paste_result link url_start url_end ~text:"logseq" in
@@ -5990,6 +6045,9 @@ let test_move_block_chord (h : host) =
                       Test_check.block "b2" "middle"; Test_check.block "b3" "last" ];
         reset_editor ();
         install_worker ~repo:h.repo h;
+        let before_move = !S.before_row_move and retained = ref None in
+        S.before_row_move := (fun ~scope uuid ->
+          retained := Some (scope, uuid, Option.map snd (S.find_parent_in_scope ~scope uuid)));
         let key = if up then "ArrowUp" else "ArrowDown" in
         if editing then (
           set_editing ~uuid:"b2" ~buffer:"middle" ~caret:3 ~base:"middle";
@@ -6010,6 +6068,9 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
+        S.before_row_move := before_move;
+        check "a move retains the original row before its position changes"
+          (!retained = if moves then Some ("main", "b2", Some 1) else None);
         let expected_move = moves in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
@@ -8154,6 +8215,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_failed_apply_keeps_base h in
   let* () = test_resync_clean_dirty h in
   let* () = test_quick_add_resync_preserves_saved_draft h in
+  let* () = test_quick_add_markup_conversion h in
   let* () = test_undo_redo_resync h in
   let* () = test_keyboard_context_menu h in
   let* () = test_keyboard_favorite_context_menu h in

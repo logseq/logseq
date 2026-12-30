@@ -43,6 +43,7 @@ val keycap :
   Svs.t -> string -> boxed:bool -> glow:bool -> string -> Lui_elements.t
 val str_normalize : Svs.t -> string -> string
 val hl_span :
+  ?remove_accents:bool ->
   ?single_line:bool ->
   string -> S.item Signal.signal -> (S.item -> string) -> Lui_elements.t
 val badge_el : ?compact:bool -> Svs.t -> string -> Lui_elements.t

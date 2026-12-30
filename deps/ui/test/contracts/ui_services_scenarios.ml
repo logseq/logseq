@@ -366,7 +366,8 @@ let run () =
          ; ensure_fixups = (fun () -> ())
          })
     ; timers =
-        { Ui_services.timeout = (fun f _ -> schedule pending_timers f)
+        { Ui_services.after_paint = (fun f -> ignore (schedule pending_timers f))
+        ; timeout = (fun f _ -> schedule pending_timers f)
         ; clear_timeout = (fun id -> unschedule pending_timers id)
         ; interval = (fun f _ -> schedule pending_intervals f)
         ; clear_interval = (fun id -> unschedule pending_intervals id)

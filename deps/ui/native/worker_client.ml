@@ -158,6 +158,14 @@ let recover_validation_error recover promise =
     | Daemon_client.Validation_error _ -> recover ()
     | error -> Js.Promise.reject error) promise
 
+(* Daemon validation failures are already surfaced through the daemon's
+   notification channel. Fire-and-forget property writes consume that
+   expected rejection while preserving every unrelated failure. *)
+let recover_notification_rejection promise =
+  Js.Promise.catch (function
+    | Daemon_client.Validation_error _ -> Js.Promise.resolve ()
+    | error -> Js.Promise.reject error) promise
+
 (* wired by the app layer at boot *)
 let notify_worker_failure = ref (fun () -> ())
 

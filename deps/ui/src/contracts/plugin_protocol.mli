@@ -103,7 +103,7 @@ type bullet_threading_config =
   ; threading_color : string option
   }
 
-type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
+type workspace_slot = [ `Column_layout | `Layout | `Sidebar | `Tab | `Answer_footer ]
 
 type request =
   | Get_editing_context
@@ -261,6 +261,7 @@ val plugin_id_value : plugin_id -> string
 val callback_id : owner:int -> callback_id
 val command_callback_id : owner:int -> slot:int -> (callback_id, error) result
 val callback_slot : callback_id -> int
+val layout_token : callback_id -> string
 val command_descriptor : Json.t -> (command_descriptor, error) result
 val chrome_descriptor : Json.t -> (chrome_descriptor, error) result
 val chrome_key : chrome_descriptor -> string

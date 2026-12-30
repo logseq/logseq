@@ -667,10 +667,19 @@ let between_rewrite (s : string) : string =
   let b = Buffer.create (n + 16) in
   let rec loop i =
     if i < n then begin
-      if i + 8 <= n && String.sub s i 8 = "(between " then begin
+      if s.[i] = '"' then begin
+        let stop =
+          match closing_quote s (i + 1) with
+          | Some j -> j + 1
+          | None -> n
+        in
+        Buffer.add_substring b s i (stop - i);
+        loop stop
+      end
+      else if i + 9 <= n && String.sub s i 9 = "(between " then begin
         (* capture [^\)]+ *)
-        let j = try String.index_from s (i + 8) ')' with Not_found -> n - 1 in
-        let argstr = String.sub s (i + 8) (j - i - 8) in
+        let j = try String.index_from s (i + 9) ')' with Not_found -> n - 1 in
+        let argstr = String.sub s (i + 9) (j - i - 9) in
         let parts =
           String.split_on_char ' ' argstr
           |> List.filter (fun p -> Unicode.trim p <> "")

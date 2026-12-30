@@ -92,7 +92,7 @@ let inspect tree =
               report e.pexp_loc "unicode-cut" "Keep the substring bounds visible at the call site."
           | "U16.to_string", [{pexp_desc = Pexp_apply (sub, [_; _; _, len]); _}]
             when path sub = "U16.sub_u" && bounded len ->
-              report e.pexp_loc "unicode-cut" "Use Worker_text.truncate_utf8 with a unit budget."
+              report e.pexp_loc "unicode-cut" "Use Unicode.truncate_utf8 with a unit budget."
           | ("String.lowercase_ascii" | "String.uppercase_ascii"), [s] when text s ->
               report e.pexp_loc "unicode-case" "Choose the page, tag or search casing policy."
           | "Buffer.add_utf_8_uchar", _ ->

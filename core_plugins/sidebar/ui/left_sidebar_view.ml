@@ -79,8 +79,9 @@ let menu_sc caps =
 
 (* ---------- nav edit (checkbox) menu ---------- *)
 
-let nav_labels () =
-  List.map (fun (item : Slots.navigation) -> item.key, item.label)
+let nav_labels model =
+  List.filter_map (fun (item : Slots.navigation) ->
+    if item.enabled model then Some (item.key, item.label) else None)
     (Slots.navigation ()) @
   [ ("all-pages", "nav.all-pages/label")
   ; ("tag/tasks", "nav/tasks")
@@ -121,7 +122,7 @@ let nav_edit_menu st =
           ~transition:Ui_components.popover_transition
           ~style_class:"ui__dropdown-menu-content"
           ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
-          (List.map mk (nav_labels ()))) ]
+          (List.map mk (nav_labels (Runtime.model ())))) ]
 
 (* ---------- plugins dropdown (toolbar-plugins-manager) ---------- *)
 

@@ -54,8 +54,32 @@ let run ~exit =
     T.reconcile [];
     assert (T.frame session = None))
 
+let clipboard_roundtrip () =
+  let written = ref None in
+  Fun.protect
+    ~finally:(fun () ->
+      T.shutdown ();
+      T.set_clipboard_io ~read:(fun () -> None) ~write:(fun _ -> false))
+    (fun () ->
+      T.start session;
+      T.resize session ~cols:96 ~rows:28 ~cell_width:8 ~cell_height:18;
+      let pasted_command =
+        if Sys.win32 then "echo CLIP-6174" else "echo; echo CLIP-6174"
+      in
+      T.set_clipboard_io
+        ~read:(fun () -> Some pasted_command)
+        ~write:(fun text -> written := Some text; true);
+      T.copy_to_clipboard "terminal-copy";
+      assert (!written = Some "terminal-copy");
+      T.paste_clipboard session;
+      T.input_text session "\r";
+      ignore (await_result "CLIP-6174");
+      T.reconcile [];
+      assert (T.frame session = None))
+
 let () =
   (* Use POSIX syntax regardless of the developer's interactive shell. *)
   if not Sys.win32 then Unix.putenv "SHELL" "/bin/sh";
   run ~exit:true;
-  run ~exit:false
+  run ~exit:false;
+  clipboard_roundtrip ()

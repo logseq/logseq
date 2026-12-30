@@ -140,7 +140,7 @@ type bullet_threading_config =
   ; threading_color : string option
   }
 
-type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
+type workspace_slot = [ `Column_layout | `Layout | `Sidebar | `Tab | `Answer_footer ]
 
 type request =
   | Get_editing_context
@@ -390,10 +390,10 @@ let network_stream_timeout_ms = 120000
 
 let ( let* ) = Result.bind
 
-let valid_utf8 text = Result.is_ok (Plugin_text.of_string text)
+let valid_utf8 text = Result.is_ok (Ui_text.of_string text)
 
 let text_bytes text =
-  match Plugin_text.of_string text with
+  match Ui_text.of_string text with
   | Error _ -> Error Invalid_request
   | Ok value -> Ok (Moji.measure Bytes value |> Moji.length_to_int)
 
@@ -862,6 +862,7 @@ let command_callback_id ~owner ~slot =
   if slot < 1 || slot > max_callback_slots then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
+let layout_token callback = Printf.sprintf "%d:%d" callback.owner callback.slot
 let valid_surface_key key =
   let valid c =
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
@@ -1045,7 +1046,7 @@ let command_descriptor value =
   | Json.Object fields when List.length fields = 2 ->
       (match Json.get "key" value, Json.get "label" value with
       | Some (Json.String key), Some (Json.String label) ->
-          let label_text = Result.get_ok (Plugin_text.of_string label) in
+          let label_text = Result.get_ok (Ui_text.of_string label) in
           let controls = Moji.Utf16.fold_units
             (fun found code -> found || code < 32 || (code >= 127 && code <= 159))
             false label_text in
@@ -1810,7 +1811,8 @@ let reply_value = function
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
           "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "Workspace.snapshot"; "Workspace.onChanged";
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout";
+              "Workspace.snapshot"; "Workspace.onChanged";
               "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane";
               "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget";
               "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout";

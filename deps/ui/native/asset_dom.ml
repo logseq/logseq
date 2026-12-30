@@ -1140,9 +1140,15 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
+let pdf_requires_browser uuid url =
+  let file = uuid ^ ".pdf" in
+  http_media_url url &&
+  not (String.ends_with ~suffix:("/" ^ file) (Uri.path (Uri.of_string url))
+       && local_asset_exists (Runtime.repo ()) file)
+
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
+  | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
@@ -1175,26 +1181,33 @@ let lightbox_scroll_id = "native-lightbox-scroll"
 let lightbox_pinch_handler = ref None
 let lightbox_wheel_handler = ref None
 let lightbox_natural_size_handler = ref None
-let lightbox_wheel_anchor = ref None
+let lightbox_zoom_anchor = ref None
 
-let apply_lightbox_wheel_anchor () =
-  let anchor = !lightbox_wheel_anchor in
-  lightbox_wheel_anchor := None;
+let apply_lightbox_zoom_anchor () =
+  let anchor = !lightbox_zoom_anchor in
+  lightbox_zoom_anchor := None;
   Option.iter (fun apply -> apply ()) anchor
 
 let clear_lightbox_handlers () =
   lightbox_pinch_handler := None;
   lightbox_wheel_handler := None;
   lightbox_natural_size_handler := None;
-  lightbox_wheel_anchor := None
+  lightbox_zoom_anchor := None
 
 let close_image_lightbox () =
   clear_lightbox_handlers ();
   Properties_state.remove_view_overlay lightbox_key
 
-let zoom_lightbox_by_wheel ~capture_anchor delta =
+let pinch_lightbox ~capture_anchor ~phase ~scale =
+  match !lightbox_pinch_handler with
+  | Some pinch -> pinch ~capture_anchor ~phase ~scale; true
+  | None -> false
+
+let zoom_lightbox_by_wheel ~momentum ~capture_anchor delta =
   match !lightbox_wheel_handler with
-  | Some zoom when delta <> 0. -> zoom ~capture_anchor delta; true
+  | Some zoom when delta <> 0. ->
+      if not momentum then zoom ~capture_anchor delta;
+      true
   | _ -> false
 
 (* The native DOM snapshot exposes each mounted image and its source. *)
@@ -1210,7 +1223,7 @@ let lightbox_images selector =
    on the clicked asset and previous/next step through the document's
    images with wrap-around. Double-clicking or pressing the zoom control
    switches into a scrollable 2x view; host pinch gestures continuously
-   adjust zoom between 1x and 4x around the centered image. Sharing
+   adjust zoom between 1x and 4x about the gesture center. Sharing
    chrome remains a documented non-gap because web disables it. *)
 let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
  Lui_elements.scoped (fun context ->
@@ -1224,7 +1237,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     let scale = Float.max 1. (Float.min 4. scale) in
     if scale <> Runtime.signal_get zoom_scale then begin
       let is_zoomed = scale > 1.01 in
-      lightbox_wheel_anchor := (if is_zoomed then capture_anchor () else None);
+      lightbox_zoom_anchor := (if is_zoomed then capture_anchor () else None);
       Runtime.signal_set zoom_scale scale;
       Runtime.signal_set zoomed is_zoomed
     end
@@ -1355,11 +1368,11 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                                                (Signal.value zoom_scale))
                               (current_image "lb-zoomed-image" lightbox_zoomed_image_id) ]) ])) ])
   in
-  lightbox_pinch_handler := Some (fun payload ->
-    let scale = Ui_dom_native.jnum "scale" payload in
-    match int_of_float (Ui_dom_native.jnum "phase" payload) with
-    | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
-    | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
+  lightbox_pinch_handler := Some (fun ~capture_anchor ~phase ~scale ->
+    match phase with
+    | `Begin -> ignore (capture_anchor ())
+    | `Update when scale > 0. -> set_zoom ~capture_anchor (Runtime.signal_get zoom_scale *. scale)
+    | `End when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
     | _ -> ());
   let wheel_handler = Some (fun ~capture_anchor delta ->
     (* SDL wheel units are lines, with positive values scrolling up. *)
@@ -1512,15 +1525,16 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
 
 let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
   let b = Decode.block_of_wire value in
-  let open_local () =
-    if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
+  let open_file () =
+    if ext = "pdf" then open_pdf_asset ~shift ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
-      if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
+      if ext = "pdf" && (http_media_url url || Option.is_some (Pdf_assets.external_pdf_path url))
+      then open_file ()
+      else if http_media_url url then Plugin_slots.open_link ~shift url
   | _ ->
-      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_local ()
+      if local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext) then open_file ()
       else request_asset_download (Runtime.repo ()) uuid
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : Lui_elements.t =
@@ -1791,7 +1805,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
             Platform.request_prevent ();
             Platform.request_stop ();
             (match b.block_asset_url with
-             | Some url when http_media_url url -> Platform.open_url url
+             | Some url when pdf_requires_browser uuid url -> Platform.open_url url
              | _ -> !Pdf_state.open_tab uuid)
         | _ -> ())
     [ (if is_pdf then
@@ -1869,24 +1883,18 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              | _ -> ()
            in
            let tiny = width < 32 || height < 32 in
-           let filename () =
-             Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-               ~value:(if b.block_title = "" then file else b.block_title)
-               ~font_size:"0.8125rem"
-               ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] in
            let container =
              if tiny then
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
-                 ([ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
                      ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
                      ~background:"var(--lx-gray-02, var(--rx-gray-02))"
                      ~border_width:1
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
                      [ image_node ] ]
-                  @ if image_mode = `Reference Render_inline.Preview then [filename ()] else [])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
@@ -1896,10 +1904,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            let preview = lightbox_target container in
            if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
            let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
-           let image = resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu in
-           if tiny && image_mode = `Reference Render_inline.Inline_reference then
-             Lui_elements.row ~cross:`center ~gap:8 [image; lightbox_target (filename ())]
-           else image
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in
@@ -1970,10 +1975,6 @@ let install () =
         flush_asset_measurements ();
         match !lightbox_natural_size_handler with
         | Some handler -> handler ()
-        | None -> ());
-    Platform.add_event_listener "image-lightbox-pinch" (fun payload ->
-        match !lightbox_pinch_handler with
-        | Some handler -> handler payload
         | None -> ());
     Platform.add_event_listener "file-drop" (fun payload ->
         match payload with

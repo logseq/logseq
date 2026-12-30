@@ -4,8 +4,8 @@ import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
 
 test('view observers, query windows and workspace observers have independent lifetimes', async () => {
   const events = new Map()
-  const frames = [], reads = [], revisions = [], tabs = [], errors = []
-  let dispatch, stop, count = 1, closes = 0, stopped = 0
+  const frames = [], reads = [], revisions = [], tabs = [], errors = [], themeEvents = []
+  let dispatch, stop, count = 1, closes = 0, stopped = 0, themeAttempts = 0
   const host = {
     getPluginInfo: async () => ({
       id: 'tabs', runtime: 'quickjs', grantedCapabilities: ['editor_command', 'graph_read', 'db_query'],
@@ -17,6 +17,7 @@ test('view observers, query windows and workspace observers have independent lif
       return { slot: 1 }
     },
     subscribeEvent: async (kind, fn) => {
+      if (kind === 'theme' && ++themeAttempts === 1) throw 'Invalid_request'
       assert.ok(!events.has(kind))
       events.set(kind, args => fn(host, args))
     },
@@ -30,10 +31,23 @@ test('view observers, query windows and workspace observers have independent lif
     workspace: async () => ({ tabs: [{ id: String(count), active: true, panes: [] }] }),
   }
   void logseq.ready(async () => {
-    await logseq.Workspace.onChanged(({tabs}) => {
-      if (tabs[0].id === '2') throw Error('failed observer')
-    })
-    const unsubscribe = await logseq.Workspace.onChanged(snapshot => tabs.push(snapshot.tabs[0].id))
+    const failed = await Promise.allSettled([
+      logseq.App.onThemeModeChanged(() => themeEvents.push('failed-a')),
+      logseq.App.onThemeModeChanged(() => themeEvents.push('failed-b')),
+    ])
+    assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected'])
+    assert.ok(failed.every(result => result.reason.code === 'Invalid_request'))
+    await Promise.all([
+      logseq.App.onThemeModeChanged(({mode}) => themeEvents.push(['first', mode])),
+      logseq.App.onThemeModeChanged(({mode}) => themeEvents.push(['second', mode])),
+    ])
+    assert.equal(themeAttempts, 2)
+    const [, unsubscribe] = await Promise.all([
+      logseq.Workspace.onChanged(({tabs}) => {
+        if (tabs[0].id === '2') throw Error('failed observer')
+      }),
+      logseq.Workspace.onChanged(snapshot => tabs.push(snapshot.tabs[0].id)),
+    ])
     stop = await logseq.DB.watchQuery({query: '[:find ?e :where [?e :block/uuid]]'},
       delta => revisions.push([delta.revision, delta.reset]))
     await logseq.UI.paneFactory({key: 'example', title: 'Example'}, opening => {
@@ -46,6 +60,8 @@ test('view observers, query windows and workspace observers have independent lif
     })
   })
   await activate(host)
+  await events.get('theme')({ mode: 'dark' })
+  assert.deepEqual(themeEvents, [['first', 'dark'], ['second', 'dark']])
   await dispatch({ opened: true, paneId: 'opaque-pane' })
   const resize = width => dispatch({ action: 0, args: { width, height: 40, focused: true } })
   await resize(100)

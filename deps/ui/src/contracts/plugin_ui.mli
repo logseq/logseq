@@ -75,7 +75,7 @@ type node =
   | Overlay of { alignment : overlay_alignment; children : node array; }
   | Aligned of { alignment : overlay_alignment; child : node; }
   | Hoverable of { child : node; opacity : float; on_hover : callback_ref; }
-  | Column of { gap : int; padding : int; padding_horizontal : int option;
+  | Column of { layout : string option; gap : int; padding : int; padding_horizontal : int option;
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;

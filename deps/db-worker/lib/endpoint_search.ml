@@ -25,7 +25,8 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 10
+(* Melange version 10 still indexed UTF-8 literal bytes as JS accent keys. *)
+let search_db_version = if Worker_text.native_utf8_strings then 10 else 11
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves

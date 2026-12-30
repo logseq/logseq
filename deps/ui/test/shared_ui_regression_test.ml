@@ -2345,6 +2345,12 @@ let cmdk_editor_restore_target () =
     5 (Outliner_ops.caret_after_title_trim "missing-block" "abcde  " 7);
   eqi "an all-whitespace title restores its caret at the empty start"
     0 (Outliner_ops.caret_after_title_trim "missing-block" "   " 2);
+  eqi "the UTF-16 caret after an emoji follows heading conversion"
+    3 (Outliner_ops.caret_after_title_trim "missing-block" {js|  ## 中😀x|js} 8);
+  eqi "a caret inside the converted heading prefix clamps to the start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "## Heading" 1);
+  eqi "a blank first line remains part of the reopened heading"
+    3 (Outliner_ops.caret_after_title_trim "missing-block" "# \nHello" 5);
   let editing =
     Editor_state.mk_editing ~caret:3 ~submit_on_enter:true
       ~uuid:"missing-block" ~buffer:"  abcde" ~scope:"main"
@@ -2813,7 +2819,10 @@ let run_views ~registry ~profile ~finish =
        && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
     ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
+    (Render_inline.parse "![Fixture](https://example.invalid/fixture(1).png)after-image-fixture")) in
+  check "A Markdown image keeps the balanced source URL"
+    (List.exists (fun node -> M.string_prop node "url" = Some "https://example.invalid/fixture(1).png")
+      (nodes inline_image));
   check "A Markdown image commits its render transaction and preserves following content"
     (List.exists (fun node -> M.string_prop node "text"=Some "after-image-fixture")
       (nodes inline_image));
