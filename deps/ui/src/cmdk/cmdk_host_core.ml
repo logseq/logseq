@@ -259,15 +259,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; apply_ops =
       (fun ops -> env.task_of (Outliner_ops.apply_and_refresh ops))
   ; refresh_page = (fun () -> ignore (Outliner_ops.refresh_page ()))
-  ; entity_has_prop =
-      (fun ~uuid ~prop ->
+  ; blocks_have_icon =
+      (fun uuids ->
         env.task_of
           (Js.Promise.then_
-             (fun first ->
-               Js.Promise.resolve
-                 (Properties_data.getf (Properties_data.untag first) prop
-                  <> None))
-             (Properties_data.entity_by_uuid uuid)))
+             (fun blocks ->
+               Js.Promise.resolve (List.exists (fun block -> Node_icon.own block <> None) blocks))
+             (Editor_cmds.get_blocks (Runtime.repo ()) uuids)))
   ; open_tag_dialog = Dialogs_state.open_tag
   ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =
