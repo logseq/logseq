@@ -129,8 +129,18 @@ async function remotePdf(fixture, repo, journal, url, uuid = randomUUID()) {
   await fixture.restart();
 }
 
-for (const pdf of [false, true]) {
-  const subject = pdf ? 'an external PDF without a local copy' : 'a website';
+function copyPdf(fixture, uuid) {
+  const assets = join(dirname(fixture.socketPath), 'graphs', 'Demo', 'assets');
+  mkdirSync(assets, { recursive: true });
+  copyFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf'),
+    join(assets, uuid + '.pdf'));
+}
+
+for (const [subject, pdf, local] of [
+  ['a website', false, false],
+  ['an external PDF without a local copy', true, false],
+  ['an unrelated PDF URL despite a local copy', true, true],
+]) {
   test('Shift-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
     const hits = [];
     const server = createServer((req, res) => {
@@ -142,11 +152,14 @@ for (const pdf of [false, true]) {
     });
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     t.after(() => { server.closeAllConnections(); server.close(); });
-    const path = pdf ? '/paper.pdf?edition=2' : '/article?edition=2';
+    const uuid = randomUUID();
+    const file = local ? 'paper.pdf' : uuid + '.pdf';
+    const path = pdf ? '/' + file + '?edition=2' : '/article?edition=2';
     const url = 'http://127.0.0.1:' + server.address().port + path;
     await withHost(async fixture => {
       const { state, nodes, input, add, finish, repo, journal } = await journalEditor(fixture);
-      if (pdf) await remotePdf(fixture, repo, journal, url);
+      if (local) copyPdf(fixture, uuid);
+      if (pdf) await remotePdf(fixture, repo, journal, url, uuid);
       else {
         await add();
         await input('type', { text: '[Website](' + url + ')' });
@@ -168,10 +181,7 @@ test('a web URL naming a local PDF asset opens the internal reader',
     const { repo, journal, nodes, input } = await journalEditor(fixture);
     const uuid = randomUUID();
     const file = uuid + '.pdf';
-    const assets = join(dirname(fixture.socketPath), 'graphs', 'Demo', 'assets');
-    mkdirSync(assets, { recursive: true });
-    copyFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf'),
-      join(assets, file));
+    copyPdf(fixture, uuid);
     await remotePdf(fixture, repo, journal, 'https://example.invalid/docs/' + file + '?edition=2#page=1', uuid);
     const link = await waitFor('PDF link', 5000, async () => (await nodes()).find(n => n.text === 'Remote paper'));
     await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
