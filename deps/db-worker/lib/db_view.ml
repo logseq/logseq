@@ -2590,13 +2590,12 @@ let page_window db match_page get =
    this prefix once; subsequent windows inside it don't repeat the AVET walk. *)
 let all_pages_rank_memo = ref None
 let all_pages_sorted_memo = ref None
-let class_objects_sorted_memo
-  : (db * (entity_id * bool * sorting_item list * entity_id array) list) option ref =
-  ref None
-let property_objects_sorted_memo
-  : (db * (entity_id * bool * sorting_item list * entity_id array) list) option ref =
-  ref None
-let class_objects_sorted_memo_cap = 8
+type sorted_objects_cache =
+  (int * (entity_id * bool * sorting_item list * entity_id array) list) option
+
+let class_objects_sorted_memo : sorted_objects_cache ref = ref None
+let property_objects_sorted_memo : sorted_objects_cache ref = ref None
+let sorted_objects_memo_cap = 8
 
 let sorted_objects_window memo db key ~require_uuid sorting row_limit row_offset
     fetch_eids =
@@ -2606,17 +2605,18 @@ let sorted_objects_window memo db key ~require_uuid sorting row_limit row_offset
     let length = min (count - offset) (Option.value ~default:count row_limit) in
     count, List.init length (fun i -> arr.(offset + i))
   in
-  let cached =
+  let entries =
     match !memo with
-    | Some (cached_db, entries) when cached_db == db ->
-        List.find_map
-          (fun (cached_key, cached_req, cached_sorting, arr) ->
-            if cached_key = key && cached_req = require_uuid
-               && cached_sorting = sorting
-            then Some arr
-            else None)
-          entries
-    | _ -> None
+    | Some (uid, entries) when uid = db.db_uid -> entries
+    | _ -> []
+  in
+  let cached =
+    List.find_map
+      (fun (cached_key, cached_req, cached_sorting, arr) ->
+        if cached_key = key && cached_req = require_uuid && cached_sorting = sorting
+        then Some arr
+        else None)
+      entries
   in
   match cached with
   | Some arr -> slice arr
@@ -2626,21 +2626,11 @@ let sorted_objects_window memo db key ~require_uuid sorting row_limit row_offset
       let count = List.length eids in
       if count <= unlimited_eid_sort_max then begin
         let arr = Array.of_list (sort_eids_by_sorting db eids sorting) in
-        let prev =
-          match !memo with
-          | Some (cached_db, entries) when cached_db == db -> entries
-          | _ -> []
-        in
-        let rec take n = function
-          | _ when n <= 0 -> []
-          | [] -> []
-          | x :: xs -> x :: take (n - 1) xs
-        in
         let next =
           (key, require_uuid, sorting, arr)
-          :: take (class_objects_sorted_memo_cap - 1) prev
+          :: list_take (sorted_objects_memo_cap - 1) entries
         in
-        memo := Some (db, next);
+        memo := Some (db.db_uid, next);
         slice arr
       end else
         count, take_sorted_eids db eids sorting row_limit row_offset

@@ -375,38 +375,17 @@ let render_recycle_roots db _key _runtime =
       Some (Ldb.recycle_retention_cutoff (Time.now ()))
     else None
   in
-  let seen = Hashtbl.create 16 in
-  let roots_rev = ref [] in
-  Seq.iter
-    (fun (d : datom) ->
-       let keep =
-         match cutoff_opt with
-         | None -> true
-         | Some cutoff -> (
-             match d.v with
-             | Int64 deleted_at -> Int64.compare deleted_at cutoff > 0
-             | _ -> false)
-       in
-       if keep && not (Hashtbl.mem seen d.e) then begin
-         Hashtbl.replace seen d.e ();
-         Option.iter
-           (fun e -> roots_rev := e :: !roots_rev)
-           (Ldb.ent_of_id db d.e)
-       end)
-    (datoms db Avet ~a:"logseq.property/deleted-at" ());
   let roots =
-    !roots_rev
-    |> List.sort (fun (a : entity) (b : entity) ->
-           let da =
-             match Ldb.value a "logseq.property/deleted-at" with
-             | Some (Int64 n) -> n
-             | _ -> 0L
-           and db_ =
-             match Ldb.value b "logseq.property/deleted-at" with
-             | Some (Int64 n) -> n
-             | _ -> 0L
-           in
-           compare db_ da)
+    datoms db Aevt ~a:"logseq.property/deleted-at" ()
+    |> Seq.filter_map (fun (d : datom) ->
+           match d.v, cutoff_opt with
+           | Int64 timestamp, Some cutoff when timestamp <= cutoff -> None
+           | Int64 timestamp, _ -> Some (timestamp, d.e)
+           | _, None -> Some (0L, d.e)
+           | _, Some _ -> None)
+    |> List.of_seq
+    |> List.stable_sort (fun (a, _) (b, _) -> Int64.compare b a)
+    |> List.filter_map (fun (_, eid) -> Ldb.ent_of_id db eid)
   in
   let root_uuids = List.map uuid_of roots in
   let canonical =

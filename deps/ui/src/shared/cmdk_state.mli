@@ -116,7 +116,7 @@ type t = {
   searching : (string * int) option ref;
   next_search : (unit -> unit) option ref;
   pending_enter : pending_enter option ref;
-  files_cache : (string * string list) option ref;
+  files_cache : (string * string list Ui_task.t) option ref;
 }
 val initial_view : view
 val latest_vs : view Signal.signal option ref

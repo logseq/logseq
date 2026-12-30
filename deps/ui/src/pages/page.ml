@@ -1142,7 +1142,7 @@ let page_wrap_cls (m : Model.t) (page : Model.page) : string =
 
 (* Section chrome is ordinary row content. Every displayed block, including
    descendants, is supplied separately by the one main outline projection. *)
-let journal_section ?spacing ?body_spacing ?editing_title ms ~footer ~source : t =
+let journal_section ?spacing ?body_spacing ~editing_title ms ~footer ~source : t =
  Lui_elements.scoped (fun ctx ->
   let section = Signal.get source in
   let p0 = section.Outliner_projection.page in
@@ -1161,13 +1161,6 @@ let journal_section ?spacing ?body_spacing ?editing_title ms ~footer ~source : t
     && title_tags a = title_tags b
     && a.page_is_tag = b.page_is_tag && a.page_is_property = b.page_is_property
     && a.page_db_collapsable = b.page_db_collapsable && a.page_uuid = b.page_uuid
-  in
-  let editing_title = match editing_title with
-    | Some s -> s
-    | None ->
-        Logseq_el.own ctx
-          (Signal.cutoff (=)
-            (Signal.map (fun (model : Model.t) -> model.Model.editing_title) ms))
   in
   let title_source = Signal.own_signal ctx.Lui_ui.ui_scope
       (Signal.map2 (fun page editing -> page, editing) ps editing_title) in
@@ -1239,7 +1232,7 @@ let journal_section ?spacing ?body_spacing ?editing_title ms ~footer ~source : t
 
 (* Only interactive rows mount this branch. A fling crossing a date
    renders its preview directly, without starting any body requests. *)
-let journal_row ?spacing ?body_spacing ?editing_title ms ~footer ~source =
+let journal_row ?spacing ?body_spacing ~editing_title ms ~footer ~source =
   let same_content a b =
     let a = a.Outliner_projection.page and b = b.Outliner_projection.page in
     a == b || (not a.page_outline_pending && not b.page_outline_pending && a.page_uuid = b.page_uuid)
@@ -1247,7 +1240,7 @@ let journal_row ?spacing ?body_spacing ?editing_title ms ~footer ~source =
   reactive ~equal:same_content
     (fun (section : Outliner_projection.section) ->
       if not section.page.page_outline_pending then
-        journal_section ?spacing ?body_spacing ?editing_title ms ~footer ~source
+        journal_section ?spacing ?body_spacing ~editing_title ms ~footer ~source
       else if not footer then
         Flat_outliner.journal_preview ~library:false (Outliner_projection.Header section)
           Outliner_projection.estimated_heading_height

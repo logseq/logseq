@@ -222,7 +222,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
-  ; files_cache : (string * string list) option ref
+  ; files_cache : (string * string list Ui_task.t) option ref
   }
 
 let initial_view =
@@ -568,28 +568,37 @@ let file_items_filtered paths q : item list =
 let file_items paths q : item list =
   file_items_filtered (non_markdown_paths paths) q
 
-let search_files (st : t) repo q : item list Ui_task.t =
-  let svs = st.svs in
-  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
-    Ui_task.resolve []
-  else
-    match !(st.files_cache) with
-    | Some (cached_repo, paths) when cached_repo = repo ->
-        Ui_task.resolve (file_items_filtered paths q)
-    | _ ->
+let file_paths st repo =
+  match !(st.files_cache) with
+  | Some (cached_repo, paths) when cached_repo = repo -> paths
+  | _ ->
+      let paths =
         let* result =
-          svs.Svs.invoke "thread-api/q"
+          st.svs.Svs.invoke "thread-api/q"
             [ Wire.String repo
             ; Wire.Array
                 [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
             ]
         in
-        let paths =
-          Wire.elems result |> List.rev |> List.filter_map Wire.as_string
-          |> non_markdown_paths
-        in
-        st.files_cache := Some (repo, paths);
-        Ui_task.resolve (file_items_filtered paths q)
+        Ui_task.resolve
+          (Wire.elems result |> List.rev |> List.filter_map Wire.as_string
+           |> non_markdown_paths)
+      in
+      st.files_cache := Some (repo, paths);
+      paths
+
+let search_files (st : t) repo q : item list Ui_task.t =
+  if st.svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
+    Ui_task.resolve []
+  else
+    let request = file_paths st repo in
+    let* paths = Ui_task.catch request (fun error ->
+        (match !(st.files_cache) with
+         | Some (_, current) when current == request -> st.files_cache := None
+         | _ -> ());
+        Ui_task.reject error)
+    in
+    Ui_task.resolve (file_items_filtered paths q)
 
 let str_field w k = Wire.map_get_string w k
 
@@ -1357,13 +1366,13 @@ let cancel_requests st =
   st.composing := false;
   st.next_search := None;
   st.pending_enter := None;
+  st.files_cache := None;
   ignore (Ui_effect.issue st.req);
   ignore (Ui_effect.issue st.reveal_req);
   ignore (Ui_effect.issue st.recents_req)
 
 let open_palette ?(move = false) st =
   cancel_requests st;
-  st.files_cache := None;
   (* publish the reset view before opening: the mount reads derived signals
      whose republish lags the source publish by one stabilize round, so
      this separate flush guarantees every derived map already carries the
@@ -1410,7 +1419,6 @@ let open_palette ?(move = false) st =
 
 let close st =
   cancel_requests st;
-  st.files_cache := None;
   set_in st (fun v ->
       { v with open_ = false
       ; editing_at_open = None
