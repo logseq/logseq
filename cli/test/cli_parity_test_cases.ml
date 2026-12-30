@@ -1761,6 +1761,31 @@ let () =
       | Some (Output.Mode.Packed Output.Mode.Json) -> pass
       | _ -> fail_test "expected json output mode");
 
+  test "CLI parity globals honor explicit false for verbose and profile"
+    (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let check name text verbose profile =
+        let globals = (expect_parse_ok name (argv text)).Cli_request.globals in
+        expect_bool (name ^ " verbose") verbose globals.Global_opts.verbose;
+        expect_bool (name ^ " profile") profile globals.Global_opts.profile
+      in
+      check "omitted" "--version" false false;
+      check "equals false" "--verbose=false --profile=false --version" false
+        false;
+      check "separate false" "--verbose false --profile false --version" false
+        false;
+      check "alias false" "-v=false --profile=false --version" false false;
+      check "bare true" "--verbose --profile --version" true true;
+      check "equals true" "--verbose=true --profile=true --version" true true;
+      check "first false wins"
+        "--verbose=false --verbose=true --profile=false --profile=true \
+         --version"
+        false false;
+      expect_parse_error_code "verbose invalid" ":invalid-options"
+        (argv "--verbose=maybe --version");
+      expect_parse_error_code "profile empty" ":invalid-options"
+        (argv "--profile= --version"));
+
   test "CLI parity parse skips an earlier duplicate option without a value"
     (fun () ->
       let request =
@@ -1890,6 +1915,57 @@ let () =
       progress "download progress=false"
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
+
+  test "CLI parity list and search builds honor explicit false flags" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let list_options text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.List parsed ->
+            (expect_ok text
+               (List_command.build (config ~repo:"demo" ())
+                  (Global_opts.create ()) parsed))
+              .List_command.options
+        | _ ->
+            fail_test (text ^ ": expected list request");
+            assert false
+      in
+      let list_absent text flags =
+        let options = list_options text in
+        List.iter
+          (fun flag ->
+            expect_none (text ^ " " ^ flag) (Edn_util.get_bool options flag))
+          flags
+      in
+      list_absent
+        "list page --expand=false --journal-only=false --include-hidden=false"
+        [ "expand"; "journal-only"; "include-hidden" ];
+      list_absent
+        "list tag --expand=false --with-properties=false --with-extends=false"
+        [ "expand"; "with-properties"; "with-extends" ];
+      list_absent "list property --expand=false --with-classes=false"
+        [ "expand"; "with-classes" ];
+      let search_action text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.Search parsed ->
+            expect_ok text
+              (Search.build (config ~repo:"demo" ()) (Global_opts.create ())
+                 parsed)
+        | _ ->
+            fail_test (text ^ ": expected search request");
+            assert false
+      in
+      List.iter
+        (fun kind ->
+          let text =
+            Printf.sprintf "search %s --content q --include-hidden=false" kind
+          in
+          let action = search_action text in
+          expect_bool (text ^ " include-hidden") false
+            action.Search.include_hidden)
+        [ "block"; "page"; "property"; "tag" ];
+      let bare = search_action "search tag --content q --include-hidden" in
+      expect_bool "search tag bare include-hidden" true
+        bare.Search.include_hidden);
 
   test "CLI parity parse rejects missing entity selector values" (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
@@ -5386,6 +5462,39 @@ let () =
       with exn ->
         remove_tree root;
         fail_test (Printexc.to_string exn));
+
+  test "CLI parity doctor dev-script honors explicit boolean values" (fun () ->
+      let dev_script name argv =
+        match (expect_parse_ok name argv).command with
+        | Cli_request.Doctor (Doctor.Parsed_doctor opts) -> opts.dev_script
+        | _ ->
+            fail_test (name ^ ": expected doctor request");
+            assert false
+      in
+      List.iter
+        (fun (name, argv, expected) ->
+          expect_bool name expected (dev_script name argv))
+        [
+          ("omitted", [| "doctor" |], false);
+          ("bare", [| "doctor"; "--dev-script" |], true);
+          ("equals false", [| "doctor"; "--dev-script=false" |], false);
+          ("separate false", [| "doctor"; "--dev-script"; "false" |], false);
+        ];
+      expect_parse_error_code "dev-script maybe" ":invalid-options"
+        [| "doctor"; "--dev-script=maybe" |];
+      expect_parse_error_code "dev-script empty" ":invalid-options"
+        [| "doctor"; "--dev-script=" |];
+      let path dev_script =
+        match
+          expect_ok "doctor build"
+            (Doctor.build (config ()) (Global_opts.create ())
+               (Doctor.Parsed_doctor { dev_script }))
+        with
+        | Doctor.Doctor { script_path } -> script_path
+      in
+      expect_none "doctor default script" (path false);
+      expect_equal "doctor dev script" "static/db-worker-node.js"
+        (expect_some "doctor dev script path" (path true)));
 
   test "CLI parity command metadata keeps expected command ids and paths"
     (fun () ->
@@ -9234,6 +9343,169 @@ let () =
              (Cli_result.Message ("Line 1" ^ suffix ^ "\nLine 2")))
           (config ())
       in
-      expect_equal "show text payload" ("Line 1" ^ suffix ^ "\nLine 2") show_output)
+      expect_equal "show text payload" ("Line 1" ^ suffix ^ "\nLine 2") show_output);
+
+  test "CLI parity list bounds reject invalid values and preserve controls"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let common argv =
+        match (expect_parse_ok "list bounds" (args argv)).command with
+        | Cli_request.List (List_command.Parsed_page opts) -> opts.common
+        | _ -> failwith "expected list page"
+      in
+      let fields argv =
+        let common = common argv in
+        (common.limit, common.offset)
+      in
+      let omitted = common "list page" in
+      if omitted.limit = None && omitted.offset = None then pass
+      else fail_test "omitted bounds";
+      expect_bool "list signed zero" true
+        (fields "list page --limit=-0 --offset=-0" = (Some 0, Some 0));
+      expect_bool "list prefixed max" true
+        (fields "list page --limit 0x10 --offset 2147483647"
+        = (Some 16, Some 2147483647));
+      expect_bool "list duplicate later value" true
+        (fields "list page --limit --limit 3 --offset --offset 0"
+        = (Some 3, Some 0));
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "list bounds" "invalid-options" (args argv))
+        [
+          "list page --limit 2147483648";
+          "list page --limit=-1";
+          "list page --limit";
+        ];
+      expect_int "zero limit window" 0
+        (List_command.apply_offset_limit
+           { empty_common_opts with limit = Some 0 }
+           (Vec.of_array [| entity ~id:1L (); entity ~id:2L () |])
+        |> Vec.length));
+
+  test "CLI parity show level bounds preserve omitted and zero error" (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let opts argv =
+        match (expect_parse_ok "show level" (args argv)).command with
+        | Cli_request.Show (Show.Parsed_show opts) -> opts
+        | _ -> failwith "expected show"
+      in
+      expect_none "omitted level" (opts "show --page Home").level;
+      expect_int "level duplicate later value" 3
+        (expect_some "level duplicate"
+           (opts "show --page Home --level --level 3").level);
+      List.iter
+        (fun level ->
+          let result =
+            Show.validate_parsed
+              (Show.Parsed_show (opts ("show --page Home --level=" ^ level)))
+          in
+          expect_error_code "zero level" "invalid-options" result;
+          match result with
+          | Error err ->
+              expect_named_contains "zero level message" err.Error.message
+                "level must be >= 1"
+          | Ok _ -> fail_test "expected zero level error")
+        [ "0"; "-0" ];
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "show level" "invalid-options" (args argv))
+        [
+          "show --page Home --level 2147483648";
+          "show --page Home --level=-1";
+          "show --page Home --level";
+        ]);
+
+  test "CLI parity time parse rejects out of range epochs and integer wrap"
+    (fun () ->
+      let epoch input expected =
+        expect_int64 input expected
+          (Time.time_to_epoch_ms (expect_some input (Time.parse_time input)))
+      in
+      let rejected input = expect_none input (Time.parse_time input) in
+      epoch "0" 0L;
+      epoch "+1" 1L;
+      epoch "-1" (-1L);
+      epoch "-0x10" (-16L);
+      epoch "-1_000" (-1000L);
+      epoch "8640000000000000" 8_640_000_000_000_000L;
+      epoch "+8640000000000000" 8_640_000_000_000_000L;
+      epoch "-8640000000000000" (-8_640_000_000_000_000L);
+      rejected "8640000000000001";
+      rejected "-8640000000000001";
+      rejected "18446744073709551616";
+      rejected "-18446744073709551616";
+      rejected "184467440737095516150";
+      rejected "--0";
+      rejected "-+1";
+      rejected "+-1";
+      rejected "1e3");
+
+  test
+    "CLI parity parse rejects out of range time options with structured errors"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let invalid text =
+        expect_parse_error_code "time option" "invalid-options" (args text)
+      in
+      let valid text = ignore (expect_parse_ok "time option" (args text)) in
+      invalid "list page --updated-after 8640000000000001";
+      invalid "list page --updated-after=-8640000000000001";
+      invalid "list page --created-after 18446744073709551616";
+      invalid
+        "upsert task --target-page Plan --content Ship --scheduled \
+         8640000000000001";
+      invalid
+        "upsert task --target-page Plan --content Ship --deadline \
+         18446744073709551616";
+      invalid "list task --scheduled-from 8640000000000001";
+      invalid "list task --deadline-to=-8640000000000001";
+      valid "list page --updated-after 8640000000000000";
+      valid "list page --updated-after=-8640000000000000";
+      valid "list page --updated-after=-0x10";
+      valid "list page --updated-after 2026-12-19";
+      valid "list task --scheduled-from 2026-12-19");
+
+  test "CLI parity time parse rejects impossible written calendar days"
+    (fun () ->
+      let epoch input expected =
+        expect_int64 input expected
+          (Time.time_to_epoch_ms (expect_some input (Time.parse_time input)))
+      in
+      let rejected input =
+        expect_none ("time " ^ input) (Time.parse_time input);
+        expect_none ("date " ^ input) (Time.parse_date_as_utc input);
+        expect_none ("rfc3339 " ^ input) (Time.parse_rfc3339 input)
+      in
+      epoch "2026-12-19" 1_797_638_400_000L;
+      epoch "2024-02-29" 1_709_164_800_000L;
+      epoch "2026-02-10T08:00:00+08:00" 1_770_681_600_000L;
+      epoch "2026-02-10T23:30:00-05:00" 1_770_784_200_000L;
+      epoch "2026-01-01T24:00:00Z" 1_767_312_000_000L;
+      epoch "2026-12-19T00:00:00Z" 1_797_638_400_000L;
+      rejected "2023-02-29";
+      rejected "2026-02-29";
+      rejected "2026-02-30";
+      rejected "2026-04-31";
+      rejected "2026-02-30T10:00:00Z";
+      rejected "2026-04-31T00:00:00+08:00";
+      let invalid text =
+        expect_parse_error_code "calendar option" "invalid-options"
+          (Array.of_list (String.split_on_char ' ' text))
+      in
+      invalid "list page --updated-after 2026-02-30";
+      invalid "list page --created-after 2026-02-30T10:00:00Z";
+      invalid
+        "upsert task --target-page Plan --content Ship --scheduled 2026-02-30";
+      invalid
+        "upsert task --target-page Plan --content Ship --deadline 2026-04-31";
+      let valid text =
+        ignore
+          (expect_parse_ok "calendar option"
+             (Array.of_list (String.split_on_char ' ' text)))
+      in
+      valid "list page --updated-after 2024-02-29";
+      valid
+        "upsert task --target-page Plan --content Ship --scheduled 2024-02-29";
+      valid "list task --scheduled-from 2024-02-29")
 
 let touch = ()

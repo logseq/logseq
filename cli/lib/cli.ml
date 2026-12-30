@@ -80,7 +80,7 @@ let boolean_option = function
   | "include-built-in" | "include-journal" | "journal-only" | "include-hidden"
   | "with-properties" | "with-extends" | "with-classes" | "with-type"
   | "page-hierarchy" | "linked-references" | "ref-id-footer" | "progress"
-  | "upload-keys" | "dry-run" ->
+  | "upload-keys" | "dry-run" | "dev-script" ->
       true
   | _ -> false
 

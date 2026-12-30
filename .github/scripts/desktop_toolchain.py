@@ -74,6 +74,8 @@ def main():
     runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
                event=event, per_page=100)["workflow_runs"]
 
+    conclusions = {run["id"]: run["conclusion"] for run in runs}
+
     def select(artifacts, *, name=key, compatible=prefix):
         return select_toolchain(artifacts, runs, repo=os.environ["GITHUB_REPOSITORY"],
                                 branch=branch, prefix=compatible, key=name, source=source)
@@ -94,22 +96,39 @@ def main():
                 seed = select_toolchain([artifact], [run], repo=os.environ["GITHUB_REPOSITORY"],
                                         branch="refactor/lui", prefix=None, key=name)
                 if seed:
+                    conclusions[run["id"]] = run["conclusion"]
                     return seed
         return None
 
     # A fully pinned switch can seed the source-based build on the first run.
     base = os.environ.get("SWITCH_BASE") if not (args.tree or args.compiler or args.ci) else None
-    match = exact(family + base) if base else None
+    worker = os.environ.get("SWITCH_WORKER") if base else None
+    match = exact(f"{family}{base}-{worker}") if worker else None
+    restored_key = base if match else None
+    if not match and base:
+        match = exact(family + base)
     if not match:
         match = exact(key)
-    if not match and prefix:
-        # Reuse the compiler after a pin change. The caller reinstalls the
-        # locked dependencies unless the entire key matched.
+    if not match and (prefix or worker):
+        # Prefer an exact worker to a partial SDK match. Both still require
+        # the UI installer. Only accept switches from trusted desktop runs.
+        compatible = None
         for run in runs[:10]:
-            if str(run["id"]) != os.environ["GITHUB_RUN_ID"]:
-                match = select(api(f"runs/{run['id']}/artifacts")["artifacts"])
+            if str(run["id"]) == os.environ["GITHUB_RUN_ID"]:
+                continue
+            artifacts = api(f"runs/{run['id']}/artifacts")["artifacts"]
+            if worker:
+                candidates = [a for a in artifacts if a["name"].startswith("toolchain-")
+                              and a["name"].endswith("-" + worker)]
+                match = select(candidates, compatible="toolchain-")
                 if match:
+                    restored_key = worker
                     break
+            if prefix and not compatible:
+                compatible = select(artifacts)
+                if compatible and not worker:
+                    break
+        match = match or compatible
     if match:
         print(f"Found {match['name']} from run {match['workflow_run']['id']}")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
@@ -118,7 +137,16 @@ def main():
             if args.tree:
                 print(f"sha={match['workflow_run']['head_sha']}", file=output)
             else:
-                print(f"key={match['name'].removeprefix(family)}", file=output)
+                # A failed or still-running producer may be deleted along with its artifacts.
+                if worker and match["name"] in (family + base, f"{family}{base}-{worker}"):
+                    origin = match["workflow_run"]["id"]
+                    annotated = match["name"].endswith("-" + worker)
+                    if not annotated and os.environ["RUNNER_OS"] == "Windows":
+                        print("reindex=true", file=output)
+                    elif conclusions[origin] != "success" and str(origin) != os.environ.get("GITHUB_RUN_ID"):
+                        # A legacy non-Windows base lacks part of the SDK fingerprint.
+                        print("reindex=true" if annotated else "copy=true", file=output)
+                print(f"key={restored_key or match['name'].removeprefix(family)}", file=output)
 
 
 if __name__ == "__main__":

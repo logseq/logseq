@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 samples = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 for name, value in samples.items():
     if not name.isidentifier() or not name.isascii() or not name[0].islower() or "|js}" in value or "\\" in value:

@@ -44,6 +44,7 @@ jobs:
       pins: ${{ steps.meta.outputs.pins }}
       runners: ${{ steps.meta.outputs.runners }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
+      query-sci-artifact: ${{ steps.sci.outputs.artifact-id }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
       - uses: actions/checkout@v6
@@ -106,6 +107,44 @@ jobs:
             if [[ "$TARGET" == non-release ]]; then TARGET=beta; fi
             echo "channel=$TARGET"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Look up the portable query evaluator
+        id: sci-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: &sci-path deps/db-worker/sci/desktop_query_sci.js
+          key: &sci-key desktop-query-sci-v1-${{ hashFiles('deps/db-worker/sci/dune', 'deps/db-worker/sci/*.edn', 'deps/db-worker/sci/src/**', '.github/actions/setup-query-sci/action.yml') }}
+          lookup-only: ${{ inputs.cold-build }}
+      - uses: ./.github/actions/setup-query-sci
+        if: &compile-sci inputs.cold-build || steps.sci-cache.outputs.cache-hit != 'true'
+      - name: Compile query evaluator for all desktop targets
+        if: *compile-sci
+        working-directory: deps/db-worker/sci
+        run: |
+          clojure -Srepro -M -m cljs.main -co build.edn -c logseq.query-sci
+          mv query_sci.js desktop_query_sci.js
+      - name: Check query evaluation
+        working-directory: deps/db-worker/sci
+        run: |
+          node <<'JS'
+          const { evaluate } = require('./desktop_query_sci.js')
+          const query = JSON.stringify(['~:macro', '(count result)', [1, 2, 3]])
+          require('node:assert/strict').equal(JSON.parse(evaluate(query))[1], 3)
+          JS
+      - name: Save query evaluator for warm builds
+        if: steps.sci-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: *sci-path
+          key: *sci-key
+      - name: Share this run's query evaluator
+        id: sci
+        uses: actions/upload-artifact@v6
+        with:
+          name: query-sci-${{ github.run_attempt }}
+          path: *sci-path
+          if-no-files-found: error
+          retention-days: 14
 
   build:
     needs: prepare
@@ -299,12 +338,16 @@ jobs:
         env:
           PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
           RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
-        run: bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+          WORKER_RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/dune-project', '.github/scripts/desktop-opam.sh', '.github/actions/setup-desktop-compiler/action.yml') }}
+        run: |
+          bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+          bash .github/scripts/desktop-worker-key.sh >> "$GITHUB_OUTPUT"
       - name: Restore OCaml dependencies
         id: deps
         uses: ./.github/actions/restore-desktop-switch
         with:
           base: &switch-base ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
+          worker: ${{ steps.switch.outputs.worker }}
           root: ${{ steps.switch.outputs.root }}
           family: ${{ steps.switch.outputs.family }}
           prefix: ${{ steps.switch.outputs.prefix }}
@@ -369,19 +412,32 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
-      - name: Prune the switch
-        if: steps.deps.outputs.cache-hit != 'true'
+      - name: Validate and prune desktop dependencies
+        if: &persist-switch steps.deps.outputs.persist == 'true' || steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true'
         run: |
+          opam exec -- ocamlfind query sqlite3 moji melange logseq-native-http httpun mcp-kit ocaml-signal
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
+      - name: Persist validated desktop toolchains
+        continue-on-error: true
+        if: *persist-switch
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          reindex: ${{ steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true' }}
+          key: *switch-base
+          worker: ${{ (steps.deps.outputs.cache-hit != 'true' || steps.deps.outputs.reindex == 'true') && steps.switch.outputs.worker || '' }}
+          family: ${{ steps.switch.outputs.family }}
       - name: Check native build SDK
         if: steps.dune.outcome == 'success'
         id: build-tree
         env:
           SDK: ${{ steps.switch.outputs.sdk }}
         run: bash .github/scripts/desktop-tree.sh activate >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup-query-sci
+      - name: Download this run's query evaluator
+        uses: actions/download-artifact@v7
         with:
-          cache-read-only: ${{ steps.build-tree.outputs.hit == 'true' }}
+          artifact-ids: ${{ needs.prepare.outputs.query-sci-artifact }}
+          merge-multiple: true
+          path: deps/db-worker/sci
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v6
@@ -413,6 +469,8 @@ jobs:
       - name: Build Native application and SQLite worker
         env:
           DUNE_CACHE: disabled
+          LOGSEQ_SHARED_QUERY_SCI: '1'
+          LOGSEQ_GHOSTTY_PREBUILT: ${{ runner.os != 'Linux' && '1' || '0' }}
         run: |
           mkdir -p builds
           arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
@@ -436,13 +494,6 @@ jobs:
             echo "Running $target"
             opam exec -- "$build/$target"
           done
-      - name: Persist validated desktop toolchains
-        continue-on-error: true
-        if: steps.deps.outputs.persist == 'true'
-        uses: ./.github/actions/save-desktop-switch
-        with:
-          key: *switch-base
-          family: ${{ steps.switch.outputs.family }}
       - name: Pack native build tree
         id: pack
         if: steps.build-tree.outputs.hit != 'true' || steps.tree.outputs.sha != github.sha
