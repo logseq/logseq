@@ -178,6 +178,43 @@ class ArchiveToolchainTest(unittest.TestCase):
 
 
 class SelectToolchainTest(unittest.TestCase):
+    def lookup_release(self, key, prefix, artifacts):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "output")
+            output.touch()
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                            GITHUB_RUN_ID="2", GITHUB_OUTPUT=str(output), SWITCH_FAMILY="",
+                            SWITCH_PREFIX=prefix, SWITCH_KEY=key), patch("sys.argv", ["desktop_toolchain.py"]), \
+                    patch("desktop_toolchain.api") as request:
+                request.side_effect = [
+                    {"workflow_runs": [make_run()]},
+                    {"artifacts": [a for a in artifacts if a["name"] == "toolchain-" + key]},
+                    {"artifacts": artifacts},
+                ]
+                main()
+            return output.read_text()
+
+    def test_release_without_prefix_requires_exact_switch(self):
+        other = make_artifact("toolchain-desktop-opam-v1-ubuntu24-arm64-ARM64-5.5.2-old")
+        for key in ("Linux-opam-rlui-5.5.2-new", "macOS-ARM64-opam-rlui-v2-5.5.2-new"):
+            with self.subTest(key=key):
+                self.assertEqual(self.lookup_release(key, "", [other]), "")
+                exact = make_artifact("toolchain-" + key)
+                self.assertEqual(self.lookup_release(key, "", [exact]), f"run=1\nartifact=10\nkey={key}\n")
+
+    def test_linux_arm_release_can_reuse_a_compatible_switch(self):
+        root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ, RUNNER_OS="Linux", RUNNER_ARCH="ARM64", ImageOS="ubuntu24-arm64",
+                   OCAML_VERSION="5.5.2", PIN_HASH="pins", RECIPES="recipes")
+        result = subprocess.check_output(["bash", ".github/scripts/desktop-cache-key.sh"],
+                                         env=env, cwd=root, text=True)
+        keys = dict(line.split("=", 1) for line in result.splitlines())
+        old = "desktop-opam-v1-ubuntu24-arm64-ARM64-5.5.2-old"
+        artifacts = [make_artifact("toolchain-compiler-ubuntu24-arm64-ARM64-5.5.2-old", id=11),
+                     make_artifact("toolchain-" + old)]
+        self.assertEqual(self.lookup_release(keys["key"], keys.get("prefix", ""), artifacts),
+                         f"run=1\nartifact=10\nkey={old}\n")
+
     def select(self, artifacts, runs):
         return select_toolchain(artifacts, runs, repo=REPO, branch=BRANCH,
                                 prefix=PREFIX, key=KEY)
