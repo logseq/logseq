@@ -208,6 +208,9 @@
    logseq_native_code_loader
    logseq_native_chats_loader
    logseq_native_mcp_loader
+   domain-name
+   macaddr
+   ipaddr
    lui
    lui.store
    lui.scene
