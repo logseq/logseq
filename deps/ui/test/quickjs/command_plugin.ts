@@ -118,6 +118,28 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!builtinRejected) throw Error('built-in tag mutation allowed')
+    const taskTag = await editor.getTag(':logseq.class/Task')
+    if (!taskTag?.uuid) throw Error('missing built-in Task tag')
+    await editor.addBlockTag(block.uuid, taskTag.uuid)
+    if (!(await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not attached')
+    await editor.removeBlockTag(block.uuid, taskTag.uuid)
+    if ((await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not removed')
+    const privateTagAddRejected = await editor
+      .addBlockTag(block.uuid, ':logseq.class/Journal')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagAddRejected) throw Error('private built-in tag attach allowed')
+    const privateTagRemoveRejected = await editor
+      .removeBlockTag(page.uuid, ':logseq.class/Page')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagRemoveRejected) throw Error('private built-in tag detach allowed')
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })
