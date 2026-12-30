@@ -2862,6 +2862,51 @@ async function waitForSyncSettled(opts, context = {}, required = false) {
   return false;
 }
 
+export async function waitForFinalClientQuiescence(clients, {
+  maxPasses = 4,
+  waitForSettled = waitForSyncSettled,
+  logEvent: emitEvent = logEvent,
+} = {}) {
+  let consecutiveCleanPasses = 0;
+  let lastFailureMessage = null;
+  for (let pass = 1; pass <= maxPasses; pass += 1) {
+    const failures = [];
+    for (const client of clients) {
+      try {
+        await waitForSettled(
+          { ...client.opts, settleAttempts: client.opts.finalSettleAttempts || client.opts.settleAttempts },
+          { op: "final-quiescence-barrier", client: client.opts.clientName, pass },
+          true,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push({ client: client.opts.clientName, message });
+        lastFailureMessage = `${client.opts.clientName}: ${message}`;
+      }
+    }
+    const clean = failures.length === 0;
+    consecutiveCleanPasses = clean ? consecutiveCleanPasses + 1 : 0;
+    const complete = consecutiveCleanPasses >= 2;
+    emitEvent(clients[0].opts, {
+      event: "final-quiescence-barrier-pass",
+      level: clean ? "info" : "warn",
+      pass,
+      maxPasses,
+      clean,
+      consecutiveCleanPasses,
+      complete,
+      clients: clients.map((client) => client.opts.clientName),
+      failures: failures.length > 0 ? failures : undefined,
+    });
+    if (complete) {
+      return true;
+    }
+  }
+  throw new Error(
+    `Final sync quiescence barrier did not reach two consecutive clean passes after ${maxPasses} passes${lastFailureMessage ? `; last failure: ${lastFailureMessage}` : ""}`,
+  );
+}
+
 export function finalPageHistoryValidationPages(opts) {
   const journals = journalStressPageNames(opts);
   return journals.length > 0 ? journals.slice(0, 2) : [opts.page];
@@ -3955,57 +4000,56 @@ async function main() {
   }
 
   let finalError = null;
+  try {
+    await waitForFinalClientQuiescence(clients);
+  } catch (error) {
+    finalError = error;
+  }
+
   const consistencyCounts = [];
-  for (const client of clients) {
-    let settleError = null;
-    try {
-      await waitForSyncSettled(
-        { ...client.opts, settleAttempts: client.opts.finalSettleAttempts || client.opts.settleAttempts },
-        { op: "final-sync-settle", client: client.opts.clientName },
-        true,
-      );
-    } catch (error) {
-      settleError = error;
-    }
-    await validateClientChecksum(client).catch((error) => {
-      settleError = settleError || error;
-    });
-    await validateClientGraph(client, "final").catch((error) => {
-      settleError = settleError || error;
-    });
-    await validateFinalJournalCompleteness(client).catch((error) => {
-      settleError = settleError || error;
-    });
-    await validateFinalPageHistory(client).catch((error) => {
-      settleError = settleError || error;
-    });
-    try {
-      const queries = {
-        entitiesWithUuid: "[:find [(count ?e) ...] :where [?e :block/uuid]]",
-        namedPages: "[:find [(count ?e) ...] :where [?e :block/name]]",
-        titledEntities: "[:find [(count ?e) ...] :where [?e :block/title]]",
-      };
-      const counts = {};
-      for (const [name, query] of Object.entries(queries)) {
-        const response = await runCli(
-          client.opts,
-          ["query", "--graph", client.opts.graph, "--query", query],
-          { op: "final-consistency-count", client: client.opts.clientName, metric: name },
-        );
-        const rows = response.parsed?.data?.result;
-        counts[name] = Array.isArray(rows) && rows.length === 1 && Number.isInteger(rows[0]) ? rows[0] : null;
-      }
-      consistencyCounts.push({ client: client.opts.clientName, counts });
-      logEvent(client.opts, {
-        event: "final-consistency-counts",
-        level: "info",
-        client: client.opts.clientName,
-        counts,
+  if (!finalError) {
+    for (const client of clients) {
+      let validationError = null;
+      await validateClientChecksum(client).catch((error) => {
+        validationError = validationError || error;
       });
-    } catch (error) {
-      settleError = settleError || error;
+      await validateClientGraph(client, "final").catch((error) => {
+        validationError = validationError || error;
+      });
+      await validateFinalJournalCompleteness(client).catch((error) => {
+        validationError = validationError || error;
+      });
+      await validateFinalPageHistory(client).catch((error) => {
+        validationError = validationError || error;
+      });
+      try {
+        const queries = {
+          entitiesWithUuid: "[:find [(count ?e) ...] :where [?e :block/uuid]]",
+          namedPages: "[:find [(count ?e) ...] :where [?e :block/name]]",
+          titledEntities: "[:find [(count ?e) ...] :where [?e :block/title]]",
+        };
+        const counts = {};
+        for (const [name, query] of Object.entries(queries)) {
+          const response = await runCli(
+            client.opts,
+            ["query", "--graph", client.opts.graph, "--query", query],
+            { op: "final-consistency-count", client: client.opts.clientName, metric: name },
+          );
+          const rows = response.parsed?.data?.result;
+          counts[name] = Array.isArray(rows) && rows.length === 1 && Number.isInteger(rows[0]) ? rows[0] : null;
+        }
+        consistencyCounts.push({ client: client.opts.clientName, counts });
+        logEvent(client.opts, {
+          event: "final-consistency-counts",
+          level: "info",
+          client: client.opts.clientName,
+          counts,
+        });
+      } catch (error) {
+        validationError = validationError || error;
+      }
+      finalError = finalError || validationError;
     }
-    finalError = finalError || settleError;
   }
 
   if (consistencyCounts.length > 1) {

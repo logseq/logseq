@@ -49,6 +49,7 @@ import {
   staleIdsFromContext,
   todayJournalPageName,
   uniqueOperationPageTitle,
+  waitForFinalClientQuiescence,
 } from "./cli-concurrent-edit-stress.mjs";
 
 test("sync start accounts for recovered and exhausted fetch retries", async (t) => {
@@ -717,6 +718,49 @@ test("detects final sync convergence from status checks", () => {
     }),
     false,
   );
+});
+
+test("final quiescence barrier requires two consecutive clean client passes", async () => {
+  const clients = [1, 2].map((index) => ({
+    opts: {
+      clientName: `client-${index}`,
+      finalSettleAttempts: 2,
+      settleAttempts: 1,
+      sync: true,
+    },
+  }));
+  const calls = [];
+  const events = [];
+
+  await waitForFinalClientQuiescence(clients, {
+    maxPasses: 4,
+    waitForSettled: async (opts, context) => {
+      calls.push(`${context.pass}:${opts.clientName}`);
+      if (context.pass === 1 && opts.clientName === "client-2") {
+        throw new Error("still pending");
+      }
+    },
+    logEvent: (_opts, event) => events.push(event),
+  });
+
+  assert.deepEqual(calls, [
+    "1:client-1",
+    "1:client-2",
+    "2:client-1",
+    "2:client-2",
+    "3:client-1",
+    "3:client-2",
+  ]);
+  assert.deepEqual(events.map(({ pass, clean, consecutiveCleanPasses, complete }) => ({
+    pass,
+    clean,
+    consecutiveCleanPasses,
+    complete,
+  })), [
+    { pass: 1, clean: false, consecutiveCleanPasses: 0, complete: false },
+    { pass: 2, clean: true, consecutiveCleanPasses: 1, complete: false },
+    { pass: 3, clean: true, consecutiveCleanPasses: 2, complete: true },
+  ]);
 });
 
 test("detects idle sync status separately from cached checksums", () => {
