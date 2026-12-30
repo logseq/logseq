@@ -9430,8 +9430,16 @@ let () =
        racing frontmost app cannot permanently steal input routing. *)
     (* On macOS, raise_window + activate blocks the main thread on startup;
        defer activation until after the first frame is presented so it runs
-       off the critical path. *)
-    if !raises_left > 0 && !frame >= (if Host_platform.is_macos then 1 else 3) then begin
+       off the critical path. If a Metal/OpenGL window starts fully occluded,
+       should_paint skips painting until it is exposed, so raise immediately
+       to avoid deadlocking activation and updater startup. *)
+    let mac_occluded_before_first_frame =
+      Host_platform.is_macos && !frame = 0 && not use_cocoa
+      && not (Native_window.presentable (Sdl.get_window_id !win))
+    in
+    if !raises_left > 0
+       && ((!frame >= 1 && Host_platform.is_macos)
+           || mac_occluded_before_first_frame || !frame >= 3) then begin
       decr raises_left;
       Daemon_client.boot_mark "raise begin";
       Sdl.raise_window !win;
@@ -9439,7 +9447,8 @@ let () =
       native_activate ();
       Daemon_client.boot_mark "raise end"
     end;
-    if not !updater_started && !frame >= 1 then start_updater ();
+    if not !updater_started && (!frame >= 1 || mac_occluded_before_first_frame) then
+      start_updater ();
     Host_interaction.advance_frame ui host ~now:(perf_s ())
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
