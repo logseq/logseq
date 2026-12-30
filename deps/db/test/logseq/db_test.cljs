@@ -85,15 +85,15 @@
 (deftest get-case-page
   (let [conn (db-test/create-conn-with-blocks
               {:properties
-               {:foo {:logseq.property/type :default}
-                :Foo {:logseq.property/type :default}}
-               :classes {:movie {} :Movie {}}})]
+               {:foo {:block/title (sample "foo") :logseq.property/type :default}
+                :Foo {:block/title (sample "Foo") :logseq.property/type :default}}
+               :classes {:movie {:block/title (sample "movie")} :Movie {:block/title (sample "Movie")}}})]
     ;; Case sensitive properties
-    (is (= "foo" (:block/title (ldb/get-case-page @conn "foo"))))
-    (is (= "Foo" (:block/title (ldb/get-case-page @conn "Foo"))))
+    (is (= (sample "foo") (:block/title (ldb/get-case-page @conn (sample "foo")))))
+    (is (= (sample "Foo") (:block/title (ldb/get-case-page @conn (sample "Foo")))))
     ;; Case sensitive classes
-    (is (= "movie" (:block/title (ldb/get-case-page @conn "movie"))))
-    (is (= "Movie" (:block/title (ldb/get-case-page @conn "Movie"))))))
+    (is (= (sample "movie") (:block/title (ldb/get-case-page @conn (sample "movie")))))
+    (is (= (sample "Movie") (:block/title (ldb/get-case-page @conn (sample "Movie")))))))
 
 (deftest get-journal-page-by-day
   (let [conn (db-test/create-conn-with-blocks
@@ -159,7 +159,7 @@
     (is (= (:db/id after) (:db/id (ldb/get-right-sibling before))))))
 
 (deftest closed-value-siblings-are-the-other-closed-values-of-its-property
-  (let [values [["a" (random-uuid)] ["b" (random-uuid)] ["c" (random-uuid)]]
+  (let [values [[(sample "a") (random-uuid)] [(sample "b") (random-uuid)] [(sample "c") (random-uuid)]]
         conn (db-test/create-conn-with-blocks
               {:properties {:user.property/choice
                             {:logseq.property/type :default
@@ -175,20 +175,20 @@
 (deftest page-exists
   (let [conn (db-test/create-conn-with-blocks
               {:properties
-               {:foo {:logseq.property/type :default}
-                :Foo {:logseq.property/type :default}}
-               :classes {:movie {} :Movie {}}})]
-    (is (= ["foo"]
-           (map #(:block/title (d/entity @conn %)) (ldb/page-exists? @conn "foo" #{:logseq.class/Property})))
+               {:foo {:block/title (sample "foo") :logseq.property/type :default}
+                :Foo {:block/title (sample "Foo") :logseq.property/type :default}}
+               :classes {:movie {:block/title (sample "movie")} :Movie {:block/title (sample "Movie")}}})]
+    (is (= [(sample "foo")]
+           (map #(:block/title (d/entity @conn %)) (ldb/page-exists? @conn (sample "foo") #{:logseq.class/Property})))
         "Property pages correctly found for given class")
     (is (= nil
-           (ldb/page-exists? @conn "foo" #{:logseq.class/Tag}))
+           (ldb/page-exists? @conn (sample "foo") #{:logseq.class/Tag}))
         "Property pages correctly not found for given class")
-    (is (= ["movie"]
-           (map #(:block/title (d/entity @conn %)) (ldb/page-exists? @conn "movie" #{:logseq.class/Tag})))
+    (is (= [(sample "movie")]
+           (map #(:block/title (d/entity @conn %)) (ldb/page-exists? @conn (sample "movie") #{:logseq.class/Tag})))
         "Class pages correctly found for given class")
     (is (= nil
-           (ldb/page-exists? @conn "movie" #{:logseq.class/Property}))
+           (ldb/page-exists? @conn (sample "movie") #{:logseq.class/Property}))
         "Class pages correctly not found for given class")))
 
 (deftest test-transact-with-multiple-tx-datoms
@@ -260,14 +260,14 @@
   (testing "replaying multiple inner txs does not leave :max-tx behind datom txs"
     (let [conn (d/create-conn {})
           live-reports (atom [])]
-      (d/transact! conn [{:db/id -1 :item/name "a"}])
+      (d/transact! conn [{:db/id -1 :item/name (sample "a")}])
       (d/listen! conn ::capture-batch-tx #(swap! live-reports conj %))
       (try
         (ldb/batch-transact-with-temp-conn!
          conn {}
          (fn [temp-conn _]
-           (d/transact! temp-conn [{:db/id -1 :item/name "b"}])
-           (d/transact! temp-conn [{:db/id -1 :item/name "c"}])))
+           (d/transact! temp-conn [{:db/id -1 :item/name (sample "b")}])
+           (d/transact! temp-conn [{:db/id -1 :item/name (sample "c")}])))
         (finally
           (d/unlisten! conn ::capture-batch-tx)))
       (let [db @conn
@@ -278,7 +278,7 @@
             "inner temp-conn txs collapse to one live tx id")
         (is (>= (:max-tx db) max-datom-tx))
         (is (= (:max-tx db) (first batch-txs)))
-        (let [new-tx (:tx (first (:tx-data (d/transact! conn [{:db/id -1 :item/name "d"}]))))]
+        (let [new-tx (:tx (first (:tx-data (d/transact! conn [{:db/id -1 :item/name (sample "d")}]))))]
           (is (not-any? #(= new-tx (:tx %)) (d/datoms db :eavt))))))))
 
 (deftest batch-transact-with-temp-conn-keeps-replaced-history-ref-test

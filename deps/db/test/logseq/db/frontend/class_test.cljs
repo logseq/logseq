@@ -69,10 +69,10 @@
 
 (deftest get-class-objects-includes-hide-by-default-properties-test
   (let [conn (db-test/create-conn-with-blocks
-              {:properties {:keywords {:logseq.property/type :default
+              {:properties {:keywords {:block/title (sample "keywords") :logseq.property/type :default
                                        :logseq.property/hide? true}
-                            :author {:logseq.property/type :default}
-                            :deleted-prop {:logseq.property/type :default}}})
+                            :author {:block/title (sample "author") :logseq.property/type :default}
+                            :deleted-prop {:block/title (sample "deleted-prop") :logseq.property/type :default}}})
         deleted (d/entity @conn :user.property/deleted-prop)
         _ (d/transact! conn [[:db/add (:db/id deleted) :logseq.property/deleted-at 1]])
         property-class-id (:db/id (d/entity @conn :logseq.class/Property))
@@ -80,10 +80,10 @@
                     (map :block/title)
                     set)]
     (testing "hide-by-default user properties still appear in the Property table"
-      (is (contains? titles "keywords"))
-      (is (contains? titles "author")))
+      (is (contains? titles (sample "keywords")))
+      (is (contains? titles (sample "author"))))
     (testing "deleted properties stay out of the Property table"
-      (is (not (contains? titles "deleted-prop"))))
+      (is (not (contains? titles (sample "deleted-prop")))))
     (testing "private built-in properties stay out of the Property table"
       (is (not (contains? titles "Property type"))))))
 

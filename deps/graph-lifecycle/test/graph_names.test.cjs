@@ -26,7 +26,7 @@ test('graph creation shares trimmed identities without changing the storage root
 test('delete removes a prefixed asset sibling and a later delete still does', async () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-asset-dir-'));
   try {
-    const storage = lifecycle.resolveStorage(temporary, path.join(temporary, 'graphs'));
+    const storage = lifecycle.resolveStorage(temporary, path.join(temporary, sample('graphs')));
     await lifecycle.createGraph(storage, 'logseq_db_docs-master1');
     const stray = path.join(storage.graphsDir, 'logseq_db_docs-master1');
     fs.mkdirSync(path.join(stray, 'assets'), { recursive: true });
@@ -48,7 +48,7 @@ test('delete removes a prefixed asset sibling and a later delete still does', as
 test('delete keeps a prefixed directory that still holds a database', async () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-asset-db-'));
   try {
-    const storage = lifecycle.resolveStorage(temporary, path.join(temporary, 'graphs'));
+    const storage = lifecycle.resolveStorage(temporary, path.join(temporary, sample('graphs')));
     await lifecycle.createGraph(storage, 'logseq_db_docs-master1');
     const stray = path.join(storage.graphsDir, 'logseq_db_docs-master1');
     fs.mkdirSync(path.join(stray, 'assets'), { recursive: true });

@@ -45,9 +45,9 @@
 
 (deftest get-initial-data
   (testing "Fetches a defined block"
-    (create-graph-dir "tmp/graphs" "test-db")
+    (create-graph-dir (str "tmp/" (sample "graphs")) "test-db")
 
-    (let [conn* (sqlite-cli/open-db! "tmp/graphs" "test-db")
+    (let [conn* (sqlite-cli/open-db! (str "tmp/" (sample "graphs")) "test-db")
           _ (d/transact! conn* (sqlite-create-graph/build-db-initial-data "{}"))
           blocks [{:file/path "logseq/config.edn"
                    :file/content "{:foo :bar}"}]
@@ -63,8 +63,8 @@
           "Correct file with content is found"))))
 
 (deftest get-initial-data-includes-property-description-datoms
-  (create-graph-dir "tmp/graphs" "test-db")
-  (let [conn* (sqlite-cli/open-db! "tmp/graphs" "test-db")
+  (create-graph-dir (str "tmp/" (sample "graphs")) "test-db")
+  (let [conn* (sqlite-cli/open-db! (str "tmp/" (sample "graphs")) "test-db")
         _ (d/transact! conn* (sqlite-create-graph/build-db-initial-data "{}"))
         {:keys [schema initial-data]} (common-initial-data/get-initial-data @conn*)
         conn (d/conn-from-datoms initial-data schema)

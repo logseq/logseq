@@ -9,7 +9,7 @@
 
 (deftest validate-block-title-unique-for-properties
   (let [conn (db-test/create-conn-with-blocks
-              {:properties {:color {:logseq.property/type :default}
+              {:properties {:color {:block/title (sample "color") :logseq.property/type :default}
                             :color2 {:logseq.property/type :default}}})]
 
     (is (nil?
@@ -24,13 +24,13 @@
          #"Duplicate property"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "color"
+          (sample "color")
           (d/entity @conn :user.property/color2)))
         "Disallow duplicate user property")))
 
 (deftest validate-block-title-unique-for-tags
   (let [conn (db-test/create-conn-with-blocks
-              {:classes {:Class1 {}
+              {:classes {:Class1 {:block/title (sample "Class1")}
                          :Class2 {:logseq.property.class/extends :logseq.class/Task}}})]
 
     (is (thrown-with-msg?
@@ -38,7 +38,7 @@
          #"Duplicate class"
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "Class1"
+          (sample "Class1")
           (d/entity @conn :user.class/Class2)))
         "Disallow duplicate class names, regardless of extends")
     (is (thrown-with-msg?
@@ -52,7 +52,7 @@
     (is (nil?
          (outliner-validate/validate-unique-by-name-and-tags
           @conn
-          "class1"
+          (sample "class1")
           (d/entity @conn :user.class/Class2)))
         "Allow a class to use a case variant of another class name")))
 

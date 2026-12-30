@@ -257,7 +257,7 @@
 
 (deftest restore-namespace-child-before-parent-reattaches
   (let [conn (db-test/create-conn)
-        {:keys [parent child parent-uuid child-uuid parent-id]} (create-namespace-parent-child! conn "Foo" "Bar")]
+        {:keys [parent child parent-uuid child-uuid parent-id]} (create-namespace-parent-child! conn (sample "Foo") (sample "Bar"))]
     (recycle-page! conn child)
     (recycle-page! conn parent)
     (is (true? (recycle/restore! conn child-uuid)))
@@ -270,7 +270,7 @@
 
 (deftest restore-namespace-parent-before-child-reattaches
   (let [conn (db-test/create-conn)
-        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn "Foo" "Bar")]
+        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn (sample "Foo") (sample "Bar"))]
     (recycle-page! conn child)
     (recycle-page! conn parent)
     (is (true? (recycle/restore! conn parent-uuid)))
@@ -279,7 +279,7 @@
 
 (deftest apply-ops-restore-namespace-child-before-parent-reattaches
   (let [conn (db-test/create-conn)
-        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn "Foo" "Bar")]
+        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn (sample "Foo") (sample "Bar"))]
     (recycle-page! conn child)
     (recycle-page! conn parent)
     (outliner-op/apply-ops! conn [[:restore-recycled [child-uuid]]] {})
@@ -288,8 +288,8 @@
 
 (deftest restore-namespace-children-then-parent-reattaches-all
   (let [conn (db-test/create-conn)
-        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn "Foo" "Bar")
-        [_ baz-uuid] (outliner-page/create! conn "Foo/Baz" {:split-namespace? true})
+        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn (sample "Foo") (sample "Bar"))
+        [_ baz-uuid] (outliner-page/create! conn (sample "Foo/Baz") {:split-namespace? true})
         baz (d/entity @conn [:block/uuid baz-uuid])]
     (recycle-page! conn child)
     (recycle-page! conn baz)
@@ -300,15 +300,15 @@
     (assert-namespace-restored @conn parent-uuid child-uuid)
     (assert-namespace-restored @conn parent-uuid baz-uuid)
     (let [parent' (d/entity @conn [:block/uuid parent-uuid])]
-      (is (= #{"Bar" "Baz"}
+      (is (= #{(sample "Bar") "Baz"}
              (->> (:block/_parent parent')
                   (map :block/title)
                   set))))))
 
 (deftest restore-namespace-parent-skips-child-moved-elsewhere
   (let [conn (db-test/create-conn)
-        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn "Foo" "Bar")
-        [_ other-uuid] (outliner-page/create! conn "Other" {})
+        {:keys [parent child parent-uuid child-uuid]} (create-namespace-parent-child! conn (sample "Foo") (sample "Bar"))
+        [_ other-uuid] (outliner-page/create! conn (sample "Other") {})
         other (d/entity @conn [:block/uuid other-uuid])]
     (recycle-page! conn child)
     (recycle-page! conn parent)

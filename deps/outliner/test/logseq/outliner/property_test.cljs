@@ -65,11 +65,11 @@
 
 (deftest upsert-property-converts-plain-page
   (let [conn (db-test/create-conn)
-        [_ page-uuid] (outliner-page/create! conn "PlainPage" {})
+        [_ page-uuid] (outliner-page/create! conn (sample "PlainPage") {})
         page (d/entity @conn [:block/uuid page-uuid])
         property (outliner-property/upsert-property!
                   conn nil {:logseq.property/type :default}
-                  {:property-name "PlainPage"
+                  {:property-name (sample "PlainPage")
                    :properties {:db/id (:db/id page)}})
         converted (d/entity @conn (:db/id page))]
     (is (ldb/property? property))
@@ -79,9 +79,9 @@
 
 (deftest upsert-property-refuses-namespaced-page
   (let [conn (db-test/create-conn)
-        [_ bar-uuid] (outliner-page/create! conn "Foo/Bar" {:split-namespace? true})
+        [_ bar-uuid] (outliner-page/create! conn (sample "Foo/Bar") {:split-namespace? true})
         bar (d/entity @conn [:block/uuid bar-uuid])
-        foo (ldb/get-page @conn "foo")
+        foo (ldb/get-page @conn (sample "foo"))
         convert-error (fn [page property-name]
                         (try
                           (outliner-property/upsert-property!
@@ -100,7 +100,7 @@
         (is (not (ldb/property? bar')))))
 
     (testing "Namespace root"
-      (let [err (convert-error foo "Foo")
+      (let [err (convert-error foo (sample "Foo"))
             foo' (d/entity @conn (:db/id foo))]
         (is (= :notification (:type (ex-data err))))
         (is (= :page.convert/page-to-property-namespaced
@@ -528,7 +528,7 @@
         prop (d/entity @conn :logseq.property/description)]
     (is (thrown-with-msg? js/Error #"Built-in.*can't be modified"
                           (db-test/silence-stderr
-                           (outliner-property/batch-set-property! conn [(:db/id placeholder)] (:db/ident prop) "hacked"))))))
+                           (outliner-property/batch-set-property! conn [(:db/id placeholder)] (:db/ident prop) (sample "hacked")))))))
 
 (deftest batch-remove-property!
   (let [conn (db-test/create-conn-with-blocks
@@ -628,10 +628,10 @@
       (let [b (first (d/q '[:find [(pull ?b [*]) ...] :where [?b :logseq.property/value 2]] @conn))
             _ (outliner-property/upsert-closed-value! conn :user.property/num {:id (:block/uuid b)
                                                                                :value 4
-                                                                               :description "choice 4"})
+                                                                               :description (sample "choice 4")})
             updated-b (d/entity @conn [:block/uuid (:block/uuid b)])]
         (is (= 4 (db-property/closed-value-content updated-b)))
-        (is (= "choice 4" (db-property/property-value-content (:logseq.property/description updated-b))))))))
+        (is (= (sample "choice 4") (db-property/property-value-content (:logseq.property/description updated-b))))))))
 
 (deftest delete-closed-value!
   (let [closed-value-uuid (random-uuid)

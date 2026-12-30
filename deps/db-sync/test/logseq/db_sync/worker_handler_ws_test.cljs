@@ -67,7 +67,7 @@
   (let [sql (test-sql/make-sql)
         self #js {:sql sql :schema-ready true}]
     (storage/set-meta! sql :snapshot-uploading? true)
-    (doseq [message [{:type "hello" :client "test"} {:type "pull" :since 0}]]
+    (doseq [message [{:type "hello" :client (sample "test")} {:type "pull" :since 0}]]
       (let [closed (atom nil)
             socket #js {:readyState 1
                         :close (fn [code _reason] (reset! closed code))
@@ -84,7 +84,7 @@
                   :schema-ready true
                   :sql sql}
         raw (protocol/encode-message {:type "hello"
-                                      :client "test"})]
+                                      :client (sample "test")})]
     (with-redefs [ws/send! (fn [_target msg]
                              (reset! sent msg))]
       (ws-handler/handle-ws-message! self ws raw))

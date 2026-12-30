@@ -369,7 +369,7 @@
                                     #js {:method "POST"
                                          :headers #js {"authorization" "Bearer semantic-token"
                                                        "content-type" "application/json"}
-                                         :body (js/JSON.stringify #js {:texts #js ["hello" "世界"]
+                                         :body (js/JSON.stringify #js {:texts #js [(sample "hello") (sample "世界")]
                                                                      :key key-b64})})
                claims #js {"sub" "user-1" "scope" "logseq/write"}
                env #js {"DB" #js {}
@@ -397,7 +397,7 @@
   (async done
          (let [aes-key (js/crypto.getRandomValues (js/Uint8Array. 32))
                key-b64 (js/btoa (.join (js/Array.from aes-key (fn [b] (js/String.fromCharCode b))) ""))
-               plaintext "hello encrypted world"
+               plaintext (sample "hello encrypted world")
                env #js {"DB" #js {}
                         "SEMANTIC_WRITE_RATE_LIMITER" (rate-limiter true (atom []))
                         "SEMANTIC_READ_RATE_LIMITER" (rate-limiter true (atom []))}

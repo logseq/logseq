@@ -1,5 +1,6 @@
 (ns logseq.db-sync.node-server-test
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :refer [sample]]
+            ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
             ["ws" :as ws]
@@ -302,7 +303,7 @@
                             (p/resolve! started signal)
                             (p/then resume (fn [_] (recompute db e2ee? signal))))]
             (p/let [{:keys [port env registry stop!]} (node-server/start! {:port 0 :data-dir dir})]
-              (-> (p/let [_ (index/<create-graph! (aget env "DB") graph-id "Test" "owner" nil false true)
+              (-> (p/let [_ (index/<create-graph! (aget env "DB") graph-id (sample "Test") "owner" nil false true)
                           {:keys [sql]} (node-storage/open-graph-db dir graph-id)
                           _ (storage/init-schema! sql)
                           _ (storage/set-t! sql 1)
@@ -338,7 +339,7 @@
       (-> (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir})]
             (aset env "DB_SYNC_ADMIN_TOKEN" "local-test")
             (-> (p/let [db (aget env "DB")
-                        _ (index/<create-graph! db "active" "Active" "owner" nil false true)
+                        _ (index/<create-graph! db "active" (sample "Active") "owner" nil false true)
                         _ (index/<create-graph! db "pending" "Pending" "owner" nil true false)
                         response (js/fetch (str base-url "/sync/active/pull?graph-id=pending")
                                            #js {:headers #js {"x-db-sync-admin-token" "local-test"

@@ -60,14 +60,13 @@
 
 (deftest name-definition-test
   (is (= [["List"
-           [{:content [["Paragraph" [["Plain" "definition"]]]],
+           [{:content [["Paragraph" [["Plain" (sample "definition")]]]],
              :items [],
              :name [["Plain" "term"]],
              :indent 0,
              :ordered false}]]
-          {:start_pos 0, :end_pos 17}]
-         (first (gp-mldoc/->edn "term
-: definition" md-config)))))
+          {:start_pos 0, :end_pos (+ 7 (js/Buffer.byteLength (sample "definition")))}]
+         (first (gp-mldoc/->edn (str "term\n: " (sample "definition")) md-config)))))
 
 (deftest macro-with-script-markup-test
   (testing "inline macros can contain superscript and subscript markup"

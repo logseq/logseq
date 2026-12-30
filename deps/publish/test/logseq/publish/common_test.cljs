@@ -25,8 +25,8 @@
       (is (nil? (publish-common/parse-meta-header request))))))
 
 (deftest valid-meta-requires-core-fields
-  (is (some? (publish-common/valid-meta? {:content_hash "h" :graph "g" :page_uuid "p"})))
-  (is (nil? (publish-common/valid-meta? {:content_hash "h" :graph "g"})))
+  (is (some? (publish-common/valid-meta? {:content_hash "h" :graph (sample "g") :page_uuid "p"})))
+  (is (nil? (publish-common/valid-meta? {:content_hash "h" :graph (sample "g")})))
   (is (nil? (publish-common/valid-meta? nil))))
 
 (deftest get-sql-rows-handles-supported-shapes
@@ -69,7 +69,7 @@
   (is (nil? (publish-common/normalize-etag nil))))
 
 (deftest encode-path-encodes-path-segments
-  (is (= "with%20space/plus%2Bsign" (publish-common/encode-path "with space/plus+sign"))))
+  (is (= (str (js/encodeURIComponent (sample "with")) "%20space/plus%2Bsign") (publish-common/encode-path (sample "with space/plus+sign")))))
 
 (deftest short-id-for-page-is-deterministic-and-fixed-length
   (async done
@@ -98,4 +98,4 @@
                    (done))))))
 
 (deftest verify-password-rejects-invalid-hash-format
-  (is (false? (publish-common/verify-password "secret" "not-a-valid-hash"))))
+  (is (false? (publish-common/verify-password (sample "secret") "not-a-valid-hash"))))

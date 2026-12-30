@@ -47,10 +47,10 @@
                 target (random-uuid)
                 kept (random-uuid)
                 source (random-uuid)
-                page-title (<encrypt key "Journal")
-                page-name (<encrypt key "journal")
+                page-title (<encrypt key (sample "Journal"))
+                page-name (<encrypt key (sample "journal"))
                 target-title (<encrypt key "A")
-                kept-title (<encrypt key "C")
+                kept-title (<encrypt key (sample "C"))
                 old-title (<encrypt key (str "B [[" target "]] [[" kept "]]"))
                 new-title (<encrypt key (str "B A [[" kept "]]"))]
           (d/transact! conn [(ldb/kv :logseq.kv/graph-rtc-e2ee? true)
@@ -130,15 +130,15 @@
   (async done
     (-> (p/let [key (<key)
                 conn (sqlite-export/create-conn)
-                page-title (<encrypt key "Page")
-                page-name (<encrypt key "page")
+                page-title (<encrypt key (sample "Page"))
+                page-name (<encrypt key (sample "page"))
                 [_ page] (outliner-page/create! conn page-title
                                                 {:encrypted-title? true :encrypted-name page-name})
                 target (random-uuid)
                 thread (random-uuid)
                 reply (random-uuid)
                 source (random-uuid)
-                value (<encrypt key "Content")
+                value (<encrypt key (sample "Content"))
                 source-title (<encrypt key (str "[[" reply "]]"))
                 now (js/Date.now)
                 block {:block/title value :block/page [:block/uuid page] :block/parent [:block/uuid page]
@@ -162,8 +162,8 @@
   (async done
     (-> (p/let [key (<key)
                 conn (sqlite-export/create-conn)
-                title (<encrypt key "Journal")
-                page-name (<encrypt key "journal")
+                title (<encrypt key (sample "Journal"))
+                page-name (<encrypt key (sample "journal"))
                 [_ page] (outliner-page/create! conn title
                                                 {:encrypted-title? true :encrypted-name page-name})]
           (d/transact! conn [(ldb/kv :logseq.kv/db-type "db")
@@ -180,11 +180,11 @@
   (async done
     (-> (p/let [key (<key)
                 conn (sqlite-export/create-conn)
-                page-title (<encrypt key "Journal")
-                page-name (<encrypt key "journal")
+                page-title (<encrypt key (sample "Journal"))
+                page-name (<encrypt key (sample "journal"))
                 [_ page] (outliner-page/create! conn page-title
                                                 {:encrypted-title? true :encrypted-name page-name})
-                [_ other] (outliner-page/create! conn "Other page" {})
+                [_ other] (outliner-page/create! conn (sample "Other page") {})
                 child (random-uuid)
                 source (random-uuid)
                 child-title (<encrypt key "A")
@@ -288,9 +288,9 @@
   (async done
          (-> (p/let [key (<key)
                      conn (sqlite-export/create-conn)
-                     [_ id] (outliner-page/create! conn "Disposable" {})
-                     title (<encrypt key "Renamed")
-                     name (<encrypt key "renamed")
+                     [_ id] (outliner-page/create! conn (sample "Disposable") {})
+                     title (<encrypt key (sample "Renamed"))
+                     name (<encrypt key (sample "renamed"))
                      response (sync/handle-http (self conn)
                                                 (request (str "/semantic/blocks/" id) "PATCH"
                                                          {:title title :name name}))
@@ -298,8 +298,8 @@
                      decrypted-title (<decrypt key (:block/title entity))
                      decrypted-name (<decrypt key (:block/name entity))]
                (is (= 200 (.-status response)))
-               (is (= "Renamed" decrypted-title))
-               (is (= "renamed" decrypted-name)))
+               (is (= (sample "Renamed") decrypted-title))
+               (is (= (sample "renamed") decrypted-name)))
              (p/catch #(is false (str %)))
              (p/finally done))))
 

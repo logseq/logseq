@@ -27,7 +27,7 @@
               {:pages-and-blocks
                (mapv (fn [journal-day]
                        {:page {:build/journal journal-day}
-                        :blocks [{:block/title (str "Block " journal-day)}]})
+                        :blocks [{:block/title (str (sample "Block ") journal-day)}]})
                      [20260716 20260715 20260714 20260713 20260712])})
         result (db-view/get-view-data @conn nil {:journals? true})
         index (:data result)]

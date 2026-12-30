@@ -17,10 +17,10 @@
 
 (deftest create-class
   (let [conn (db-test/create-conn)
-        _ (outliner-page/create! conn "movie" {:class? true})
-        _ (outliner-page/create! conn "Movie" {:class? true})
-        movie-class (ldb/get-case-page @conn "movie")
-        Movie-class (ldb/get-case-page @conn "Movie")]
+        _ (outliner-page/create! conn (sample "movie") {:class? true})
+        _ (outliner-page/create! conn (sample "Movie") {:class? true})
+        movie-class (ldb/get-case-page @conn (sample "movie"))
+        Movie-class (ldb/get-case-page @conn (sample "Movie"))]
 
     (is (ldb/class? movie-class) "Creates a class")
     (is (ldb/class? Movie-class) "Creates another class with a different case sensitive name")
@@ -359,7 +359,7 @@
 (deftest rename-page-rejects-case-variant-of-existing-page
   (let [conn (db-test/create-conn)
         [_ foo-uuid] (outliner-page/create! conn "Foo" {})
-        [_ bar-uuid] (outliner-page/create! conn "Bar" {})
+        [_ bar-uuid] (outliner-page/create! conn (sample "Bar") {})
         foo (d/entity @conn [:block/uuid foo-uuid])
         bar (d/entity @conn [:block/uuid bar-uuid])]
     (try
@@ -371,7 +371,7 @@
         (is (= :page.validation/duplicate-name (get-in (ex-data e) [:payload :i18n-key])))
         (is (= "Another page named \"foo\" already exists."
                (get-in (ex-data e) [:payload :message])))))
-    (is (= "Bar" (:block/title bar))
+    (is (= (sample "Bar") (:block/title bar))
         "Bar keeps its original title after the refused rename")
     (is (= "Foo" (:block/title foo))
         "Foo is unchanged")

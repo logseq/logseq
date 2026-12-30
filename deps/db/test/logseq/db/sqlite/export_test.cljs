@@ -533,14 +533,14 @@
          {:user.property/num {:logseq.property/type :number}
           :user.property/checkbox {:logseq.property/type :checkbox}
           :user.property/url {:logseq.property/type :url
-                              :build/properties {:logseq.property/description "desc for url"}}
+                              :build/properties {:logseq.property/description (sample "desc for url")}}
           :user.property/node {:logseq.property/type :node
                                :db/cardinality :db.cardinality/many
                                :build/property-classes [:user.class/MyClass]}}
          :classes
          {:user.class/MyClass {:build/properties {:user.property/url "https://example.com/MyClass"}}
           :user.class/MyClass2 {:build/class-extends [:user.class/MyClass]
-                                :build/properties {:logseq.property/description "tests child class"}}}}
+                                :build/properties {:logseq.property/description (sample "tests child class")}}}}
         conn (db-test/create-conn-with-blocks original-data)
         conn2 (db-test/create-conn-with-import-map
                (sqlite-export/build-export @conn {:export-type :graph-ontology}))
@@ -556,10 +556,10 @@
         {:properties
          {:user.property/url {:db/cardinality :db.cardinality/one
                               :logseq.property/type :url
-                              :block/title "url"}
+                              :block/title (sample "url")}
           :user.property/about {:db/cardinality :db.cardinality/one
                                 :logseq.property/type :node
-                                :block/title "about"
+                                :block/title (sample "about")
                                 :block/uuid about-uuid
                                 :build/keep-uuid? true
                                 :build/properties {:user.property/url "https://example.com/about"}}}}
@@ -753,8 +753,8 @@
   (let [conn (db-test/create-conn)
         export-edn {::sqlite-export/export-type :graph
                     ::sqlite-export/graph-format :datoms
-                    :datoms [[1 :user.property/many "a"]
-                             [1 :user.property/many "b"]
+                    :datoms [[1 :user.property/many (sample "a")]
+                             [1 :user.property/many (sample "b")]
                              [2 :db/ident :user.property/many]
                              [2 :db/cardinality :db.cardinality/many]]}
         {:keys [init-tx]} (sqlite-export/build-import export-edn @conn {})
@@ -762,7 +762,7 @@
         values (->> (d/datoms @conn :eavt 1 :user.property/many)
                     (map :v)
                     set)]
-    (is (= #{"a" "b"} values)
+    (is (= #{(sample "a") (sample "b")} values)
         "Datom import should apply dynamic schema datoms before values that use them")))
 
 (deftest graph-datom-import-applies-lookup-ref-targets-before-values
@@ -1457,7 +1457,7 @@
         _ (doseq [file [{:file/path "logseq/publish.js" :file/content ""}
                         {:file/path "logseq/custom.css" :file/content ".foo {}"}
                         {:file/path "logseq/publish.css" :file/content ""}
-                        {:file/path "logseq/custom.js" :file/content "// hi"}
+                        {:file/path "logseq/custom.js" :file/content (sample "// hi")}
                         {:file/path "logseq/config.edn" :file/content "{:foo :bar}"}]]
             (d/transact! conn [file]))
         export-map (sqlite-export/build-export @conn {:export-type graph-export-type})

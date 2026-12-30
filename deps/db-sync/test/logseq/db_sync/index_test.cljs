@@ -21,7 +21,7 @@
 (deftest index-list-includes-graph-e2ee-flag-test
   (async done
          (let [rows #js [#js {"graph_id" "graph-1"
-                              "graph_name" "Graph 1"
+                              "graph_name" (sample "Graph 1")
                               "schema_version" "65"
                               "role" "manager"
                               "invited_by" nil
@@ -56,10 +56,10 @@
 (deftest semantic-graphs-list-is-bounded-and-includes-e2ee-test
   (async done
          (let [call (atom nil)
-               rows #js [#js {"graph_id" "graph-1" "graph_name" "test-mcp"
+               rows #js [#js {"graph_id" "graph-1" "graph_name" (sample "test-mcp")
                               "updated_at" 20 "created_at" 10 "schema_version" "65"
                               "graph_e2ee" 0 "graph_ready_for_use" 1 "role" "manager" "invited_by" nil}
-                         #js {"graph_id" "graph-2" "graph_name" "test-mcp-2"
+                         #js {"graph_id" "graph-2" "graph_name" (sample "test-mcp-2")
                               "updated_at" 19 "created_at" 11 "schema_version" "65"
                               "graph_e2ee" 1 "graph_ready_for_use" 1 "role" "member" "invited_by" "u2"}]]
            (-> (p/with-redefs [common/<d1-all
@@ -67,7 +67,7 @@
                                  (reset! call {:sql sql :args args})
                                  (p/resolved #js {:results rows}))
                                common/get-sql-rows (fn [result] (aget result "results"))]
-                 (index/<semantic-graphs-list :db "user-1" {:name "test-mcp" :limit 1 :cursor nil}))
+                 (index/<semantic-graphs-list :db "user-1" {:name (sample "test-mcp") :limit 1 :cursor nil}))
                (p/then (fn [{:keys [graphs next-cursor]}]
                          (is (= 1 (count graphs)))
                          (is (string? next-cursor))

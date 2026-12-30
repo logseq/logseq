@@ -215,7 +215,7 @@
     (are [content page-ref]
          (= page-ref
             (gp-block/get-page-reference (first-heading-link content) :markdown))
-      "- [k](a.md)" "k"
-      "- [~~k~~](a.md)" "k"
-      "- [**k**](a.md)" "k"
-      "- [*k*](a.md)" "k")))
+      (str "- [" (sample "k") "](a.md)") (sample "k")
+      (str "- [~~" (sample "k") "~~](a.md)") (sample "k")
+      (str "- [**" (sample "k") "**](a.md)") (sample "k")
+      (str "- [*" (sample "k") "*](a.md)") (sample "k"))))

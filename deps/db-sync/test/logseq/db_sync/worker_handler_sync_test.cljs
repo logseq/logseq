@@ -877,7 +877,7 @@
                                         (map-indexed
                                          (fn [index block-id]
                                            {:block/uuid block-id
-                                            :block/title (str "Block " index)
+                                            :block/title (sample (str "Block " index))
                                             :block/page [:block/uuid page-id]
                                             :block/parent [:block/uuid page-id]
                                             :block/order (str "a" index)})
@@ -927,7 +927,7 @@
                                         (map-indexed
                                          (fn [index block-id]
                                            {:block/uuid block-id
-                                            :block/title (str "Block " index)
+                                            :block/title (sample (str "Block " index))
                                             :block/page [:block/uuid page-id]
                                             :block/parent [:block/uuid page-id]
                                             :block/order (str "a" index)})
@@ -985,7 +985,7 @@
                                   :block/name (string/lower-case title)
                                   :block/title title
                                   :block/tags :logseq.class/Page})
-                               ["Alpha" "中文页面" "日本語ページ"])
+                               [(sample "Alpha") (sample "中文页面") (sample "日本語ページ")])
                    _ (d/transact! conn (into [{:db/ident :logseq.class/Page}] pages))
                    self #js {:sql sql :conn conn :schema-ready true}
                    first-request (semantic-json-request "/semantic/pages?graph-id=graph-1&limit=2" "GET" nil)]
@@ -1002,7 +1002,7 @@
                      (is (= 2 (count (:blocks first-body))))
                      (is (string? cursor))
                      (is (= 1 (count (:blocks second-body))))
-                     (is (= #{"Alpha" "中文页面" "日本語ページ"}
+                     (is (= #{(sample "Alpha") (sample "中文页面") (sample "日本語ページ")}
                             (set (map :title (concat (:blocks first-body) (:blocks second-body))))))
                      (is (nil? (:next-cursor second-body))))
                    (p/then (fn [] (done)))
@@ -1220,7 +1220,7 @@
                                           :block/created-at 1 :block/updated-at 1}]
                                         (map-indexed
                                          (fn [index block-id]
-                                           {:block/uuid block-id :block/title (str "Block " index)
+                                           {:block/uuid block-id :block/title (sample (str "Block " index))
                                             :block/page [:block/uuid page-id]
                                             :block/parent [:block/uuid page-id]
                                             :block/order (str "a" index)
@@ -1272,7 +1272,7 @@
                                    {:db/ident :user.class/Project
                                     :block/uuid project-id :block/name (sample "project") :block/title (sample "Project")
                                     :block/tags :logseq.class/Tag}
-                                   {:block/uuid block-id :block/title "Block"
+                                   {:block/uuid block-id :block/title (sample "Block")
                                     :block/page [:block/uuid page-id]
                                     :block/parent [:block/uuid page-id]
                                     :block/order "a0" :block/tags :user.class/Project
@@ -1318,7 +1318,7 @@
                                           :block/created-at 1 :block/updated-at 1}]
                                         (map-indexed
                                          (fn [index block-id]
-                                           {:block/uuid block-id :block/title (str "Block " index)
+                                           {:block/uuid block-id :block/title (sample (str "Block " index))
                                             :block/page [:block/uuid page-id]
                                             :block/parent [:block/uuid page-id]
                                             :block/order (str "a" index)
@@ -1373,7 +1373,7 @@
                    property (outliner-property/upsert-property!
                              conn nil {:logseq.property/type :default
                                        :db/cardinality :db.cardinality/one}
-                             {:property-name "API estimate"})
+                             {:property-name (sample "API estimate")})
                    property-ident (:db/ident property)
                    self #js {:sql sql :conn conn :schema-ready true}
                    get-request (fn [selector]
@@ -1384,7 +1384,7 @@
                (-> (p/let [ident-selector (str (namespace property-ident) "/" (name property-ident))
                             ident-response (sync-handler/handle-http self (get-request ident-selector))
                             ident-body (json-body ident-response)
-                            title-response (sync-handler/handle-http self (get-request "API estimate"))
+                            title-response (sync-handler/handle-http self (get-request (sample "API estimate")))
                             title-body (json-body title-response)]
                      (is (= 200 (.-status ident-response)))
                      (is (= ident-selector (:ident ident-body)))
@@ -1956,7 +1956,7 @@
                 entry {:tx-id (random-uuid) :outliner-op :insert-blocks
                        :tx (protocol/tx->transit
                             [{:db/id -1 :block/uuid page :block/name (sample "sync-page") :block/title (sample "Page")}
-                             {:block/uuid block :block/title "Block" :block/order "a0"
+                             {:block/uuid block :block/title (sample "Block") :block/order "a0"
                               :block/page -1 :block/parent -1 :block/created-at 1}])}]
             (d/transact! conn [mode] {:db-sync/skip-tx-log? true})
             (d/transact! replica [mode {:db/ident :local-only/eid}])
@@ -2373,8 +2373,8 @@
 
 (deftest snapshot-download-stream-route-returns-framed-kvs-rows-test
   (async done
-         (let [rows [[1 "row-1" nil]
-                     [2 "row-2" nil]]
+         (let [rows [[1 (sample "row-1") nil]
+                     [2 (sample "row-2") nil]]
                sql (empty-sql)
                conn (d/create-conn db-schema/schema)
                self #js {:env #js {}
@@ -2406,8 +2406,8 @@
                                (and (int? addr)
                                     (string? content)))
                              rows)))
-                 (is (= [[1 "row-1" nil]
-                         [2 "row-2" nil]]
+                 (is (= [[1 (sample "row-1") nil]
+                         [2 (sample "row-2") nil]]
                         rows)))
                (p/then (fn []
                          (restore!)
@@ -2419,8 +2419,8 @@
 
 (deftest snapshot-download-stream-route-returns-uncompressed-framed-kvs-rows-when-disabled-in-env-test
   (async done
-         (let [rows [[1 "row-1" nil]
-                     [2 "row-2" nil]]
+         (let [rows [[1 (sample "row-1") nil]
+                     [2 (sample "row-2") nil]]
                sql (empty-sql)
                conn (d/create-conn db-schema/schema)
                self #js {:env #js {"DB_SYNC_SNAPSHOT_STREAM_GZIP" "false"}
@@ -2443,8 +2443,8 @@
                    (is (= "application/transit+json" content-type))
                    (is (= 2 (count rows)))
                    (is (= (sort addrs) addrs))
-                   (is (= [[1 "row-1" nil]
-                           [2 "row-2" nil]]
+                   (is (= [[1 (sample "row-1") nil]
+                           [2 (sample "row-2") nil]]
                           rows))))
                (p/then (fn []
                          (done)))
@@ -3165,7 +3165,7 @@
           self #js {:sql sql
                     :conn conn
                     :schema-ready true}
-          tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/title "migration-only"]])
+          tx-entry {:tx (protocol/tx->transit [[:db/add -1 :block/title (sample "migration-only")]])
                     :outliner-op :db-migrate}
           tx-metas (atom [])
           _ (d/listen! conn ::capture-db-migrate-tx-meta
@@ -3186,10 +3186,11 @@
                   (and (:db-migrate? tx-meta)
                        (:skip-validate-db? tx-meta)))
                 @tx-metas))
-      (is (= "migration-only"
+      (is (= (sample "migration-only")
              (:block/title (first (d/q '[:find [(pull ?e [:block/title]) ...]
-                                    :where [?e :block/title "migration-only"]]
-                                  @conn))))))))
+                                    :in $ ?title
+                                    :where [?e :block/title ?title]]
+                                  @conn (sample "migration-only")))))))))
 
 (defn- large-block-insert-tx
   [page-uuid block-count]
@@ -3738,8 +3739,8 @@
               _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
               _ (d/transact! conn [(page source "Source")
                                    (page destination "Destination")
-                                   (block child "Moved child" source-ref "a0")
-                                   (block descendant "Moved descendant" child-ref "a1")])
+                                   (block child (sample "Moved child") source-ref "a0")
+                                   (block descendant (sample "Moved descendant") child-ref "a1")])
               before (storage/get-t sql)
               before-db @conn
               items (into [[:db/retractEntity source-ref]
@@ -4425,10 +4426,10 @@
             page-uuid (random-uuid)
             root-block-uuid (random-uuid)
             _ (d/transact! conn [{:block/uuid page-uuid
-                                  :block/name (str "server-fuzz-page-" seed)
-                                  :block/title (str "server-fuzz-page-" seed)}
+                                  :block/name (str (sample "server-fuzz-page-") seed)
+                                  :block/title (str (sample "server-fuzz-page-") seed)}
                                  {:block/uuid root-block-uuid
-                                  :block/title (str "server-fuzz-root-" seed)
+                                  :block/title (str (sample "server-fuzz-root-") seed)
                                   :block/order "a0"
                                   :block/parent [:block/uuid page-uuid]
                                   :block/page [:block/uuid page-uuid]}])

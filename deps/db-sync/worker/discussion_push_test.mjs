@@ -138,14 +138,14 @@ test("only explicitly unencrypted graphs can send a comment preview", async () =
   for (const encrypted of [0, 1, null]) {
     const { sqlite, env } = fixture();
     sqlite.prepare("UPDATE graphs SET graph_e2ee = ?").run(encrypted);
-    sqlite.exec("UPDATE discussion_push_outbox SET event_kind = 'comment', comment_preview = 'private text'");
+    sqlite.prepare("UPDATE discussion_push_outbox SET event_kind = 'comment', comment_preview = ?").run(sample("private text"));
     const details = [];
     await processDiscussionPush(env, 1000, async (_env, _device, _route, presentation) => {
       details.push(presentation);
       return "sent";
     });
     assert.equal(details.length, 3);
-    assert.ok(details.every(value => value.commentPreview === (encrypted === 0 ? "private text" : null)));
+    assert.ok(details.every(value => value.commentPreview === (encrypted === 0 ? sample("private text") : null)));
     assert.equal(sqlite.prepare("SELECT comment_preview FROM discussion_push_outbox").get().comment_preview, null);
   }
 });

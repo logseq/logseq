@@ -335,10 +335,10 @@
 (deftest normalize-tx-data-replay-equivalence-for-retract-recreate-fuzz-test
   (testing "normalized tx-data should replay to same db-after for normal-block retract/recreate patterns"
     (let [conn (new-conn)
-          page-uuid (create-page! conn "Page")]
+          page-uuid (create-page! conn (sample "Page"))]
       (d/transact! conn (mapv (fn [idx]
                                 {:block/uuid (random-uuid)
-                                 :block/title (str "seed-block-" idx)
+                                 :block/title (str (sample "seed-block-") idx)
                                  :block/page [:block/uuid page-uuid]
                                  :block/parent [:block/uuid page-uuid]
                                  :block/order (str "a" idx)})
@@ -353,7 +353,7 @@
               case-id (mod seed 6)
               base [[:db/retractEntity [:block/uuid target]]
                     [:db/add -1 :block/uuid target]
-                    [:db/add -1 :block/title (str "fuzz-target-" seed)]
+                    [:db/add -1 :block/title (str (sample "fuzz-target-") seed)]
                     [:db/add -1 :block/page [:block/uuid page-uuid]]
                     [:db/add -1 :block/parent [:block/uuid page-uuid]]
                     [:db/add -1 :block/order (str "z" (mod seed 5))]]
@@ -371,7 +371,7 @@
                           (into base
                                 [[:db/retractEntity [:block/uuid sibling]]
                                  [:db/add -2 :block/uuid sibling]
-                                 [:db/add -2 :block/title (str "fuzz-sibling-recreated-" seed)]
+                                 [:db/add -2 :block/title (str (sample "fuzz-sibling-recreated-") seed)]
                                  [:db/add -2 :block/page [:block/uuid page-uuid]]
                                  [:db/add -2 :block/parent [:block/uuid page-uuid]]
                                  [:db/add -2 :block/order (str "y" (mod seed 5))]])
@@ -380,7 +380,7 @@
                         3
                         (into base
                               [[:db/add -2 :block/uuid (random-uuid)]
-                               [:db/add -2 :block/title (str "fuzz-fresh-" seed)]
+                               [:db/add -2 :block/title (str (sample "fuzz-fresh-") seed)]
                                [:db/add -2 :block/page [:block/uuid page-uuid]]
                                [:db/add -2 :block/parent [:block/uuid page-uuid]]
                                [:db/add -2 :block/order (str "x" (mod seed 7))]])
@@ -390,7 +390,7 @@
                           (into base
                                 [[:db/retractEntity [:block/uuid sibling]]
                                  [:db/add -2 :block/uuid sibling]
-                                 [:db/add -2 :block/title (str "fuzz-sibling-reparented-" seed)]
+                                 [:db/add -2 :block/title (str (sample "fuzz-sibling-reparented-") seed)]
                                  [:db/add -2 :block/page [:block/uuid page-uuid]]
                                  [:db/add -2 :block/parent [:block/uuid target]]
                                  [:db/add -2 :block/order "a0"]])

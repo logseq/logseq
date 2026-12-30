@@ -182,7 +182,7 @@
           tx-meta {:outliner-op :upsert-property
                    :outliner-ops [[:upsert-property [property-id
                                                      {:logseq.property/type :default}
-                                                     {:property-name "custom-prop"}]]]}
+                                                     {:property-name (sample "custom-prop")}]]]}
           {:keys [inverse-outliner-ops]}
           (op-construct/derive-history-outliner-ops @conn @conn [] tx-meta)
           expected-page-uuid (common-uuid/gen-uuid :db-ident-block-uuid property-id)]
@@ -192,7 +192,7 @@
 (deftest derive-history-outliner-ops-upsert-property-update-builds-schema-restore-inverse-test
   (testing "upsert-property on existing property builds inverse upsert-property restore op"
     (let [conn (db-test/create-conn-with-blocks
-                {:properties {:p-many {:logseq.property/type :default}}
+                {:properties {:p-many {:block/title (sample "p-many") :logseq.property/type :default}}
                  :pages-and-blocks []})
           property-id :user.property/p-many
           _ (d/transact! conn [[:db/add property-id :logseq.property/classes :logseq.class/Root]])
@@ -213,7 +213,7 @@
                                                      {}]]]}
           {:keys [inverse-outliner-ops]}
           (op-construct/derive-history-outliner-ops @conn @conn [] tx-meta)]
-      (is (= [[:upsert-property [property-id expected-schema {:property-name "p-many"}]]]
+      (is (= [[:upsert-property [property-id expected-schema {:property-name (sample "p-many")}]]]
              inverse-outliner-ops))
       (is (every? (fn [class-ref]
                     (or (keyword? class-ref)

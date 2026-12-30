@@ -1,3 +1,4 @@
+import sample from "../../test-support/sample.cjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -8,16 +9,16 @@ test("asset image result returns MCP image content", async () => {
     headers: { "content-type": "image/jpeg" },
   });
 
-  assert.deepEqual(await assetImage.assetImageResult(response, { uuid: "asset-1", title: "Photo" }), {
+  assert.deepEqual(await assetImage.assetImageResult(response, { uuid: "asset-1", title: sample("Photo") }), {
     structuredContent: {
       uuid: "asset-1",
-      title: "Photo",
+      title: sample("Photo"),
       mimeType: "image/jpeg",
       size: 4,
     },
     content: [
       { type: "image", data: "AQIDBA==", mimeType: "image/jpeg" },
-      { type: "text", text: "Photo (asset-1)" },
+      { type: "text", text: sample("Photo (asset-1)") },
     ],
     _meta: {
       ui: { resourceUri: "ui://widget/logseq-asset-image.html" },
@@ -25,7 +26,7 @@ test("asset image result returns MCP image content", async () => {
       image: {
         data: "AQIDBA==",
         mimeType: "image/jpeg",
-        title: "Photo",
+        title: sample("Photo"),
         uuid: "asset-1",
       },
     },
