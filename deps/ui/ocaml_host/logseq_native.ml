@@ -7448,11 +7448,16 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
-            | _, Input.Wheel_mods (_, _, mods) when Host_platform.is_macos && not injected
-                && not (mods.ctrl || mods.meta || mods.alt) ->
-                native_wheel := Some (not (Native_window.wheel_line event.window_id event.timestamp_ns));
-                dispatch_input ?key_name input;
-                native_wheel := None
+            | _, Input.Wheel_mods (_, _, mods) when Host_platform.is_macos && not injected ->
+                let source = Native_window.wheel_source event.window_id event.timestamp_ns in
+                if mods.ctrl || mods.meta then begin
+                  Wheel.cancel wheel_motion;
+                  if source <> Native_window.Momentum then dispatch_input ?key_name input
+                end else begin
+                  native_wheel := Some (source <> Native_window.Line);
+                  dispatch_input ?key_name input;
+                  native_wheel := None
+                end
             | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
