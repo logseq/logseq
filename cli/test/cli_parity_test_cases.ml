@@ -3919,6 +3919,26 @@ let () =
       expect_error "json second item colon" ("Batch item 2: " ^ colon)
         "[{\"op\":\"property\",\"name\":\"Good\",\"type\":\"number\"},{\"op\":\"property\",\"name\":\"Bad\",\"type\":\":number\"}]");
 
+  test "upsert batch task accepts typed booleans for no-repeat and no-assignee"
+    (fun () ->
+      let items =
+        Batch_upsert.decode
+          "[{\"op\":\"task\",\"id\":1,\"no-repeat\":true,\"no-assignee\":false}]"
+      in
+      let _, action =
+        Batch_upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Hashtbl.create 4) (Vec.peek_front items)
+      in
+      match action with
+      | Upsert.Upsert_task task ->
+          let clear_keys = task.clear_properties |> Vec.map property_key_text in
+          expect_bool "typed no-repeat true clears repeat" true
+            (Vec.mem "logseq.property.repeat/temporal-property" clear_keys);
+          expect_bool "typed no-assignee false does not clear assignee" false
+            (Vec.mem "logseq.property/assignee" clear_keys);
+          expect_int "only repeat cleared" 1 (Vec.length clear_keys)
+      | _ -> fail_test "expected Upsert_task action");
+
   test "upsert property preserves extensible types and first duplicate"
     (fun () ->
       let kind_of argv =
