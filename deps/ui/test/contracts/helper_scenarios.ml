@@ -80,7 +80,7 @@ let fake_time : Ui_services.time =
   }
 
 let run () =
-  let payload = String.make (Plugin_protocol.max_string_bytes - 7) 'a' ^ {js|中😀|js} in
+  let payload = String.make (Plugin_protocol.max_string_bytes - 7) 'a' ^ U.han_grin in
   let validate text = Plugin_protocol.validate_value (Json.String text) in
   check "plugin accepts Unicode at the UTF-8 byte limit" (validate payload = Ok ());
   check "plugin rejects one extra byte" (validate (payload ^ "x") = Error Resource_limit);
@@ -111,17 +111,17 @@ let run () =
        {js|ＦＵＬＬ|js}
      = [ "full-width" ]);
   check "fuzzy accent fold nfc->nfd text"
-    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ {js|café menu|js}; "x" ]
-       {js|café|js}
-     = [ {js|café menu|js} ]);
+    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ (U.cafe_nfd ^ " menu"); "x" ]
+       U.cafe_nfc
+     = [ (U.cafe_nfd ^ " menu") ]);
   check "fuzzy accent fold nfd query"
-    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ {js|café menu|js}; "x" ]
-       {js|café|js}
-     = [ {js|café menu|js} ]);
-  eqs "fuzzy lowercase dotted-i" (Fuzzy.lowercase "İ") "i\xCC\x87";
+    (Fuzzy.fuzzy_search ~extract:Fun.id ~limit:9 [ (U.cafe_nfc ^ " menu"); "x" ]
+       U.cafe_nfd
+     = [ (U.cafe_nfc ^ " menu") ]);
+  eqs "fuzzy lowercase dotted-i" (Fuzzy.lowercase "İ") U.Bytes.dotted_i;
   eqs "fuzzy lowercase sigma final" (Fuzzy.lowercase "ΑΣ") "ας";
   eqs "fuzzy clean_str unicode" (Fuzzy.clean_str "A[B]C é") "abcé";
-  eqs "fuzzy search_normalize folds accent" (Fuzzy.search_normalize "café") "cafe";
+  eqs "fuzzy search_normalize folds accent" (Fuzzy.search_normalize U.Bytes.cafe_nfc) "cafe";
   eqs "fuzzy search_normalize fullwidth" (Fuzzy.search_normalize "ＡＢＣ")
     "ABC";
   List.iter (fun (query, title) ->
@@ -130,12 +130,12 @@ let run () =
       with Invalid_argument _ -> None in
     check ("fuzzy search accepts host Unicode and preserves its title: " ^ query)
       (result = Some [title]))
-    [ {js|café|js}, {js|café menu|js}
-    ; {js|café|js}, {js|café menu|js}
+    [ U.cafe_nfc, (U.cafe_nfd ^ " menu")
+    ; U.cafe_nfd, (U.cafe_nfc ^ " menu")
     ; {js|ＦＵＬＬ|js}, "full-width"
-    ; {js|中文|js}, {js|中文 café 😀|js}
-    ; {js|🧑‍💻|js}, {js|🧑‍💻 notes|js}
-    ; {js|İ|js}, {js|i̇ notes|js}
+    ; {js|中文|js}, U.chinese_cafe_grin
+    ; U.technologist, (U.technologist ^ " notes")
+    ; {js|İ|js}, (U.dotted_i ^ " notes")
     ; U.hebrew, (U.arabic ^ " " ^ U.hebrew)
     ; U.devanagari, (U.devanagari ^ " " ^ U.yosh)
     ; U.woman_technologist_medium, (U.woman_technologist_medium ^ " " ^ U.un_flag)

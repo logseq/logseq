@@ -2616,21 +2616,23 @@ let () =
                      abs_float (r.x -. rect.x -. (13. *. scale)) < 0.01)
                    empty))
             [ ""; "Search" ];
-          Lui_store.apply_op store (SetProp (2, TextValue, StringValue "é👩🏽‍💻Z"));
+          let cluster = Unicode_samples.e_nfd ^ Unicode_samples.woman_technologist_medium in
+          let field = cluster ^ "Z" in
+          Lui_store.apply_op store (SetProp (2, TextValue, StringValue field));
           U.set_focused ui store 3;
           U.set_focused ui store 2;
           key I.Home;
           key I.Arrow_right;
           expect
             (name ^ "arrow splits a combining character")
-            (U.caret ui = String.length "é");
+            (U.caret ui = String.length Unicode_samples.e_nfd);
           key I.Arrow_right;
           expect
             (name ^ "arrow splits an emoji grapheme")
-            (U.caret ui = String.length "é👩🏽‍💻");
+            (U.caret ui = String.length cluster);
           let unicode = fills caret_color (paint 3.) in
           let shown =
-            if kind = SecureField then Lui_paint.secure_mask "é👩🏽‍💻Z" else "é👩🏽‍💻Z"
+            if kind = SecureField then Lui_paint.secure_mask field else field
           in
           let lay, x, y = Text_engine.text_layout engine 2 rect shown in
           let offset = if kind = SecureField then 6 else U.caret ui in
@@ -16365,7 +16367,7 @@ let () = with_test_entry (fun () ->
       (List.length paragraphs=4 && not (List.exists paragraph_ancestor paragraphs));
     check "Native Handbook media retains decoded following text"
       (List.exists (fun id -> Lui_store.string_prop store id "text"=
-        Some {js|After video [[café 中文 😀]]|js}) (Lui_store.preorder store));
+        Some ("After video [[" ^ U.cafe_chinese_grin ^ "]]")) (Lui_store.preorder store));
     let previous_scroll=find "handbook-scroll" in
     let next=List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
       Some (I18n.t "help.handbook/next-chapter")) (Lui_store.preorder store) in
@@ -16685,9 +16687,9 @@ let () =
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
      {js|😀中@é.文|js},{js|😀*@*.文|js};
-     {js|éx@aa.ź|js},{js|é*@**.ź|js};
-     {js|👩‍💻x@a.z|js},{js|👩‍💻*@*.z|js};
-     {js|🇨🇳x@a.z|js},{js|🇨🇳*@*.z|js}];
+     (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
+     (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
+     (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")];
   List.iter (fun email -> prerr_endline ("Unicode email masking failed: "^email)) (List.rev !failures);
   check "Native email masking preserves complete Unicode graphemes" (!failures=[]);
   print_endline "native Unicode email masking: OK"

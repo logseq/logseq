@@ -40,7 +40,7 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
   const identities = async () => {
     const block = await api('get_block', uuid);
     assert.ok(block.pageUuid);
-    for (const name of ['École', 'école', 'E\u0301cole']) {
+    for (const name of ['École', u.ecole, u.uppercase_ecole_nfd]) {
       assert.equal((await api('get_page', name)).uuid, block.pageUuid);
     }
     const tags = block.tags.map(({ title, uuid }) => [title, uuid]).sort();
