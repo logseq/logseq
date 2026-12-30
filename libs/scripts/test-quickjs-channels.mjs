@@ -1,3 +1,4 @@
+import unicode from '../../test/fixtures/unicode.json' with { type: 'json' }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activate, logseq } from '../src/LSPlugin.quickjs.ts'
@@ -45,14 +46,14 @@ test('process and socket events are scoped and retired, including binary frames'
   await activate(host)
   assert.equal(subscriptions, 1)
   await dispatch({ type: 'open', channelId: 2 })
-  await dispatch({ type: 'stdout', channelId: 1, data: '中😀' })
-  assert.deepEqual(events, ['中😀'])
+  await dispatch({ type: 'stdout', channelId: 1, data: unicode.han_grin })
+  assert.deepEqual(events, [unicode.han_grin])
   await dispatch({ type: 'binary', channelId: 2, data: 'AP+AEQ==' })
   await dispatch({ type: 'text', channelId: 2, data: 'late' })
   await dispatch({ type: 'exit', channelId: 1, code: 5 })
   await dispatch({ type: 'stdout', channelId: 1, data: 'late' })
   assert.deepEqual(writes, [[1, false, 'ping\n'], [2, true, 'AP+AEQ=='], [1, false, 'ack']])
   assert.deepEqual(closed, [2])
-  assert.deepEqual(events, ['中😀', [0, 255, 128, 17], 5])
+  assert.deepEqual(events, [unicode.han_grin, [0, 255, 128, 17], 5])
   await assert.rejects(child.write('late'), { code: 'Cancelled' })
 })
