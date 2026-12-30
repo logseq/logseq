@@ -19,14 +19,7 @@ let is_name_end c =
       true
   | _ -> false
 
-let find_close (s : string) i =
-  let n = String.length s in
-  let rec go i =
-    if i + 1 >= n then None
-    else if s.[i] = ']' && s.[i + 1] = ']' then Some i
-    else go (i + 1)
-  in
-  go i
+let find_close = Str_util.page_ref_close
 
 (* Literal source does not contribute links or tags to block metadata. *)
 let source_ranges title =

@@ -16,6 +16,17 @@ let starts_at s i pat =
   let n = String.length pat in
   i >= 0 && i + n <= String.length s && byte_eq_from s i pat 0 n
 
+let page_ref_close (s : string) i =
+  let n = String.length s in
+  let rec go depth i =
+    if i + 1 >= n then None
+    else if s.[i] = '[' && s.[i + 1] = '[' then go (depth + 1) (i + 2)
+    else if s.[i] = ']' && s.[i + 1] = ']' then
+      if depth = 0 then Some i else go (depth - 1) (i + 2)
+    else go depth (i + 1)
+  in
+  go 0 i
+
 (* index of needle from position i *)
 let index_from s i sub =
   let n = String.length s and m = String.length sub in

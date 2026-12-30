@@ -1,3 +1,4 @@
+val page_ref_close : string -> int -> int option
 val starts_at : string -> int -> string -> bool
 val index_from : string -> int -> string -> int option
 val contains : string -> string -> bool
