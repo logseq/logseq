@@ -132,6 +132,15 @@ jobs:
       - name: Build sqlite3 amalgamation shim
         run: sh .github/scripts/win-arm64-sqlite3.sh
 
+      - name: Smoke native compile
+        run: |
+          cd /tmp
+          echo 'let () = print_endline "arm64 host switch live"' > smoke-host.ml
+          opam exec --switch=arm64 -- ocamlopt -o smoke-host.exe smoke-host.ml
+          ./smoke-host.exe
+          echo 'int main(void){return 0;}' > smoke.c
+          opam exec --switch=arm64 -- sh -c 'clang-cl -nologo -c smoke.c'
+
       - name: Restore SDL3 cache
         id: sdl3-cache
         uses: actions/cache/restore@v4
@@ -239,5 +248,6 @@ jobs:
           path: |
             D:\opamroot\arm64\.opam-switch\build\*\log
             D:\opamroot\arm64\.opam-switch\build\*\_build\log
+            D:\opamroot\log\
           if-no-files-found: ignore
           compression-level: 0
