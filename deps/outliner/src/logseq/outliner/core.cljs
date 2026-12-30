@@ -11,6 +11,7 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.build :as db-property-build]
             [logseq.db.frontend.schema :as db-schema]
@@ -316,6 +317,76 @@
                                      (:db/ident existing))))
        tx-data])))
 
+(defn- nested-page-matches
+  [db title]
+  (if-let [matches (seq (entity-util/get-pages-by-name db title))]
+    (map #(d/entity db (:e %)) matches)
+    ;; UUIDs and formatted journal titles need the regular page lookup.
+    (when-let [page (ldb/get-page db title)] [page])))
+
+(defn- stored-name-prefix?
+  [db prefix]
+  (let [datom (first (d/seek-datoms db :avet :block/name prefix))]
+    (and (= :block/name (:a datom)) (string/starts-with? (:v datom) prefix))))
+
+(defn- open-nested-ref
+  "A nested title can start a standalone page or be stored inline in any ancestor."
+  [db {:keys [names starts]}]
+  (let [inline (for [start starts
+                     name' names
+                     :let [prefix (str start name' page-ref/left-brackets)]
+                     :when (stored-name-prefix? db prefix)]
+                 prefix)]
+    {:literal "" :names [""] :starts (into [""] inline)}))
+
+(defn- append-nested-ref
+  [db parent {:keys [literal names]}]
+  (let [titles (distinct (cons literal names))
+        pages (mapcat #(nested-page-matches db %) titles)
+        children (concat (map :block/uuid (remove ldb/recycled? pages))
+                         (map :block/uuid (filter ldb/recycled? pages))
+                         titles)
+        candidates (for [prefix (:names parent)
+                         child children
+                         :let [name' (str prefix (page-ref/->page-ref child))]
+                         :when (some #(stored-name-prefix? db (str % name')) (:starts parent))]
+                     name')]
+    (-> parent
+        (update :literal str (page-ref/->page-ref literal))
+        (assoc :names (vec (distinct candidates))))))
+
+(defn- nested-ref-names
+  "Keep the literal title and possible stored names until the enclosing page matches."
+  [db page-name]
+  (let [step (fn [stack part]
+               (cond
+                 (= part page-ref/left-brackets) (conj stack (open-nested-ref db (peek stack)))
+                 (= part page-ref/right-brackets)
+                 (if (= 1 (count stack))
+                   (reduced nil)
+                   (let [parent (pop stack)]
+                     (conj (pop parent) (append-nested-ref db (peek parent) (peek stack)))))
+                 :else
+                 (let [frame (-> (peek stack)
+                                 (update :literal str part)
+                                 (update :names #(mapv (fn [s] (str s part)) %)))]
+                   (conj (pop stack) frame))))
+        stack (reduce step [{:literal "" :names [""] :starts [""]}]
+                      (string/split page-name #"(\[\[|\]\])"))]
+    (when (= 1 (count stack)) (:names (peek stack)))))
+
+(defn- existing-ref-page
+  [db page-name]
+  (let [page (ldb/get-page db page-name)]
+    (or (when (and (string/includes? page-name page-ref/left-brackets)
+                   (or (nil? page) (ldb/recycled? page)))
+          (let [names (cons page-name (nested-ref-names db page-name))]
+            (->> (distinct names)
+                 (mapcat #(nested-page-matches db %))
+                 (remove ldb/recycled?)
+                 first)))
+        page)))
+
 (defn- resolve-page-ref
   [db ref tag-names]
   (let [existing-page (when (map? ref)
@@ -330,7 +401,7 @@
       [(journal-identity-ref journal ref) nil]
       (if (new-page-ref? ref)
         (if-let [page (and (not class?)
-                           (when-let [e (ldb/get-page db (:block/name ref))]
+                           (when-let [e (existing-ref-page db (:block/name ref))]
                              ;; Live journals already matched via existing-journal-page;
                              ;; one found here is recycled, so create must restore it.
                              (when-not (ldb/journal? e) e)))]

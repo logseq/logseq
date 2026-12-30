@@ -20,6 +20,15 @@
            (db-content/title-ref->id-ref "some page ref [[page1]]" [{:block/title "page1" :block/uuid page-uuid}]))
         "Replaces page ref name with uuid"))
 
+  (testing "an enclosing reference takes precedence over its nested title"
+    (let [outer (random-uuid)
+          middle (random-uuid)]
+      (is (= (str "[[" outer "]] and [[" middle "]]")
+             (db-content/title-ref->id-ref
+              "[[A [[B [[C]]]]]] and [[B [[C]]]]"
+              [{:block/title "B [[C]]" :block/uuid middle}
+               {:block/title "A [[B [[C]]]]" :block/uuid outer}])))))
+
   (testing "uses original page name when journal title is normalized"
     (let [journal-uuid #uuid "00000001-2026-0615-0000-000000000000"]
       (is (= (str "some page ref " (page-ref/->page-ref journal-uuid))
