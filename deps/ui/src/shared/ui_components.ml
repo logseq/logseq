@@ -321,9 +321,8 @@ let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
     (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
        ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
-let chrome_button element =
-  let ink = "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))" in
-  with_props [Prop.foreground ink; Prop.hover_foreground ink;
+let chrome_button ?(hover_foreground = Ui_theme.Semantic.text_primary) element =
+  with_props [Prop.foreground Ui_theme.Semantic.text_primary; Prop.hover_foreground hover_foreground;
     Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.] element
 
 let tag_link_foreground =

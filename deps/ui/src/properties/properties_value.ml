@@ -1516,6 +1516,11 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            on_dismiss ();
            Js.Promise.resolve ())) ~on_dismiss])))
 
+let table_date_link =
+  Ui_components.with_props
+    [ Ui_components.Prop.foreground Ui_theme.Semantic.text_body
+    ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link ]
+
 let date_view ?panel_active ?(register_control = true) ?(table_view = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
@@ -1557,15 +1562,10 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
     (repeated || List.mem ident ["logseq.property/deadline"; "logseq.property/scheduled"])
     && Option.fold ~none:false ~some:(fun date -> time > date +. 59000.) compare_date
   in
-  let foreground time repeated =
-    if overdue time repeated then
-      "var(--lx-property-overdue-fg)"
-    else "inherit"
+  let foreground color time repeated =
+    if overdue time repeated then "var(--lx-property-overdue-fg)" else color
   in
-  let link_foreground time repeated =
-    if overdue time repeated then foreground time repeated
-    else "var(--lx-accent-11, var(--ls-link-text-color))"
-  in
+  let resting_color = if table_view then Ui_theme.Semantic.text_body else Ui_theme.Semantic.text_link in
   let overdue_attrs time repeated =
     if overdue time repeated then
       let label = I18n.t "property/overdue" in
@@ -1646,7 +1646,7 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
               (Signal.value now) (Signal.value repeated))
           (Lui_elements.row ~cross:`center ~gap:4
             ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
-            ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
+            ~foreground:(reactive (foreground "inherit") (Signal.value now) (Signal.value repeated))
             [date_label (match ymd_of_datetime_value value with
            | Some _ when Ui_services.env_publishing () && D.ref_uuid value = None ->
                text ~value:(reactive label (Settings_state.signal ())) []
@@ -1657,10 +1657,10 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
                in
                let url = "#/page/" ^ target in
                Ui_parts.string_prop Lui_protocol.HoverForeground
-                 ~value:(reactive link_foreground (Signal.value now) (Signal.value repeated))
+                 ~value:(reactive (foreground Ui_theme.Semantic.text_link) (Signal.value now) (Signal.value repeated))
                (link ~style_class:"page-ref"
                  ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
-                 ~foreground:(reactive link_foreground (Signal.value now) (Signal.value repeated))
+                 ~foreground:(reactive (foreground resting_color) (Signal.value now) (Signal.value repeated))
                  ~url
                  ~target:`self_
                  ~on_press:(fun _ ->
@@ -1712,28 +1712,6 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
 
      ])))
 
-let many_dates_view ~register_control ~hover ctx row : t =
- Lui_elements.scoped (fun context ->
-  Settings_state.ensure context;
-  let values = List.filter (fun value -> not (D.value_empty_p value))
-    (D.value_elems (D.row_value row)) in
-  Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
-    (List.concat_map (fun (index, value) ->
-      let label = date_display value in
-      (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
-      @ [match D.ref_uuid value with
-         | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
-         | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
-         | None -> (match ymd_of_datetime_value value with
-             | None -> text ~value:(reactive label (Settings_state.signal ())) []
-             | Some (y, m, d) ->
-                 let url = "#/page/" ^ Ui_services.uri_encode_component
-                   (Dates.journal_title_ymd ~y ~m ~d) in
-                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:(reactive label (Settings_state.signal ()))
-                   ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])])
-      (List.mapi (fun index value -> index, value) values)
-      @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)]))
-
 let table_ref_values chips =
   match chips with
   | [] -> []
@@ -1741,6 +1719,38 @@ let table_ref_values chips =
       [text ~min_width:0 ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
          (List.concat (List.mapi (fun index chip ->
               if index = 0 then [chip] else [text ~value:", " []; chip]) chips))]
+
+let many_dates_view ~table_view ~register_control ~hover ctx row : t =
+ Lui_elements.scoped (fun context ->
+  Settings_state.ensure context;
+  let date_link = if table_view then table_date_link else Fun.id in
+  let render value =
+    let label = date_display value in
+    let plain () = text ~value:(reactive label (Settings_state.signal ())) [] in
+    match D.ref_uuid value with
+    | Some uuid ->
+        date_link @@ link ~url:("#/page/" ^ uuid) ~target:`self_
+          ~text:(reactive label (Settings_state.signal ())) []
+    | None when Ui_services.env_publishing () -> plain ()
+    | None -> (match ymd_of_datetime_value value with
+        | None -> plain ()
+        | Some (y, m, d) ->
+            let url = "#/page/" ^ Ui_services.uri_encode_component
+              (Dates.journal_title_ymd ~y ~m ~d) in
+            date_link @@ link ~url ~target:`self_ ~style_class:"page-ref"
+              ~text:(reactive label (Settings_state.signal ()))
+              ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])
+  in
+  let dates = D.value_elems (D.row_value row)
+    |> List.filter (fun value -> not (D.value_empty_p value))
+    |> List.map render in
+  let labels =
+    if table_view then table_ref_values dates
+    else List.concat (List.mapi (fun index date ->
+      if index = 0 then [date]
+      else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []; date]) dates) in
+  Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:(if table_view then `nowrap else `wrap) ~min_width:0
+    (labels @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)]))
 
 (* chips of the current refs — click navigates to the page *)
 let asset_value uuid ext value =
@@ -1772,7 +1782,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ?(asset_panel = false) ?on_activate row : t list =
   let value = D.row_value row in
   let picker_chip = Option.is_some on_activate in
-  let tag = table_view && D.row_ident row = Some "block/tags" in
+  let tag = table_view && D.row_type row = "class" && D.row_many row in
   let chips = List.filter_map
     (fun r ->
       let title = D.ref_title r in
@@ -1874,7 +1884,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.chrome_button @@
+            [Ui_components.chrome_button ~hover_foreground:Ui_components.tag_link_foreground @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
@@ -1882,12 +1892,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
         else if table_view && not (D.row_many row) then
           let display = (if class_p then "#" else "") ^ title in
           Ui_components.button ~variant:`secondary ~size:`sm ~text:"" ~label:display
+            ~style:(Slot_style.make ~hover_foreground:Ui_theme.Semantic.text_link ())
             ~min_width:0 ~tooltip:display ~on_press_detail:note_press ~on_press:navigate
             ~data_attrs:menu_attrs [text ~value:display ~min_width:0 ~truncate:true []]
         else if table_view then
+          Ui_components.with_props [Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link] @@
           link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
             ~text:((if class_p then "#" else "") ^ title)
-            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs []
+            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:(("tabindex", "0") :: menu_attrs) []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
             ~text:((if class_p then "#" else "") ^ title)
@@ -1993,7 +2005,7 @@ let extends_view ?(table_view = false) ~register_control ctx row : t =
         S.refresh_all ();
         Runtime.signal_set picker_st (Some (options, selected'))
   in
-  let chips = ref_chips ~plain:(not table_view) row in
+  let chips = ref_chips ~table_view ~plain:(not table_view) row in
   (value_control ctx row ~enabled:register_control ~activate:(fun () -> load (); Runtime.signal_set open_ true)
   (column ~gap:2 ~grow:1.0 ~min_width:0
      [ Lui_elements.row ?grow:(if table_view then None else Some 1.)
@@ -2791,7 +2803,8 @@ let rec view ?bind_edit ?bind_toggle ?panel_active ?(register_control = true) ?(
   else
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
-  else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
+  else if D.row_many row' && List.mem ty ["date"; "datetime"] then
+    many_dates_view ~table_view ~register_control ~hover ctx row'
   else if D.row_closed_values row' <> [] then
     choice_view ?bind_toggle ~table_view ~register_control ctx row'
       (closed_value_view ~panel:panel_indent ~register_control ~icon_size:positioned_icon_size
