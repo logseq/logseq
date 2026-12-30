@@ -1986,7 +1986,7 @@ let () =
     loop 0
   in
   let software_gl_renderer () =
-    match Tgl3.Gl.get_string Tgl3.Gl.renderer with
+    match Host_gl.renderer_string () with
     | Some renderer ->
       let renderer = String.lowercase_ascii renderer in
       List.exists (contains_substring renderer)
@@ -2054,24 +2054,13 @@ let () =
             log "renderer: lui_raster+sdl-cpu (software OpenGL fallback)";
             create_cpu_renderer ()
           | Some _ -> (
-              match Lui_gl.init () with
-              | Ok gl ->
+              match Host_gl.init () with
+              | Ok render_gl ->
                 log "renderer: Lui_gl";
                 ( { Lui_host.name = "lui_gl";
                     Lui_host.render =
                       (fun s ->
-                         Lui_gl.render gl s;
-                         let w, h, dark = !caption_pixels in
-                         if w > 0 then begin
-                           let module Gl = Tgl3.Gl in
-                           Gl.enable Gl.scissor_test;
-                           Gl.scissor (s.width - w) (s.height - h) w h;
-                           if dark then Gl.color_mask false false false true;
-                           Gl.clear_color 0. 0. 0. 0.;
-                           Gl.clear Gl.color_buffer_bit;
-                           if dark then Gl.color_mask true true true true;
-                           Gl.disable Gl.scissor_test
-                         end;
+                         render_gl s ~caption_pixels:!caption_pixels;
                          Bytes.empty) }
                 , true, None )
               | Error m ->

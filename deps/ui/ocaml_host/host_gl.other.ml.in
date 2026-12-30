@@ -1,0 +1,19 @@
+let renderer_string () = Tgl3.Gl.get_string Tgl3.Gl.renderer
+
+let init () =
+  match Lui_gl.init () with
+  | Ok gl ->
+      Ok
+        (fun (s : Lui_scene.t) ~caption_pixels:(w, h, dark) ->
+          Lui_gl.render gl s;
+          if w > 0 then begin
+            let module Gl = Tgl3.Gl in
+            Gl.enable Gl.scissor_test;
+            Gl.scissor (s.width - w) (s.height - h) w h;
+            if dark then Gl.color_mask false false false true;
+            Gl.clear_color 0. 0. 0. 0.;
+            Gl.clear Gl.color_buffer_bit;
+            if dark then Gl.color_mask true true true true;
+            Gl.disable Gl.scissor_test
+          end)
+  | Error _ as err -> err

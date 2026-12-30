@@ -143,11 +143,35 @@
   (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
    %{dep:capture_listener.c} -o %{target})))
 
+(rule
+ (target host_gl.ml)
+ (enabled_if (= %{system} macosx))
+ (action (copy host_gl.macos.ml.in %{target})))
+
+(rule
+ (target host_gl.ml)
+ (enabled_if (or (= %{system} linux) (= %{os_type} Win32)))
+ (action (copy host_gl.other.ml.in %{target})))
+
+(library
+ (name logseq_ocaml_host_gl)
+ (wrapped false)
+ (modules host_gl)
+ (libraries lui.scene)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_ocaml_host_gl)
+ (wrapped false)
+ (modules host_gl)
+ (libraries tgls.tgl3 lui.gl lui.scene)
+ (enabled_if (or (= %{system} linux) (= %{os_type} Win32))))
+
 (executable
  (name logseq_native)
  (modules logseq_native theme_scene settings_window capture_service capture_login
    host_deep_link host_quick_capture pane_driver_host)
- (libraries core_sidebar_native mtime.clock.os tgls.tgl3 ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
+ (libraries core_sidebar_native mtime.clock.os logseq_ocaml_host_gl ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
    core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -158,14 +182,11 @@
    lui.window
    lui.layout
    lui.shell
-   lui.shell_linux
    lui.a11y
    lui.ax
    lui.ax_windows
    lui.ime
    lui.text
-   lui.text_pango
-   lui.gl
    lui.metal
    lui.raster
    lui.blit
