@@ -736,6 +736,44 @@
       (is (map? (worker-undo-redo/undo test-repo)))
       (is (some? (d/entity @conn [:block/uuid today-child-uuid]))))))
 
+(deftest undo-redo-reopen-recycled-journal
+  (let [conn (worker-state/get-datascript-conn test-repo)
+        run-op! (fn [op] (apply-ops! conn [op] (local-tx-meta {:client-id "test-client"})))
+        create-op [:create-page ["Dec 16th, 2024" {:journal? true}]]
+        [_ page-uuid] (run-op! create-op)
+        journal #(d/entity @conn [:block/uuid page-uuid])
+        notes #(map :block/title (ldb/get-children (journal)))]
+    (run-op! [:insert-blocks [[{:block/title "Old note"}] [:block/uuid page-uuid] {:sibling? false}]])
+    (worker-undo-redo/clear-history! test-repo)
+    (run-op! [:delete-page [page-uuid {}]])
+    (run-op! create-op)
+    (is (empty? (notes)))
+    (worker-undo-redo/undo test-repo)
+    (is (ldb/recycled? (journal)))
+    (is (= ["Old note"] (notes)))
+    (worker-undo-redo/undo test-repo)
+    (is (not (ldb/recycled? (journal))))
+    (is (= ["Old note"] (notes)))
+    (worker-undo-redo/redo test-repo)
+    (is (ldb/recycled? (journal)))
+    (worker-undo-redo/redo test-repo)
+    (is (not (ldb/recycled? (journal))))
+    (is (empty? (notes)))
+    (is (ldb/recycled? (db-test/find-block-by-content @conn "Old note")))))
+
+(deftest automatic-journal-reopen-keeps-the-last-user-edit-undoable
+  (let [conn (worker-state/get-datascript-conn test-repo)
+        {:keys [child-uuid]} (seed-page-parent-child!)
+        title "Dec 16th, 2024"
+        [_ page-uuid] (apply-ops! conn [[:create-page [title {:journal? true}]]] (local-tx-meta {}))]
+    (apply-ops! conn [[:delete-page [page-uuid {}]]] (local-tx-meta {}))
+    (worker-undo-redo/clear-history! test-repo)
+    (save-block-title! conn child-uuid "Last edit")
+    (apply-ops! conn [[:create-page [title {:today-journal? true}]]] (local-tx-meta {}))
+    (worker-undo-redo/undo test-repo)
+    (is (= "child" (:block/title (d/entity @conn [:block/uuid child-uuid]))))
+    (is (= page-uuid (:block/uuid (ldb/get-journal-page-by-day @conn 20241216))))))
+
 (deftest redo-create-page-restores-recycled-page-test
   (testing "redoing create-page should restore recycled page instead of keeping it recycled"
     (worker-undo-redo/clear-history! test-repo)

@@ -4873,6 +4873,25 @@
             (is (false? (:applied? result)))
             (is (= :unsupported-history-action (:reason result)))))))))
 
+(deftest replay-create-page-reopens-recycled-journal-once
+  (let [conn (db-test/create-conn)
+        title "Dec 16th, 2024"
+        [_ page-uuid] (outliner-page/create! conn title {:journal? true})
+        journal (ldb/get-journal-page-by-day @conn 20241216)
+        note-uuid (random-uuid)
+        op [:create-page [title {:uuid page-uuid :today-journal? true}]]]
+    (outliner-core/insert-blocks! conn [{:block/uuid note-uuid :block/title "Old note"}]
+                                  journal {:sibling? false :keep-uuid? true})
+    (outliner-page/delete! conn page-uuid {:now-ms 1734307200000})
+    (#'sync-apply/replay-canonical-outliner-op! conn op nil)
+    (let [reopened (ldb/get-journal-page-by-day @conn 20241216)]
+      (is (= (:db/id journal) (:db/id reopened)))
+      (is (empty? (ldb/get-children reopened)))
+      (outliner-core/insert-blocks! conn [{:block/title "New note"}] reopened {:sibling? false}))
+    (#'sync-apply/replay-canonical-outliner-op! conn op nil)
+    (is (= ["New note"] (map :block/title (ldb/get-children (ldb/get-journal-page-by-day @conn 20241216)))))
+    (is (= 1734307200000 (:logseq.property/deleted-at (d/entity @conn [:block/uuid note-uuid]))))))
+
 (deftest replay-recycle-delete-permanently-removes-recycled-page-test
   (testing "replay should permanently delete a recycled page subtree"
     (let [conn (db-test/create-conn-with-blocks
