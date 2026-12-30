@@ -4117,7 +4117,7 @@ let () =
           | None -> false
           | Some (node, key) ->
               let r = Rects.get rects node in
-              Plugin_surface_view.dispatch_wheel key
+              Plugin_surface_view.dispatch_wheel ~momentum:(momentum ()) key
                 ~x:(x -. (r.Lui_scene.x /. scale))
                 ~y:(y -. (r.Lui_scene.y /. scale))
                 ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta

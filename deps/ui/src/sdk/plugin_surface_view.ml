@@ -32,6 +32,7 @@ let image_policy_attrs allow_private =
   [ "data-plugin-image-private", if allow_private then "true" else "false" ]
 
 type wheel_handler =
+  momentum:bool ->
   x:float -> y:float -> delta_x:float -> delta_y:float ->
   ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
 
@@ -48,10 +49,10 @@ let register_wheel_handler scope handler =
     | Some _ | None -> ());
   key
 
-let dispatch_wheel key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
+let dispatch_wheel ?(momentum = false) key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
   match Hashtbl.find_opt wheel_handlers key with
   | Some handler ->
-      handler ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta;
+      handler ~momentum ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta;
       true
   | None -> false
 
@@ -1505,8 +1506,8 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
               in
               Some
                 (register_wheel_handler ctx.Lui_ui.ui_scope
-                   (fun ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
-                     if zoom_enabled && delta_y <> 0. then begin
+                   (fun ~momentum ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
+                     if zoom_enabled && not momentum && delta_y <> 0. then begin
                        let offset_x, offset_y, scale = Runtime.signal_get viewport_st in
                        let magnitude = Float.abs delta_y in
                        let units = if magnitude >= 20. then magnitude /. 100. else magnitude in
