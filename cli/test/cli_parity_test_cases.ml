@@ -7174,6 +7174,83 @@ let () =
       expect_named_contains "edn parse error status" edn_stdout ":status :error";
       expect_named_contains "edn parse error message" edn_stdout ":message");
 
+  test "CLI parity main parse errors honor config and env output modes"
+    (fun () ->
+      let root = temp_dir "logseq-cli-parse-output-" in
+      let missing_root = Node.Path.join [| root; "missing-root" |] in
+      let root_args = [| "--root-dir"; root |] in
+      let cfg = Node.Path.join [| root; "cli.edn" |] in
+      let run ?(env = [||]) args =
+        run_cli_lifecycle ~env (Array.append root_args args)
+      in
+      let expect_human name output =
+        expect_int (name ^ " exit") 1 output.exit_code;
+        expect_string_vec (name ^ " stderr") [||] output.stderr;
+        expect_named_contains (name ^ " error") (stdout_text name output)
+          "Error (unknown-command): unknown command: wat"
+      in
+      try
+        mkdir_p root;
+        write_file cfg "{:output-format :json}\n";
+        let json = run [| "wat" |] in
+        expect_int "configured parse exit" 1 json.exit_code;
+        expect_string_vec "configured parse stderr" [||] json.stderr;
+        let json_stdout = stdout_text "configured parse" json in
+        expect_valid_json "configured parse json" json_stdout;
+        expect_named_contains "configured parse code" json_stdout
+          "\"code\":\"unknown-command\"";
+        let limit = run [| "list"; "page"; "--limit"; "nope" |] in
+        expect_int "configured limit exit" 1 limit.exit_code;
+        expect_named_contains "configured limit code"
+          (stdout_text "configured limit" limit)
+          "\"code\":\"invalid-options\"";
+        let graph = run [| "--graph"; "a"; "--graph"; "b"; "graph"; "list" |] in
+        expect_int "configured graph exit" 1 graph.exit_code;
+        expect_named_contains "configured graph code"
+          (stdout_text "configured graph" graph)
+          "\"code\":\"invalid-options\"";
+        write_file cfg "{:output-format :edn}\n";
+        let edn = run [| "wat" |] in
+        expect_int "configured edn exit" 1 edn.exit_code;
+        expect_string_vec "configured edn stderr" [||] edn.stderr;
+        let edn_stdout = stdout_text "configured edn" edn in
+        expect_valid_edn "configured edn edn" edn_stdout;
+        expect_named_contains "configured edn code" edn_stdout
+          ":code :unknown-command";
+        write_file cfg "{:output-format :json}\n";
+        let edn_env = run ~env:[| ("LOGSEQ_CLI_OUTPUT", "edn") |] [| "wat" |] in
+        expect_int "env output exit" 1 edn_env.exit_code;
+        expect_string_vec "env output stderr" [||] edn_env.stderr;
+        let edn_env_stdout = stdout_text "env output" edn_env in
+        expect_valid_edn "env output edn" edn_env_stdout;
+        expect_named_contains "env output code" edn_env_stdout
+          ":code :unknown-command";
+        let flag =
+          run
+            ~env:[| ("LOGSEQ_CLI_OUTPUT", "edn") |]
+            [| "--output"; "json"; "wat" |]
+        in
+        expect_int "flag output exit" 1 flag.exit_code;
+        let flag_stdout = stdout_text "flag output" flag in
+        expect_valid_json "flag output json" flag_stdout;
+        expect_named_contains "flag output code" flag_stdout
+          "\"code\":\"unknown-command\"";
+        write_file cfg "{:output-format :json";
+        expect_human "malformed config" (run [| "wat" |]);
+        expect_human "missing config"
+          (run_cli_lifecycle
+             ~env:[| ("LOGSEQ_CLI_ROOT_DIR", missing_root) |]
+             [| "wat" |]);
+        expect_bool "parse error does not create root" false
+          (Node.Fs.existsSync missing_root);
+        remove_tree cfg;
+        mkdir_p cfg;
+        expect_human "config directory" (run [| "wat" |]);
+        remove_tree root
+      with exn ->
+        remove_tree root;
+        fail_test (Printexc.to_string exn));
+
   test "CLI parity main profile lines are emitted for version" (fun () ->
       let output = run_cli_lifecycle [| "--profile"; "--version" |] in
       expect_int "profile version exit" 0 output.exit_code;
