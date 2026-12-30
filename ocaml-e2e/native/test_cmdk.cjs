@@ -2205,7 +2205,7 @@ test('native-browser-navigation-recovery',
   });
 
 // Run only with the dedicated offline provider build described in agent_sdk.
-async function studyPlan(fixture, steer) {
+async function studyPlan(fixture, steer, navigate = false) {
   const send = (op, args = {}) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const find = prefix => waitFor(prefix, 6000, async () =>
@@ -2261,6 +2261,14 @@ async function studyPlan(fixture, steer) {
   await send('type', { text: prompt });
   await key('Return');
   const previous = await find('agent-approve-');
+  if (navigate) {
+    const { journals: [journal] } = await send('state');
+    await send('navigate', { path: '#/page/' + journal.uuid });
+    await waitFor('stale proposal dismissed', 3000, async () =>
+      !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+    assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
+    return;
+  }
   if (steer) {
     await click(chat('draft'));
     await send('type', { text: detail });
@@ -2306,6 +2314,9 @@ for (const steer of [false, true]) {
   test(steer ? 'native-agent-study-plan-steer' : 'native-agent-study-plan',
     { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, steer)));
 }
+
+test('native-agent-dismisses-a-pending-proposal-on-source-navigation',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, false, true)));
 
 test('native-agent-create-page-tasks-and-search',
   { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
