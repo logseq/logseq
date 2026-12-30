@@ -53,6 +53,52 @@ let test_embedding_client () =
           print_endline "PASS native embedding client"
       | _ -> failwith "embedding effect did not resolve")
 
+let test_reopened_index directory ~fail_before_close =
+  let module E = Db_worker_effect in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" directory;
+  let repo = "logseq_db_vector-reopen" in
+  let path = Endpoint_search.vector_index_path repo in
+  let metadata = Filename.concat path "metadata.json" in
+  let open_graph () =
+    let index = Option.get (open_index path) in
+    Worker_state.set_vector_index repo index;
+    let db = Sqlite.open_db ~path:":memory:" in
+    Search_index.create_tables_and_triggers db;
+    Worker_state.set_sqlite_conn_of repo Worker_state.Search db;
+    E.on_any (Endpoint_search.persist_vector_index_metadata index) ignore raise;
+    check (Sys.file_exists metadata) "opened index should have metadata";
+    db
+  in
+  let response, resolve = E.wait () in
+  let requested = ref false in
+  Native_test_hooks.install_http
+    ~send:(fun _ -> requested := true; response)
+    ~send_binary:(fun _ -> failwith "unexpected binary request");
+  Fun.protect ~finally:Native_test_hooks.restore_http (fun () ->
+      let db = open_graph () in
+      let id = "11111111-1111-4111-8111-111111111111" in
+      let item = Search_index.mk_index_item ~id ~page:id ~title:"old" () in
+      E.on_any (Endpoint_search.upsert_search_items repo db [ item ]) ignore raise;
+      check !requested "embedding request should be in flight";
+      Endpoint_lifecycle.close_db_aux repo;
+      check (not (Sys.file_exists metadata)) "pending job must invalidate its own index";
+      let reopened = open_graph () in
+      let fail_request () =
+        E.wakeup resolve { Native_test_hooks.status = 500; headers = []; body = "" }
+      in
+      if fail_before_close then fail_request ();
+      check (Sys.file_exists metadata) "stale embedding failure removed current metadata";
+      if fail_before_close then begin
+        E.on_any (Endpoint_search.upsert_search_items repo reopened [ item ]) ignore raise;
+        check (not (Sys.file_exists metadata)) "current failure must invalidate its own index"
+      end;
+      Endpoint_lifecycle.close_db_aux repo;
+      if not fail_before_close then begin
+        check (Sys.file_exists metadata) "old job invalidated the reopened index on close";
+        fail_request ();
+        check (Sys.file_exists metadata) "late failure invalidated the closed index"
+      end)
+
 let () =
   Unix.putenv "LOGSEQ_EMBEDDINGS_URL" "http://127.0.0.1:1/v1/embeddings";
   let directory = Filename.temp_dir "logseq-vector-native" "" in
@@ -106,4 +152,6 @@ let () =
                  "truncate must remove vector rows";
                Vector_index.close reopened);
           print_endline "PASS native sqlite-vec vector index";
-          test_embedding_client ())
+          test_embedding_client ();
+          test_reopened_index directory ~fail_before_close:true;
+          test_reopened_index directory ~fail_before_close:false)
