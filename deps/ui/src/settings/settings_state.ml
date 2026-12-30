@@ -481,14 +481,18 @@ let current_accent () =
   match Ui_services.storage_get "radix-color" with
   | Some v -> (
       let v = Ui_services.storage_unquote v in
-      if String.length v > 0 && v.[0] = ':' then
-        String.sub v 1 (String.length v - 1)
-      else v)
+      let name = if String.starts_with ~prefix:":" v then
+        String.sub v 1 (String.length v - 1) else v in
+      if Ui_theme.valid_accent name then name else begin
+        Ui_services.log_error_message ("Unknown stored theme accent: " ^ name);
+        Ui_services.storage_remove "radix-color";
+        "logseq"
+      end)
   | None -> "logseq"
 
 let set_accent name =
-  Ui_services.storage_set "radix-color" (Ui_services.storage_quote (":" ^ name));
-  Ui_services.doc_set_data "color" name
+  Ui_theme.apply_accent name;
+  Ui_services.storage_set "radix-color" (Ui_services.storage_quote (":" ^ name))
 
 (* ---- editor font (state/set-editor-font! + theme.cljs effect) ---- *)
 

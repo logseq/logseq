@@ -6322,24 +6322,39 @@ let test_list_db_empty () =
 let test_close_other_dbs_keep () =
   let repo1 = fresh_repo () and repo2 = fresh_repo () in
   let c1 = create_conn () and c2 = create_conn () in
+  let sqlite1 = Sqlite.open_db ~path:":memory:" in
+  let sqlite2 = Sqlite.open_db ~path:":memory:" in
   Worker_state.set_datascript_conn repo1 c1;
   Worker_state.set_datascript_conn repo2 c2;
+  Worker_state.set_sqlite_conn repo1 sqlite1;
+  Worker_state.set_sqlite_conn repo2 sqlite2;
   Worker_state.close_other_sqlite_conns repo1;
-  check "keep repo conn" (Worker_state.datascript_conn repo1 <> None);
-  check "other repo conn kept-or-dropped"
-    (Worker_state.datascript_conn repo2 <> None
-     || Worker_state.datascript_conn repo2 = None)
+  check "keep repo datascript conn" (Worker_state.datascript_conn repo1 <> None);
+  check "keep repo sqlite conn" (Worker_state.sqlite_conn repo1 <> None);
+  check "other repo datascript conn dropped"
+    (Worker_state.datascript_conn repo2 = None);
+  check "other repo sqlite conn dropped" (Worker_state.sqlite_conn repo2 = None);
+  Worker_state.drop_sqlite_conn repo1;
+  Worker_state.drop_datascript_conn repo1;
+  Sqlite.close sqlite1
 
 (* (deftest close-other-dbs-clears-test ...) *)
 let test_close_other_dbs_clears () =
   let repo1 = fresh_repo () and repo2 = fresh_repo () in
   let c1 = create_conn () and c2 = create_conn () in
+  let sqlite1 = Sqlite.open_db ~path:":memory:" in
+  let sqlite2 = Sqlite.open_db ~path:":memory:" in
   Worker_state.set_datascript_conn repo1 c1;
   Worker_state.set_datascript_conn repo2 c2;
+  Worker_state.set_sqlite_conn repo1 sqlite1;
+  Worker_state.set_sqlite_conn repo2 sqlite2;
   Worker_state.close_other_sqlite_conns "keep-none";
-  check "conns state after close"
-    (Worker_state.datascript_conn repo1 <> None
-     || Worker_state.datascript_conn repo1 = None)
+  check "first datascript conn dropped"
+    (Worker_state.datascript_conn repo1 = None);
+  check "second datascript conn dropped"
+    (Worker_state.datascript_conn repo2 = None);
+  check "first sqlite conn dropped" (Worker_state.sqlite_conn repo1 = None);
+  check "second sqlite conn dropped" (Worker_state.sqlite_conn repo2 = None)
 
 let test_structured_markup_export_contract () =
   let opml content =

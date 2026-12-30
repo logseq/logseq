@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
-const { writeFileSync, readFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, writeFileSync, readFileSync } = require('node:fs');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
@@ -36,6 +36,30 @@ async function journalEditor(fixture) {
   };
   return { state, nodes, input, add, finish, journal, repo };
 }
+
+test('Markdown links open the full URL through nested parentheses',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const path = '/link(abc(def)ghi)end?edition=2';
+    const hits = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url);
+      res.end('Field notes');
+    });
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await withHost(async fixture => {
+      const { nodes, input, add, finish } = await journalEditor(fixture);
+      const url = 'http://127.0.0.1:' + server.address().port + path;
+      await add();
+      await input('type', { text: '[Field notes](' + url + ')' });
+      await finish();
+      const link = await waitFor('link', 5000, async () =>
+        (await nodes()).find(n => n.identifier?.startsWith('link-hover-')));
+      await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+      await waitFor('request', 5000, () => hits.length > 0);
+      assert.equal(hits[0], path);
+    });
+  });
 
 test('an image selected from autocomplete has a menu and an editable reference', () => withHost(async fixture => {
   const { state, nodes, input, add, finish } = await journalEditor(fixture);
@@ -93,12 +117,30 @@ test('an image selected from autocomplete has a menu and an editable reference',
   const preview = saved.filter(n => n.identifier === 'asset-img-' + asset.uuid)[1];
   const added = saved.find(n => n.text?.trim() === 'caption');
   assert.ok(added?.rect?.y >= preview.rect.y + preview.rect.height, 'following text is below the image');
+  assert.equal(saved.filter(n => n.text === 'Lake').length, 1,
+    'adjacent text must not make the reference repeat the asset caption');
+
+  const owner2 = await add();
+  await input('type', { text: reference + ' secondref' });
+  assert.equal((await state()).editing?.text, reference + ' secondref');
+  await finish();
+  await waitFor('second exact reference with image actions', 5000, async () => {
+    const { blocks } = (await state()).journals[0];
+    const visible = await nodes();
+    return blocks.find(b => b.uuid === owner2)?.title === reference + ' secondref'
+      && visible.filter(n => n.identifier === 'asset-img-' + asset.uuid).length === 3
+      && visible.filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length === 3;
+  });
+  const multiple = await nodes();
+  assert.equal(multiple.filter(n => n.text === 'Lake').length, 1,
+    'multiple references must not repeat the asset caption');
+  assert.ok(multiple.some(n => n.text?.trim() === 'secondref'), 'adjacent text remains visible');
 }));
 
-async function remotePdf(fixture, repo, journal, url) {
+async function remotePdf(fixture, repo, journal, url, uuid = randomUUID()) {
   const kw = kw => ({ kw });
   const block = { map: [
-    ['block/uuid', { uuid: randomUUID() }], ['block/title', 'Remote paper'],
+    ['block/uuid', { uuid }], ['block/title', 'Remote paper'],
     ['block/tags', [kw('logseq.class/Asset')]], ['logseq.property.asset/type', 'pdf'],
     ['logseq.property.asset/size', 0], ['logseq.property.asset/external-url', url],
     ['logseq.property.asset/checksum', createHash('sha256').update(url).digest('hex')],
@@ -111,8 +153,18 @@ async function remotePdf(fixture, repo, journal, url) {
   await fixture.restart();
 }
 
-for (const pdf of [false, true]) {
-  const subject = pdf ? 'an external PDF without a local copy' : 'a website';
+function copyPdf(fixture, uuid) {
+  const assets = join(dirname(fixture.socketPath), 'graphs', 'Demo', 'assets');
+  mkdirSync(assets, { recursive: true });
+  copyFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf'),
+    join(assets, uuid + '.pdf'));
+}
+
+for (const [subject, pdf, local] of [
+  ['a website', false, false],
+  ['an external PDF without a local copy', true, false],
+  ['an unrelated PDF URL despite a local copy', true, true],
+]) {
   test('Shift-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
     const hits = [];
     const server = createServer((req, res) => {
@@ -124,11 +176,14 @@ for (const pdf of [false, true]) {
     });
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     t.after(() => { server.closeAllConnections(); server.close(); });
-    const path = pdf ? '/paper.pdf?edition=2' : '/article?edition=2';
+    const uuid = randomUUID();
+    const file = local ? 'paper.pdf' : uuid + '.pdf';
+    const path = pdf ? '/' + file + '?edition=2' : '/article?edition=2';
     const url = 'http://127.0.0.1:' + server.address().port + path;
     await withHost(async fixture => {
       const { state, nodes, input, add, finish, repo, journal } = await journalEditor(fixture);
-      if (pdf) await remotePdf(fixture, repo, journal, url);
+      if (local) copyPdf(fixture, uuid);
+      if (pdf) await remotePdf(fixture, repo, journal, url, uuid);
       else {
         await add();
         await input('type', { text: '[Website](' + url + ')' });
@@ -144,3 +199,16 @@ for (const pdf of [false, true]) {
     });
   });
 }
+
+test('a web URL naming a local PDF asset opens the internal reader',
+  { skip: process.platform !== 'darwin' }, () => withHost(async fixture => {
+    const { repo, journal, nodes, input } = await journalEditor(fixture);
+    const uuid = randomUUID();
+    const file = uuid + '.pdf';
+    copyPdf(fixture, uuid);
+    await remotePdf(fixture, repo, journal, 'https://example.invalid/docs/' + file + '?edition=2#page=1', uuid);
+    const link = await waitFor('PDF link', 5000, async () => (await nodes()).find(n => n.text === 'Remote paper'));
+    await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+    await waitFor('native PDF toolbar', 5000, async () =>
+      (await nodes()).some(n => n.identifier === 'native-pdf-page-input'));
+  }));

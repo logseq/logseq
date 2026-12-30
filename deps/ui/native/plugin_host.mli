@@ -171,5 +171,4 @@ val invoke_surface_event :
   Plugin_broker.services ->
   Plugin_broker.read_services ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
-val portable_chrome : unit -> Plugin_protocol.chrome_descriptor list
 val invoke_chrome_toolbar : id:string -> key:string -> unit

@@ -124,10 +124,6 @@ val chrome_wired : bool ref
 val sync_panes : t -> session -> repo:string option -> (string * int * bool) list Lazy.t -> (int * string * [ `Open | `Close | `Visibility of bool ]) list
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
-val session_renderers : t -> session -> string list
-val macro_tree : t -> session -> key:string -> Plugin_ui.node option
-val renderer_token_valid : string -> bool
-val renderer_matches : string -> string -> string list -> bool
 val renderer_owner : string -> string list -> Plugin_protocol.plugin_id option
 val renderer_owner_session : string -> string list -> (Plugin_protocol.plugin_id * session) option
 val macro_tree_for : Plugin_protocol.plugin_id -> string -> Plugin_ui.node option

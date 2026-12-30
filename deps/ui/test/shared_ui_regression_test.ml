@@ -2345,6 +2345,12 @@ let cmdk_editor_restore_target () =
     5 (Outliner_ops.caret_after_title_trim "missing-block" "abcde  " 7);
   eqi "an all-whitespace title restores its caret at the empty start"
     0 (Outliner_ops.caret_after_title_trim "missing-block" "   " 2);
+  eqi "the UTF-16 caret after an emoji follows heading conversion"
+    3 (Outliner_ops.caret_after_title_trim "missing-block" {js|  ## 中😀x|js} 8);
+  eqi "a caret inside the converted heading prefix clamps to the start"
+    0 (Outliner_ops.caret_after_title_trim "missing-block" "## Heading" 1);
+  eqi "a blank first line remains part of the reopened heading"
+    3 (Outliner_ops.caret_after_title_trim "missing-block" "# \nHello" 5);
   let editing =
     Editor_state.mk_editing ~caret:3 ~submit_on_enter:true
       ~uuid:"missing-block" ~buffer:"  abcde" ~scope:"main"
@@ -2813,7 +2819,10 @@ let run_views ~registry ~profile ~finish =
        && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
     ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
+    (Render_inline.parse "![Fixture](https://example.invalid/fixture(1).png)after-image-fixture")) in
+  check "A Markdown image keeps the balanced source URL"
+    (List.exists (fun node -> M.string_prop node "url" = Some "https://example.invalid/fixture(1).png")
+      (nodes inline_image));
   check "A Markdown image commits its render transaction and preserves following content"
     (List.exists (fun node -> M.string_prop node "text"=Some "after-image-fixture")
       (nodes inline_image));
@@ -6933,7 +6942,7 @@ let run_views ~registry ~profile ~finish =
   S.press picker trigger.M.id;
   check "palette trigger closes presets" (presets () = []);
   S.press picker trigger.M.id;
-  (match List.find_opt (fun n -> M.string_prop n "background" = Some "#6e7b8b") (presets ()) with
+  (match List.find_opt (fun n -> button_label n = Some (I18n.t1 "icon/color-value" "#6e7b8b")) (presets ()) with
    | Some n -> S.press picker n.M.id
    | None -> check "gray preset exists" false);
   check "selecting a preset closes the palette" (presets () = []);
@@ -8167,6 +8176,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
+  check "The resize indicator only appears on hover or press"
+    (Hashtbl.find_opt handle.M.props "opacity" = Some (P.FloatValue 0.)
+     && Hashtbl.find_opt handle.M.props "hover-opacity" = Some (P.FloatValue 0.85)
+     && Hashtbl.find_opt handle.M.props "pressed-opacity" = Some (P.FloatValue 1.));
   check "The full ten-pixel resize target stays inside the header"
     (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
      && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)

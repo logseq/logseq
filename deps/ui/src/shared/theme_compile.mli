@@ -9,5 +9,4 @@ type compiled = {
 }
 val error_name : compile_error -> string
 type rgba = { r : int; g : int; b : int; a : float; }
-val hsl_to_rgb : float -> float -> float -> int * int * int
 val compile : Theme_document.t -> (compiled, 'a) result

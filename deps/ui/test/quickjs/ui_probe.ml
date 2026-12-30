@@ -321,7 +321,8 @@ let math_render_probe application scheduler =
                 ; icon = None
                 ; children =
                     [| Plugin_ui.Column
-                         { gap = 4
+                         { layout = None
+                         ; gap = 4
                          ; padding = 0
                          ; padding_horizontal = None
                          ; padding_vertical = None
@@ -556,6 +557,98 @@ let progressive_stream_probe () =
        | None -> false)
   end
 
+let check_column_layout tree =
+  let module C = Lui.Custom_layout in
+  let token = match tree with
+    | Plugin_ui.Column { layout = Some token; _ } -> token
+    | _ -> failwith "missing authorized column layout" in
+  let clock = ref 0. in
+  let tick = ref 0. in
+  let budget = Plugin_layout.create ~now:(fun () -> clock := !clock +. !tick; !clock) in
+  let algorithm = Plugin_layout.algorithm budget token in
+  let place width =
+    C.plan ~width ~children:[|C.Constrained; C.Constrained|]
+      ~natural_width:(fun _ -> failwith "constrained layout queried intrinsic width")
+      ~height_at:(fun i ~width:_ -> if i = 0 then 37. else 42.) algorithm in
+  let plan width = Plugin_layout.begin_frame budget; place width in
+  let wide = Result.get_ok (plan 400.) in
+  check "column callback allocates equal tracks" (wide.height = 42.
+    && wide.frames.(0).width = 200. && wide.frames.(1).x = 200.);
+  let narrow = Result.get_ok (plan 240.) in
+  check "column callback receives measured heights" (narrow.height = 79.
+    && narrow.frames.(1).x = 0. && narrow.frames.(1).y = 37.);
+  tick := 0.006;
+  check "two callbacks share a frame budget" (Result.is_error (plan 400.));
+  tick := 0.;
+  check "new frame renews the budget" (Result.is_ok (plan 400.));
+  tick := 0.003;
+  let invalidations = ref 0 in
+  let frame () =
+    Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+    List.map (fun width -> Result.is_ok (place width)) [420.; 440.; 460.] in
+  check "first pair spends this frame" (frame () = [true; false; false]);
+  check "second pair gets the next frame" (frame () = [true; true; false]);
+  check "last pair recovers without changing width"
+    (frame () = [true; true; true] && !invalidations = 2);
+  tick := 0.;
+  Plugin_layout.begin_frame ~invalidate:(fun () -> incr invalidations) budget;
+  check "completed layouts need no retry" (!invalidations = 2);
+  fun () -> check "unload retires column callbacks" (Result.is_error (plan 420.))
+
+let runner_shutdown_probe () =
+  let id = success (plugin_id "runner-shutdown-probe") in
+  let source = {|export async function run(host) {
+    await host.useSettingsSchema([{key:"order",type:"string"}]);
+    let order = [];
+    await host.subscribeEvent("theme", async (current, event) => {
+      if (event.mode === "hold") {
+        for (let i = 0; i < 100; i++) await Promise.resolve();
+      }
+      order.push(event.mode);
+      await current.updateSetting("order", order.join(","));
+      return [];
+    });
+    return [];
+  }|} in
+  let runner = success (task (Plugin_runner.start_commands ~renderers:[] ~id
+    ~grants:[Editor_command] ~source)) in
+  let services, reads, writes = Plugin_read_services.capture_editor ~id in
+  let fire value consumed =
+    Plugin_runner.fire_event ~consumed ~writes runner Event_theme_changed
+      ~args:(Json.Object ["mode", Json.String value]) services reads in
+  let order () =
+    List.find_map
+      (fun (entry, value) ->
+        if settings_key entry = "order" then Some value else None)
+      (Plugin_runner.settings_snapshot runner) in
+  let normal_ack = ref 0 in
+  let send value = fire value (fun () -> incr normal_ack) in
+  send "hold";
+  check "shutdown probe blocks its first invocation" (Plugin_runner.invoking runner);
+  List.iter send ["one"; "two"; "three"];
+  spin (fun () -> !normal_ack = 4);
+  check "queued discrete callbacks keep FIFO order"
+    (order () = Some (Json.String "hold,one,two,three"));
+  let acks = Array.make 5 0 in
+  Array.iteri (fun index mode -> fire mode (fun () -> acks.(index) <- acks.(index) + 1))
+    [|"hold"; "four"; "five"; "six"; "seven"|];
+  check "shutdown probe is busy before close" (Plugin_runner.invoking runner);
+  Plugin_runner.discard runner;
+  spin (fun () -> Array.for_all ((<) 0) acks);
+  Host.drain ();
+  check "close settles each invocation once" (Array.for_all ((=) 1) acks)
+
+let runner_start_cancellation_probe () =
+  let id = success (plugin_id "runner-start-cancel-probe") in
+  let source = {|export async function run(host) { return []; }|} in
+  let starting = Plugin_runner.start_commands ~renderers:[] ~id ~grants:[Editor_command] ~source in
+  Ui_task.cancel starting;
+  Host.drain ();
+  let registered = ref false in
+  Plugin_runner.iter_instances (fun live _ ->
+    if live = "runner-start-cancel-probe" then registered := true);
+  check "cancelling activation forgets its own runner instance" (not !registered)
+
 let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
@@ -611,6 +704,13 @@ let run path =
       (Result.is_error (sidebar_plugin code) && custom_sidebar ()))
     [surface; surface ^ projection; projection ^ surface;
      surface ^ "await host.setUiTree('reading',{type:'bad'});"];
+  let foreign =
+    "await host.registerSurface({key:'other',title:'Other',kind:'pane'});" ^
+    "await host.setUiTree('other',{type:'column',layout:'pair',children:[]});" in
+  let duplicate = "await host.registerWorkspaceProvider('ui.layout','pair',()=>[]);" in
+  List.iter (fun code ->
+    check "column layouts require a unique local registration"
+      (Result.is_error (sidebar_plugin code))) [foreign; duplicate ^ duplicate];
   let overlay body =
     let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
       "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
@@ -649,7 +749,8 @@ let run path =
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
   check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
 
-  let chrome_items = Plugin_host.portable_chrome () in
+  let chrome_items = Plugin_host.portable_chrome_items ()
+    |> List.map (fun item -> item.Plugin_host.chrome_descriptor) in
   check "eight toolbar contributions and one shortcut" (List.length chrome_items = 9);
   let toolbar, overflow = Plugin_host.toolbar_groups () in
   let keys = List.map (fun item -> Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor) in
@@ -694,6 +795,8 @@ let run path =
             (Plugin_host.portable_surfaces ()) with
     | Some surface -> surface
     | None -> failwith ("missing surface " ^ key) in
+  let after_unload = check_column_layout
+      (Option.get (surface_of "study").Plugin_host.surface_tree) in
   let surface_text surface =
     match surface.Plugin_host.surface_tree with
     | Some node -> find_text node
@@ -1084,9 +1187,21 @@ let run path =
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
+  after_unload ();
   check "unloading restores all built-in projections"
     ((tabs (), split (), canvas (), sections ()) = initial_workspace);
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+
+  let replacement = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  let popup = Plugin_host.Popup_visible.get_or_init scheduler None in
+  let selection = Some ("ui-probe", "late-popup", None) in
+  Runtime.signal_set popup selection;
+  Plugin_host.unload_command_plugin runner;
+  check "stale unload preserves the replacement popup" (Runtime.signal_get popup = selection);
+  Plugin_host.unload_command_plugin replacement;
+  check "current unload closes its popup" (Runtime.signal_get popup = None);
+  runner_shutdown_probe ();
+  runner_start_cancellation_probe ();
 
   (* A runnable invocation that spans more than one QuickJS poll slice must
      hand control back to the native mailbox between slices. Each slice is a

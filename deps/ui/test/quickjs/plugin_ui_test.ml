@@ -34,6 +34,12 @@ let () =
     (obj ["type", str "text"]) false;
   check_decode "unknown node type"
     (obj ["type", str "webview"]) false;
+  let layout_node kind layout =
+    obj ["type", str kind; "layout", layout; "children", Json.Array [||]] in
+  check_decode "column layout key" (layout_node "column" (str "tiles")) true;
+  check_decode "row does not accept layout" (layout_node "row" (str "tiles")) false;
+  check_decode "layout token cannot be authored" (layout_node "column" (str "1:1")) false;
+  check_decode "layout key is a string" (layout_node "column" (num 1.)) false;
   check_decode "unknown keys rejected"
     (obj ["type", str "text"; "content", str "x"; "style", str "evil"]) false;
   check_decode "button with callback"

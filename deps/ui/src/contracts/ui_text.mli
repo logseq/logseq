@@ -1,3 +1,4 @@
+val of_string : string -> (Moji.t, Moji.error) result
 val of_string_lossy : string -> Moji.t
 val to_string : Moji.t -> string
 val of_utf8 : string -> Moji.t

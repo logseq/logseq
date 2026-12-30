@@ -1,3 +1,4 @@
+val var_ref : string -> (string * string option) option
 val substitute : (string -> string option) -> string -> string option
 type resolution = Visiting | Resolved of string option
 val resolve_layers :

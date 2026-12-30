@@ -30,13 +30,11 @@ let popover_transition =
 let dialog_transition =
   "opacity 200ms ease-out, transform 200ms ease-out"
 
-(* cljs .ls-block motion: transform 0.3s on the base rule plus the
-   background-color 0.2s cubic-bezier of .block-highlight /
-   .ls-block.selected — merged into one shorthand on the selectable row
-   emitters. Rows that can never gain .selected use plain
-   "transform 0.3s ease". *)
+(* Native interpolates transparent through black. Switch the row fill
+   immediately, in sync with the highlight on its projected children. *)
 let block_transition =
-  "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
+  if Sys.backend_type = Sys.Native then "transform 0.3s ease"
+  else "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
 
 (* Typed prop binds — see Ui_parts.Prop. *)
 module Prop = Ui_parts.Prop
@@ -277,11 +275,11 @@ let button_recipe ?(press_feedback = Fun.id) ~has_text make ?style ?key ?gap ?ma
 
 let neutral_press = with_props [Prop.pressed_background control_pressed]
 
-let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
+let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?label_signal ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
+       ?label ?label_signal ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 (* Tones describe the outcome of an action. The host keeps the text legible

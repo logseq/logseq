@@ -1362,6 +1362,7 @@ let () =
 
   test "CLI parity display width truncates ascii cjk and combining text"
     (fun () ->
+      let truncate = Cli_text.truncate_columns ~ellipsis:Cli_platform.Symbols.ellipsis in
       let cjk = decode_uri_component "%E7%95%8C" in
       let combining_acute = decode_uri_component "%CC%81" in
       let o_umlaut = decode_uri_component "%C3%B6" in
@@ -1372,35 +1373,35 @@ let () =
       let repeat count value =
         Vec.string_concat "" (Vec.init count (fun _ -> value))
       in
-      expect_int "ascii width" 5 (Display_width.width "Hello");
-      expect_int "cjk width" 2 (Display_width.width cjk);
+      expect_int "ascii width" 5 (Cli_text.display_width "Hello");
+      expect_int "cjk width" 2 (Cli_text.display_width cjk);
       expect_equal "keep joined emoji in two columns"
         ({js|👩‍💻|js} ^ Cli_platform.Symbols.ellipsis)
-        (Display_width.truncate {js|👩‍💻xy|js} 3);
+        (truncate {js|👩‍💻xy|js} 3);
       expect_int "combining width" 1
-        (Display_width.width ("e" ^ combining_acute));
-      expect_int "latin-1 code point width" 1 (Display_width.width o_umlaut);
+        (Cli_text.display_width ("e" ^ combining_acute));
+      expect_int "latin-1 code point width" 1 (Cli_text.display_width o_umlaut);
       expect_int "latin-1 followed by ascii width" 4
-        (Display_width.width (o_umlaut ^ "abc"));
+        (Cli_text.display_width (o_umlaut ^ "abc"));
       expect_int "accented latin title width" 41
-        (Display_width.width accented_title);
+        (Cli_text.display_width accented_title);
       expect_equal "short segment" "Project Alpha"
-        (Display_width.truncate "Project Alpha" 24);
+        (truncate "Project Alpha" 24);
       expect_equal "exact ascii segment" "123456789012345678901234"
-        (Display_width.truncate "123456789012345678901234" 24);
+        (truncate "123456789012345678901234" 24);
       expect_equal "one over ascii segment"
         ("12345678901234567890123" ^ Cli_platform.Symbols.ellipsis)
-        (Display_width.truncate "1234567890123456789012345" 24);
+        (truncate "1234567890123456789012345" 24);
       expect_equal "exact cjk segment" (repeat 12 cjk)
-        (Display_width.truncate (repeat 12 cjk) 24);
+        (truncate (repeat 12 cjk) 24);
       expect_equal "one over cjk segment"
         (repeat 11 cjk ^ Cli_platform.Symbols.ellipsis)
-        (Display_width.truncate (repeat 13 cjk) 24);
+        (truncate (repeat 13 cjk) 24);
       expect_equal "accented latin title truncation"
         (decode_uri_component
            "Diese%20Vorteile%20k%C3%B6nnten%20besonders%20f%C3%BCr%20ei"
         ^ Cli_platform.Symbols.ellipsis)
-        (Display_width.truncate accented_title 40));
+        (truncate accented_title 40));
 
   test "CLI parity profile sessions aggregate repeated stages" (fun () ->
       expect_none "disabled profile" (Profile_types.create_session false);

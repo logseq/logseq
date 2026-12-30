@@ -490,6 +490,7 @@ end
 
 module Split_picker = struct
   let documents = Split_picker.documents
+  let result_label = Split_picker.result_label
 end
 
 module Str_util = struct

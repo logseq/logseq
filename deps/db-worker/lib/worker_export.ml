@@ -391,7 +391,7 @@ let archive_title_digest (title : string) : string =
 (* Truncation can leave the start of a percent escape. Only the final
    two ASCII characters can belong to an incomplete escape. *)
 let archive_stem_prefix ~max_bytes stem =
-  let prefix = Worker_text.truncate_utf8 ~max_bytes stem in
+  let prefix = Unicode.truncate_utf8 ~max_bytes stem in
   let len = String.length prefix in
   if len >= 1 && prefix.[len - 1] = '%' then String.sub prefix 0 (len - 1)
   else if len >= 2 && prefix.[len - 2] = '%' then String.sub prefix 0 (len - 2)
@@ -407,7 +407,7 @@ let archive_stem_prefix ~max_bytes stem =
 let archive_page_file ~(title : string) ~(content : string) : string * string =
   let stem = archive_page_filename_stem title in
   let budget = archive_component_byte_budget - String.length archive_markdown_extension in
-  if Worker_text.truncate_utf8 ~max_bytes:budget stem = stem then
+  if Unicode.truncate_utf8 ~max_bytes:budget stem = stem then
     ("pages/" ^ stem ^ archive_markdown_extension, content)
   else
     (* Ordinary stems keep literal hyphens and escape every percent sign.

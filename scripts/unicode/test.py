@@ -8,7 +8,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-UI = ROOT / "deps/ui/src/shared"
+UI = ROOT / "deps/ui/src"
 WORKER = ROOT / "deps/db-worker"
 
 
@@ -18,8 +18,8 @@ def build_sources(root, target, seeds, steps):
     native = target == "native"
     sources = [
         HERE / "contracts.ml", ROOT / "deps/ui/test/unicode_edits.ml",
-        UI / target / "ui_text.ml", UI / "ui_text.mli",
-        UI / "ui_unicode.ml", UI / "ui_unicode.mli",
+        UI / "contracts" / target / "ui_text.ml", UI / "contracts/ui_text.mli",
+        UI / "shared/ui_unicode.ml", UI / "shared/ui_unicode.mli",
         WORKER / "runtime" / ("native" if native else "melange") / "unicode.ml",
         WORKER / "spec/platform/unicode.mli", WORKER / "runtime/unicode_common.ml",
         WORKER / "lib/worker_text.ml", WORKER / "lib/gp_utf8.ml",
@@ -43,8 +43,9 @@ def check_types(root, compiler, package):
     root = root / compiler
     root.mkdir()
     flags = [compiler, "-alert", "@unicode_unit", "-I", ".", "-I", include]
-    for interface in ("ui_text.mli", "ui_unicode.mli"):
-        shutil.copyfile(UI / interface, root / interface)
+    for source in (UI / "contracts/ui_text.mli", UI / "shared/ui_unicode.mli"):
+        interface = source.name
+        shutil.copyfile(source, root / interface)
         subprocess.run([*flags, "-c", interface], cwd=root, check=True)
     probe = root / "units.ml"
     cmd = [*flags, "-i", probe]

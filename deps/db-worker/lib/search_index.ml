@@ -99,8 +99,7 @@ module U16 = struct
         in
         scan ()
 
-  (* Only materialize the snippet, even for long native titles. Preserve
-     split surrogate units until to_string applies the replacement policy. *)
+  (* Only materialize the snippet, even for long native titles. *)
   let sub_utf8 text total start len =
     let cursor = Worker_text.make_unit_cursor text in
     for _ = 1 to start do ignore (Worker_text.next_unit cursor) done;
@@ -542,9 +541,9 @@ let lowercase_contains text needle =
   else Ns_util.str_contains (Unicode.lowercase text) needle
 
 (* Prefer longer terms. Ties keep query order, even when casing expands a term. *)
-let select_matches ~needle terms =
+let select_matches ?(normalize = Unicode.lowercase) ~needle terms =
   let select selected term =
-    let len, index_of = needle (Unicode.lowercase term) in
+    let len, index_of = needle (normalize term) in
     let rec loop from =
       match index_of from with
       | None -> selected
@@ -558,35 +557,63 @@ let select_matches ~needle terms =
   List.stable_sort (fun a b -> compare (Fz.utf16_length b) (Fz.utf16_length a)) terms
   |> List.fold_left select []
 
-let select_unicode_matches text_lc terms =
-  select_matches terms ~needle:(fun lowered ->
+let select_unicode_matches ?normalize text_lc terms =
+  select_matches ?normalize terms ~needle:(fun lowered ->
       let units = U16.of_string lowered in
       Array.length units, U16.index_of text_lc units)
 
-let find_matches text terms =
-  (* Order before projection: distinct hits can cover the same source scalar. *)
+let snippet_term ~remove_accents term =
+  if ascii_only term then String.lowercase_ascii term
+  else
+    (* A JS query may start or end in the middle of a surrogate pair. *)
+    let partial =
+      not Worker_text.native_utf8_strings
+      && (Worker_text.low (Char.code term.[0])
+          || Worker_text.high (Char.code term.[String.length term - 1]))
+    in
+    if partial then Unicode.lowercase term
+    else fst (Unicode.search_mapped ~remove_accents term)
+
+let snippet_matches ~remove_accents text terms =
+  let normalize = snippet_term ~remove_accents in
+  (* Window selection uses original positions, even when normalization reorders marks. *)
   let by_position = List.stable_sort (fun a b -> compare a.idx b.idx) in
   if ascii_only text then
-    (* Scan ASCII titles in place. A non-ASCII term like K can lowercase to ASCII. *)
-    select_matches terms ~needle:(fun lowered ->
+    select_matches ~normalize terms ~needle:(fun lowered ->
         String.length lowered, index_of_ascii_lowercase text lowered)
     |> by_position
   else
-    let text_lc = lowercase_units text in
-    let hits = select_unicode_matches text_lc terms |> by_position in
-    if hits = [] || Unicode.js_length text = Array.length text_lc then hits
-    else
-      let source_range = Unicode.lowercase_source_range text in
-      (* A JS query may match just one surrogate. Moji projects scalar boundaries. *)
-      let splits_pair i = i > 0 && Worker_text.scalar_width text_lc (i - 1) = 2 in
-      List.map (fun m ->
-          let first = if splits_pair m.idx then m.idx - 1 else m.idx in
-          let last = if splits_pair m.mend then m.mend + 1 else m.mend in
-          let idx, mend = source_range (first, last) in
-          { m with idx; mend }) hits
+    let key, source_range = Unicode.search_mapped ~remove_accents text in
+    let units = U16.of_string key in
+    let splits_pair i = i > 0 && Worker_text.scalar_width units (i - 1) = 2 in
+    select_unicode_matches ~normalize units terms
+    |> List.map (fun m ->
+           let first = if splits_pair m.idx then m.idx - 1 else m.idx in
+           let last = if splits_pair m.mend then m.mend + 1 else m.mend in
+           let idx, mend = source_range (first, last) in
+           { m with idx; mend })
+    |> by_position
 
-(* Only the final splices share a range. Window selection and scoring need
-   every term, even when two lowercase hits cover one original scalar. *)
+(* The index does not fold every mark Moji folds. An earlier folded
+   spelling must not displace an exact match from the preview window. *)
+let find_matches ~remove_accents text terms =
+  let exact = snippet_matches ~remove_accents:false text terms in
+  if not remove_accents || List.length exact = List.length terms then exact
+  else
+    let missing =
+      List.filter (fun term ->
+          not (List.exists (fun m -> m.term = term) exact)
+          && snippet_term ~remove_accents:true term <> "") terms
+    in
+    if missing = [] then exact
+    else
+      let folded =
+        snippet_matches ~remove_accents:true text missing
+        |> List.filter (fun m -> not (List.exists (overlap_match m) exact))
+      in
+      List.merge (fun a b -> compare a.idx b.idx) exact folded
+
+(* Merge overlapping source spans only when emitting markers. *)
 let highlight_ranges matches =
   List.fold_left
     (fun ranges m ->
@@ -597,6 +624,12 @@ let highlight_ranges matches =
       | _ -> m :: ranges)
     [] matches
 
+let snippet_slice units start len =
+  let stop = min (Array.length units) (start + len) in
+  let start = if start < stop && Worker_text.low units.(start) then start + 1 else start in
+  let stop = if stop > start && Worker_text.high units.(stop - 1) then stop - 1 else stop in
+  U16.sub_string units start (stop - start)
+
 let snippet_window slice idx window_len =
   let before = min idx (window_len / 2) in
   let units = slice (idx - before) (before + window_len) in
@@ -605,20 +638,16 @@ let snippet_window slice idx window_len =
     else if List.mem units.(i) query_break_units then i + 1
     else after_break (i - 1)
   in
-  U16.sub_string units (after_break (before - 1)) window_len
+  snippet_slice units (after_break (before - 1)) window_len
 
-let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped =
-    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
-  in
-  (* find-matches must see the clipped *string*: cljs clips the string
-     then indexes it, so work on the clipped text's own unit array. *)
-  let clipped_s = U16.to_string clipped in
+let highlight_terms ~remove_accents text terms max_len =
+  let clipped_s = Unicode.truncate_utf8 ~max_units:max_len ~max_bytes:max_int text in
   (* highlight_ranges consumes ascending matches by prepending, so reversing
      its result emits ranges in input order. *)
-  let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
+  let ranges = find_matches ~remove_accents clipped_s terms |> highlight_ranges |> List.rev in
   if ranges = [] then clipped_s
   else begin
+    let clipped = U16.of_string clipped_s in
     let marker_len = Array.length hl_start_u + Array.length hl_end_u in
     let out_len = Array.length clipped + (List.length ranges * marker_len) in
     let out = Array.make out_len 0 in
@@ -637,9 +666,6 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
     if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
     U16.to_string out
   end
-
-let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
-  highlight_terms_u (U16.of_string text) terms max_len
 
 let count_byte_substring (text : string) (needle : string) : int =
   let n = String.length needle and len = String.length text in
@@ -678,10 +704,11 @@ let strip_edge_dots (s : string) : string =
   let n' = if n - i0 >= 3 && String.sub s (n - 3) 3 = "..." then n - 3 else n in
   String.sub s i0 (n' - i0)
 
-let ensure_highlighted_snippet (snippet : string option) (title : string option)
+let ensure_highlighted_snippet ?(remove_accents = false) (snippet : string option) (title : string option)
     (q : string) : string option =
   let base = match snippet with Some s -> Some s | None -> title in
   let text = match title with Some t -> Some t | None -> snippet in
+  let highlight_terms = highlight_terms ~remove_accents in
   let terms = query_to_terms q in
   let expect_highlight_num = if List.length terms > 2 then 2 else List.length terms in
   match base with
@@ -704,7 +731,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         let text' = Option.map strip_highlight_markers text in
         let matches =
           match text' with
-          | Some t -> find_matches t terms
+          | Some t -> find_matches ~remove_accents t terms
           | None -> []
         in
         (match text', matches with
@@ -718,7 +745,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  U16.length text, U16.sub_u text, U16.ends_with text
              in
              let window = snippet_window units in
-             let slice start len = U16.to_string (units start len) in
+             let slice start len = snippet_slice (units start len) 0 len in
              let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
@@ -1788,7 +1815,7 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         let result_title = block_result_title result_title_block in
         let display_title =
           if opts.opt_enable_snippet then
-            ensure_highlighted_snippet r.snippet result_title q
+            ensure_highlighted_snippet ~remove_accents:opts.opt_remove_accents r.snippet result_title q
           else if page_or_obj then result_title
           else match r.snippet with Some s -> Some s | None -> result_title
         in

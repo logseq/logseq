@@ -74,6 +74,10 @@ type job =
   ; delete_ : bool }
 
 let repo_enabled : (string, unit) Hashtbl.t = Hashtbl.create 8
+(* Native drains run on timer threads. Serialize queue publication with
+   disabling so a drain that started while enabled cannot publish new jobs
+   after [set_enabled false] has cleared pending mirror work. *)
+let state_mutex = Mutex.create ()
 
 let queued_page_jobs : (string, db * (entity_id, job) Hashtbl.t) Hashtbl.t =
   Hashtbl.create 8
@@ -111,7 +115,7 @@ let normalize_file_stem (s : string) : string option =
   let s =
     (* The old atomic writer admitted 210 bytes before ".md" and its
        42-byte temporary suffix. Keep existing names and the UTF-16 cap. *)
-    Worker_text.truncate_utf8 ~max_units:max_file_stem_length ~max_bytes:210 s
+    Unicode.truncate_utf8 ~max_units:max_file_stem_length ~max_bytes:210 s
   in
   if str_blank s || reserved_windows_device_name s then None else Some s
 
@@ -372,16 +376,19 @@ let expand_collision_page_ids ~(db_before : db) ~(db_after : db)
 (* ---------- enabled / platform ---------- *)
 
 let set_enabled repo enabled_ =
-  if enabled_ then Hashtbl.replace repo_enabled repo ()
-  else begin
-    (match Hashtbl.find_opt flush_timers repo with
-     | Some t -> Timers.clear t
-     | None -> ());
-    Hashtbl.remove repo_enabled repo;
-    Hashtbl.remove queued_page_jobs repo;
-    Hashtbl.remove flush_timers repo
-  end;
-  ()
+  Mutex.lock state_mutex;
+  Fun.protect
+    ~finally:(fun () -> Mutex.unlock state_mutex)
+    (fun () ->
+      if enabled_ then Hashtbl.replace repo_enabled repo ()
+      else begin
+        (match Hashtbl.find_opt flush_timers repo with
+         | Some t -> Timers.clear t
+         | None -> ());
+        Hashtbl.remove repo_enabled repo;
+        Hashtbl.remove queued_page_jobs repo;
+        Hashtbl.remove flush_timers repo
+      end)
 
 let enabled repo = Hashtbl.mem repo_enabled repo
 
@@ -942,12 +949,28 @@ let handle_tx_report repo (report : tx_report) (opts : opts)
           affected
       in
       if opts.defer then begin
-        List.iter queue_job jobs;
-        schedule_flush repo opts;
-        Db_worker_effect.pure
-          (Wire.Map
-             [ (Wire.Keyword "status", Wire.Keyword "queued");
-               (Wire.Keyword "count", Wire.Int (List.length jobs)) ])
+        Mutex.lock state_mutex;
+        let queued =
+          Fun.protect
+            ~finally:(fun () -> Mutex.unlock state_mutex)
+            (fun () ->
+              if enabled repo then begin
+                List.iter queue_job jobs;
+                schedule_flush repo opts;
+                true
+              end else false)
+        in
+        if queued then
+          Db_worker_effect.pure
+            (Wire.Map
+               [ (Wire.Keyword "status", Wire.Keyword "queued");
+                 (Wire.Keyword "count", Wire.Int (List.length jobs)) ])
+        else
+          Db_worker_effect.pure
+            (Wire.Map
+               [ (Wire.Keyword "status", Wire.Keyword "skipped");
+                 (Wire.Keyword "reason",
+                  Wire.Keyword "disabled-or-unsupported") ])
       end else
         Db_worker_effect.map (fun rs -> Wire.Array rs)
           (Db_worker_effect.all (List.map run_job jobs))

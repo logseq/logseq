@@ -172,7 +172,7 @@ let () =
     let lone_low = Js.String.fromCharCode 0xdc00 in
     List.iter
       (fun text ->
-         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+         Fest.equal (Unicode.utf8_length text) (buffer_utf8_length text) Fest.expect)
       [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
@@ -1466,6 +1466,11 @@ let () =
     ; "sync-apply", (fun conn f -> ignore (Sync_replay.batch_transact_with_temp_conn_impl conn [] f ())) ]
 
 let () =
+  Fest.test "Nodes folds accents in indexed body text only for folded lookup" (fun () ->
+      let body = {js|Body Café|js} in
+      Fest.expect |> Fest.equal (Search_index.search_index_normalize body) "Body Cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize true body) "body cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize false body) {js|body café|js});
   let marked s = Search_index.snippet_highlight_start ^ s ^ Search_index.snippet_highlight_end in
   List.iter
     (fun (name, title, query, expected) ->

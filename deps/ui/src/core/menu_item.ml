@@ -79,7 +79,7 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) ?(disabled_signals = []) 
     let label = I18n.t "ui/more-actions" in
     if compact then
       Ui_components.button ~text:"" ?text_signal:None ?icon:None ?icon_signal:None
-        ?icon_placement:None ~label ~size:`sm
+        ?icon_placement:None ~label ?label_signal:None ~size:`sm
     else
       Ui_components.icon_button ~icon:(Icons.name_ref "dots") ?icon_signal:None
         ?icon_placement:None ~label ?label_signal:None ~size:`icon

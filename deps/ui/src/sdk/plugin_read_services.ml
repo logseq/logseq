@@ -59,6 +59,24 @@ let property_name id key =
     else key
   else property_prefix id ^ key
 
+(* Built-in classes that are structural/private or hidden from nodes and cannot
+   be attached or detached via generic block-tag mutations (mirrors
+   logseq.db.frontend.class). *)
+let private_built_in_tag cls =
+  let built_in = Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true) in
+  let hidden_from_node =
+    Wire.get cls "logseq.property.class/hide-from-node" = Some (Wire.Bool true)
+  in
+  (built_in && hidden_from_node) ||
+  match Wire.get cls "db/ident" with
+  | Some (Wire.Keyword ident) | Some (Wire.String ident) ->
+      List.mem ident
+        [ "logseq.class/Root"; "logseq.class/Page"; "logseq.class/Property";
+          "logseq.class/Tag"; "logseq.class/Asset"; "logseq.class/Journal";
+          "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation";
+          "logseq.class/Comments"; "logseq.class/Comment" ]
+  | _ -> false
+
 let find_tag repo identity =
   let open Promise_ext in
   let lookup = Sdk_util.get_by_id_for_repo repo in
@@ -383,6 +401,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
           | Some property_type, Some property ->
               let compatible = match property_type, Wire.get property "logseq.property/type" with
                 | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | "number", Some (Wire.Keyword "datetime") -> true
                 | _, declared -> declared = Some (Wire.kw property_type) in
               if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
@@ -574,9 +593,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         | Block_tag (target, identity, add) ->
             let* block, block_uuid = get target in
             let* cls = tag identity in
-            if Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true)
-              && Wire.get cls "logseq.property/public?" <> Some (Wire.Bool true)
-            then stop Unsupported;
+            if private_built_in_tag cls then stop Unsupported;
             let tid = eid cls in
             let* () = if not add then Js.Promise.resolve () else
               let* verdict = Runtime.invoke3 "thread-api/validate-block-tag"
@@ -626,11 +643,12 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword "node"), Number_value n when entity_id && Float.floor n = n
-                  && n > 0. && n <= 2147483647. -> Wire.Int (int_of_float n)
+              | Some (Wire.Keyword ("node" | "date" | "asset")), Number_value n
+                  when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
+                    Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
               | Some (Wire.Keyword ("default" | "string" | "url" | "json")), Text_value _
-              | Some (Wire.Keyword "number"), Number_value _
+              | Some (Wire.Keyword ("number" | "datetime")), Number_value _
               | Some (Wire.Keyword "checkbox"), Checkbox_value _ -> fst (property_value value)
               | _ -> stop Unsupported in
             let args = [Wire.Uuid block_uuid; Wire.kw ident] in

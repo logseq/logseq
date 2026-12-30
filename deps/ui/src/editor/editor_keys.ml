@@ -579,12 +579,10 @@ let link_at_caret buf pos =
         | o when o < 0 -> None
         | o -> (
             let p_open = index_from "](" o in
-            if p_open >= 0 && pos <= index_from ")" p_open + 1 then
-              let c = index_from ")" (p_open + 2) in
-              if c >= 0 then
-                Some (String.sub buf (p_open + 2) (c - p_open - 2))
-              else None
-            else None)
+            if p_open < 0 then None else
+            match Str_util.markdown_destination buf (p_open + 2) with
+            | Some (url, stop) when pos <= stop + 1 -> Some url
+            | _ -> None)
       in
       match md with
       | Some u when u <> "" -> Some (`Url u)
@@ -657,7 +655,7 @@ let insert_link_model (m : Edit_model.t) =
   let selected = String.sub m.source lo (hi - lo) in
   let content, forward =
     if selected = "" then "[]()", 1
-    else if A.is_url selected then "[](" ^ selected ^ ")", 1
+    else if A.is_url selected then Str_util.markdown_link ~label:"" selected, 1
     else "[" ^ selected ^ "]()", String.length selected + 3
   in
   let updated = Edit_model.splice m lo hi content in
@@ -708,20 +706,18 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
       else
         Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
         Vertical_inside
-    else if up && first then (
-      let target = A.arrow_nav ~model:m uuid true in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
-    else if (not up) && last then (
-      let target = A.arrow_nav ~model:m uuid false in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
+    else if (if up then first else last) then (
+      let m = Edit_model.clear_vertical_goal m in
+      match A.arrow_nav ~model:m uuid up with
+      | Some (A.Arrow_nav_block target) -> m, Vertical_navigate target
+      | Some (A.Arrow_nav_title target) -> m, Vertical_title target
+      | None when Option.exists (fun e -> e.S.uuid = uuid) (S.editing ()) ->
+          (* At the outer edge, stay in the editor and move to the buffer
+             boundary. A property control or footer takes focus instead. *)
+          let caret = if up then 0 else String.length m.source in
+          if m.caret = caret then m, Vertical_noop
+          else Edit_model.select m ~anchor:caret ~focus:caret, Vertical_inside
+      | None -> m, Vertical_noop)
     else
       Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
       Vertical_inside
@@ -2248,7 +2244,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
-          when (text = {js|【|js} || text = {js|（|js})
+          when m0.Edit_model.markup && (text = {js|【|js} || text = {js|（|js})
                && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
             let lo, hi = A.sel_span_of m0 in
             if String.trim (String.sub m0.source lo (hi - lo)) = "" then
@@ -2274,7 +2270,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let m' = match ev with
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
           when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
-               && Popups_state.accepts_fullwidth_ref () ->
+               && Popups_state.accepts_fullwidth_ref ()
+               && m0.Edit_model.markup ->
             let insert_end = fst (A.sel_span_of m0) + String.length text in
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in

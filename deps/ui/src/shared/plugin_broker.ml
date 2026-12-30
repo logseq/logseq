@@ -191,7 +191,7 @@ let open_session ?(renderers = []) broker plugin capabilities =
     { broker; plugin; capabilities; closed = false; invocations = [];
       registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0; hidden_panes = Hashtbl.create 4;
       query_windows = Hashtbl.create 4; macro_trees = []; renderers;
-      settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
+      settings_schema = []; settings_values = []; events = [] }
   in
   live_sessions := session :: !live_sessions;
   session
@@ -237,18 +237,6 @@ let surface_tree t session ~key =
   match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
   | Some (_, tree) -> tree
   | None -> None
-
-let session_renderers _t session = session.renderers
-
-let macro_tree _t session ~key =
-  match List.find_opt (fun (stored, _) -> stored = key) session.macro_trees with
-  | Some (_, node) -> Some node
-  | None -> None
-
-let renderer_token_valid token =
-  let body = if String.length token > 0 && token.[0] = ':' then String.sub token 1 (String.length token - 1) else token in
-  String.length body >= 1 && String.length body <= 64
-  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') body
 
 let renderer_matches token name arguments =
   if String.length token > 0 && token.[0] = ':' then
@@ -405,22 +393,27 @@ let write_setting session key value =
             Ui_services.log_error ("Failed to persist plugin setting", error);
             Error Runtime_failure
 
-(* resolved settings for host UI: every schema key with its effective
-   value (written value or declared default) *)
+let register_settings session schema =
+  let stored = !settings_load_hook session.plugin in
+  let resolve entry =
+    let key = settings_key entry in
+    let value = match List.assoc_opt key stored with
+      | Some value when valid_setting_value entry value -> Some value
+      | Some _ ->
+          Printf.eprintf "[plugin:%s] incompatible persisted setting: %s\n%!"
+            (plugin_id_value session.plugin) key;
+          settings_default entry
+      | None -> settings_default entry in
+    Option.map (fun value -> key, value) value in
+  session.settings_values <- List.filter_map resolve schema;
+  session.settings_schema <- schema
+
+(* The manager also exposes unset keys so users can supply their first value. *)
 let settings_snapshot t session =
   require_owner t session;
-  List.filter_map (fun entry ->
-    let key = settings_key entry in
-    match List.assoc_opt key session.settings_values with
-    | Some value -> Some (entry, value)
-    | None -> (
-        match settings_default entry with
-        | Some value -> Some (entry, value)
-        (* schema entries without a default still render: the manager UI
-           must expose a control for every declared setting, otherwise an
-           unset setting is unreachable *)
-        | None -> Some (entry, Json.Null)))
-    session.settings_schema
+  List.map (fun entry ->
+    entry, Option.value (List.assoc_opt (settings_key entry) session.settings_values)
+      ~default:Json.Null) session.settings_schema
 
 let write_setting_host t session key value =
   require_owner t session;
@@ -463,15 +456,21 @@ let remote_image_grant session source =
         if matching = [] then None else Some (List.exists Fun.id matching)
 
 exception Invalid_image
+exception Unregistered_layout
+
+let column_layout session key =
+  List.find_map (function
+    | `Column_layout, (registered, callback) when key = registered -> Some callback
+    | _ -> None) session.providers
 
 (* Images are validated where the tree enters the host because the wire
    tree itself cannot express the plugin's network grant. The accepted
    tree carries only the resulting private-connection bit; the renderer
    forwards that bit to the platform image loader, which therefore never
    has to trust a plugin-supplied policy field. *)
-let rec authorize_images session node =
+let rec authorize_tree session node =
   let open Plugin_ui in
-  let children values = Array.map (authorize_images session) values in
+  let children values = Array.map (authorize_tree session) values in
   match node with
   | Image image ->
       (match remote_image_grant session image.image_source with
@@ -486,11 +485,16 @@ let rec authorize_images session node =
   | Button record -> Button { record with children = children record.children }
   | Overlay record -> Overlay { record with children = children record.children }
   | Grid record -> Grid { record with children = children record.children }
-  | Column record -> Column { record with children = children record.children }
+  | Column record ->
+      let layout = Option.map (fun key ->
+        match column_layout session key with
+        | Some callback -> layout_token callback
+        | None -> raise Unregistered_layout) record.layout in
+      Column { record with layout; children = children record.children }
   | Row record -> Row { record with children = children record.children }
-  | Aligned record -> Aligned { record with child = authorize_images session record.child }
-  | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
-  | Scroll record -> Scroll { record with child = authorize_images session record.child }
+  | Aligned record -> Aligned { record with child = authorize_tree session record.child }
+  | Hoverable record -> Hoverable { record with child = authorize_tree session record.child }
+  | Scroll record -> Scroll { record with child = authorize_tree session record.child }
   | Canvas record ->
       Canvas
         { record with
@@ -498,7 +502,7 @@ let rec authorize_images session node =
             Array.map
               (function
                 | Canvas_node child ->
-                    Canvas_node { child with child = authorize_images session child.child }
+                    Canvas_node { child with child = authorize_tree session child.child }
                 | Canvas_path _ as path -> path)
               record.children }
   | Rich_text { runs } ->
@@ -514,9 +518,9 @@ let rec authorize_images session node =
                 | (Inline_text _ | Inline_link _) as run -> run)
               runs }
   | Drop_target target ->
-      Drop_target { target with target_child = authorize_images session target.target_child }
+      Drop_target { target with target_child = authorize_tree session target.target_child }
   | Drag_source source ->
-      Drag_source { source with source_child = authorize_images session source.source_child }
+      Drag_source { source with source_child = authorize_tree session source.source_child }
   | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
@@ -895,7 +899,7 @@ let remote_media_url url =
 (* Tree media walks. The first collects the distinct remote sources the
    player would stream; the second rewrites them to their validated final
    redirect targets after brokered resolution. Both mirror the recursion of
-   authorize_images exactly — every container carrying children appears in
+   authorize_tree exactly — every container carrying children appears in
    all three or a media node nested there would escape the policy. *)
 let rec collect_media_sources acc node =
   let open Plugin_ui in
@@ -1151,6 +1155,7 @@ let service t invocation request =
         if not session.registering then Error Unsupported
         else if not (valid_surface_key key) ||
                 (match kind with
+                 | `Column_layout -> Option.is_some (column_layout session key)
                  | `Sidebar -> has_sidebar session
                  | `Layout | `Tab | `Answer_footer -> List.mem_assoc kind session.providers)
         then Error Invalid_request
@@ -1200,8 +1205,10 @@ let service t invocation request =
         match Plugin_ui.decode tree with
         | Error error -> Error error
         | Ok node -> (
-            try Ok (authorize_images session node)
-            with Invalid_image -> Error Plugin_ui.Invalid_url)
+            try Ok (authorize_tree session node)
+            with
+            | Invalid_image -> Error Plugin_ui.Invalid_url
+            | Unregistered_layout -> Error (Plugin_ui.Invalid_field "layout"))
       in
       let store node =
         (* A hide supersedes an in-flight publication before the queued
@@ -1314,23 +1321,14 @@ let service t invocation request =
       let result =
         if not session.registering then Error Unsupported
         else if session.settings_schema <> [] then Error Invalid_request
-        else begin
-          session.settings_schema <- schema;
-          Ok Settings_schema_registered
-        end in
+        else match register_settings session schema with
+          | () -> Ok Settings_schema_registered
+          | exception error ->
+              Ui_services.log_error ("Failed to load plugin settings", error);
+              Error Runtime_failure in
       Ui_task.resolve result
   | Get_settings ->
-      let session = invocation.session in
-      let resolved = List.filter_map (fun entry ->
-        let key = settings_key entry in
-        match List.assoc_opt key session.settings_values with
-        | Some value -> Some (key, value)
-        | None -> (
-            match settings_default entry with
-            | Some value -> Some (key, value)
-            | None -> None))
-        session.settings_schema in
-      Ui_task.resolve (Ok (Settings (Json.Object resolved)))
+      Ui_task.resolve (Ok (Settings (Json.Object invocation.session.settings_values)))
   | Update_setting (key, value) ->
       Ui_task.resolve (write_setting invocation.session key value)
   | Navigate target -> (
