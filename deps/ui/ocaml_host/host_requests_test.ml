@@ -8724,6 +8724,20 @@ let () =
     (first == layout text);
   print_endline "native large inactive editor layout cache: OK"
 
+let () = with_test_entry (fun () ->
+  let owns id class_name attrs =
+    let target = Ui_dom_native.el_of (Js.Json.JObject [
+      "id", Js.Json.JString id; "class", Js.Json.JString class_name;
+      "attrs", Js.Json.JObject attrs]) in
+    Editor_keys.source_owns_shortcuts (Some target)
+  in
+  check "Text block lost its shortcuts" (not (owns "edit-block-text" "ed-input" []));
+  check "Source block leaked shortcuts"
+    (owns "edit-block-code" "ed-input" ["data-native-code-editor", Js.Json.JString "true"]);
+  check "Query textarea leaked shortcuts"
+    (owns "query-source-editor-query" "CodeMirror" []);
+  print_endline "native shortcut ownership: OK")
+
 let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
     ["node-id",Js.Json.JNumber (float id); "class",Js.Json.JString "container wrapper"] ) in

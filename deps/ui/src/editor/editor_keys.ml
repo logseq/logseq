@@ -345,8 +345,11 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
         in
         Some result
 
-let source_editor target =
-  closest ".CodeMirror, .code-editor, [data-native-code-editor]" target <> None
+let source_editor = function
+  | Some target when Ui_services.env_native_block_controls ()
+                     && String.starts_with ~prefix:"edit-block-" (target.Ui_services.id ()) ->
+      target.Ui_services.attr "data-native-code-editor" = Some "true"
+  | target -> closest ".CodeMirror, .code-editor, [data-native-code-editor]" target <> None
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
