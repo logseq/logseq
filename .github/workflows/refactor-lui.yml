@@ -317,8 +317,8 @@ jobs:
         if: steps.sci-cache.outputs.cache-hit == 'true'
         run: echo "LOGSEQ_SHARED_QUERY_SCI=1" >> "$GITHUB_ENV"
 
-      # Refresh stale baselines at most once per day per toolchain, not
-      # once per commit. Dune validates changed inputs on every run.
+      # Dune validates changed inputs on every run. PRs can read the base
+      # branch's daily baseline; their own writes stay scoped to the merge ref.
       - &select-baseline
         name: Select incremental build baseline
         id: baseline
@@ -396,7 +396,7 @@ jobs:
 
       - &save-sdk
         name: Save QuickJS build cache
-        if: github.event_name == 'push' && env.SUITE == 'sdk' && steps.sdk-cache.outputs.cache-hit != 'true'
+        if: env.SUITE == 'sdk' && steps.sdk-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: *sdk-paths
@@ -409,17 +409,17 @@ jobs:
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && (env.SUITE == 'contracts' || (runner.os == 'macOS' && env.SUITE == 'native'))
+        if: steps.build-cache.outputs.cache-hit != 'true' && (env.SUITE == 'contracts' || (runner.os == 'macOS' && env.SUITE == 'native'))
         with:
           path: *build-paths
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
       - name: Collect the compiled evaluator on a cache miss
-        if: github.event_name == 'push' && matrix.suite == 'contracts' && steps.sci-cache.outputs.cache-hit != 'true'
+        if: &publish-sci matrix.suite == 'contracts' && steps.sci-cache.outputs.cache-hit != 'true'
         run: cp deps/db-worker/_build/default/sci/query_sci.js deps/db-worker/sci/desktop_query_sci.js
 
       - name: Publish the evaluator for all suites
-        if: github.event_name == 'push' && matrix.suite == 'contracts' && steps.sci-cache.outputs.cache-hit != 'true'
+        if: *publish-sci
         uses: actions/cache/save@v5
         with:
           path: deps/db-worker/sci/desktop_query_sci.js
@@ -431,8 +431,11 @@ jobs:
           pnpm exec playwright install --with-deps chromium &
           browser_pid=$!
           pnpm gulp:build
+          (cd deps/ui && opam exec -- dune build js_app) &
+          ui_pid=$!
           pnpm db-worker:build
           node --test scripts/test/logseq/db-worker-node-startup.test.mjs
+          wait "$ui_pid"
           pnpm ui:build
           wait "$browser_pid"
 
@@ -484,14 +487,16 @@ jobs:
             _build/default/test/test_worker_native.exe
             _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
             _build/default/test/native/test_search_native.exe
-            _build/default/test/native/test_db_sync_sim_native.exe test "history-|^editor-|^merge-node-reference$"
           ) &
           worker=$!
+          (cd deps/db-worker && _build/default/test/native/test_db_sync_sim_native.exe test "history-|^editor-|^merge-node-reference$") &
+          sync_sim=$!
           cd deps/ui
           node _build/default/test/ui_test/test/test_main.js
           fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
           SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
           wait "$worker"
+          wait "$sync_sim"
 
       - name: Check new Unicode operations and lint fixtures
         if: matrix.suite == 'contracts'
@@ -526,11 +531,22 @@ jobs:
         if: matrix.suite == 'contracts'
         run: |
           (cd deps/db-worker && opam exec -- dune build @test/test_node &&
-            node --test _build/default/test/test_node/test/test_worker_melange.js)
+            node --test _build/default/test/test_node/test/test_worker_melange.js) &
+          worker=$!
           (cd deps/ui && opam exec -- dune runtest test/contracts &&
             opam exec -- dune build @test/melange &&
             opam exec -- node ../../core_plugins/test-web.mjs &&
             node _build/default/test/ui_test/test/test_main.js)
+          wait "$worker"
+
+      - name: Compile Linux release targets in parallel
+        if: matrix.suite == 'package'
+        run: |
+          python3 deps/db-worker/scripts/build_metadata.py --repo-root . deps/db-worker/bin/build_metadata.ml
+          (cd deps/db-worker && opam exec -- dune build --profile release bin/main.exe) &
+          worker=$!
+          (cd deps/ui && opam exec -- dune build --profile release ocaml_host/logseq_native.exe)
+          wait "$worker"
 
       - name: Check bundled image runtimes
         if: matrix.suite == 'package'
@@ -555,7 +571,7 @@ jobs:
           test -s "$bundle/Resources/licenses/libwebp/LICENSE"
 
       - name: Save incremental Linux release build
-        if: github.event_name == 'push' && matrix.suite == 'package' && steps.release-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'package' && steps.release-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: *build-paths
