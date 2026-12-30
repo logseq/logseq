@@ -22,6 +22,7 @@ import {
   isIdleSyncStatus,
   isSettledSyncStatus,
   journalStressPageNames,
+  missingJournalPageNames,
   mutableStressPageNames,
   offlineTodayJournalClientCount,
   operationNames,
@@ -1087,4 +1088,10 @@ test("final page history validation prefers never-deleted journal pages", () => 
 
   const noJournals = parseArgs(["--journal-pages", "0"]);
   assert.deepEqual(finalPageHistoryValidationPages(noJournals), [noJournals.page]);
+});
+
+test("journal completeness compares lowercase persisted page names", () => {
+  const pages = ["Jan 1st, 2021", "Jan 2nd, 2021", "Jan 3rd, 2021"];
+  assert.deepEqual(missingJournalPageNames([["jan 1st, 2021"], ["jan 3rd, 2021"]], pages), ["Jan 2nd, 2021"]);
+  assert.deepEqual(missingJournalPageNames(null, pages), pages);
 });

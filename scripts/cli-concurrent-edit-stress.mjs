@@ -1575,6 +1575,15 @@ export function journalStressPageNames(opts) {
   return stressPageNames(opts).slice(1 + opts.extraPages);
 }
 
+export function missingJournalPageNames(rows, pageNames) {
+  const present = new Set(
+    (Array.isArray(rows) ? rows : [])
+      .flat()
+      .filter((value) => typeof value === "string"),
+  );
+  return pageNames.filter((page) => !present.has(page.toLowerCase()));
+}
+
 export function seededPropertyNames(count) {
   return Array.from({ length: count }, (_, index) => `cli-seed-prop-${String(index + 1).padStart(2, "0")}`);
 }
@@ -2863,6 +2872,38 @@ async function validateFinalPageHistory(client) {
   }
 }
 
+async function validateFinalJournalCompleteness(client) {
+  const pages = journalStressPageNames(client.opts);
+  if (pages.length === 0) {
+    return;
+  }
+  const missing = [];
+  for (let start = 0; start < pages.length; start += 100) {
+    const batch = pages.slice(start, start + 100);
+    const names = batch.map((page) => ednString(page.toLowerCase())).join(" ");
+    const query = `[:find ?n :where [?p :block/name ?n] [(contains? #{${names}} ?n)]]`;
+    const response = await runCli(
+      client.opts,
+      ["query", "--graph", client.opts.graph, "--query", query],
+      { op: "final-journal-completeness", client: client.opts.clientName, batchStart: start },
+    );
+    if (!response.ok) {
+      throw new Error(`Final journal completeness query failed for ${client.opts.graph} on ${client.opts.clientName}`);
+    }
+    missing.push(...missingJournalPageNames(response.parsed?.data?.result, batch));
+  }
+  logEvent(client.opts, {
+    event: "final-journal-completeness",
+    level: missing.length === 0 ? "info" : "error",
+    client: client.opts.clientName,
+    expectedPages: pages.length,
+    missingPages: missing.length,
+  });
+  if (missing.length > 0) {
+    throw new Error(`Final journal completeness validation failed for ${client.opts.graph} on ${client.opts.clientName}: ${missing.length}/${pages.length} pages missing`);
+  }
+}
+
 async function validateClientChecksum(client) {
   if (!client.opts.sync) {
     return;
@@ -3867,6 +3908,9 @@ async function main() {
       settleError = settleError || error;
     });
     await validateClientGraph(client, "final").catch((error) => {
+      settleError = settleError || error;
+    });
+    await validateFinalJournalCompleteness(client).catch((error) => {
       settleError = settleError || error;
     });
     await validateFinalPageHistory(client).catch((error) => {
