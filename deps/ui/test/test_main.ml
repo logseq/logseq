@@ -1164,6 +1164,13 @@ let test_block_parse2 () =
   check "only bracketed UUIDs contribute references in mixed text"
     (Block_parse.parse_title (literal ^ " [[" ^ uu ^ "]]")
      = (literal ^ " [[" ^ uu ^ "]]", refs, [], []));
+  check "follow link keeps the entire parenthesized destination"
+    (Editor_keys.link_at_caret "[label](link(abc)def)" 18 = Some (`Url "link(abc)def")
+     && Editor_keys.link_at_caret "[label](url(a(b)c)d)" 3 = Some (`Url "url(a(b)c)d")
+     && Editor_keys.link_at_caret {js|[字😀](link\\)end)|js} 2 = Some (`Url "link)end")
+     && Editor_keys.link_at_caret "[label](missing(close)" 2 = None);
+  let _, labels, _ = Title_refs.scan_title "[x](https://example.org/a(b)#chapter) #outside" in
+  check "a fragment after balanced parentheses stays inside the URL" (labels = ["outside"]);
   check "follow link ignores double parentheses"
     (Editor_keys.link_at_caret literal 4 = None
      && Editor_keys.link_at_caret "((plain))" 4 = None);

@@ -37,6 +37,30 @@ async function journalEditor(fixture) {
   return { state, nodes, input, add, finish, journal, repo };
 }
 
+test('Markdown links open the full URL through nested parentheses',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const path = '/link(abc(def)ghi)end?edition=2';
+    const hits = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url);
+      res.end('Field notes');
+    });
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await withHost(async fixture => {
+      const { nodes, input, add, finish } = await journalEditor(fixture);
+      const url = 'http://127.0.0.1:' + server.address().port + path;
+      await add();
+      await input('type', { text: '[Field notes](' + url + ')' });
+      await finish();
+      const link = await waitFor('link', 5000, async () =>
+        (await nodes()).find(n => n.identifier?.startsWith('link-hover-')));
+      await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+      await waitFor('request', 5000, () => hits.length > 0);
+      assert.equal(hits[0], path);
+    });
+  });
+
 test('an image selected from autocomplete has a menu and an editable reference', () => withHost(async fixture => {
   const { state, nodes, input, add, finish } = await journalEditor(fixture);
   const image = join(dirname(fixture.socketPath), 'Lake.png');
@@ -112,30 +136,6 @@ test('an image selected from autocomplete has a menu and an editable reference',
     'multiple references must not repeat the asset caption');
   assert.ok(multiple.some(n => n.text?.trim() === 'secondref'), 'adjacent text remains visible');
 }));
-
-test('Markdown links open the full URL through nested parentheses',
-  { skip: process.platform !== 'darwin' }, async t => {
-    const path = '/link(abc(def)ghi)end?edition=2';
-    const hits = [];
-    const server = createServer((req, res) => {
-      hits.push(req.url);
-      res.end('Field notes');
-    });
-    await new Promise(done => server.listen(0, '127.0.0.1', done));
-    t.after(() => { server.closeAllConnections(); server.close(); });
-    await withHost(async fixture => {
-      const { nodes, input, add, finish } = await journalEditor(fixture);
-      const url = 'http://127.0.0.1:' + server.address().port + path;
-      await add();
-      await input('type', { text: '[Field notes](' + url + ')' });
-      await finish();
-      const link = await waitFor('link', 5000, async () =>
-        (await nodes()).find(n => n.identifier?.startsWith('link-hover-')));
-      await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
-      await waitFor('request', 5000, () => hits.length > 0);
-      assert.equal(hits[0], path);
-    });
-  });
 
 async function remotePdf(fixture, repo, journal, url) {
   const kw = kw => ({ kw });
