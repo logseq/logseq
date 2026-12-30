@@ -730,12 +730,13 @@ let test_editor_enter_split () =
   set_editing "b1" "Hello" ~caret:3;
   Editor_keys.on_keydown (key_event "Enter")
 
-let test_editor_shift_enter () =
-  stage_main_session [ block "b1" "Hello" ];
-  set_editing "b1" "Hello" ~caret:3;
+let test_editor_shift_enter (left, right) =
+  let source = left ^ right in
+  stage_main_session [ block "b1" source ];
+  set_editing "b1" source ~caret:(String.length left);
   Editor_keys.on_keydown (key_event ~shift:true "Enter");
   check "shift+enter inserts a newline, no split"
-    (Editor_actions.live_buffer "b1" = "Hel\nlo"
+    (Editor_actions.live_buffer "b1" = left ^ "\n" ^ right
      && Editor_state.editing_uuid () = Some "b1");
   clear_editing ()
 
@@ -757,39 +758,40 @@ let test_editor_escape ~finish =
       finish ())
 
 (* cljs: mod+b/mod+i insert markers or remove a matching wrapper. *)
-let test_editor_format_wraps () =
-  stage_main_session [ block "b1" "hello world" ];
-  set_editing "b1" "hello world" ~caret:6;
+let test_editor_format_wraps first =
+  let source = first ^ " world" and n = String.length first in
+  stage_main_session [ block "b1" source ];
+  set_editing "b1" source ~caret:(n + 1);
   Editor_keys.on_keydown (key_event ~meta:true "b");
   check "mod+b wraps the caret with **"
-    (Editor_actions.live_buffer "b1" = "hello ****world");
+    (Editor_actions.live_buffer "b1" = first ^ " ****world");
   (match Editor_state.editing () with
    | Some e ->
        check "bold wrap selects inside the markers"
-         (e.Editor_state.model.Edit_model.caret = 8)
+         (e.Editor_state.model.Edit_model.caret = n + 3)
    | None -> check "editing survives bold wrap" false);
   clear_editing ();
-  set_editing "b1" "hello world" ~caret:0;
+  set_editing "b1" source ~caret:0;
   Editor_actions.update_model "b1"
-    (fun m -> Edit_model.select m ~anchor:0 ~focus:5);
+    (fun m -> Edit_model.select m ~anchor:0 ~focus:n);
   Editor_keys.on_keydown (key_event ~meta:true "i");
   check "Enter after formatting splits beyond the closing marker"
     (match Editor_state.editing () with
-     | Some e -> e.Editor_state.model.Edit_model.caret = 7
+     | Some e -> e.Editor_state.model.Edit_model.caret = n + 2
      | None -> false);
   check "mod+i wraps the selection with *"
-    (Editor_actions.live_buffer "b1" = "*hello* world");
+    (Editor_actions.live_buffer "b1" = "*" ^ first ^ "* world");
   clear_editing ();
-  set_editing "b1" "hello *world*" ~caret:12;
+  set_editing "b1" (first ^ " *world*") ~caret:(n + 7);
   Editor_actions.update_model "b1"
-    (fun m -> Edit_model.select m ~anchor:7 ~focus:12);
+    (fun m -> Edit_model.select m ~anchor:(n + 2) ~focus:(n + 7));
   Editor_keys.on_keydown (key_event ~meta:true "i");
   check "mod+i removes matching markers around the selection"
-    (Editor_actions.live_buffer "b1" = "hello world");
+    (Editor_actions.live_buffer "b1" = source);
   (match Editor_state.editing () with
    | Some e ->
        check "removing markers preserves the inner selection"
-         (Edit_model.selection_range e.Editor_state.model = Some (6, 11))
+         (Edit_model.selection_range e.Editor_state.model = Some (n + 1, n + 6))
    | None -> check "editing survives removing markers" false);
   clear_editing ()
 
@@ -857,7 +859,8 @@ let test_editor_link () =
     check "mod+l does not open a form" (!Editor_commands.active = None);
     ignore (Editor_commands.click_guard ());
     clear_editing ())
-    ["Plain first block", 0, 5, "[Plain]() first block", 8;
+    [{js|𠮷é👩🏽‍💻 tail|js}, 0, 11, {js|[𠮷é👩🏽‍💻]() tail|js}, 14;
+     "Plain first block", 0, 5, "[Plain]() first block", 8;
      "hello", 3, 3, "hel[]()lo", 4;
      "https://example.com", 0, 19, "[](https://example.com)", 1];
   Editor_keys.dispatch_command "editor/insert-link";
@@ -971,6 +974,10 @@ let test_code_editor_enter () =
   clear_editing ()
 
 let test_outline_serialization_text () =
+  List.iter (fun text ->
+    check ("Unicode indented outline: " ^ text)
+      (Editor_actions.outline_serialization_text (text ^ "\n\t" ^ text)
+       = Some ("- " ^ text ^ "\n\t- " ^ text))) unicode_texts;
   check "Tab-indented outline text restores markdown bullets before extraction"
     (Editor_actions.outline_serialization_text "Parent\n\tChild\n\t\tGrand"
      = Some "- Parent\n\t- Child\n\t\t- Grand");
@@ -992,23 +999,24 @@ let test_editor_paste_link () =
     check "Pasted links preserve labels and replace existing link ranges"
       (Editor_actions.live_buffer "b1" = expected);
     clear_editing ())
-    ["Plain first block", 0, 5, "https://example.com", "[Plain](https://example.com) first block";
+    [{js|𠮷é👩🏽‍💻 tail|js}, 0, 11, "https://example.com", {js|[𠮷é👩🏽‍💻](https://example.com) tail|js};
+     "Plain first block", 0, 5, "https://example.com", "[Plain](https://example.com) first block";
      "hello", 0, 0, "https://example.com", "https://example.comhello";
      "hello", 0, 5, "  ", "  ";
      "Plain first block", 0, 5, "words", "words first block";
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
 
-let test_editor_paste_source_block () =
+let test_editor_paste_source_block pasted =
   stage_main_session
     [ { (block "b1" "$x$") with Model.block_display_type = Some "math" } ];
   set_editing ~caret:3 "b1" "$x$";
   let ev = key_event "" in
   Editor_actions.paste_into_editor ~clipboard:None
     { ev with Ui_services.clipboard_get =
-        (function "text/plain" -> "root\n\tchild" | _ -> "") };
+        (function "text/plain" -> pasted | _ -> "") };
   check "Paste inside a source block keeps the copied source text"
-    (Editor_actions.live_buffer "b1" = "$x$root\n\tchild");
+    (Editor_actions.live_buffer "b1" = "$x$" ^ pasted);
   clear_editing ()
 
 let test_editor_paste_newline_normalization () =
@@ -1016,7 +1024,8 @@ let test_editor_paste_newline_normalization () =
   List.iter (fun (text, expected) ->
     check ("Clipboard newline normalization: " ^ String.escaped text)
       (Editor_actions.paste_editor_text model ~text ~html:"" = expected))
-    [ "a\r\nb", "a\nb"
+    [ {js|𠮷é|js} ^ "\r\n" ^ {js|👩🏽‍💻עברית|js}, {js|𠮷é|js} ^ "\n" ^ {js|👩🏽‍💻עברית|js}
+    ; "a\r\nb", "a\nb"
     ; "a\rb", "a\nb"
     ; "a\r\rb", "a\n\nb"
     ; "a\r\n\r\nb", "a\n\nb"
@@ -1024,11 +1033,11 @@ let test_editor_paste_newline_normalization () =
 
 (* G2 paste-ext-url-over-selection: Shift+Home materializes a DOM Range
    on .ed-r runs, so the paste event targets .block-editor — not .ed-input. *)
-let test_editor_paste_url_over_visual_selection () =
-  stage_main_session [ block "b1" "label text" ];
-  set_editing "b1" "label text" ~caret:10;
+let test_editor_paste_url_over_visual_selection label =
+  stage_main_session [ block "b1" label ];
+  set_editing "b1" label ~caret:(String.length label);
   Editor_actions.update_model "b1" (fun m ->
-    Edit_model.select m ~anchor:0 ~focus:10);
+    Edit_model.select m ~anchor:0 ~focus:(String.length label));
   let base = Ui_services.dom_body () in
   let target =
     { base with
@@ -1047,7 +1056,7 @@ let test_editor_paste_url_over_visual_selection () =
     ; stop_immediate = (fun () -> prevented := true) };
   check "URL paste over a visual .ed-r selection becomes a markdown link"
     (!prevented
-     && Editor_actions.live_buffer "b1" = "[label text](https://example.com)");
+     && Editor_actions.live_buffer "b1" = "[" ^ label ^ "](https://example.com)");
   clear_editing ()
 
 (* Clipboard routing mirrors copy/cut: selected outliner rows and the
@@ -2743,8 +2752,8 @@ let run ~finish =
   test_cm_keynav st s;
   (* B. editor keys *)
   test_add_comment_blank_ctrl_space_scalar_tag ();
-  test_editor_shift_enter ();
-  test_editor_format_wraps ();
+  List.iter test_editor_shift_enter ["Hel", "lo"; {js|é👩🏽‍💻|js}, {js|עברית𠮷|js}];
+  List.iter test_editor_format_wraps ("hello" :: unicode_texts);
   test_editor_cocoa_key_guards ();
   test_editor_word_nav ();
   test_editor_link ();
@@ -2760,8 +2769,9 @@ let run ~finish =
   test_outline_serialization_text ();
   test_editor_paste_link ();
   test_editor_paste_newline_normalization ();
-  test_editor_paste_source_block ();
-  test_editor_paste_url_over_visual_selection ();
+  List.iter test_editor_paste_source_block
+    ["root\n\tchild"; {js|𠮷é|js} ^ "\n\t" ^ {js|👩🏽‍💻עברית|js}];
+  List.iter test_editor_paste_url_over_visual_selection ("label text" :: unicode_texts);
   test_selected_clipboard_target ();
   test_editor_ctrl_np ();
   test_editor_enter_split ();

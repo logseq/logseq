@@ -36,4 +36,11 @@ let () =
     ; ("<table><tr><td>A</td><td>B</td><td>C</td></tr><tr><td colspan=\"2\" rowspan=\"2\">D</td><td>E</td></tr><tr><td>F</td></tr></table>",
        Some "|  |  |  |\n| ---- | ---- | ---- |\n| A | B | C |\n| D |  | E |\n|  |  | F |")
     ; ("<p>A<p>B", Some "A\n\nB")
+    ; ("<p>𠮷 é<br>עברית العربية</p><p>가</p>", Some "𠮷 é\nעברית العربية\n\n가")
+    ; ("<ul><li>🇺🇳<ul><li>नमस्ते</li></ul></li></ul>", Some "- 🇺🇳\n\t- नमस्ते")
+    ; ("<a href='https://example.com'>👩🏽‍💻中</a>", Some "[👩🏽‍💻中](https://example.com)")
+    ; ("<strong>é</strong> <em>ไทย</em> <code>✈️</code>", Some "**é** *ไทย* `✈️`")
+    ; ("<pre><code>𠮷\n  עברית</code></pre>", Some "```\n𠮷\n  עברית\n```")
+    ; ("<table><tr><th>가</th></tr><tr><td>𠮷|👩🏽‍💻</td></tr></table>",
+       Some "| 가 |\n| ---- |\n| 𠮷\\|👩🏽‍💻 |")
     ]

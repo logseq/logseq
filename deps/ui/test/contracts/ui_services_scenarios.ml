@@ -488,6 +488,20 @@ let run () =
     (Ui_services.session_get "k" = Some "sv"
      && Ui_services.storage_get "k" = None);
 
+  List.iter (fun text ->
+    Ui_services.storage_set text text;
+    Ui_services.session_set text ("session:" ^ text);
+    check "Unicode storage keys and values remain distinct across stores"
+      (Ui_services.storage_get text = Some text
+       && Ui_services.session_get text = Some ("session:" ^ text));
+    Ui_services.doc_set_title text;
+    check "Unicode document title" (!last_title = text);
+    Ui_services.clipboard_copy text;
+    check "Unicode clipboard copy" (!copied = text);
+    ignore (Ui_services.clipboard_write_text ("paste:" ^ text));
+    check "Unicode clipboard write" (!copied = "paste:" ^ text))
+    [{js|中文é👩🏽‍💻|js}; {js|العربية עברית 🇺🇳|js}; {js|가 नमस्ते 𠮷|js}];
+
   (* env facts *)
   check "env publishing" (Ui_services.env_publishing ());
   check "env online" (Ui_services.env_online ());

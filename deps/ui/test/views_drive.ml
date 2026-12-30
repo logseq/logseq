@@ -1165,6 +1165,8 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
                   ignore (Lui_app.dispose mounted.S.app);
                   title_cases rest) in
           title_cases [Edn.parse {|[:h3 "Hiccup journal default"]|},["Hiccup journal default"];
+                       W.Array [kw "h3"; W.String {js|𠮷é가 👩🏽‍💻🇺🇳 עברית|js}],
+                       [{js|𠮷é가 👩🏽‍💻🇺🇳 עברית|js}];
                        W.Array [],[]])))))))))
 
 let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted ~finish =

@@ -6,13 +6,18 @@ let alphabet =
   [| "a", 1; "中", 1; "😀", 2; "e", 1; "́", 1; "\n", 1; "\t", 1;
      "İ", 1; "👩", 2; "‍", 1; "💻", 2; "ि", 1; "क", 1; "𐐀", 2 |]
 
+let extended_alphabet =
+  Array.append alphabet
+    [| "ג", 1; "ا", 1; "्", 1; "ᄀ", 1; "ᅡ", 1; "🏽", 2; "🇺", 2; "🇳", 2;
+       "️", 1; "𠮷", 2; "ß", 1; "é", 1; "Σ", 1; "ก", 1; "ะ", 1 |]
+
 let packed xs = String.concat "" (List.map fst xs)
 
 let position xs =
   { bytes = String.length (packed xs)
   ; units = List.fold_left (fun n (_, width) -> n + width) 0 xs }
 
-let run ~target ~seed ~steps apply =
+let run ~alphabet ~target ~seed ~steps apply =
   (* Keep arithmetic within a signed JS integer, including multiplication. *)
   let state = ref seed in
   let pick n =

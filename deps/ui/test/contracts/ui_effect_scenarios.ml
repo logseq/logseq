@@ -63,13 +63,15 @@ let run ~drain () =
 
   (* load: explicit Loading -> Ready / Failed *)
   let sched = Signal.scheduler () in
-  let lt, lresolve, _ = Ui_task.pending () in
-  let ls = Ui_effect.load ~sched ~scope lt in
-  check "load starts Loading" (Signal.get ls = Ui_effect.Loading);
-  lresolve "content";
-  drain ();
-  Signal.stabilize sched;
-  check "load resolves to Ready" (Signal.get ls = Ui_effect.Ready "content");
+  List.iter (fun content ->
+    let lt, lresolve, _ = Ui_task.pending () in
+    let ls = Ui_effect.load ~sched ~scope lt in
+    check "load starts Loading" (Signal.get ls = Ui_effect.Loading);
+    lresolve content;
+    drain ();
+    Signal.stabilize sched;
+    check "load resolves to Ready" (Signal.get ls = Ui_effect.Ready content))
+    ["content"; {js|中文é👩🏽‍💻|js}; {js|עברית नमस्ते|js}];
   let lt2, _, lreject = Ui_task.pending () in
   let ls2 = Ui_effect.load ~sched ~scope lt2 in
   lreject (Failure "nope");

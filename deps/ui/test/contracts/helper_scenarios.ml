@@ -134,6 +134,9 @@ let run () =
     ; {js|中文|js}, {js|中文 café 😀|js}
     ; {js|🧑‍💻|js}, {js|🧑‍💻 notes|js}
     ; {js|İ|js}, {js|i̇ notes|js}
+    ; {js|עברית|js}, {js|ملاحظات עברית|js}
+    ; {js|नमस्ते|js}, {js|नमस्ते 𠮷|js}
+    ; {js|👩🏽‍💻|js}, {js|👩🏽‍💻 🇺🇳|js}
     ; {js|ΑΣ|js}, {js|ας notes|js} ];
   List.iter (fun (query, title) ->
     check "fuzzy search cannot assemble a character across UTF-8 boundaries"
@@ -192,6 +195,15 @@ let run () =
   (* ---- sdk_convert ---- *)
   let wj w = Sdk_convert.wire_to_string w in
   let wmap kvs = Wire.Map (List.map (fun (k, v) -> (Wire.kw k, v)) kvs) in
+  List.iter (fun text ->
+    eqs "Unicode formatting" (Sprintf.sprintf "%s-%d" text 1) (text ^ "-1");
+    eqs "Unicode JSON key and value"
+      (Json.stringify (Json.Object [text, Json.String (text ^ "\n")]))
+      ("{\"" ^ text ^ "\":\"" ^ text ^ "\\n\"}");
+    eqs "Unicode title aliases"
+      (wj (wmap ["block/uuid", Wire.String "u"; "block/title", Wire.String text]))
+      ("{\"uuid\":\"u\",\"title\":\"" ^ text ^ "\",\"content\":\"" ^ text ^ "\",\"fullTitle\":\"" ^ text ^ "\"}"))
+    [{js|é é 𠮷|js}; {js|עברית العربية ไทย|js}; {js|가 👩🏽‍💻 🇺🇳|js}];
   eqs "json order + alias appended"
     (wj
        (wmap

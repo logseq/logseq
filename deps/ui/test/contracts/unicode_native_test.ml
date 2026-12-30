@@ -4,6 +4,10 @@ let () =
   let cases =
     [ "bmp truncation", "abcdef", 3, "abc"
     ; "surrogate pairs fit exactly", repeat 25 "😀", 48, repeat 24 "😀"
+    ; "combining mark and astral fit", "é𠮷끝", 4, "é𠮷"
+    ; "supplementary character after RTL", "אב𠮷", 3, "אב"
+    ; "emoji sequence at budget", "👩🏽‍💻ไทย", 7, "👩🏽‍💻"
+    ; "flag after decomposed Hangul", "가🇺🇳x", 6, "가🇺🇳"
     ; "astral scalar is not split", repeat 47 "a" ^ "😀", 48, repeat 47 "a" ]
   in
   List.iter

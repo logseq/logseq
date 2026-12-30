@@ -59,6 +59,12 @@ let () =
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
     (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  List.iter (fun text ->
+    let item = Wire.Map [Wire.String text, Wire.String ("~" ^ text)] in
+    let payload = Wire.Array [item; item; Wire.String ("^" ^ text)] in
+    check ("Transit preserves repeated Unicode keys and escaped values: " ^ text)
+      (Transit.of_string (Transit.to_string payload) = payload))
+    ["é é 가"; "עברית العربية"; "𠮷👩🏽‍💻🇺🇳"; "नमस्ते\000ไทย"];
   let rich_payload =
     Wire.Map
       [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
@@ -2098,7 +2104,7 @@ let () =
       expect ("Native paste must not mislabel plain text as " ^ mime)
         (event.Ui_services.clipboard_get mime=""))
       ["text/html";"text/rtf";"application/x-logseq-blocks"])
-    ["";"plain text";"<b>café 中文 😀</b>"];
+    ["";"plain text";"<b>café 中文 😀</b>";"가 é 𠮷 👩🏽‍💻 🇺🇳";"עברית\nالعربية नमस्ते"];
   let no_clipboard=Ui_dom_native.ev_of (Js.Json.JObject []) in
   expect "Non-clipboard events must not expose clipboard text"
     (no_clipboard.Ui_services.clipboard_get "text/plain"="");

@@ -170,9 +170,9 @@ let test_delete_mirrors_sources () =
     check "delete fanout coalesces publication into one flush" (!flushes = 1);
     unregister_focus ())
 
-let test_embed_splices () =
+let test_embed_splices (left, right) =
   with_runtime (fun flushes ->
-    let root = block ~children:[block "leaf" "Leaf"] "root" "Root" in
+    let root = block ~children:[block "leaf" (left ^ right)] "root" "Root" in
     let link id = {(block id "") with Model.block_link = Some 42;
       block_embed_children = [root]} in
     let unrelated = block "other" "Other" in
@@ -185,12 +185,12 @@ let test_embed_splices () =
             [S.rendered_block ~scope:"main" a; source; S.rendered_block ~scope:"main" b]
       | _ -> false in
     A.optimistic_structure_edit (fun blocks -> Model.split_insert_blocks blocks
-      ~uuid:"leaf" ~before:"Le" ~new_block:(block "split" "af") ~sibling:true);
+      ~uuid:"leaf" ~before:left ~new_block:(block "split" right) ~sibling:true);
     check "A split appears in both embeds and the source before worker refresh"
-      (!flushes = 1 && copies ["leaf","Le"; "split","af"]);
+      (!flushes = 1 && copies ["leaf",left; "split",right]);
     A.optimistic_structure_edit (fun blocks -> Model.delete_in_blocks blocks "split");
     check "A deletion appears in both embeds and the source before worker refresh"
-      (!flushes = 2 && copies ["leaf","Le"]);
+      (!flushes = 2 && copies ["leaf",left]);
     A.optimistic_structure_edit (fun blocks -> Model.split_insert_blocks blocks
       ~uuid:"root" ~before:"Root" ~new_block:(block "outside" "") ~sibling:true);
     check "A sibling of the source never becomes an extra embed root"
@@ -201,7 +201,8 @@ let test_embed_splices () =
        | _ -> false))
 
 let run () =
-  test_embed_splices ();
+  test_embed_splices ("Le", "af");
+  List.iter (fun left -> test_embed_splices (left, {js|𠮷é👩‍💻|js})) unicode_texts;
   test_split_mirrors_sources_one_flush ();
   test_indent_mirrors_inside_focused_root ();
   test_delete_mirrors_sources ()

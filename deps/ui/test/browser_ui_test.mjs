@@ -365,7 +365,7 @@ test('Rapid table title replacement persists through immediate Enter and reload'
     browser('wait', '--fn', "document.querySelector('.ls-table-block .ed-input') === null");
   };
   try {
-    for (const text of ['Rapid submit', 'Rapid café 中文 👋 ' + 'x'.repeat(200)]) {
+    for (const text of ['Rapid submit', '𠮷 é 가 العربية नमस्ते 👩🏽‍💻🇺🇳', 'Rapid café 中文 👋 ' + 'x'.repeat(200)]) {
       replace(text);
       browser('wait', '--fn', `document.querySelector(${JSON.stringify(selector)})?.textContent === ${JSON.stringify(text)}`);
       browser('reload');

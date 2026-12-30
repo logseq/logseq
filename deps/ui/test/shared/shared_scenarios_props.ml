@@ -219,6 +219,11 @@ let ordering h =
     (List.length vis = 1 && List.length hid = 1);
   (* search filtering: substring match + exact/prefix ranking *)
   let items = [ "alpha", "Alpha"; "beta", "Beta"; "alphabet", "Alphabet" ] in
+  List.iter (fun query ->
+    let title = "Before " ^ query ^ " after" in
+    h.check ("Unicode property filter: " ^ query)
+      (h.filter_items (("before " ^ query ^ " after", title) :: items) query = [title]))
+    [{js|中𠮷|js}; {js|👩🏽‍💻|js}; {js|עברית|js}; {js|नमस्ते|js}];
   h.check "filter matches substring"
     (h.filter_items items "eta" = [ "Beta" ]);
   h.check "filter is case-insensitive"

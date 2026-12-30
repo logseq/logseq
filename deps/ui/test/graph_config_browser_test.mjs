@@ -55,12 +55,14 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
 
 test('Zoom titles preserve complete graphemes without changing the block', async t => {
   const { page, insert } = await openGraph(t);
-  const prefix = 'a'.repeat(46);
-  const title = prefix + '👩‍💻x';
-  const { uuid } = await insert(title);
-  await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
-  await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
-  assert.equal(await page.title(), prefix + '...');
+  for (const [count, suffix] of [[46, '👩‍💻'], [45, '👩🏽‍💻'], [46, '🇺🇳'], [47, 'é'], [47, '가']]) {
+    const prefix = 'a'.repeat(count);
+    const title = prefix + suffix + 'x';
+    const { uuid } = await insert(title);
+    await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
+    await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
+    assert.equal(await page.title(), prefix + '...');
+  }
 });
 
 test('Only the zoomed block opens incoming references automatically', async t => {
@@ -161,21 +163,23 @@ test('Checklist and callout decks keep their Practice buttons', async t => {
 
 test('The editable title length counts UTF-16 units and preserves the full text', async t => {
   const { page, api, insert, configure } = await openGraph(t);
-  const limit = await insert('中😀');
-  const large = await insert('中😀x');
-  await configure({ 'block/title-max-length': 3 });
-  const row = page.locator('#ls-block-' + large.uuid);
-  assert.match(await row.innerText(), /Large block/);
-  await row.locator('.block-title-wrap').click();
-  assert.equal(await row.locator('.editor-wrapper').count(), 0);
-  assert.equal(await row.locator('.block-title-wrap').innerText(), '中😀x');
-  const editable = page.locator('#ls-block-' + limit.uuid);
-  assert.doesNotMatch(await editable.innerText(), /Large block/);
-  await editable.locator('.block-title-wrap').click();
-  await editable.locator('.editor-wrapper').waitFor();
-  await page.keyboard.press('Escape');
-  await api('set_current_graph_configs', { 'block/title-max-length': 4 });
-  await row.getByText(/Large block/).waitFor({ state: 'detached' });
+  for (const title of ['中😀', '𠮷é가👩🏽‍💻🇺🇳', 'עברית العربية नमस्ते']) {
+    const limit = await insert(title);
+    const large = await insert(title + 'x');
+    await configure({ 'block/title-max-length': title.length });
+    const row = page.locator('#ls-block-' + large.uuid);
+    assert.match(await row.innerText(), /Large block/);
+    await row.locator('.block-title-wrap').click();
+    assert.equal(await row.locator('.editor-wrapper').count(), 0);
+    assert.equal(await row.locator('.block-title-wrap').innerText(), title + 'x');
+    const editable = page.locator('#ls-block-' + limit.uuid);
+    assert.doesNotMatch(await editable.innerText(), /Large block/);
+    await editable.locator('.block-title-wrap').click();
+    await editable.locator('.editor-wrapper').waitFor();
+    await page.keyboard.press('Escape');
+    await api('set_current_graph_configs', { 'block/title-max-length': title.length + 1 });
+    await row.getByText(/Large block/).waitFor({ state: 'detached' });
+  }
 });
 
 test('Slash command descriptions can be hidden without removing commands', async t => {

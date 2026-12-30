@@ -96,12 +96,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 6, 11, 'world'],
     ['hello **bold** world', 6, 14, '**bold**'],
     ['a😀中z', 1, 4, '😀中'],
+    ['𠮷é👩🏽‍💻🇺🇳z', 2, 15, 'é👩🏽‍💻🇺🇳'],
+    ['aעברית العربيةz', 1, 14, 'עברית العربية'],
     ['first\nsecond', 0, 12, 'first\nsecond'],
   ]) {
     await test('Regression: native context menu exposes selected text ' + JSON.stringify(title), async () => {
       await fixture([title]); key('Home', {metaKey: true});
-      for (const character of title.slice(0, lo)) key('ArrowRight');
-      for (const character of title.slice(lo, hi)) key('ArrowRight', {shiftKey: true});
+      const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+      for (const _ of graphemes.segment(title.slice(0, lo))) key('ArrowRight');
+      for (const _ of graphemes.segment(title.slice(lo, hi))) key('ArrowRight', {shiftKey: true});
       await pause(20);
       const {target, coordinates} = prepareNativeMenu();
       const selected = window.getSelection().toString().replaceAll('\u200b', '');
@@ -143,17 +146,19 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     }
     assert(text() === 'baseabcdef', {value: text()});
   });
-  await test('Regression: composition preview retains the native insertion selection', async () => {
-    await fixture(['base']); key('End');
-    composition('start');
-    try {
-      composition('update', 'ni'); await pause(20);
-      assertNativeInsertion('composition preview');
-    } finally { composition('end', '你'); }
-    await pause(20); assertNativeInsertion('composition commit');
-    insert('x'); await pause(20); assertNativeInsertion('continued input');
-    assert(text() === 'base你x', {value: text()});
-  });
+  for (const [preview, commit] of [['ni', '你'], ['가', '가'], ['é', 'é👩🏽‍💻𠮷']]) {
+    await test('Regression: composition preview retains the native insertion selection: ' + commit, async () => {
+      await fixture(['base']); key('End');
+      composition('start');
+      try {
+        composition('update', preview); await pause(20);
+        assertNativeInsertion('composition preview');
+      } finally { composition('end', commit); }
+      await pause(20); assertNativeInsertion('composition commit');
+      insert('x'); await pause(20); assertNativeInsertion('continued input');
+      assert(text() === 'base' + commit + 'x', {value: text()});
+    });
+  }
   await test('Regression: collapsing a painted selection restores native insertion', async () => {
     await fixture(['base']); await select(0, 4);
     const range = document.createRange();
