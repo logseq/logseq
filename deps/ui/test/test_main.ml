@@ -5167,6 +5167,9 @@ let test_pane_document () =
     (List.for_all (fun affected -> Pane_document.affected_by affected document)
       [ changed "entity" "p"; changed "children" "root"; changed "entity" "child"
       ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
+  let tagged = { document with page = { document.page with page_tag_uuids = ["tag"] } } in
+  check "a pane follows tag visibility changes on its page"
+    (Pane_document.affected_by (changed "entity" "tag") tagged);
   check "a pane ignores other pages"
     (not (Pane_document.affected_by (changed "entity" "other") document));
   check "new rows keep the pane frame"

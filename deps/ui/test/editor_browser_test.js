@@ -1,4 +1,5 @@
-// Run in the served Web app, using a disposable graph/origin.
+// Run on a disposable origin with clipboard read/write permission.
+// The long block fixtures require block/title-max-length of at least 50000.
 // Load this file in DevTools, then await runEditorBrowserTests().
 // Every assertion drives the production editor and worker, not a mock.
 globalThis.runEditorBrowserTests = async function (filter = '') {
@@ -643,6 +644,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   });
   await test('Regression: master slash Backspace deletes only the trigger', async () => {
     await fixture(['//']); key('Home', {metaKey: true}); key('ArrowRight'); key('Backspace');
+    await wait(() => text() === '/');
     assert(text() === '/', {value: text()});
   });
   await test('Regression: moving caret stays visible and resumes idle blinking', async () => {
@@ -726,15 +728,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['one two three four five six seven eight nine ten '.repeat(30)]);
     key('Home', {metaKey: true});
     const first = document.querySelector('.ed-caret').getBoundingClientRect().y;
-    key('n', {ctrlKey: true});
+    key('n', {ctrlKey: true}); await wait(() => input().__lsEd.caret_off > 0);
     const second = document.querySelector('.ed-caret').getBoundingClientRect().y;
     assert(second > first + 10, {first, second});
-    key('e', {ctrlKey: true}); const end = input().__lsEd.caret_off;
-    key('a', {ctrlKey: true}); const start = input().__lsEd.caret_off;
-    assert(start > 0 && end > start, {start, end});
-    key('p', {ctrlKey: true});
-    assert(input().__lsEd.caret_off === 0, {offset: input().__lsEd.caret_off});
-    key('n', {ctrlKey: true, shiftKey: true}); insert('X');
+    const wrapped = input().__lsEd.caret_off;
+    key('p', {ctrlKey: true}); await wait(() => input().__lsEd.caret_off === 0);
+    key('n', {ctrlKey: true}); await wait(() => input().__lsEd.caret_off === wrapped);
+    key('e', {ctrlKey: true}); await wait(() => input().__lsEd.caret_off === text().length);
+    key('a', {ctrlKey: true}); await wait(() => input().__lsEd.caret_off === 0);
+    key('n', {ctrlKey: true, shiftKey: true}); await wait(() => surface().querySelector('.ed-sel')); insert('X');
     assert(text().startsWith('X') && text().length < 48 * 30, {value: text()});
   });
   await test('Regression: wrapped lines support Down Up Home End and selection', async () => {
@@ -829,9 +831,9 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   for (const url of ['http://example.com/path', 'https://example.com/path']) {
     await test('Regression: URL deletes character by character ' + url, async () => {
       const {blocks} = await fixture([url]); key('End', {metaKey: true});
-      key('Backspace');
+      key('Backspace'); await wait(() => text() === url.slice(0, -1));
       assert(text() === url.slice(0, -1), {value: text()});
-      key('Home', {metaKey: true}); key('Delete');
+      key('Home', {metaKey: true}); key('Delete'); await wait(() => text() === url.slice(1, -1));
       assert(text() === url.slice(1, -1), {value: text()});
       key('Escape'); await pause(450);
       assert((await logseq.api.get_block(blocks[0].uuid)).content === url.slice(1, -1), {value: text()});
@@ -862,8 +864,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['abc']); key('End'); insert('(');
     assert(text() === 'abc(', {value: text()});
     await fixture(['']); insert('`'); insert('`'); insert('`');
-    assert(text() === '``````' && input().__lsEd.caret_off === 3, {value: text(), offset: input().__lsEd.caret_off});
-    insert('x'); insert('`'); assert(input().__lsEd.caret_off === 5, {value: text(), offset: input().__lsEd.caret_off});
+    await wait(() => document.querySelector('.cm-content'));
+    assert(document.querySelector('.cm-content').textContent === '', {phase: 'code block'});
   });
 
   await test('Multiline flow preserves empty lines and caret navigation', async () => {
@@ -887,10 +889,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await fixture(['first\n[[flow page]]\nlast']);
     key('Home', {metaKey: true});
     for (let i = 0; i < 6; i++) key('ArrowRight');
-    const pill = document.querySelector('.ed-pill');
-    assert(pill, {text: text()});
-    pill.click();
-    assert(document.querySelector('.ed-raw') && document.activeElement === input(), {text: text()});
+    await wait(() => surface().querySelector('.ed-raw') && document.activeElement === input());
     key('Home', {metaKey: true});
     for (let i = 0; i < 7; i++) key('ArrowRight', {shiftKey: true});
     assert(document.querySelectorAll('.ed-sel').length >= 2, {selection: document.querySelectorAll('.ed-sel').length});
@@ -1044,11 +1043,10 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   });
   await test('Enter at zoomed root start inserts a child', async () => {
     const {page, blocks} = await fixture(['zoomed root']);
-    key('Escape'); await pause(50);
-    location.hash = '#/block/' + blocks[0].uuid;
-    await wait(() => document.querySelector('[data-cid="zoom-' + blocks[0].uuid + '"] #block-content-' + blocks[0].uuid));
-    document.querySelector('#block-content-' + blocks[0].uuid).click();
-    await wait(() => input()?.id.includes(blocks[0].uuid) && document.activeElement === input());
+    key('.', {metaKey: true});
+    await wait(() => location.hash.includes(blocks[0].uuid) && input()?.id.includes(blocks[0].uuid)
+      && input().closest('.cp__page-inner-wrap')?.querySelector('.breadcrumb--block-page')
+      && document.activeElement === input());
     key('Home'); key('Enter'); await pause(600);
     const tree = await logseq.api.get_page_blocks_tree(page.uuid);
     const stored = tree.find(b => b.uuid === blocks[0].uuid);
@@ -1198,8 +1196,11 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       const original = Worker.prototype.postMessage;
       let rejected = false;
       Worker.prototype.postMessage = function (message, ...rest) {
-        if (!rejected && message.argumentList?.[0]?.value === 'thread-api/get-case-page'
-          && message.argumentList?.[1]?.value.includes('failure reference')) {
+        const [method, args] = message.argumentList || [];
+        const lookup = direction === 'Backspace'
+          ? method?.value === 'thread-api/pull' && args.value.includes(':block/refs')
+          : method?.value === 'thread-api/get-case-page' && args.value.includes('failure reference');
+        if (!rejected && lookup) {
           rejected = true; throw new Error('Injected editor reference rejection');
         }
         return Reflect.apply(original, this, [message, ...rest]);
@@ -1875,9 +1876,9 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       field.dispatchEvent(event); prevented.push(event.defaultPrevented);
     }
     await pause(650);
-    document.querySelector('[aria-label="Search"]').click();
+    field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
     await wait(() => !document.querySelector('.cp__cmdk-search-input'));
-    await wait(() => document.activeElement === document.querySelector('[aria-label="Search"]'));
+    await wait(() => document.activeElement === document.body);
     assert(prevented.every(v => !v) && (await logseq.api.get_block(blocks[0].uuid))?.content === 'must remain', {prevented});
   });
   await test('Review follow-up: plain external paste resolves fresh tags and page references', async () => {
@@ -1892,7 +1893,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(await logseq.api.get_page(tag), {tag});
     assert(await logseq.api.get_page(ref), {ref});
   });
-  await test('Review follow-up: delayed structured paste preserves a later editing session', async () => {
+  await test('Review follow-up: switching editors cancels pending markdown extraction', async () => {
     const {page, blocks} = await fixture(['target', 'other']);
     const original = Worker.prototype.postMessage;
     let held, released = false;
@@ -1910,7 +1911,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       await pause(800);
       assert(input()?.id.endsWith(blocks[1].uuid) && text() === 'other AFTER', {input: input()?.id, value: text()});
       const tree = await logseq.api.get_page_blocks_tree(page.uuid);
-      assert(tree.length === 4, {tree});
+      assert(JSON.stringify(tree.map(b => b.content)) === JSON.stringify(['target', 'other AFTER']), {tree});
     } finally {
       Worker.prototype.postMessage = original;
       if (held && !released) Reflect.apply(original, held.worker, [held.message, ...held.rest]);
@@ -1992,18 +1993,24 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(titles.join('|') === 'base|pasted one|pasted two', {titles});
   });
   await test('Review: link form owns its clipboard paste', async () => {
-    await fixture(['link source']); key('l', {metaKey: true});
+    const {blocks} = await fixture(['link source']); key('End');
+    document.dispatchEvent(new CustomEvent('ls:editor-command',
+      {detail: {command: 'link', block: blocks[0].uuid, from: 11, to: 11}}));
     await wait(() => document.querySelector('.ls-editor-link-form input'));
     const field = document.querySelector('.ls-editor-link-form input'); field.focus();
     const event = paste(field, 'https://example.com');
-    assert(!event.defaultPrevented && text() === 'link source', {prevented: event.defaultPrevented, value: text()});
+    assert(!event.defaultPrevented && text() === 'link source/link', {prevented: event.defaultPrevented, value: text()});
     key('Escape');
   });
+  const copyBlocks = async expected => {
+    await navigator.clipboard.writeText('');
+    key('c', {metaKey: true});
+    await wait(async () => await navigator.clipboard.readText() === expected);
+  };
   await test('Review: normal paste uses current external clipboard content', async () => {
     const {page} = await fixture(['internal original']); key('Escape'); await pause(100);
-    const data = new DataTransfer();
-    document.body.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
-    assert(data.getData('text/plain').includes('internal original'), {copied: data.getData('text/plain')});
+    await copyBlocks('- internal original\n');
+    await navigator.clipboard.writeText('external replacement');
     paste(document.body, 'external replacement'); await pause(650); key('Escape'); await pause(450);
     const titles = (await logseq.api.get_page_blocks_tree(page.uuid)).map(b => b.content);
     assert(titles.join('|') === 'internal original|external replacement', {titles});
@@ -2015,23 +2022,24 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const first = await logseq.api.append_block_in_page(name, 'pane first', {});
     const second = await logseq.api.append_block_in_page(name, 'pane second', {});
     openBeside(page.uuid);
-    await wait(() => document.getElementById('block-content-' + first.uuid));
-    const content = document.getElementById('block-content-' + first.uuid);
-    content.scrollIntoView(); content.click(); await wait(() => input()?.id.endsWith(first.uuid));
+    const pane = '.ls-pane[data-active="true"] ';
+    await wait(() => document.querySelector(pane + '#block-content-' + second.uuid));
+    const content = document.querySelector(pane + '#block-content-' + first.uuid);
+    const owner = content.closest('.ls-pane');
+    content.scrollIntoView(); content.click();
+    await wait(() => input()?.id.endsWith(first.uuid) && document.activeElement === input()
+      && input().closest('.ls-pane') === owner && document.querySelector('.ed-caret'));
     key('End'); key('ArrowDown'); await pause(350);
     assert(input()?.id.endsWith(second.uuid), {input: input()?.id, expected: second.uuid});
     key('Home'); key('ArrowUp'); await pause(350);
     assert(input()?.id.endsWith(first.uuid), {input: input()?.id, expected: first.uuid});
     key('Escape'); await pause(100);
-    const copied = new DataTransfer();
-    document.body.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
-    assert(copied.getData('text/plain') === '- pane first\n', {copied: copied.getData('text/plain')});
+    await copyBlocks('- pane first\n');
   });
   await test('Review: navigation resets selection to the current page tree', async () => {
-    const {blocks} = await fixture(['old zoom']); key('Escape'); await pause(100);
-    location.hash = '#/block/' + blocks[0].uuid;
-    await wait(() => document.querySelector('[data-cid="zoom-' + blocks[0].uuid + '"]'));
-    document.getElementById('block-content-' + blocks[0].uuid).click(); await wait(() => input());
+    const {blocks} = await fixture(['old zoom']);
+    key('.', {metaKey: true});
+    await wait(() => location.hash.includes(blocks[0].uuid) && input()?.id.includes(blocks[0].uuid));
     key('Escape'); await pause(100);
     const name = 'Selection navigation ' + crypto.randomUUID();
     const page = await logseq.api.create_page(name, {}, {});
@@ -2039,9 +2047,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     location.hash = '#/page/' + page.uuid;
     await wait(() => document.getElementById('block-content-' + block.uuid));
     key('a', {metaKey: true, shiftKey: true}); await pause(50);
-    const copied = new DataTransfer();
-    document.body.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
-    assert(copied.getData('text/plain') === '- current page\n', {copied: copied.getData('text/plain')});
+    await copyBlocks('- current page\n');
   });
   await test('Review: reopening an editor releases selection subscriptions', async () => {
     const {blocks} = await fixture(['selection lifecycle']);
@@ -2098,22 +2104,24 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await test('Regression: child guides align with parent bullet centers, heading ' + heading + ', ordered ' + ordered, async () => {
       const {blocks} = await fixture(['#'.repeat(heading) + (heading ? ' ' : '') + 'parent']);
       if (ordered) {
-        document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'number-list'}}));
+        document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'number-list', block: blocks[0].uuid, from: 0, to: 0}}));
         await wait(() => document.getElementById('dot-' + blocks[0].uuid)?.classList.contains('as-order-list'));
       }
       const child = await logseq.api.insert_block(blocks[0].uuid, 'child', {sibling: false});
       await logseq.api.insert_block(child.uuid, 'grandchild', {sibling: false});
       await pause(150); key('Escape'); await pause(100);
       for (const uuid of [blocks[0].uuid, child.uuid]) {
-        const parent = document.getElementById('ls-block-' + uuid);
-        const container = parent.querySelector(':scope > .block-children-container');
-        const guide = container?.querySelector(':scope > .block-children-indent-guide');
-        assert(!!guide, {uuid, phase: 'missing guide'});
-        const g = guide.getBoundingClientRect();
+        const guides = [...document.querySelectorAll('[data-guide-owner="' + uuid + '"]')]
+          .map(rail => rail.parentElement.querySelector('.block-children-indent-guide'));
+        assert(guides.length >= 2 && guides.every(Boolean), {uuid, phase: 'missing guide'});
         const d = document.getElementById('dot-' + uuid).getBoundingClientRect();
-        assert(g.width === 1 && g.height >= 24 && Math.abs(g.x + g.width / 2 - d.x - d.width / 2) <= .02,
-          {uuid, guide: g.toJSON(), bullet: d.toJSON()});
-        assert(getComputedStyle(guide).backgroundColor !== 'rgba(0, 0, 0, 0)', {uuid, phase: 'invisible guide'});
+        const segments = guides.map(guide => guide.getBoundingClientRect());
+        assert(segments.some(g => g.height >= 24), {uuid, segments});
+        for (const [i, g] of segments.entries()) {
+          assert(g.width === 1 && Math.abs(g.x + g.width / 2 - d.x - d.width / 2) <= .02,
+            {uuid, guide: g.toJSON(), bullet: d.toJSON()});
+          assert(getComputedStyle(guides[i]).backgroundColor !== 'rgba(0, 0, 0, 0)', {uuid, phase: 'invisible guide'});
+        }
       }
       return {levels: 2, heading, ordered};
     });
@@ -2159,9 +2167,9 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const label = document.querySelector('.ls-date-month-select').textContent;
     assert(label === formatter.format(new Date()), {lang, label});
     document.querySelector('.ls-date-month-select').click(); await pause(50);
-    const months = [...document.querySelectorAll('.ls-date-month-menu [role=menuitem]')].map(e => e.textContent);
+    const months = [...document.querySelectorAll('.ls-date-month-menu .lui-menu-item')].map(e => e.textContent);
     assert(months.length === 12 && months.every((label, i) => label === formatter.format(new Date(2026, i, 1))), {lang, months});
-    const labels = [...document.querySelectorAll('.ls-cal-nav-btn')].map(e => e.getAttribute('aria-label'));
+    const labels = [...document.querySelectorAll('#editor-calendar-prev, #editor-calendar-next')].map(e => e.getAttribute('aria-label'));
     assert(labels.join('|') === (lang === 'zh-CN' ? '上个月|下个月' : 'Previous month|Next month'), {lang, labels});
     key('Escape');
   });

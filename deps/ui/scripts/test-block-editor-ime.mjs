@@ -4,7 +4,7 @@ import {chromium} from "playwright";
 
 const browser = await chromium.launch({executablePath: process.env.CHROME_EXECUTABLE});
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({permissions: ["clipboard-read", "clipboard-write"]});
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const port = Number(process.env.LOGSEQ_TEST_PORT || 3002);
@@ -80,6 +80,88 @@ try {
     await page.waitForFunction(async ([id, text]) =>
       (await logseq.api.get_block(id)).content === text, [uuid, expected]);
   }
+  for (const palette of [false, true]) {
+    const uuid = await createBlock("one 😀");
+    await edit(uuid);
+    await page.keyboard.press("ControlOrMeta+Shift+c");
+    await page.waitForFunction(async () => await navigator.clipboard.readText() === "one 😀");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("ControlOrMeta+Shift+c");
+    await page.waitForFunction(async () => await navigator.clipboard.readText() === "😀");
+    if (palette) {
+      await page.keyboard.press("ControlOrMeta+Shift+p");
+      await page.locator(".cp__cmdk-item-main-text").getByTestId("HTML Link").first().click();
+    } else {
+      await page.keyboard.press("ControlOrMeta+l");
+    }
+    await page.waitForFunction(() => document.querySelector(".block-editor")?.textContent
+      .replaceAll("\u200b", "") === "one [😀]()");
+    await page.keyboard.type("url");
+    assert.equal(await editorText(), "one [😀](url)");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(async id => (await logseq.api.get_block(id)).content === "one [😀](url)", uuid);
+  }
+  const block = await createBlock("label");
+  await edit(block);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  await page.locator(".cp__cmdk-item-main-text").getByTestId("HTML Link").first().click();
+  await page.waitForFunction(() => document.activeElement.matches(".ed-input"));
+  assert.equal(await editorText(), "label[]()");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+k");
+  const search = page.locator(".cp__cmdk-search-input:focus");
+  await page.waitForFunction(() => document.activeElement.matches(".cp__cmdk-search-input"));
+  await page.keyboard.type("one");
+  await page.waitForSelector(".cp__cmdk-item-main-text");
+  await search.press("ControlOrMeta+a");
+  await search.press("ControlOrMeta+c");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "one");
+  assert.equal(await search.inputValue(), "one");
+  await search.press("ControlOrMeta+x");
+  assert.equal(await search.inputValue(), "");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.activeElement.matches(".cp__cmdk-search-input"));
+
+  // Keep the conversion unfocused until the typed characters have arrived.
+  const code = await createBlock("");
+  await edit(code);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/code_mirror_ml-*.js", async route => {
+    await held;
+    await route.continue();
+  });
+  const loading = page.waitForRequest("**/code_mirror_ml-*.js");
+  await page.keyboard.type("```");
+  await loading;
+  await page.keyboard.type("ghx");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("`");
+  release();
+  await page.waitForSelector(".cm-content:focus");
+  await page.keyboard.type("z");
+  assert.equal(await page.locator(".cm-content:focus").textContent(), "gh`z");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(async id => (await logseq.api.get_block(id)).content === "gh`z", code);
+
+  const date = await createBlock("Date");
+  await edit(date);
+  await page.keyboard.type(" /date picker");
+  await page.locator("a.menu-link.chosen").filter({hasText: /date picker/i}).first().waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".ui__calendar-day:focus");
+  const tomorrow = await page.evaluate(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+  });
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".block-editor")?.textContent.includes("[["));
+  const journal = (await editorText()).split("[[")[1].split("]]")[0];
+  const selected = new Date(journal.replace(/(\d+)(st|nd|rd|th)/, "$1"));
+  assert.deepEqual([selected.getFullYear(), selected.getMonth() + 1, selected.getDate()], tomorrow);
   assert.deepEqual(errors, []);
   console.log("Block composition, selection and persistence passed");
 } finally {

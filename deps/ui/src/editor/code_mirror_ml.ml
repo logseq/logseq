@@ -280,23 +280,25 @@ let cocoa_kill_to_line_end view =
     true)
   else false
 
+let insert_text view text =
+  let state = Editor.state view in
+  if State.Editor_state.read_only state then false
+  else (
+    ignore
+      (Editor.dispatch view
+         (State.Editor_state.update state
+            [
+              State.Editor_state.replace_selection state
+                (State.Change_set.String text);
+              State.Transaction.spec ~scroll_into_view:true
+                ~user_event:"input" ();
+            ]));
+    true)
+
 let cocoa_yank view =
   match !cocoa_kill_ring with
   | None -> false
-  | Some text ->
-      let state = Editor.state view in
-      if State.Editor_state.read_only state then false
-      else (
-        ignore
-          (Editor.dispatch view
-             (State.Editor_state.update state
-                [
-                  State.Editor_state.replace_selection state
-                    (State.Change_set.String text);
-                  State.Transaction.spec ~scroll_into_view:true
-                    ~user_event:"input" ();
-                ]));
-        true)
+  | Some text -> insert_text view text
 
 let cocoa_center_selection view =
   let state = Editor.state view in
@@ -469,6 +471,8 @@ external set_editor_method : t -> string -> 'a -> unit = ""
 
 let install_editor_api editor =
   set_editor_method editor "getValue" (fun () -> get_value editor);
+  set_editor_method editor "insertText" (fun value ->
+    ignore (insert_text (Option.get editor.view) (state_utf16 value)));
   set_editor_method editor "setValue" (fun value -> set_value editor value);
   set_editor_method editor "destroy" (fun () -> destroy editor);
   set_editor_method editor "applyOptions" (fun options -> apply_options editor options);

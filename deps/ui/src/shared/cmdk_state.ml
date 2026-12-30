@@ -1403,6 +1403,23 @@ let close st =
       ; input = ""
       ; filter = None })
 
+let restore_focus_after_close ?command st (before : view) =
+  (* Wait for the host trigger restore. A new palette invalidates the
+     request even if it closes again before the second tick. *)
+  let ticket = Ui_effect.issue st.req in
+  Ui_services.timers_later ~ms:0 (fun () ->
+    Ui_services.timers_later ~ms:0 (fun () ->
+      if Ui_effect.is_current st.req ticket && not (get st).open_
+         && Option.exists (fun current -> current ()) before.return_current then
+        match before.restore_edit_at_open with
+        | Some target -> st.svs.Svs.restore_editing ?command target
+        | None ->
+            Option.iter (fun restore -> restore ()) before.restore_selection_at_open;
+            Ui_services.dom_focus_body ();
+            (match command, st.svs.Svs.selected_uuids () with
+             | Some cid, [_] -> st.svs.Svs.open_selected_block ~command:cid ()
+             | _ -> ())))
+
 let clear_filter st =
   set_in st (fun v -> { v with filter = None });
   refresh st
@@ -1691,7 +1708,7 @@ let editor_action st cid : (unit -> unit) option =
              | Some p -> st.svs.Svs.select_single p
              | None -> ()))
   | "editor/open-edit" ->
-      Some st.svs.Svs.open_selected_block
+      Some (fun () -> st.svs.Svs.open_selected_block ())
   | "editor/toggle-open-blocks" -> Some (fun () -> st.svs.Svs.toggle_open_blocks ())
   | "editor/cycle-todo" ->
       Some
@@ -2049,6 +2066,10 @@ and run_command st repo (cid : string) =
        | [] -> ())
   | "editor/add-property-icon" -> run_add_property_icon st
   | "editor/add-reaction" -> run_add_reaction st
+  | "editor/insert-link" when (get st).open_ ->
+      let before = get st in
+      close st;
+      restore_focus_after_close ~command:cid st before
   | "editor/add-comment" -> run_add_comment st repo
   | "go/flashcards" ->
       close st;

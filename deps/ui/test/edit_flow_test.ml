@@ -7961,7 +7961,7 @@ let test_slash_cancellation_titles (h : host) =
           (A.live_buffer "b1" = expected);
         let handled =
           if image then
-            Editor_commands.popup_key ~key:"Escape"
+            Editor_commands.popup_key ~shift:false ~key:"Escape"
               ~inside:(fun () -> true) ~prevent_default:(fun () -> ())
           else begin
             Popups_state.close_ac popup;

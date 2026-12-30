@@ -86,9 +86,22 @@ let exit_to_props uuid ops =
   let buf = A.live_buffer uuid in
   let restore = S.editing () in
   S.set (fun st -> { st with S.editing = None });
-  A.with_focus_after ~restore uuid 0
+  let recover current =
+    match current, restore, !S.pending_focus with
+    | true, Some e, Some { focus_uuid; code_input = Some input; _ }
+      when focus_uuid = uuid && input.source <> "" ->
+        Some (S.with_model e (Edit_model.insert_text e.model input.source))
+    | _ -> restore
+  in
+  A.with_focus_after ~recover ~restore uuid 0
     (let* sop = Ops.save_block_parsed uuid buf in
-     Ops.apply_and_refresh (sop :: ops))
+     Ops.apply_and_refresh (sop :: ops));
+  (* On the web the first code surface waits for a lazy module. Keep input
+     on its focus request so cancellation also discards the pending text. *)
+  if Ui_services.env_edit_units () = `U16 then
+    match !S.pending_focus with
+    | Some request when request.focus_uuid = uuid -> request.code_input <- Some (Edit_model.create ~markup:false ~units:U16 "")
+    | _ -> ()
 
 (* ---------- calendar ---------- *)
 
@@ -272,7 +285,11 @@ let commit_cal p =
 let cal_table (p : popup) : t =
   Ui_components.calendar_grid ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~year:p.cy ~month:p.cm ~day:(Some p.cd)
     ~tab_day:p.cd
-    ~on_navigate:(fun cy cm cd -> update_p (fun p -> {p with cy;cm;cd}))
+    ~on_navigate:(fun cy cm cd ->
+      update_p (fun p -> {p with cy;cm;cd});
+      (* Enter can arrive before the host applies autofocus. *)
+      let id = Printf.sprintf "calendar-day-%04d-%02d-%02d" cy cm cd in
+      Option.iter (fun day -> day.Ui_services.focus ()) (Ui_services.dom_by_id id))
     ~on_pick:(fun y m d ->
       update_p (fun p -> {p with cy=y;cm=m;cd=d});
       with_p commit_cal)
@@ -1306,7 +1323,7 @@ let open_link_form ?configured image uuid from =
 
 (* editor_keys hands over the decoded fields — Web_dom ev values cannot
    cross this module boundary now that the module is portable *)
-let popup_key ~key ~inside ~prevent_default =
+let popup_key ~key ~shift ~inside ~prevent_default =
   match !active with
   | None -> false
   | Some p when not (popup_current p) -> close_popup p; false
@@ -1315,7 +1332,15 @@ let popup_key ~key ~inside ~prevent_default =
       | (Cal_insert _ | Cal_prop _),
           ("ArrowRight" | "ArrowLeft" | "ArrowDown" | "ArrowUp"
           | "Home" | "End" | "PageUp" | "PageDown") ->
-          (* The focused control owns navigation; only stop editor routing. *)
+          (* Until the day button receives focus, the key still targets
+             the block. Move the popup cursor before the block sees it. *)
+          if not (inside ()) then begin
+            prevent_default ();
+            let cy, cm, cd = Dates.calendar_navigate
+                ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
+                ~year:p.cy ~month:p.cm ~day:p.cd ~key ~shift in
+            update_p (fun p -> {p with cy;cm;cd})
+          end;
           true
       | (Cal_insert _ | Cal_prop _), "Enter" ->
           prevent_default ();

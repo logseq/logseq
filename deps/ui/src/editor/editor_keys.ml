@@ -995,8 +995,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "l" when meta && not shift ->
             insert_link_model m
         | "c" when primary && shift ->
-            (* cljs editor/copy-text — the block's text to clipboard *)
-            Ui_services.clipboard_copy m.Edit_model.source;
+            A.copy_selection_text ~plain:true ();
             m
         | "v" when primary && shift ->
             (* cljs editor/paste-text-in-one-block-at-point *)
@@ -1344,6 +1343,10 @@ let local_navigation ev =
 
 let on_global_key ev =
   if page_menu_key ev then ()
+  else if Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus
+          && not (is_editable_target ev.target) then cancel_pending_chord ()
+  else if !Runtime.editor_popup_open && (ev_key ev = "Enter" || ev_key ev = "Escape") then
+    cancel_pending_chord ()
   else if ev.Ui_services.default_prevented || input_composing ev || local_navigation ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
@@ -2789,10 +2792,10 @@ let on_keydown ev =
     (* During a focus handoff, the pending-editor route would stop
        propagation before autocomplete's document listener sees Enter. *)
     if ac_popup_open () && ac_owned_key (ev_key ev) then ()
-    else if Editor_commands.popup_key ~key:(ev_key ev)
+    else if Editor_commands.popup_key ~key:(ev_key ev) ~shift:ev.shift
          ~inside:(fun () ->
            closest "#date-time-picker" ev.Ui_services.target <> None)
-         ~prevent_default:ev.Ui_services.prevent_default
+         ~prevent_default:(fun () -> ev.prevent_default (); ev.stop_immediate ())
     then
       (if Lazy.force perf_keys then
          Printf.eprintf "PERF kdown-ate popup_key key=%s\n%!" (ev_key ev))
@@ -2814,6 +2817,22 @@ let on_keydown ev =
           | Some _ when closest ".ed-input" target = None && not (selected_property_target target) -> ()
           | _ -> (
           match (S.editing (), !S.pending_focus) with
+          | None, Some ({ S.code_input = Some input; _ } as request)
+            when not (is_editable_target target)
+                 && not (Option.exists (( <> ) request.focus_uuid) (racing_edit_uuid ())) ->
+              let consume next =
+                ev.prevent_default ();
+                ev.stop_immediate ();
+                request.code_input <- Some next
+              in
+              (match pending_event ev with
+               | Some (Edit_input.Insert glyph) -> consume (Edit_model.insert_text input glyph)
+               | Some (Edit_input.Key (key, _)) ->
+                   (match Edit_model.handle_key input key with
+                    | _, SplitBlock -> consume (Edit_model.insert_text input "\n")
+                    | _, Pass | _, Cancel -> on_normal_key ev
+                    | next, _ -> consume next)
+               | _ -> ())
           | Some e, Some request
             when e.S.uuid = request.S.focus_uuid
                  && not (targets_block_editor request.S.focus_uuid target) -> (

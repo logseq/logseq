@@ -21,6 +21,7 @@ let import_cm_ml () : cm_module Js.Promise.t =
 external create_editor : cm_module -> D.el -> Js.Json.t -> t
   = "createEditor" [@@mel.send]
 
+external insert_text : t -> string -> unit = "insertText" [@@mel.send]
 external get_value : t -> string = "getValue" [@@mel.send]
 external set_value : t -> string -> unit = "setValue" [@@mel.send]
 external destroy : t -> unit = "destroy" [@@mel.send]
@@ -254,9 +255,16 @@ let focus_block ~caret uuid =
   | Some c ->
       if has_focus c then true
       else begin
+        let pending = !S.pending_focus in
         cm_focus c;
         if has_focus c then begin
           set_cursor_offset c caret;
+          (match pending with
+           | Some { S.focus_uuid; code_input = Some input; _ }
+             when focus_uuid = uuid && input.source <> "" ->
+               insert_text c input.source;
+               if input.caret <> String.length input.source then set_cursor_offset c input.caret
+           | _ -> ());
           true
         end
         else false
@@ -600,9 +608,13 @@ let mount_async ?query ~instance_key uuid el =
                    Hashtbl.remove pending_mounts instance_key;
                    if block_instance instance_key = None && D.el_is_connected el
                    then
-                     mount ?query ~instance_key
-                       ~read_only:(D.el_get_attr el "readonly" <> None)
-                       pending_uuid el
+                     (mount ?query ~instance_key
+                        ~read_only:(D.el_get_attr el "readonly" <> None)
+                        pending_uuid el;
+                      match !S.pending_focus with
+                      | Some { focus_uuid; code_input = Some _; _ }
+                        when focus_uuid = pending_uuid -> A.focus_pending ()
+                      | _ -> ())
                | _ -> ());
               Js.Promise.resolve ()))
   end

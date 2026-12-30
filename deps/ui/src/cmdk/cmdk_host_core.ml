@@ -39,12 +39,11 @@ let route_page () =
   | _ -> None
 
 let editing_target_of (e : Editor_state.editing) : Svs.editor_target =
-  let caret = (e.Editor_state.model).Edit_model.caret in
+  let trimmed = Outliner_ops.caret_after_title_trim e.Editor_state.uuid e.buffer in
   { Svs.target_uuid = e.Editor_state.uuid
   ; target_scope = e.Editor_state.scope
-  ; target_caret =
-      Outliner_ops.caret_after_title_trim e.Editor_state.uuid
-        e.Editor_state.buffer caret
+  ; target_caret = trimmed e.model.caret
+  ; target_anchor = Option.map trimmed e.model.anchor
   ; target_submit_on_enter = e.Editor_state.submit_on_enter
   ; target_reopen = e.Editor_state.reopen
   }
@@ -64,6 +63,10 @@ let icon_choice = function
   | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
 
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
+  let after_entry apply =
+    if Editor_state.structure_pending () then Editor_actions.enqueue_after_structure apply
+    else apply ()
+  in
   { Svs.publishing = env.publishing
   ; breadcrumb_titles = Title_refs.breadcrumb_titles
   ; is_mac = env.is_mac
@@ -239,14 +242,25 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
       (fun () -> Option.map editing_target_of (Editor_state.editing ()))
   ; capture_focus_return = Dialogs_state.capture_focus_return
   ; restore_editing =
-      (fun target ->
-        match target.Svs.target_reopen with
-        | Some reopen -> reopen target.Svs.target_caret
+      (fun ?command (target : Svs.editor_target) ->
+        let apply () =
+          match Editor_state.editing () with
+          | Some e when e.uuid = target.target_uuid && e.scope = target.target_scope ->
+              Option.iter (fun anchor ->
+                Editor_actions.update_model e.uuid (fun model ->
+                  Edit_model.select model ~anchor ~focus:target.target_caret))
+                target.target_anchor;
+              Option.iter env.editor_command command
+          | _ -> ()
+        in
+        let on_enter () = after_entry apply in
+        match target.target_reopen with
+        | Some reopen -> reopen target.target_caret on_enter
         | None ->
             Editor_actions.focus_or_enter_edit
-              ~submit_on_enter:target.Svs.target_submit_on_enter
-              ~scope:target.Svs.target_scope
-              target.Svs.target_uuid target.Svs.target_caret)
+              ~submit_on_enter:target.target_submit_on_enter
+              ~scope:target.target_scope target.target_uuid target.target_caret;
+            on_enter ())
   ; editing = (fun () -> Editor_state.editing () <> None)
   ; selection_target =
       (fun () -> Option.map selection_target_of (Editor_state.selection_snapshot ()))
@@ -350,7 +364,14 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
       (fun up -> Editor_actions.indent_or_outdent ~indent:up)
   ; move_blocks_vert = Editor_actions.move_blocks_up_down
   ; select_single = Editor_actions.select_single
-  ; open_selected_block = Editor_actions.open_selected_block ~at_end:true
+  ; open_selected_block = (fun ?command () ->
+      let selection = Editor_actions.selected_uuids () in
+      Editor_actions.open_selected_block ~at_end:true ();
+      match command, selection with
+      | Some cid, [uuid] ->
+          after_entry (fun () ->
+            if Editor_state.editing_uuid () = Some uuid then env.editor_command cid)
+      | _ -> ())
   ; toggle_collapse = Editor_actions.toggle_collapse
   ; set_collapsed = Editor_actions.set_collapsed
   ; toggle_open_blocks = Editor_actions.toggle_open_blocks

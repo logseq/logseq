@@ -790,25 +790,11 @@ let palette svs st : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let restore_focus_after_close st (before : S.view) =
-  (* Wait for the host trigger restore. A new palette invalidates the
-     request even if it closes again before the second tick. *)
-  let ticket = Ui_effect.issue st.S.req in
-  Ui_services.timers_later ~ms:0 (fun () ->
-    Ui_services.timers_later ~ms:0 (fun () ->
-      if Ui_effect.is_current st.S.req ticket && not (S.get st).S.open_
-         && Option.exists (fun current -> current ()) before.return_current then
-        match before.restore_edit_at_open with
-        | Some target -> st.S.svs.Svs.restore_editing target
-        | None ->
-            Option.iter (fun restore -> restore ()) before.restore_selection_at_open;
-            Ui_services.dom_focus_body ()))
-
 let close_as_cancel st =
   let before = S.get st in
   if before.S.open_ then begin
     S.close st;
-    restore_focus_after_close st before
+    S.restore_focus_after_close st before
   end
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
@@ -837,7 +823,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     match key with
     | "Escape" ->
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then restore_focus_after_close st v;
+          if not (S.get st).S.open_ then S.restore_focus_after_close st v;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not (ev.Svs.shift || ev.Svs.meta || ev.Svs.ctrl || ev.Svs.alt)
@@ -863,7 +849,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
         if mod_key then S.run_highlighted ~destination:`Tab st
         else S.run_highlighted st;
         { Svs.prevent = true; stop = true }
-    | "c" when mod_key ->
+    | "c" when mod_key && not ev.Svs.query_text_selected ->
         if S.copy_highlighted_ref st then { Svs.prevent = true; stop = true }
         else no
     | "o" when mod_key ->

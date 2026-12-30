@@ -29,20 +29,7 @@ let is_cont u s i =
   | Bytes -> b land 0xC0 = 0x80
   | U16 -> b >= 0xDC00 && b <= 0xDFFF
 
-(* unit length of the codepoint starting at i; malformed leading units
-   decode as length 1 so stepping never loops *)
-let cp_len u s i =
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes ->
-    if b < 0x80 || b < 0xC2 then 1
-    else if b < 0xE0 then 2
-    else if b < 0xF0 then 3
-    else if b < 0xF8 then 4
-    else 1
-  | U16 ->
-    if b >= 0xD800 && b <= 0xDBFF && i + 1 < String.length s then 2
-    else 1
+let cp_len = Block_document.cp_len
 
 let decode_cp u s i =
   let n = String.length s in

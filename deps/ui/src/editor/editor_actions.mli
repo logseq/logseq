@@ -83,10 +83,10 @@ val drain_navigation_input : (unit -> unit) ref
 val enter_edit :
   ?scope:string ->
   ?submit_on_enter:bool ->
-  ?reopen:(int -> unit) -> String.t -> int -> unit
+  ?reopen:(int -> (unit -> unit) -> unit) -> String.t -> int -> unit
 val focus_or_enter_edit :
   ?submit_on_enter:bool ->
-  ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
+  ?reopen:(int -> (unit -> unit) -> unit) -> scope:string -> String.t -> int -> unit
 val committed_caret : S.editing -> int
 val restore_editing_session : S.editing -> unit
 val restore_selection_snapshot : S.selection_snapshot -> unit

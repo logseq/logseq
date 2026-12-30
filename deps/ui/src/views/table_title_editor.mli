@@ -9,6 +9,7 @@ type session = {
 }
 val show :
   ?caret:int ->
+  ?on_enter:(unit -> unit) ->
   ?inherited_return_cell:string option ->
   ?inherited_return_scope:string ->
   anchor:string -> column_width:int -> Model.block -> unit

@@ -68,7 +68,7 @@ type editing =
   { uuid : string; buffer : string; scope : string; base : string
   ; model : Edit_model.t
   ; submit_on_enter : bool
-  ; reopen : (int -> unit) option
+  ; reopen : (int -> (unit -> unit) -> unit) option
       (* transient editor owners (such as a detached table-title popup)
          supply the activation needed to recreate their editor source at a
          requested caret after the session has been committed *)
@@ -160,6 +160,7 @@ type focus_request =
   ; focus_input_seq : int
   ; focus_reveal_row : bool
   ; mutable focus_click : (float * float * float) option
+  ; mutable code_input : Edit_model.t option
   ; mutable focus_owner : (string * int ref) option
   }
 

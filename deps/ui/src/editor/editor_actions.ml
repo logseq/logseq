@@ -386,6 +386,10 @@ and retry_focus () =
        | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
+  else if Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus then
+    (* A cold code module signals readiness on mount. Stop polling without
+       losing its pending input or extending the retry budget. *)
+    ()
   else (
     (* Geometry may never arrive after a remount. Keep the model caret
        and release the queue, including clicks targeting other blocks. *)
@@ -448,7 +452,7 @@ let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
   in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
   ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
-  ; focus_click = click; focus_owner = owner }
+  ; focus_click = click; focus_owner = owner; code_input = None }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -1039,7 +1043,7 @@ let committed_caret (e : S.editing) =
 let restore_editing_session (e : S.editing) =
   let caret = committed_caret e in
   match e.S.reopen with
-  | Some reopen -> reopen caret
+  | Some reopen -> reopen caret ignore
   | None ->
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
@@ -1777,23 +1781,29 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
         batch.input_ready <- false;
         (match S.editing () with
          | Some e -> Option.iter Ops.release_save (Ops.take_pending_save_for e.S.uuid)
-         | None -> ());
+         | None -> ())
+      end;
+      batch.restore
+    in
+    let enqueue_recovery () =
+      if current () then begin
         let queued = Queue.copy S.pending_edit_actions in
         Queue.clear S.pending_edit_actions;
         List.rev !S.optimistic_input_replay
         |> List.iter (fun (seq, replay) ->
             if seq > batch.replay_after then
-              S.enqueue_edit_action ~real:true (fun () -> if current () then replay ()));
+              (* A replayed Enter starts a new batch. Later input belongs to
+                 that batch and still carries its own route and draft guards. *)
+              S.enqueue_edit_action ~real:true replay);
         S.optimistic_input_replay := [];
         Queue.iter (fun f -> Queue.add f S.pending_edit_actions) queued
-      end;
-      batch.restore
+      end
     in
     let current_guard =
       { structure_current = current
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
-          if quick_add then refresh_quick_add ()
+          let* () = if quick_add then refresh_quick_add ()
           else (
             batch.owner.outcome <- None;
             Option.iter (fun editing ->
@@ -1803,7 +1813,9 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
               | _ -> ()) batch.restore;
             let* () = Ops.refresh_page_then ~owner:batch.owner
                 (fun () -> Js.Promise.resolve ()) in
-            Ops.require_refresh_success batch.owner))
+            Ops.require_refresh_success batch.owner) in
+          enqueue_recovery ();
+          Js.Promise.resolve ())
       ; structure_finish = (fun () -> retire_split batch)
       }
     in
@@ -2306,14 +2318,19 @@ let merge_next_now uuid =
               move_children_ops next uuid @ [ Ops.delete_blocks [ next_uuid ] ]
 
             in
-            let context = Runtime.repo (), Runtime.route () in
+            let context = Runtime.model () in
+            let owner = Ops.refresh_owner_for None in
+            let current () = Ops.refresh_current ?owner context in
             let p = (let* nbuf =
                  Ops.title_for_edit
                    (String.trim
                       (S.title_for next_uuid next.Model.block_title))
                in
+               if not (current ()) then Js.Promise.resolve () else
                let merged, caret = merge_source buf nbuf in
-              if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
+               let* save = Ops.save_block_parsed
+                   ~retract_attributes:(not (preserve_empty_title b)) uuid merged in
+              if not (current ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->
                   { st with
@@ -2324,11 +2341,10 @@ let merge_next_now uuid =
                   });
               remove_embedded_leaf e.scope next next_uuid;
               request_focus uuid caret;
-              Ops.apply_parsed_and_refresh
+              Ops.apply_and_refresh
                    ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                      ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) ())
-                   ~retract_attributes:(not (preserve_empty_title b))
-                   ~rest:ops [ (uuid, merged) ])) in
+                   (save :: ops))) in
             run_structure ~restore:(Some e) p (fun () ->
               if S.editing_uuid () = Some uuid then request_focus uuid (caret_of uuid))))
   | _ -> ()
@@ -3531,7 +3547,14 @@ let cut_block_text uuid =
         block.Model.block_title (fun () ->
           ignore (Ops.apply_and_refresh [ Ops.delete_blocks [ uuid ] ])))
 
-let copy_selection_text ?(plain = false) () = write_selection_copy ~plain ~cut:false ()
+let copy_selection_text ?(plain = false) () =
+  match S.editing () with
+  | Some editing when plain ->
+      let lo, hi = sel_span_of editing.model in
+      let text = if lo = hi then editing.buffer else String.sub editing.buffer lo (hi - lo) in
+      ignore (write_clipboard_text ~current:(clipboard_action_current ()) text
+        (fun () -> S.clipboard := None))
+  | _ -> write_selection_copy ~plain ~cut:false ()
 let cut_selection_text () = write_selection_copy ~plain:false ~cut:true ()
 let cut_selection_from_block_menu () =
   write_selection_copy ~edit_previous:false ~plain:false ~cut:true ()
