@@ -329,4 +329,5 @@ let convert ?(emphasis = true) html =
           t;
         Buffer.contents b)
     in
-    Some (remove_ending_dash_lines s)
+    (* Removing emphasis can expose literal trailing hyphens. *)
+    Some (if emphasis then remove_ending_dash_lines s else s)
