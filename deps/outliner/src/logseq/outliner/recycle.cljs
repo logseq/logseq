@@ -202,8 +202,10 @@
       parent-valid?
       {:parent original-parent
        :page original-page
-       :order (or (:logseq.property.recycle/original-order root)
-                  (restore-order original-parent))}
+       :order (let [order (:logseq.property.recycle/original-order root)]
+                (if (and order (not-any? #(= order (:block/order %)) (:block/_parent original-parent)))
+                  order
+                  (restore-order original-parent)))}
 
       (and original-page
            (d/entity db (:db/id original-page))
@@ -288,24 +290,21 @@
       true)))
 
 (defn ^:api restore-page-shell-tx-data
-  "Like restore-tx-data, but for a recycled journal page: reactivates the
-  date-addressed page entity (same uuid/db id, so refs survive) while moving
-  its top-level content blocks into Recycle. The blocks keep the page's
-  original deleted-at, so normal Restore and 30-day expiry still apply.
-  Non-journal pages and blocks are restored as usual."
+  "Reopen recycled journals without restoring their notes. Keep the journal's
+  identity and properties, and preserve deletion metadata on the notes.
+  Restore other pages normally."
   [db root]
   (if (and (ldb/page? root)
            (:block/journal-day root)
            (recycled? root))
-    (let [top-blocks (->> (concat (:block/_page root)
-                                  (remove ldb/page? (block-children root)))
-                          (filter #(= (:db/id (:block/parent %)) (:db/id root)))
-                          (common-util/distinct-by :db/id)
+    (let [top-blocks (->> (entity-plus/lookup-kv-then-entity root :block/_parent)
+                          (remove ldb/page?)
                           ldb/sort-by-order)]
       (concat
        (when (seq top-blocks)
          (recycle-blocks-tx-data db top-blocks
-                                 {:now-ms (:logseq.property/deleted-at root)}))
+                                 {:now-ms (:logseq.property/deleted-at root)
+                                  :deleted-by-uuid (-> root :logseq.property/deleted-by-ref :block/uuid)}))
        (restore-tx-data db root)))
     (restore-tx-data db root)))
 

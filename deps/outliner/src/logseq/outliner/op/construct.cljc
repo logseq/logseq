@@ -1254,6 +1254,7 @@
                           (let [[_title opts] args]
                             (when-let [page-uuid (:uuid opts)]
                               (let [page (d/entity db-after [:block/uuid page-uuid])
+                                    before (d/entity db-before [:block/uuid page-uuid])
                                     created-this-tx? (fn [e]
                                                        (and (ldb/page? e)
                                                             (not (ldb/built-in? e))
@@ -1277,11 +1278,13 @@
                                          rest
                                          (map :block/uuid)
                                          (distinct))]
-                                (into (into (mapv (fn [uuid'] [:delete-page [uuid' {}]])
-                                                  created-tag-uuids)
-                                            [[:delete-page [page-uuid {}]]])
-                                      (mapv (fn [uuid'] [:delete-page [uuid' {}]])
-                                            created-ancestor-uuids)))))
+                                ;; Deleting the page again would leave the journal's notes detached.
+                                (when-not (and (:block/journal-day before) (:logseq.property/deleted-at before))
+                                  (into (into (mapv (fn [uuid'] [:delete-page [uuid' {}]])
+                                                    created-tag-uuids)
+                                              [[:delete-page [page-uuid {}]]])
+                                        (mapv (fn [uuid'] [:delete-page [uuid' {}]])
+                                              created-ancestor-uuids))))))
 
                           :delete-page
                           (let [[page-uuid _opts] args]

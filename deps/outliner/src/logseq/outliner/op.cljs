@@ -456,6 +456,10 @@
                      (nil? (:outliner-op opts)))
                 (assoc :outliner-op default-outliner-op)
 
+                (and (= :create-page default-outliner-op)
+                     (get-in (first ops) [1 1 :today-journal?]))
+                (assoc :create-today-journal? true)
+
                 (some import-edn-op? ops)
                 (assoc ::sqlite-export/imported-data? true))]
     options))
