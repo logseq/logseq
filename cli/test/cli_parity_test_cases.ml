@@ -1877,6 +1877,57 @@ let () =
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
 
+  test "CLI parity list and search builds honor explicit false flags" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let list_options text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.List parsed ->
+            (expect_ok text
+               (List_command.build (config ~repo:"demo" ())
+                  (Global_opts.create ()) parsed))
+              .List_command.options
+        | _ ->
+            fail_test (text ^ ": expected list request");
+            assert false
+      in
+      let list_absent text flags =
+        let options = list_options text in
+        List.iter
+          (fun flag ->
+            expect_none (text ^ " " ^ flag) (Edn_util.get_bool options flag))
+          flags
+      in
+      list_absent
+        "list page --expand=false --journal-only=false --include-hidden=false"
+        [ "expand"; "journal-only"; "include-hidden" ];
+      list_absent
+        "list tag --expand=false --with-properties=false --with-extends=false"
+        [ "expand"; "with-properties"; "with-extends" ];
+      list_absent "list property --expand=false --with-classes=false"
+        [ "expand"; "with-classes" ];
+      let search_action text =
+        match (expect_parse_ok text (argv text)).command with
+        | Cli_request.Search parsed ->
+            expect_ok text
+              (Search.build (config ~repo:"demo" ()) (Global_opts.create ())
+                 parsed)
+        | _ ->
+            fail_test (text ^ ": expected search request");
+            assert false
+      in
+      List.iter
+        (fun kind ->
+          let text =
+            Printf.sprintf "search %s --content q --include-hidden=false" kind
+          in
+          let action = search_action text in
+          expect_bool (text ^ " include-hidden") false
+            action.Search.include_hidden)
+        [ "block"; "page"; "property"; "tag" ];
+      let bare = search_action "search tag --content q --include-hidden" in
+      expect_bool "search tag bare include-hidden" true
+        bare.Search.include_hidden);
+
   test "CLI parity parse rejects missing entity selector values" (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
       let reject args =
