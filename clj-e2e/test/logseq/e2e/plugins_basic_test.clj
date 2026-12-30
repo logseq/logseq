@@ -397,3 +397,22 @@
           property (ls-api-call! :editor.getProperty property-name)
           node-tags (get property ":logseq.property/classes")]
       (is (= (set node-tags) (set tags)) "property node tags should match the set tags"))))
+
+(deftest insert-node-embed-test
+  (testing "insertBlock and appendBlockInPage can create node embeds"
+    (let [target-page "plugin-embed-target"
+          source-page "plugin-embed-source"]
+      (page/new-page target-page)
+      (let [target (ls-api-call! :editor.appendBlockInPage target-page "embed target body")
+            target-uuid (get target "uuid")]
+        (page/new-page source-page)
+        (let [inserted (ls-api-call! :editor.insertBlock source-page ""
+                                     {:embed target-uuid})
+              appended (ls-api-call! :editor.appendBlockInPage source-page ""
+                                     {:embed target-page})
+              inserted-block (ls-api-call! :editor.getBlock (get inserted "uuid"))
+              appended-block (ls-api-call! :editor.getBlock (get appended "uuid"))]
+          (is (= target-uuid (get-in inserted-block ["link" "uuid"])))
+          (is (string? (get-in appended-block ["link" "uuid"])))
+          (w/wait-for ".embed-block")
+          (assert/assert-is-visible ".embed-block:has-text('embed target body')"))))))

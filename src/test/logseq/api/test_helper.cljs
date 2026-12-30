@@ -34,7 +34,8 @@
     {:block/tags [:db/id :db/ident :block/uuid :block/title]}
     {:block/parent [:db/id :block/uuid]}
     {:block/page [:db/id :block/uuid :block/title :block/name]}
-    {:block/refs [:db/id :block/uuid :block/title]}])
+    {:block/refs [:db/id :block/uuid :block/title]}
+    {:block/link [:db/id :block/uuid :block/title :block/name]}])
 
 (defn- current-db
   []

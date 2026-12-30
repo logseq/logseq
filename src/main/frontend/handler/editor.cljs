@@ -2419,9 +2419,11 @@
                                 ;; them as cached refs drops their new-page metadata.
                                 (map #(wrap-parse-block (dissoc % :block/refs))))
                     fst-block (first blocks)
-                    fst-block (if (and keep-uuid? (uuid? (:uuid block)))
-                                (assoc fst-block :block/uuid (:uuid block))
-                                fst-block)]
+                    fst-block (cond-> fst-block
+                                (and keep-uuid? (uuid? (:uuid block)))
+                                (assoc :block/uuid (:uuid block))
+                                (:block/link block)
+                                (assoc :block/link (:block/link block)))]
                 (assert fst-block "fst-block shouldn't be nil")
                 (assoc fst-block :block/level (:block/level block)))))))
 

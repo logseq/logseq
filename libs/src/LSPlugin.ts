@@ -92,6 +92,13 @@ export type IBatchBlock = {
   uuid?: string
 
   /**
+   * UUID, page name, or entity id of the node to embed.
+   * Creates a DB-graph node embed (`:block/link`) instead of `{{embed}}`.
+   * Mutually exclusive with `children`.
+   */
+  embed?: BlockIdentity | PageIdentity | EntityID
+
+  /**
    * @NOTE: not supported for DB graph
    */
   properties?: Record<string, any>
@@ -156,6 +163,8 @@ export interface BlockEntity {
   fullTitle: string // replace block reference uuid with title text
   content?: string // @deprecated. use :title instead!
   page: IEntityID // owner page
+  /** Node this block embeds, when set. DB graphs only. */
+  link?: IEntityID
   createdAt: number
   updatedAt: number
   ident?: string // ident for property block
@@ -686,6 +695,11 @@ export interface IEditorProxy extends Record<string, any> {
       end: boolean
       customUUID: string
       properties: {}
+      /**
+       * UUID, page name, or entity id of the node to embed.
+       * DB graphs only. Replaces deprecated `{{embed}}` macros.
+       */
+      embed: BlockIdentity | PageIdentity | EntityID
     }>
   ) => Promise<BlockEntity | null>
 
@@ -778,13 +792,21 @@ export interface IEditorProxy extends Record<string, any> {
   prependBlockInPage: (
     page: PageIdentity,
     content: string,
-    opts?: Partial<{ properties: {} }>
+    opts?: Partial<{
+      properties: {}
+      /** UUID, page name, or entity id of the node to embed. DB graphs only. */
+      embed: BlockIdentity | PageIdentity | EntityID
+    }>
   ) => Promise<BlockEntity | null>
 
   appendBlockInPage: (
     page: PageIdentity,
     content: string,
-    opts?: Partial<{ properties: {} }>
+    opts?: Partial<{
+      properties: {}
+      /** UUID, page name, or entity id of the node to embed. DB graphs only. */
+      embed: BlockIdentity | PageIdentity | EntityID
+    }>
   ) => Promise<BlockEntity | null>
 
   getPreviousSiblingBlock: (
