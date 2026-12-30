@@ -1,6 +1,9 @@
 name: Restore desktop OCaml switch
 description: Prefer a same-branch toolchain artifact, then the shared Actions cache.
 inputs:
+  tree-artifact:
+    description: Trusted Intel Dune artifact to download alongside the switch
+    default: ''
   key:
     description: Full dependency key
     required: true
@@ -26,6 +29,9 @@ inputs:
     description: Compatible cache keys
     default: ''
 outputs:
+  tree-restored:
+    description: The staged Dune tree is ready for the SDK check
+    value: ${{ steps.pair.outputs.tree }}
   cache-matched-key:
     description: Key of the restored switch
     value: ${{ steps.unpack.outputs.key || steps.shared.outputs.cache-matched-key || steps.cache.outputs.cache-matched-key }}
@@ -71,8 +77,17 @@ runs:
           ${{ inputs.root }}
           _opam
         key: ${{ inputs.key }}
+    - id: pair
+      if: inputs.tree-artifact
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TREE_ARTIFACT: ${{ inputs.tree-artifact }}
+        SWITCH_ARTIFACT: ${{ steps.find.outputs.artifact }}
+      run: python3 -B .github/scripts/desktop_download.py
     - id: download
-      if: steps.find.outcome == 'success' && steps.find.outputs.artifact && !steps.shared.outputs.cache-matched-key
+      if: steps.find.outcome == 'success' && steps.find.outputs.artifact && !steps.shared.outputs.cache-matched-key && !steps.pair.outputs.switch
       continue-on-error: true
       uses: actions/download-artifact@v7
       with:
@@ -82,7 +97,7 @@ runs:
         path: ${{ runner.temp }}/desktop-switch
         merge-multiple: true
     - id: unpack
-      if: steps.download.outcome == 'success'
+      if: steps.download.outcome == 'success' || steps.pair.outputs.switch == 'true'
       continue-on-error: true
       shell: bash
       env:
