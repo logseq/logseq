@@ -3815,6 +3815,36 @@ let () =
       expect_parse_error_code "missing type" "invalid-options"
         [| "upsert"; "property"; "--name"; "Score"; "--type" |]);
 
+  test "upsert batch property reports indexed malformed type" (fun () ->
+      let expect_error label expected text =
+        let result =
+          effect_result label
+            (Batch_upsert.execute (config ~repo:"demo" ())
+               (Global_opts.create ()) text Output.Mode.Json)
+        in
+        expect_bool (label ^ " is error") true (Cli_result.is_error result);
+        expect_int (label ^ " exit code") 1 (Cli_result.exit_code result);
+        match result.Cli_result.error with
+        | Some err ->
+            expect_equal (label ^ " code") "invalid-options"
+              (Error.code_to_string err.Error.code);
+            expect_equal (label ^ " message") expected err.Error.message
+        | None -> fail_test (label ^ ": expected error")
+      in
+      let colon =
+        "Invalid value for option :type: :number. Expected a property type"
+      in
+      expect_error "json type colon" ("Batch item 1: " ^ colon)
+        "[{\"op\":\"property\",\"name\":\"Score\",\"type\":\":number\"}]";
+      expect_error "edn type colon" ("Batch item 1: " ^ colon)
+        "[{:op :property :name \"Score\" :type \":number\"}]";
+      expect_error "json type slash"
+        "Batch item 1: Invalid value for option :type: /. Expected a property \
+         type"
+        "[{\"op\":\"property\",\"name\":\"Score\",\"type\":\"/\"}]";
+      expect_error "json second item colon" ("Batch item 2: " ^ colon)
+        "[{\"op\":\"property\",\"name\":\"Good\",\"type\":\"number\"},{\"op\":\"property\",\"name\":\"Bad\",\"type\":\":number\"}]");
+
   test "upsert property preserves extensible types and first duplicate"
     (fun () ->
       let kind_of argv =

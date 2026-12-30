@@ -69,7 +69,7 @@ let build config globals ids item =
     | Some key -> invalid ("Unsupported batch option " ^ key)
     | None -> invalid "Expected string or keyword option keys") fields in
   unwrap (Cli_parse.validate_options path options);
-  match Cli_parse.parsed_upsert_command options kind with
+  match unwrap (Cli_parse.parsed_upsert_command_checked options kind) with
   | Some (Cli_request.Upsert parsed) -> alias, unwrap (Upsert.build config globals parsed)
   | _ -> invalid "Expected an upsert"
 
