@@ -22,7 +22,7 @@ let is_name_end c =
 let find_close = Str_util.page_ref_close
 
 (* Literal source does not contribute links or tags to block metadata. *)
-let source_ranges title =
+let literal_ranges ~inline title =
   let n = String.length title in
   let rec inline_code i stop ranges =
     if i >= stop then ranges
@@ -38,7 +38,7 @@ let source_ranges title =
       | Some j when j = i + 1 -> inline_code j stop ranges
       | _ -> ranges
   in
-  let has_code = String.contains title '`' in
+  let has_code = inline && String.contains title '`' in
   let rec go i ranges =
     if i >= n then List.rev ranges
     else
@@ -71,6 +71,10 @@ let source_ranges title =
       | _ -> links (i + 1) opening ranges
   in
   if String.contains title '#' then links 0 None fences else fences
+
+(* Markdown consumers such as Chats own their inline delimiter rules. *)
+let source_ranges = literal_ranges ~inline:false
+let title_ranges = literal_ranges ~inline:true
 
 (* DSL strings and comments are literal, even when they contain the same
    text as a page reference elsewhere in the query. Drafts may be incomplete. *)
@@ -116,7 +120,7 @@ let in_source ranges i = source_end_containing ranges i <> None
    (verified against the cljs reference: appending `x with #tag`
    yields one Tag-class entity, a tagged block, and a `#[[uuid]]`
    title). *)
-let scan_title ?(ranges = source_ranges) (title : string) =
+let scan_title ?(ranges = title_ranges) (title : string) =
   let n = String.length title in
   let protected = ranges title in
   let dedupe xs =
@@ -317,7 +321,7 @@ let tag_name_at (s : string) i resolved =
       else best)
     None resolved
 
-let rewrite_page_refs ?(ranges = source_ranges) title refs =
+let rewrite_page_refs ?(ranges = title_ranges) title refs =
   if refs = [] then title else
   let protected = ranges title in
   let n = String.length title in
@@ -392,7 +396,7 @@ let breadcrumb_titles ~refs ancestors =
       | None -> Wire.map_get_string ancestor "block/name" in
     Option.map display title)
 
-let rewrite_title ?(ranges = source_ranges) title resolved =
+let rewrite_title ?(ranges = title_ranges) title resolved =
   (* [[name]] -> [[uuid]] first — also fixes #[[name]] -> #[[uuid]] *)
   let title = rewrite_page_refs ~ranges title (List.map (fun r -> r.name, r.uuid) resolved) in
   let protected = ranges title in
@@ -427,7 +431,7 @@ type parsed = { title : string; refs : Wire.t list; tags : Wire.t list }
 
 let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ())
     ?(resolve_page = Sdk_util.get_entity_for_repo origin_repo) title =
-  let ranges = if query then query_ranges else source_ranges in
+  let ranges = if query then query_ranges else title_ranges in
   let cache_context_revision =
     let entry_model = Runtime.model () in
     if entry_model.Model.repo = Some origin_repo then
