@@ -40,6 +40,7 @@ export function parseArgs(argv) {
     seedConcurrency: 4,
     timeoutMs: 20000,
     settleAttempts: 30,
+    finalSettleAttempts: 0,
     settleMs: 1000,
     logFile: resolve(repoRoot, "tmp", "cli-concurrent-edit-stress", "events.jsonl"),
     sync: false,
@@ -128,6 +129,9 @@ export function parseArgs(argv) {
         break;
       case "--settle-attempts":
         opts.settleAttempts = Number.parseInt(next(), 10);
+        break;
+      case "--final-settle-attempts":
+        opts.finalSettleAttempts = Number.parseInt(next(), 10);
         break;
       case "--settle-ms":
         opts.settleMs = Number.parseInt(next(), 10);
@@ -230,6 +234,9 @@ export function parseArgs(argv) {
   if (!Number.isInteger(opts.settleAttempts) || opts.settleAttempts < 1) {
     throw new Error("--settle-attempts must be a positive integer");
   }
+  if (!Number.isInteger(opts.finalSettleAttempts) || opts.finalSettleAttempts < 0) {
+    throw new Error("--final-settle-attempts must be a non-negative integer");
+  }
   if (!Number.isInteger(opts.settleMs) || opts.settleMs < 100) {
     throw new Error("--settle-ms must be at least 100");
   }
@@ -287,7 +294,9 @@ Options:
                         Extra seeded property definitions. Default: 24
   --seed-concurrency N  Parallel journal seed writers. Default: 4
   --timeout-ms N        Per-CLI-command timeout. Default: 20000
-  --settle-attempts N   Final sync status polling attempts. Default: 30
+  --settle-attempts N   Sync status polling attempts. Default: 30
+  --final-settle-attempts N
+                        Final sync polling attempts; defaults to --settle-attempts
   --settle-ms N         Delay between sync status polls. Default: 1000
   --log-file PATH       JSONL event log path
   --sync-server-pid-file PATH
@@ -1660,18 +1669,23 @@ async function refreshLiveIds(opts, state, reason) {
   const ids = new Set();
   const blockUuids = new Map();
   const batchSize = 256;
-  for (let start = 0; start < state.pageNames.length; start += batchSize) {
-    const pages = state.pageNames.slice(start, start + batchSize);
-    const query = pages.length === 1 ? liveBlocksQuery(pages[0]) : liveBlocksQueryForPages(pages);
-    const response = await runCli(
-      opts,
-      ["query", "--graph", opts.graph, "--query", query],
-      { op: "refresh-live-ids", reason, pageBatch: `${start + 1}-${start + pages.length}` },
-    );
-    for (const block of liveBlocksFromQueryResult(response)) {
-      ids.add(block.id);
-      blockUuids.set(block.id, block.uuid);
+  let pages = state.pageNames;
+  if (state.pageNames.length > batchSize) {
+    const sampled = new Set();
+    while (sampled.size < batchSize) {
+      sampled.add(chooseArray(state.pageNames));
     }
+    pages = [...sampled];
+  }
+  const query = pages.length === 1 ? liveBlocksQuery(pages[0]) : liveBlocksQueryForPages(pages);
+  const response = await runCli(
+    opts,
+    ["query", "--graph", opts.graph, "--query", query],
+    { op: "refresh-live-ids", reason, sampledPages: pages.length, totalPages: state.pageNames.length },
+  );
+  for (const block of liveBlocksFromQueryResult(response)) {
+    ids.add(block.id);
+    blockUuids.set(block.id, block.uuid);
   }
   state.activeIds = ids;
   state.activeBlockUuids = blockUuids;
@@ -1680,6 +1694,8 @@ async function refreshLiveIds(opts, state, reason) {
     event: "refresh-live-ids",
     level: "info",
     reason,
+    sampledPages: pages.length,
+    totalPages: state.pageNames.length,
     activeIds: state.activeIds.size,
   });
 }
@@ -3663,7 +3679,11 @@ async function main() {
   for (const client of clients) {
     let settleError = null;
     try {
-      await waitForSyncSettled(client.opts, { op: "final-sync-settle", client: client.opts.clientName }, true);
+      await waitForSyncSettled(
+        { ...client.opts, settleAttempts: client.opts.finalSettleAttempts || client.opts.settleAttempts },
+        { op: "final-sync-settle", client: client.opts.clientName },
+        true,
+      );
     } catch (error) {
       settleError = error;
     }
