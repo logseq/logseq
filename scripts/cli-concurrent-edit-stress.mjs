@@ -754,6 +754,10 @@ function cliStartupHealthTimeout(parsed, result) {
   return text.includes("Worker request timeout") && text.includes("startup-health");
 }
 
+export function startupHealthAttemptLimit(opts) {
+  return Math.max(4, Math.floor((opts.timeoutMs || 20000) / 30000));
+}
+
 export async function runCli(opts, args, context = {}, { retryFetchFailure = false } = {}) {
   const cliBin =
     opts.clientIndex != null && opts.clientClis?.[opts.clientIndex]
@@ -790,7 +794,7 @@ export async function runCli(opts, args, context = {}, { retryFetchFailure = fal
           parsed = null;
         }
       }
-      if (!cliStartupHealthTimeout(parsed, result) || attempt >= 3) {
+      if (!cliStartupHealthTimeout(parsed, result) || attempt + 1 >= startupHealthAttemptLimit(opts)) {
         break;
       }
       logEvent(opts, {

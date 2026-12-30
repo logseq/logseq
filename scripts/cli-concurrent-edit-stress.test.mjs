@@ -38,6 +38,7 @@ import {
   stressConfigText,
   stressReferenceViewOrder,
   startVolatilePropertyDelete,
+  startupHealthAttemptLimit,
   syncDownloadArgs,
   syncEnsureKeysArgs,
   syncNeedsEnsureKeys,
@@ -1157,4 +1158,10 @@ test("worker endpoint refresh restarts sync", async (t) => {
   assert.equal(state.workerBaseUrl, "http://127.0.0.1:9999");
   const calls = readFileSync(`${opts.config}.calls`, "utf8").trim().split("\n");
   assert.deepEqual(calls, ["server list", "sync start --graph stress-graph"]);
+});
+
+test("startup-health retries scale with the command timeout budget", () => {
+  assert.equal(startupHealthAttemptLimit({ timeoutMs: 20000 }), 4);
+  assert.equal(startupHealthAttemptLimit({ timeoutMs: 60000 }), 4);
+  assert.equal(startupHealthAttemptLimit({ timeoutMs: 600000 }), 20);
 });
