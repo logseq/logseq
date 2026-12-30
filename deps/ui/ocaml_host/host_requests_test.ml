@@ -20894,6 +20894,24 @@ let () =
     "- [[changelog]]\n\n```\n[[sample]]\n```";
   let incomplete = "- unfinished [[\n- [[changelog]]" in
   expect incomplete "<ul><li>unfinished [[</li><li>[[<b>changelog</b>]]</li></ul>" incomplete;
+  for seed = 1 to 128 do
+    let rng = Random.State.make [|seed|] in
+    let pick = Random.State.int rng in
+    let rec outline depth remaining =
+      let name = [|"changelog"; "更新"; "release notes"; "outer [[nested]]"|].(pick 4) in
+      let tag = [|"b"; "em"; "del"; "mark"|].(pick 4) in
+      let indent = String.make depth '\t' ^ "- " in
+      let plain = indent ^ "[[" ^ name ^ "]] [[sample]]" in
+      let rich = Printf.sprintf "[[<%s>%s</%s>]] <code>[[sample]]</code>" tag name tag in
+      let expected = indent ^ "[[" ^ name ^ "]] `[[sample]]`" in
+      let p, h, e = if remaining = 0 then "", "", ""
+        else outline (depth + 1) (remaining - 1) in
+      let join a b = if b = "" then a else a ^ "\n" ^ b in
+      join plain p, "<ul><li>" ^ rich ^ h ^ "</li></ul>", join expected e
+    in
+    let plain, html, expected = outline 0 (2 + pick 4) in
+    expect plain html expected
+  done;
   print_endline "native outline paste references: OK"
 
 let () =
