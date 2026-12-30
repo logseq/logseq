@@ -66,6 +66,8 @@ def run(root, baseline):
         ROOT, work, symlinks=True,
         ignore=shutil.ignore_patterns("_build", "node_modules", ".cpcache", "*.sqlite"),
     )
+    (root / "test").mkdir()
+    (root / "test/fixtures").symlink_to(SAMPLES.parent, target_is_directory=True)
     for sibling in ("ui", "graph-parser"):
         (root / "deps" / sibling).symlink_to(ROOT.parent / sibling, target_is_directory=True)
     (root / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
