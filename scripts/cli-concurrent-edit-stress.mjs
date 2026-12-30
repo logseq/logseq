@@ -438,7 +438,8 @@ function expectedCliRace(parsed, context = {}, result = {}) {
     (cachedEntityTarget &&
       (["invalid-target", "invalid-source"].includes(parsed?.error?.code) ||
         String(result.stderr || "").includes("insert-blocks-input target does not exist") ||
-        String(result.stderr || "").includes("save-block-input source does not exist"))) ||
+        String(result.stderr || "").includes("save-block-input source does not exist") ||
+        String(result.stderr || "").includes("Block no longer exists"))) ||
     (["move-child", "move-page", "move-sibling"].includes(context.op) &&
       (parsed?.error?.code === "invalid-source" || String(result.stderr || "").includes("Invalid block position"))) ||
     (context.op === "delete-update-race:update" &&
@@ -581,8 +582,8 @@ function expectedHttpRace(parsed, context = {}) {
     typeof context.targetUuid === "string";
   const missingRandomEntity =
     hasEntityContext &&
-    (message.startsWith("Nothing found for entity id (:block/uuid") ||
-      message.startsWith("Nothing found for entity id [:block/uuid") ||
+    (message.includes("Nothing found for entity id (:block/uuid") ||
+      message.includes("Nothing found for entity id [:block/uuid") ||
       message === "Block no longer exists" ||
       message === "insert-blocks-input target does not exist" ||
       message === "save-block-input source does not exist");
@@ -1845,7 +1846,7 @@ async function findPageUuid(opts, page, context = {}) {
 async function refreshLiveIds(opts, state, reason) {
   const ids = new Set();
   const blockUuids = new Map();
-  const batchSize = 256;
+  const batchSize = state.pageNames.length > 1000 ? 64 : 256;
   let pages = state.pageNames;
   if (state.pageNames.length > batchSize) {
     const sampled = new Set();
@@ -1860,6 +1861,9 @@ async function refreshLiveIds(opts, state, reason) {
     ["query", "--graph", opts.graph, "--query", query],
     { op: "refresh-live-ids", reason, sampledPages: pages.length, totalPages: state.pageNames.length },
   );
+  if (!response.ok) {
+    return;
+  }
   const taskIds = new Set();
   for (const block of liveBlocksFromQueryResult(response)) {
     ids.add(block.id);

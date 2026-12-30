@@ -216,6 +216,17 @@ test("classifies stale block conflicts as race outcomes", () => {
     ).outcome,
     "race-conflict",
   );
+  assert.equal(
+    classifyCliResult(
+      {
+        code: 1,
+        stderr: "Failure(Outliner_op.Invalid_outliner_op/1(Block no longer exists))",
+      },
+      null,
+      { op: "move-page", id: 1665, uuid: "7f9a61fc-4385-bf13-adca-39c39b1817be" },
+    ).outcome,
+    "race-conflict",
+  );
 });
 
 test("classifies stale task and recycled page conflicts as race outcomes", () => {
@@ -457,6 +468,7 @@ test("classifies stale raw view targets as race outcomes", () => {
   for (const message of [
     'Nothing found for entity id (:block/uuid #uuid "b5cf1ff2-1403-4eed-9449-d326b1e9efad")',
     'Nothing found for entity id [:block/uuid #uuid "b5cf1ff2-1403-4eed-9449-d326b1e9efad"]',
+    'Invalid_argument(Nothing found for entity id [:block/uuid #uuid "b5cf1ff2-1403-4eed-9449-d326b1e9efad"])',
   ]) {
     assert.equal(
       classifyHttpResult(
