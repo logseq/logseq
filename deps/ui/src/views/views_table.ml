@@ -638,6 +638,9 @@ let datetime_ms_of blk (c : V.column) =
   | W.Int64 ms | W.Date_ms ms -> Some (Int64.to_float ms)
   | _ -> None
 
+let date_link =
+  Ui_components.with_props [Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link]
+
 let datetime_cell ?bind_toggle ms =
   let url, date_text, time_text = datetime_parts ms in
   let activate () =
@@ -646,7 +649,7 @@ let datetime_cell ?bind_toggle ms =
   Lui_elements.scoped (fun context ->
     Option.iter (fun bind -> bind context.ui_scope activate) bind_toggle;
     row ~gap:4 ~cross:`center ~min_width:0
-    [ link ~style_class:"page-ref" ~url ~target:`self_ ~text:date_text
+    [ date_link @@ link ~style_class:"page-ref table-date-link" ~url ~target:`self_ ~text:date_text
         ~data_attrs:["tabindex", "-1"] ~foreground:"var(--ls-primary-text-color)"
         ~on_press:(fun _ -> activate ()) []
     ; text ~value:time_text ~white_space:`nowrap ~overflow:`hidden
@@ -668,7 +671,7 @@ let recycled_datetime_cell ~bind_toggle item (c : V.column) =
     bind_toggle context.ui_scope activate;
     if_ ~test:(reactive Option.is_some parts)
       (row ~gap:4 ~cross:`center ~min_width:0
-         [ link ~style_class:"page-ref"
+         [ date_link @@ link ~style_class:"page-ref table-date-link"
              ~url:(reactive (function Some (u, _, _) -> u | None -> "") parts)
              ~target:`self_
              ~text:(reactive (function Some (_, d, _) -> d | None -> "") parts)
@@ -742,7 +745,8 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
                      ([ ("data-tag-title", t_) ]
                       @ if tuuid <> "" then [ ("data-tag-uuid", tuuid) ]
                         else [])
-                   [ Ui_components.chrome_button (Ui_components.with_props
+                   [ Ui_components.chrome_button ~hover_foreground:Ui_components.tag_link_foreground
+                       (Ui_components.with_props
                        [ Ui_components.Prop.position `relative ]
                        (link ~style_class:"tag" ~text:("#" ^ t_)
                        ~data_attrs:
@@ -848,7 +852,7 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
       Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
       Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
       inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+        ~foreground:Ui_theme.Semantic.text_link
         ~on_press_detail:(fun detail ->
           if detail.button = 0 then
             let modifier = if Ui_services.env_is_mac () then 4 else 1 in

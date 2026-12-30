@@ -1874,7 +1874,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.chrome_button @@
+            [Ui_components.chrome_button ~hover_foreground:Ui_components.tag_link_foreground @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";

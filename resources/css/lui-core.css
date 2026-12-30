@@ -2067,6 +2067,12 @@ a.page-title {
   }
 }
 
+.ls-table-cell:focus-visible .table-date-link,
+.ls-table-cell :is(.table-date-link, .block-tag a.tag):focus-visible {
+  --lui-current-hover-fg: var(--lui-hover-fg);
+  --lui-current-hover-opacity: var(--lui-hover-opacity);
+}
+
 .page-ref .katex-display {
   display: inline-block;
   margin: 0;
