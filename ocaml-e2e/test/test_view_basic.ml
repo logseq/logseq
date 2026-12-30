@@ -677,6 +677,40 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "all-pages-link-colors-follow-hover-and-keyboard-focus" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let row = ".ls-all-pages .ls-table-row:has(a.tag) " in
+      let cell name = row ^ ".ls-table-cell[id$='-block/" ^ name ^ "']" in
+      let first selector = Playwright.locator_first (Pw.q env selector) in
+      let color selector = Pw.eval_on_element env selector "el => getComputedStyle(el).color" in
+      let move_away () = Pw.hover_l (first ".ls-all-pages .ls-table-header-cell") in
+      let* _ = Pw.wait_for env (cell "tags" ^ " a.tag") in
+      let* () = move_away () in
+      let title = cell "title" ^ " a.page-ref" in
+      let* link_color = color title in
+      let check name ~from ~key =
+        let link = cell name ^ " a" in
+        let expect_color expected =
+          let* actual = color link in
+          Fest.equal actual expected Fest.expect;
+          Js.Promise.resolve () in
+        let* initial = color link in
+        Fest.equal (initial <> link_color) true Fest.expect;
+        let* () = Pw.hover_l (first link) in
+        let* () = expect_color link_color in
+        let* () = move_away () in
+        let* () = expect_color initial in
+        let* () = Playwright.focus (first from) in
+        let* () = Pw.press env key in
+        let* () = expect_color link_color in
+        let* () = Playwright.focus (first title) in
+        expect_color initial in
+      let* () = check "tags" ~from:title ~key:"Tab" in
+      let* () = check "created-at" ~from:(cell "tags") ~key:"ArrowRight" in
+      check "updated-at" ~from:(cell "title") ~key:"ArrowRight"))
+
+let () =
   Fest.Promise.test "all-pages-search-keeps-bulk-actions-in-scope" (fun () ->
     let* env = env in
     let create title = Api.ls_api_call env "editor.createPage" [| Api.str title |] in
