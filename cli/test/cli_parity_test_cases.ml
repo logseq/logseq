@@ -1850,6 +1850,28 @@ let () =
       | Some (Output.Mode.Packed Output.Mode.Json) -> pass
       | _ -> fail_test "expected later json output mode");
 
+  test "CLI parity parse rejects missing required global values" (fun () ->
+      List.iter
+        (fun (option, argv) ->
+          let label = String.concat " " (Array.to_list argv) in
+          match Cli_parse.parse (Vec.of_array argv) with
+          | Error err ->
+              expect_error_code (label ^ " code") "invalid-options" (Error err);
+              expect_named_contains (label ^ " message") err.Error.message
+                ("--" ^ option ^ " requires a value")
+          | Ok _ -> fail_test (label ^ ": expected missing value error"))
+        [
+          ("output", [| "graph"; "list"; "--output" |]);
+          ("output", [| "graph"; "list"; "-o" |]);
+          ("output", [| "graph"; "list"; "--output"; "--verbose" |]);
+          ("config", [| "graph"; "list"; "--config" |]);
+          ("config", [| "--config"; "--output"; "json"; "graph"; "list" |]);
+          ("root-dir", [| "graph"; "list"; "--root-dir" |]);
+          ("timeout-ms", [| "graph"; "list"; "--timeout-ms" |]);
+          ("graph", [| "graph"; "list"; "--graph" |]);
+          ("graph", [| "graph"; "list"; "-g" |]);
+        ]);
+
   Array.iter
     (fun (name, argv) ->
       test ("CLI parity parse rejects repeated graph options: " ^ name)
