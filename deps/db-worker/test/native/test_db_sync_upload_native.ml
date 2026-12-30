@@ -108,28 +108,33 @@ let test_snapshot_upload_excludes_local_block_revisions () =
 
 let test_upload_message_writes_number_property_values_as_doubles () =
   let tx_id = "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" in
-  let item =
-    Wire.Array
-      [ Wire.Keyword "db/add"; Wire.String "value-block"
-      ; Wire.Keyword "logseq.property/value"
-      ; Wire.Int64 1000000000000000000L; Wire.Int 1 ]
+  let encoded_property_upload value =
+    let item =
+      Wire.Array
+        [ Wire.Keyword "db/add"; Wire.String "value-block"
+        ; Wire.Keyword "logseq.property/value"; value; Wire.Int 1 ]
+    in
+    let entry =
+      Wire.Map
+        [ Wire.Keyword "tx-id", Wire.String tx_id
+        ; Wire.Keyword "tx-data", Wire.Array [ item ] ]
+    in
+    let message = Sync_apply.tx_entry_to_upload_message ~id:tx_id entry in
+    match Wire.get "tx" message with
+    | Some (Wire.String encoded) -> encoded
+    | _ -> Alcotest.fail "upload message has no encoded tx payload"
   in
-  let entry =
-    Wire.Map
-      [ Wire.Keyword "tx-id", Wire.String tx_id
-      ; Wire.Keyword "tx-data", Wire.Array [ item ] ]
-  in
-  let message = Sync_apply.tx_entry_to_upload_message ~id:tx_id entry in
-  match Wire.get "tx" message with
-  | Some (Wire.String encoded) ->
-      (match Transit_codec.of_string encoded with
-       | Wire.Array [ decoded ] ->
-           check "number property value remains in the upload item"
-             (Db_normalize.nth_wire decoded 3 <> Wire.Nil)
-       | _ -> Alcotest.fail "upload tx payload did not decode to one item");
-      check "number property value is not encoded as an integer object"
-        (not (Common_util.str_includes encoded "~i1000000000000000000"))
-  | _ -> Alcotest.fail "upload message has no encoded tx payload"
+  let exact = encoded_property_upload (Wire.Int64 1000000000000000000L) in
+  (match Transit_codec.of_string exact with
+   | Wire.Array [ decoded ] ->
+       check "number property value remains in the upload item"
+         (Db_normalize.nth_wire decoded 3 <> Wire.Nil)
+   | _ -> Alcotest.fail "upload tx payload did not decode to one item");
+  check "representable number property value is not encoded as an integer object"
+    (not (Common_util.str_includes exact "~i1000000000000000000"));
+  let inexact = encoded_property_upload (Wire.Int64 9007199254740993L) in
+  check "non-representable integer property value is not rounded"
+    (Common_util.str_includes inexact "~i9007199254740993")
 
 let cases =
   [ Alcotest.test_case

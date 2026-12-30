@@ -2691,20 +2691,25 @@ let encrypt_tx_entry repo graph_id aes_key
              if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data'') else (k, v))
           (Wire.as_map entry)))
 
+let exact_float_of_int64 n =
+  let f = Int64.to_float n in
+  if Int64.equal (Int64.of_float f) n then Some f else None
+
 let upload_property_value_wire v =
   let integral_float =
     match v with
-    | Wire.Int n -> Some (float_of_int n)
-    | Wire.Int64 n -> Some (Int64.to_float n)
+    | Wire.Int n -> exact_float_of_int64 (Int64.of_int n)
+    | Wire.Int64 n -> exact_float_of_int64 n
     | _ -> None
   in
   match integral_float with
   | Some f when Float.abs f > 9007199254740991. -> Wire.Float f
   | _ -> v
 
-(* db-sync validates property values as strings, doubles or booleans. Unsafe
-   integral numbers must stay ordinary JS numbers here; an integer wire object
-   is a codec artifact, not a distinct user value. *)
+(* db-sync validates property values as strings, doubles or booleans. Exactly
+   representable integral doubles must stay ordinary JS numbers here; less
+   precise integer wire objects are codec artifacts. Exact integers that a
+   double cannot represent are left intact rather than rounded. *)
 let sanitize_upload_property_value_item item =
   let replace_value xs =
     match xs with
