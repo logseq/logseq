@@ -655,7 +655,7 @@ let insert_link_model (m : Edit_model.t) =
   let selected = String.sub m.source lo (hi - lo) in
   let content, forward =
     if selected = "" then "[]()", 1
-    else if A.is_url selected then "[](" ^ selected ^ ")", 1
+    else if A.is_url selected then Str_util.markdown_link ~label:"" selected, 1
     else "[" ^ selected ^ "]()", String.length selected + 3
   in
   let updated = Edit_model.splice m lo hi content in

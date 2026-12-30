@@ -3710,20 +3710,23 @@ let paste_source_text ~text ~html =
         | Some outline -> outline
         | None -> text)
 
-let selection_within_link source lo hi =
+let link_selection source lo hi =
   let n = String.length source in
-  let rec scan i start destination =
-    if i >= n then false else
-    match source.[i], start, destination with
-    | '\n', _, _ -> scan (i + 1) None false
-    | '[', None, _ -> scan (i + 1) (Some i) false
-    | ']', Some _, false when Str_util.starts_at source i "](" ->
-        scan (i + 2) start true
-    | ')', Some first, true ->
-        (first <= lo && hi <= i + 1) || scan (i + 1) None false
-    | _ -> scan (i + 1) start destination
+  let rec scan i start =
+    if i >= n || (i > lo && start = None) then `Outside else
+    match source.[i], start with
+    | '\n', _ -> scan (i + 1) None
+    | '[', None -> scan (i + 1) (Some i)
+    | ']', Some first when Str_util.starts_at source i "](" ->
+        (match Str_util.markdown_destination source (i + 2) with
+         | Some (_, stop) ->
+             if i + 2 <= lo && hi <= stop then `Destination
+             else if first <= lo && hi <= stop + 1 then `Link
+             else scan (stop + 1) None
+         | None -> scan (i + 2) None)
+    | _ -> scan (i + 1) start
   in
-  scan 0 None false
+  scan 0 None
 
 let enclosed_at source pos left right =
   let left_len = String.length left and right_len = String.length right in
@@ -3748,9 +3751,12 @@ let paste_editor_text (model : Edit_model.t) ~text ~html =
   | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
   | _ ->
   if String.trim selected <> "" && (text_url || selected_url) then
-    if (text_url && selected_url) || selection_within_link model.source lo hi then text
-    else if selected_url then "[" ^ text ^ "](" ^ selected ^ ")"
-    else "[" ^ selected ^ "](" ^ text ^ ")"
+    match link_selection model.source lo hi with
+    | `Destination when text_url -> Str_util.escape_markdown_destination text
+    | `Destination | `Link -> text
+    | `Outside when text_url && selected_url -> text
+    | `Outside when selected_url -> Str_util.markdown_link ~label:text selected
+    | `Outside -> Str_util.markdown_link ~label:selected text
   else paste_source_text ~text ~html
 
 (* cljs edit-last-block-after-inserted! — after a paste, editing moves to

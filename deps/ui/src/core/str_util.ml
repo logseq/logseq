@@ -299,9 +299,21 @@ let markdown_destination s start =
     | ')' ->
         let tail = sub s segment (i - segment) in
         let url = if segment = start then tail else Buffer.contents escaped ^ tail in
-        if url = "" then None else Some (url, i)
+        Some (url, i)
     | _ -> scan segment (i + 1) depth in
   scan start start 0
+
+let escape_markdown_destination url =
+    if not (String.contains url '(' || String.contains url ')' || String.contains url '\\') then url
+    else match markdown_destination (url ^ ")") 0 with
+    | Some (parsed, _) when parsed = url -> url
+    | _ ->
+        let escape c text =
+          String.split_on_char c text |> String.concat ("\\" ^ String.make 1 c) in
+        url |> escape '\\' |> escape '(' |> escape ')'
+
+let markdown_link ~label url =
+  "[" ^ label ^ "](" ^ escape_markdown_destination url ^ ")"
 
 (* "\"en\"" -> "en" — storage values are edn-ish strings *)
 (* "ws://host///" -> "ws://host" *)

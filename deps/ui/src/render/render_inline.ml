@@ -2504,7 +2504,7 @@ let markdown_image s i =
     match find_sub s (i + 2) "](" with
     | j when j >= i + 2 -> (
         match Str_util.markdown_destination s (j + 2) with
-        | Some (src, k) ->
+        | Some (src, k) when src <> "" ->
             let alt = sub s (i + 2) (j - i - 2) in
             (* mldoc image metadata suffix {:height h :width w} — consumed
                (never literal) and used to reserve the box before load *)
@@ -2692,7 +2692,7 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
     match find (i + 1) "](" with
     | j when j > i + 1 && find (j + 2) ")" >= 0 -> (
         match Str_util.markdown_destination s (j + 2) with
-        | Some (url, k) ->
+        | Some (url, k) when url <> "" ->
             let label = sub s (i + 1) (j - i - 1) in
             let page_ref_target =
               let raw = sub s (j + 2) (k - j - 2) in
