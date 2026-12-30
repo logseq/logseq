@@ -3591,14 +3591,10 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let index_sub hay needle =
-  let n = String.length hay and m = String.length needle in
-  let rec go i =
-    if i + m > n then None
-    else if String.sub hay i m = needle then Some i
-    else go (i + 1)
-  in
-  go 0
+(* Melange String.sub materializes the whole input before slicing. Scan
+   buffer-scale clipboard text with the shared allocation-free matcher
+   instead of copying the payload once per position. *)
+let index_sub hay needle = Str_util.index_from hay 0 needle
 
 let contains_sub hay needle = index_sub hay needle <> None
 
