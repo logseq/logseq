@@ -119,6 +119,7 @@ jobs:
       LOGSEQ_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      DYLIBBUNDLER_SHA256: '13384ebe7ca841ec392ac49dc5e50b1470190466623fa0e5cd30f1c634858530'
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
       WINDOWS_TERMINAL_TESTS: >-
@@ -174,6 +175,12 @@ jobs:
             brew list --formula --versions "$formula" || brew install "$formula"
           done
           echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
+      - name: Cache Intel dylibbundler
+        if: matrix.os == 'macos-15-intel'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/dylibbundler-bin/dylibbundler
+          key: dylibbundler-${{ matrix.os }}-${{ env.DYLIBBUNDLER_SHA256 }}
       - name: Intel macOS libraries and bundler
         if: matrix.os == 'macos-15-intel'
         working-directory: ${{ runner.temp }}
@@ -182,11 +189,17 @@ jobs:
           pkg-config --print-errors --exists sqlite3 gmp libwebp libwebpdemux libffi
           # pkgconf can reference an older Command Line Tools SDK than the selected Xcode.
           echo "C_INCLUDE_PATH=$(xcrun --show-sdk-path)/usr/include/ffi${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}" >> "$GITHUB_ENV"
-          curl -fsSL --retry 3 https://github.com/auriamg/macdylibbundler/archive/refs/tags/1.0.5.tar.gz -o dylibbundler.tar.gz
-          echo "13384ebe7ca841ec392ac49dc5e50b1470190466623fa0e5cd30f1c634858530  dylibbundler.tar.gz" | shasum -a 256 -c -
-          tar -xzf dylibbundler.tar.gz
-          make -C macdylibbundler-1.0.5 -j4
-          echo "$PWD/macdylibbundler-1.0.5" >> "$GITHUB_PATH"
+          bin="$PWD/dylibbundler-bin"
+          if [[ ! -x "$bin/dylibbundler" ]]; then
+            curl -fsSL --retry 3 https://github.com/auriamg/macdylibbundler/archive/refs/tags/1.0.5.tar.gz -o dylibbundler.tar.gz
+            echo "$DYLIBBUNDLER_SHA256  dylibbundler.tar.gz" | shasum -a 256 -c -
+            tar -xzf dylibbundler.tar.gz
+            make -C macdylibbundler-1.0.5 -j4
+            mkdir -p "$bin"
+            cp macdylibbundler-1.0.5/dylibbundler "$bin/"
+          fi
+          test -x "$bin/dylibbundler"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
