@@ -140,6 +140,22 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!privateTagRemoveRejected) throw Error('private built-in tag detach allowed')
+    for (const structural of [':logseq.class/Comments', ':logseq.class/Comment', ':logseq.class/Code-block']) {
+      const addRejected = await editor
+        .addBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!addRejected) throw Error('structural built-in tag attach allowed: ' + structural)
+      const removeRejected = await editor
+        .removeBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!removeRejected) throw Error('structural built-in tag detach allowed: ' + structural)
+    }
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })
