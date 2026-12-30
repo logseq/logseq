@@ -1,5 +1,9 @@
 name: Set up query SCI compiler
 description: Install the tools used to compile the shared worker evaluator
+inputs:
+  cache-maven:
+    description: Cache Maven dependencies when the query compiler runs
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -7,7 +11,7 @@ runs:
       with:
         distribution: ${{ runner.os == 'macOS' && runner.arch == 'X64' && 'temurin' || 'zulu' }}
         java-version: '21'
-        cache: maven
+        cache: ${{ inputs.cache-maven == 'true' && 'maven' || '' }}
         cache-dependency-path: 'deps/**/deps.edn'
     - uses: DeLaGuardo/setup-clojure@13.8.0
       with:
