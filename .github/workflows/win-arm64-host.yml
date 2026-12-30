@@ -197,6 +197,19 @@ jobs:
             cp "$VI/include/ffi.h" "$VI/include/ffitarget.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
             cp "$VI"/lib/*ffi*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
             cp "$VI"/bin/*ffi*.dll /cygdrive/d/opamroot/arm64/bin/ 2>/dev/null || echo "WARN: no libffi dlls found"
+            mkdir -p "$VI/lib/pkgconfig"
+            printf '%s\n' \
+              'prefix=D:/vcpkg-libffi/arm64-windows' \
+              'exec_prefix=${prefix}' \
+              'libdir=${prefix}/lib' \
+              'includedir=${prefix}/include' \
+              '' \
+              'Name: libffi' \
+              'Description: Foreign Function Interface library' \
+              'Version: 3.5.2' \
+              'Libs: -L${libdir} -lffi' \
+              'Cflags: -I${includedir}' \
+              > "$VI/lib/pkgconfig/libffi.pc"
           fi
           ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/*ffi* /cygdrive/d/opamroot/arm64/bin/*ffi* 2>/dev/null | head -8
 
