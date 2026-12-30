@@ -20889,6 +20889,9 @@ let () =
   expect "- [[a]] [[b]]" "<p>- [[b]] [[a]]</p>" "- [[a]] [[b]]";
   expect text "<pre>- [[<b>changelog</b>]]</pre>" "```\n- [[**changelog**]]\n```";
   expect text "<p>- <code>[[<b>changelog</b>]]</code></p>" "- `[[**changelog**]]`";
+  expect "- [[changelog]]\n[[sample]]"
+    "<p>- [[<b>changelog</b>]]</p><pre>[[sample]]</pre>"
+    "- [[changelog]]\n\n```\n[[sample]]\n```";
   let incomplete = "- unfinished [[\n- [[changelog]]" in
   expect incomplete "<ul><li>unfinished [[</li><li>[[<b>changelog</b>]]</li></ul>" incomplete;
   print_endline "native outline paste references: OK"

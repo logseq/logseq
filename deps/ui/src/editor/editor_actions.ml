@@ -3706,28 +3706,40 @@ let outline_refs s =
   in
   scan 0 [] []
 
-let html_changes_outline_refs text markdown =
+let preserve_outline_refs text markdown =
   let rec equal_span i j stop =
     i = stop || (text.[i] = markdown.[j] && equal_span (i + 1) (j + 1) stop)
   in
-  let rec changed plain rich =
-    match plain, rich with
-    | [], [] -> false
-    | (i, stop) :: ps, (j, finish) :: rs ->
-        stop - i <> finish - j || not (equal_span i j stop)
-        || changed ps rs
-    | _ -> true
-  in
   match outline_refs text with
-  | [] -> false
+  | [] -> markdown
+  | _ when not (markdown_blocks text) -> markdown
   | refs ->
-      markdown_blocks text && changed refs (outline_refs markdown)
-      (* Plain clipboard text lacks HTML code delimiters. Never promote
-         literal examples to backlinks by dropping those delimiters. *)
-      && not (String.contains markdown '`'
-              && List.exists (fun (start, _) -> markdown.[start] = '`'
-                  || Str_util.source_fence_at markdown start <> None)
-                   (Title_refs.title_ranges markdown))
+      (* Plain text can lack HTML code delimiters. For mixed samples keep
+         those delimiters and repair only the links outside the code. *)
+      let code =
+        if not (String.contains markdown '`') then []
+        else Title_refs.title_ranges markdown
+          |> List.filter (fun (start, _) -> markdown.[start] = '`'
+               || Str_util.source_fence_at markdown start <> None)
+      in
+      let out = Buffer.create 128 in
+      let rec merge pos plain rich =
+        match plain, rich with
+        | [], [] when pos = 0 -> markdown
+        | [], [] ->
+            Buffer.add_substring out markdown pos (String.length markdown - pos);
+            Buffer.contents out
+        | (i, stop) :: ps, (j, finish) :: rs ->
+            if (stop - i = finish - j && equal_span i j stop)
+               || Title_refs.in_source code j then merge pos ps rs
+            else if code = [] then text
+            else (
+              Buffer.add_substring out markdown pos (j - pos);
+              Buffer.add_substring out text i (stop - i);
+              merge finish ps rs)
+        | _ -> text
+      in
+      merge 0 refs (outline_refs markdown)
 
 let paste_source_text ~text ~html =
   let text = normalize_clipboard_newlines text in
@@ -3737,7 +3749,7 @@ let paste_source_text ~text ~html =
     | _ -> (try Html_to_md.convert html with _ -> None)
   in
   match html_md with
-  | Some s when String.trim s <> "" && not (html_changes_outline_refs text s) -> s
+  | Some s when String.trim s <> "" -> preserve_outline_refs text s
   | _ -> (
       if is_url text then
         match wrap_macro_url text with
