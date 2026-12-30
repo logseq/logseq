@@ -605,11 +605,18 @@ let conversation leaf_id repo ctx ~frame =
 
        reactive (function
          | Some (m:C.model) when m.provider = C.ChatGPT && Platform.desktop ->
+             let access_label () = Option.value (H.label leaf_id) ~default:(tr "agent-access/access") in
              row ~height:32 ~margin_top:6 ~cross:`center
                [reactive (fun _ ->
-                  let label = Option.value (H.label leaf_id) ~default:(tr "agent-access/access") in
-                  button ~variant:(if grant () = None then `ghost else `secondary)
-                    "access" label (fun () -> if get phase = Idle then set panel Access))
+                  let variant = if grant () = None then `ghost else `secondary in
+                  let press () = if get phase = Idle then set panel Access in
+                  match Layout_state.current () with
+                  | Some st ->
+                      Ui_components.button ~key:"access" ~accessibility_identifier:(id "access")
+                        ~text:(reactive (fun _ _ -> access_label ())
+                          (Layout_state.layout st) (Layout_state.generation st))
+                        ~variant ~size:`sm ~corner_radius:9 ~on_press:press []
+                  | None -> button ~variant "access" (access_label ()) press)
                   (Signal.value access_version)]
          | _ -> spacer []) ms] in
   let measure (bounds:frame) =

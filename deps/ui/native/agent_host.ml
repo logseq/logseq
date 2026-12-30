@@ -167,13 +167,13 @@ let navigate_to s ~pane ~split payload guard =
       Js.Promise.resolve (`Assoc ["workspaceId",`Int actual.ws_id; "paneId",`Int actual.focus])
   | _ -> reject Conflict
 
-let navigate s session op args guard =
+let navigate s ~root op args guard =
   let pane = J.Util.(args |> member "paneId" |> to_int) in
   let split = J.Util.(args |> member "split" |> to_bool) in
   let uuid = J.Util.(args |> member "uuid" |> to_string) in
   let payload, kind = if op = Open_page then L.Page uuid, "checkPage"
     else L.Block uuid, "checkBlock" in
-  let* _ = Agent_graph.check_target ~repo:s.repo ~root:session.access.root ~kind uuid in
+  let* _ = Agent_graph.check_target ~repo:s.repo ~root ~kind uuid in
   navigate_to s ~pane ~split payload guard
 
 let approval_ms = 120_000
@@ -206,9 +206,8 @@ let mutation_fingerprint name args =
   let payload = J.Util.to_assoc args |> List.remove_assoc "context" in
   Digestif.SHA256.(to_raw_string (digest_string (name ^ J.to_string (J.sort (`Assoc payload)))))
 
-let mutate session s guard tool args =
+let mutate session s ~root guard tool args =
   let g = session.access and repo = s.repo in
-  let root = g.root in
   let key = J.Util.(args |> member "key" |> to_string) in
   let fingerprint = mutation_fingerprint tool.name args in
   let finish entry result =
@@ -265,20 +264,20 @@ let execute ~select ~read_state ~focus ~valid session name args =
     check g s; s in
   let run () =
     let s = guard () in
-    let tool, operations = authorize ~implemented g s name args in
+    let access_view, tool, operations = authorize ~implemented g s name args in
     if session.once && g.principal = Mcp && tool.op <> Discover then (
       if session.claimed then reject Denied;
       session.claimed <- true);
     let* value = match tool.op with
-      | Discover -> Js.Promise.resolve (describe_access g s operations)
+      | Discover -> Js.Promise.resolve (describe_access access_view s operations)
       | Context ->
           let owner,selected = s.selection in
           let* selection =
             if owner = g.source.id && allows g Graph_read && selected <> [] then
-              select ~repo:s.repo ~root:g.root (List.take max_rows selected)
+              select ~repo:s.repo ~root:access_view.scope (List.take max_rows selected)
             else Js.Promise.resolve [] in
-          Js.Promise.resolve (describe_context ~selection g s)
-      | Panes -> Js.Promise.resolve (panes g s)
+          Js.Promise.resolve (describe_context ~selection access_view s)
+      | Panes -> Js.Promise.resolve (panes access_view s)
       | Plugin_actions -> Js.Promise.resolve (plugin_actions s)
       | Open_plugin ->
           let key = J.Util.(args |> member "target" |> to_string) in
@@ -289,9 +288,9 @@ let execute ~select ~read_state ~focus ~valid session name args =
                navigate_to s ~pane:g.source.id ~split:true (L.Plugin ("logseq.sdk-pane", Some key)) guard)
       | Focus -> Js.Promise.resolve (focus s J.Util.(args |> member "paneId" |> to_int))
       | Page | Block | Search | Pages | Tags | Properties ->
-          Agent_graph.query ~repo:s.repo ~root:g.root ~expired:(fun () -> not (valid ())) tool args
-      | Open_page | Open_block -> navigate s session tool.op args guard
-      | Insert | Tasks | Upsert | Move -> mutate session s guard tool args in
+          Agent_graph.query ~repo:s.repo ~root:access_view.scope ~expired:(fun () -> not (valid ())) tool args
+      | Open_page | Open_block -> navigate s ~root:access_view.scope tool.op args guard
+      | Insert | Tasks | Upsert | Move -> mutate session s ~root:access_view.scope guard tool args in
     (match tool.op with
      | Open_page | Open_block | Focus | Open_plugin ->
          let after = read_state () in
@@ -330,7 +329,7 @@ let expose session =
   let g = session.access in
   if g.principal <> Mcp then reject Denied;
   let state = snapshot () in
-  check g state;
+  let view = grant_view g state in
   let requests = Native_mcp_transport.requests () in
   let call name args =
     let cancelled = Native_mcp_transport.cancellation requests in
@@ -345,7 +344,7 @@ let expose session =
     match Native_api_runtime.call_on_main ~timeout_seconds:(float timeout /. 1000.) run with
     | Ok value -> Native_json.yojson_of_js value
     | Error _ -> failure Failed in
-  let server = mcp_server ~call (available ~implemented g state) in
+  let server = mcp_server ~call (available ~implemented view state) in
   match Native_server_control.register_agent ~live:g.live ~requests server with
   | Error _ -> revoke session; reject Unsupported
   | Ok (token, unregister) ->
@@ -355,9 +354,9 @@ let expose session =
 
 let chat_tools session =
   let state = snapshot () in
-  check session.access state;
+  let view = grant_view session.access state in
   let definition tool =
     `Assoc ["type",`String "function"; "name",`String tool.name;
       "description",`String tool.description; "strict",`Bool true;
       "parameters",schema tool.input] in
-  available ~implemented session.access state |> List.map definition
+  available ~implemented view state |> List.map definition
