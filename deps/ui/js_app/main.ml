@@ -92,8 +92,7 @@ let main root =
       Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
   Pane_driver_web.install ();
-  Pane_plugins.register Chats ~icon:"messages"
-    ~create:(fun () -> Core_plugins.chats) Chats_pane.view;
+  Installed_plugins.install ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
   Logseq_emoji.register registry;
@@ -251,7 +250,6 @@ let main root =
   Lui_web.mount renderer (Lui_app.root_node app) root;
   Logseq_virt.sync ();
   Sdk_api.install ();
-  Webview_host.install ();
   Popups_state.webview_asset_creators_hook := Webview_host.slash_asset_creators;
   Asset_dom.whiteboard_plugin_lookup := (fun ext ->
       match Webview_host.plugin_for_ext ext with
@@ -310,7 +308,7 @@ let main root =
     Option.iter Settings_view.apply_theme_dom (Wire.map_get_string state "ui/theme");
     (match Wire.get state "ui/radix-color" with
      | Some (Wire.Keyword color) | Some (Wire.String color) ->
-         Ui_services.doc_set_data "color" color
+         Ui_theme.apply_accent color
      | _ -> ());
     Runtime.send (Action.Repos_loaded [repo]);
     Runtime.send (Action.Boot_graph_ready (repo,config));

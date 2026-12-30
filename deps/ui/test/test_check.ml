@@ -120,3 +120,9 @@ let page blocks : Model.page =
 
 let titles (p : Model.page) =
   List.map (fun (b : Model.block) -> b.block_title) p.page_blocks
+
+let rec cmds_after n f =
+  ignore
+    (Js.Promise.(resolve () |> then_ (fun () ->
+         if n <= 0 then (f (); Js.Promise.resolve ())
+         else (cmds_after (n - 1) f; Js.Promise.resolve ()))))

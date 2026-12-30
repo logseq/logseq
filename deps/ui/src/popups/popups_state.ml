@@ -421,7 +421,7 @@ let restore_cm_focus () =
     match !active with
     | Some t -> (
         match (get t).cm with
-        | Some cm when cm.block_id <> "" && cm.tag = None ->
+        | Some cm when not cm.multi && cm.block_id <> "" && cm.tag = None ->
             Some (cm.scope, cm.block_id)
         | _ -> None)
     | None -> None
@@ -1784,6 +1784,10 @@ let on_buffer_change ?before t ~deleted uuid =
   let title_input = title_editing uuid in
   match edit_model uuid with
   | None -> ()
+  | Some m when not m.Edit_model.markup ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
   | Some m ->
       let v = m.Edit_model.source in
       let pos, stop = Editor_actions.sel_span_of m in
@@ -1960,7 +1964,13 @@ let on_caret_move uuid =
        | _ -> ())
   | None -> ()
 
+let on_edit_markup_changed uuid =
+  match edit_model uuid with
+  | Some m when not m.Edit_model.markup -> close_ac_attached uuid
+  | _ -> ()
+
 let () = Editor_state.caret_changed := on_caret_move
+let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 (* ---- events ---- *)
 
@@ -2104,9 +2114,7 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Page titles discard surrounding whitespace. Block editors keep the
-   separator before # so typing can continue at the insertion point. *)
-let trim_page_title_after_tag ac =
+let trim_page_title_after_cancel ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2123,6 +2131,51 @@ let trim_page_title_after_tag ac =
             ~anchor:caret ~focus:caret)
       end
 
+(* Only an immediately preceding [[reference]] owns a completed tag.
+   Scan from the trigger, since the caret can be in the middle of a block. *)
+let adjacent_tag_reference source pos =
+  let rec scan i =
+    if i < 1 then None
+    else match source.[i] with
+    | '[' when source.[i - 1] = '[' ->
+        let name = S.sub source (i + 1) (pos - i - 3) in
+        if S.trim name = "" || Title_refs.in_source (Title_refs.source_ranges source) (i - 1)
+        then None else Some name
+    | '[' | ']' | '\r' | '\n' -> None
+    | _ -> scan (i - 1)
+  in
+  if Str_util.starts_at source (pos - 2) "]]" then scan (pos - 3) else None
+
+let resolve_tag_reference graph uuid raw =
+  let name = S.trim raw in
+  let* target = Outliner_ops.lookup_page_reference ~origin_repo:graph uuid name in
+  Outliner_ops.check_loader_result target;
+  if graph <> repo () then Js.Promise.resolve Wire.Nil else
+  let target_id = Wire.map_get_uuid target "block/uuid" in
+  let resolved_ref = match target_id with
+    | Some id -> Some (raw, id)
+    | None when raw <> name -> Some (raw, name)
+    | None -> None in
+  (* A keystroke during parsing replaces the queued revision. Carry the
+     same identity into its replacement until the link is persisted. *)
+  let rec persist () =
+    match Outliner_ops.take_pending_save_for uuid with
+    | None -> Js.Promise.resolve None
+    | Some save ->
+        let* result = Outliner_ops.save_pending_result ?resolved_ref save in
+        if Option.is_none result && Option.is_some resolved_ref && graph = repo ()
+           && Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+        then persist () else Js.Promise.resolve result in
+  let* saved = persist () in
+  if Option.is_some target_id || graph <> repo () then Js.Promise.resolve target
+  else
+    (* A new link materializes on save. If more typing superseded that
+       revision, wait for the replacement before resolving the link. *)
+    let* () = if Option.is_none saved &&
+                 Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+      then Outliner_ops.await_saves graph else Js.Promise.resolve () in
+    Sdk_util.get_by_id_for_repo graph (Wire.page_ref name)
+
 let apply_tag t ac ~existing ~inline title =
   match edit_model ac.auuid with
   | Some before when ac_current ac ->
@@ -2134,23 +2187,43 @@ let apply_tag t ac ~existing ~inline title =
       let text =
         if inline && Option.is_none ac.title_editor && title <> "Page"
         then inline_tag_text ac before pos title else "" in
+      let reference = match ac.title_editor with
+        | None when not in_ref -> adjacent_tag_reference before.source ac.tpos
+        | _ -> None in
       insert_text ac text 0;
-      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
            must never overwrite a later edit or a replacement editor. *)
         let completed = edit_model ac.auuid in
         let finish_preview = match existing with
-          | Some { class_id = id; show_chip = true; _ } when not inline && Option.is_none ac.title_editor ->
+          | Some { class_id = id; show_chip = true; _ } when not inline
+              && Option.is_none ac.title_editor && Option.is_none reference ->
               Editor_state.preview_tag ~repo:graph ~uuid:ac.auuid ~id ~title
           | _ -> fun () -> () in
         let write =
           let* id = resolve_tag ~graph ~existing title in
           match id with
           | Some id when graph = repo () ->
-              Outliner_ops.apply_result
-                [Outliner_ops.set_block_property ac.auuid "block/tags" (Wire.Int id)]
+              let attach uuid = Outliner_ops.apply_result ~flush_save:(Option.is_none reference)
+                [Outliner_ops.set_block_property uuid "block/tags" (Wire.Int id)] in
+              (match reference with
+               | None -> attach ac.auuid
+               | Some name ->
+                   let* target = resolve_tag_reference graph ac.auuid name in
+                   if graph <> repo () then Js.Promise.resolve None
+                   else begin
+                     Outliner_ops.check_loader_result target;
+                     let uuid = match Wire.map_get_uuid target "block/uuid" with
+                       | Some uuid -> uuid
+                       | None -> invalid_arg "Missing adjacent tag reference" in
+                     let* result = attach uuid in
+                     if graph = repo () && Option.is_some result then begin
+                       let label = Option.value (Wire.map_get_string target "block/title") ~default:(S.trim name) in
+                       Toast.success (U.tf "page/added-tag-to-node" [ title; label ])
+                     end;
+                     Js.Promise.resolve result
+                   end)
           | _ -> Js.Promise.resolve None
         in
         let saved = write |> Js.Promise.catch (fun error ->
@@ -2160,6 +2233,8 @@ let apply_tag t ac ~existing ~inline title =
                update_model ac.auuid (fun _ -> before);
                if Option.is_none ac.title_editor then
                  Outliner_ops.schedule_save ac.auuid before.source
+           | _ when graph = repo () && Option.is_some reference ->
+               Toast.error (U.t "ui/save-changes-error")
            | _ -> ());
           Ui_services.log_error ("Tag completion failed", error);
           Js.Promise.resolve None) in
@@ -3124,6 +3199,16 @@ let ac_position_closed ac =
       || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
 ;;
 
+let dismiss_ac t =
+  (* A literal # cannot be saved in a page title. *)
+  (match (get t).ac with
+   | Some ({ title_editor = Some _; _ } as ac)
+     when ac_current ac && not (ac_position_closed ac) ->
+       insert_text ac "" 0;
+       trim_page_title_after_cancel ac
+   | _ -> ());
+  close_ac t
+
 (* true if the keydown was consumed by the open popup *)
 let ac_keydown t ev =
   if ev.Ui_services.composing then false
@@ -3170,12 +3255,7 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
-            (* A literal # cannot be saved in a page title. *)
-            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
-              insert_text ac "" 0;
-              trim_page_title_after_tag ac
-            end;
-            close_ac t;
+            dismiss_ac t;
             true
         | _ ->
             (if ac_position_closed ac then close_ac t);
@@ -3389,7 +3469,14 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let initial_cm_highlight ~keyboard entries =
+  if keyboard then
+    List.find_index (function Ci_item _ | Ci_sub _ -> true | _ -> false) entries
+    |> Option.map (fun index -> Main_item index)
+  else None
+
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None)
+    ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3429,7 +3516,8 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
+    ; sub_focus_first = false; highlighted = initial_cm_highlight ~keyboard entries
+    ; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
@@ -3447,13 +3535,13 @@ let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id 
     ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
-let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_edit ?math_tex ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id =
   let entries = match math_tex with
     | Some _ -> [ Ci_item (U.t "ui/copy-to-clipboard", None, "copy-math-tex") ]
     | None -> edit_entries ()
   in
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
-    ~entries ~highlighted:None
+    ~entries ~highlighted:(initial_cm_highlight ~keyboard entries)
 ;;
 
 let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =

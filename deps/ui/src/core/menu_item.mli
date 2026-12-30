@@ -16,6 +16,7 @@ val el :
   ?disabled_signal:bool Signal.signal ->
   ?checked:bool ->
   ?checked_signal:bool Signal.signal ->
+  ?destructive:bool ->
   ?on_press_detail:(Lui_elements.pointer_detail -> unit) ->
   on_click:(unit -> unit) ->
   unit -> [< `dropdown_menu_item | `general | `toolbar_item ] Lui_elements.el

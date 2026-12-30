@@ -888,10 +888,18 @@ let reply (name : string) (j : J.t) =
 
 (* ---------- native menu popup ---------- *)
 
-(* ocaml_host_stubs.c: runs a real NSMenu modally at the spec's anchor
-   and returns the picked item tag (-1 on dismiss). The JSON shape
-   comes from popups_state's cm_native_spec. *)
-external native_menu_popup : string -> int = "logseq_native_menu_popup"
+(* Keep constructor order in sync with menu_value in ocaml_host_stubs.c.
+   Only display text needs UTF-16; keep protocol tokens and base64 compact. *)
+type menu_value =
+  | Menu_object of (string * menu_value) list
+  | Menu_array of menu_value list
+  | Menu_string of string
+  | Menu_text of int array
+  | Menu_number of float
+  | Menu_bool of bool
+  | Menu_null
+
+external native_menu_popup : menu_value -> int = "logseq_native_menu_popup"
 external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 
 let b64_alphabet =
@@ -939,25 +947,32 @@ let menu_icon_rgba name =
             , img.Lui_scene.ih )
       | Error _ -> None)
 
-let rec menu_spec_icons (j : J.t) : J.t =
+let rec menu_value ?(display = false) (j : J.t) =
   match j with
   | `Assoc kvs ->
-      let kvs = List.map (fun (k, v) -> k, menu_spec_icons v) kvs in
-      (match List.assoc_opt "icon" kvs with
+      let kvs = match List.assoc_opt "icon" kvs with
        | Some (`String name) -> (
            match menu_icon_rgba name with
            | Some (rgba, w, h) ->
-               `Assoc
-                 (kvs
-                 @ [ "icon_rgba", `String rgba
-                   ; "icon_w", `Int w
-                   ; "icon_h", `Int h ])
-           | None -> `Assoc kvs)
-       | _ -> `Assoc kvs)
-  | `List xs -> `List (List.map menu_spec_icons xs)
-  | v -> v
+               kvs @ [ "icon_rgba", `String rgba
+                     ; "icon_w", `Int w
+                     ; "icon_h", `Int h ]
+           | None -> kvs)
+       | _ -> kvs
+      in
+      Menu_object (List.map (fun (key, value) ->
+        key, menu_value ~display:(key = "label" || key = "kbd") value) kvs)
+  | `List xs -> Menu_array (List.map (menu_value ~display) xs)
+  | `String s when display ->
+      Menu_text (Moji.Utf16.to_units (Moji.Utf8.of_string_lossy s))
+  | `String s -> Menu_string s
+  | `Float n -> Menu_number n
+  | `Int n -> Menu_number (float_of_int n)
+  | `Intlit n -> Menu_number (float_of_string n)
+  | `Bool b -> Menu_bool b
+  | `Null -> Menu_null
 
-let popup_native_menu spec = native_menu_popup (J.to_string (menu_spec_icons spec))
+let popup_native_menu spec = native_menu_popup (menu_value spec)
 
 (* ---------- editor input focus ---------- *)
 
@@ -1321,6 +1336,25 @@ let flush_pending_multi_click e =
           end
       | _ -> ()
 
+let rec scroll_parent store node =
+  match Lui_store.parent store node with
+  | Some parent when Ui.scrollable store parent -> Some parent
+  | Some parent -> scroll_parent store parent
+  | None -> None
+
+let reveal_focused_editor (e : env) editor =
+  match scroll_parent e.store editor with
+  | Some port when (e.rect_of editor).h > (e.rect_of port).h ->
+      (* Aligning an oversized editor to its bottom can hide the insertion point. *)
+      let view = e.rect_of port in
+      (match laid_out_editor_caret e with
+       | Some caret when caret.y < view.y ->
+           Ui.scroll_by e.ui e.store port (caret.y -. view.y)
+       | Some caret when caret.y +. caret.h > view.y +. view.h ->
+           Ui.scroll_by e.ui e.store port (caret.y +. caret.h -. view.y -. view.h)
+       | _ -> [])
+  | _ -> Ui.scroll_show e.ui e.store editor
+
 let flush_pending_focus ~restore_editor =
   match !env with
   | None -> ()
@@ -1343,7 +1377,7 @@ let flush_pending_focus ~restore_editor =
           if not (Lui_scene.rect_empty (Rects.get e.rects editor)) then begin
             pending_focus_reveal := None;
             let epoch = Ui.scroll_epoch e.ui in
-            e.apply_actions (Ui.scroll_show e.ui e.store editor);
+            e.apply_actions (reveal_focused_editor e editor);
             if Ui.scroll_epoch e.ui <> epoch then e.repaint ()
           end
         | _ -> ())
@@ -1503,6 +1537,21 @@ let save_download ~binary parsed =
       with error ->
         log "download save failed: %s" (Printexc.to_string error))
 
+let scroll_into_view ~(rect_of : int -> Lui_scene.rect) ui store (id, edge) =
+  let nearest () = Ui.scroll_show ui store id in
+  match edge with
+  | None -> nearest ()
+  | Some edge ->
+      match scroll_parent store id with
+      | None -> []
+      | Some port ->
+          let viewport = rect_of port and target = rect_of id in
+          let offset = match edge with `Start -> 0. | `End -> Ui.scroll_cap ui port in
+          (* Keep the target visible even when a header or footer fills the viewport. *)
+          let y = target.y -. viewport.y +. Ui.scroll_offset ui port -. offset in
+          if y >= 0. && y +. target.h <= viewport.h then Ui.scroll_to ui store port offset
+          else nearest ()
+
 let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   let parsed =
     match J.from_string body with
@@ -1545,7 +1594,12 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "scroll-into-view" | "scroll-to-node" ->
     (match target with
-     | Some id -> e.apply_actions (Ui.scroll_show e.ui e.store id)
+     | Some id ->
+         let edge = Option.map (function
+           | "start" -> `Start
+           | "end" -> `End
+           | _ -> invalid_arg "Unknown scroll edge") (jstr_opt "edge" parsed) in
+         e.apply_actions (scroll_into_view ~rect_of:e.rect_of e.ui e.store (id, edge))
      | None -> ())
   | "scroll-row-into-view" ->
     (match
@@ -2395,11 +2449,19 @@ let start_accessory initialize =
     | Ok patches -> patches
     | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-let drain () =
+let drain window =
+  let module Window = Sdl3.Categories.Video.Window in
+  let apply action = match action window with
+    | Ok () -> ()
+    | Error (`Msg message) -> log "Window action failed: %s" message in
   List.iter
     (fun req ->
        let t0 = Unix.gettimeofday () in
-       handle req;
+       (match req with
+        | "window-minimize\n" -> apply Window.minimize
+        | "window-maximize\n" -> apply Window.maximize
+        | "window-restore\n" -> apply Window.restore
+        | _ -> handle req);
        let dt = Unix.gettimeofday () -. t0 in
        if dt > 0.005 then
          Daemon_client.boot_mark

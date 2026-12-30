@@ -12,6 +12,7 @@ type updater = {
 }
 val install_updater :
   automatic:bool -> check:(unit -> unit) -> set_auto:(bool -> unit) -> unit
+val install_titlebar : get:(unit -> bool) -> set:(bool -> unit) -> unit
 val general_pane :
   Lui_ui.ui_context -> [< `general | `tree_item ] Lui_elements.el
 val dfmt_menu :

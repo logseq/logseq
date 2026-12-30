@@ -104,7 +104,6 @@ type t =
   ; shift_journal_day : int -> int -> int
   ; journal_title_of_day : int -> string (* page title for a yyyymmdd day *)
     (* -- model reads --------------------------------------------------- *)
-  ; search_revision : unit -> int * string option * bool
   ; repo : unit -> string option
   ; route_is_page : unit -> bool (* Page | Block_zoom route *)
   ; route_is_block_zoom : unit -> bool
@@ -161,7 +160,7 @@ type t =
   ; apply_ops : Wire.t list -> unit Ui_task.t (* apply_and_refresh *)
   ; refresh_page : unit -> unit
     (* -- properties --------------------------------------------------------- *)
-  ; entity_has_prop : uuid:string -> prop:string -> bool Ui_task.t
+  ; blocks_have_icon : string list -> bool Ui_task.t
   ; open_tag_dialog : uuid:string -> db_id:int -> title:string -> unit
   ; open_property_dialog : unit -> unit
   ; open_named_property : uuids:string list -> ident:string -> unit

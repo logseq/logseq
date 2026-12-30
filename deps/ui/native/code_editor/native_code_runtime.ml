@@ -129,6 +129,11 @@ let has_focus ~node =
   | None -> false
   | Some current -> View.has_focus (Textarea.editor current.editor)
 
+let navigates ~node =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> false
+  | Some current -> Option.is_some !(current.binding).navigate
+
 let bracket_marks ~node text =
   match Hashtbl.find_opt mounted_editors node with
   | None -> []
@@ -518,6 +523,35 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     publish_change previous;
     outcome.prevent_default
   in
+  let conduit_key key =
+    let mount = !binding in
+    Option.exists (fun handler ->
+      let source = storage_text mount editor (Textarea.snapshot editor).text in
+      with_entry (fun () -> handler ~key ~source);
+      true) mount.key_event
+  in
+  let leave_block ~up =
+    let mount = !binding in
+    Option.exists (fun navigate ->
+      (* The shared edit model does not follow this editor's caret. *)
+      let { Textarea.text; head; _ } = Textarea.snapshot editor in
+      let before = String.sub text 0 head in
+      let start = match String.rindex_opt before '\n' with
+        | Some index -> index + 1
+        | None -> 0 in
+      with_entry (fun () ->
+        navigate ~up ~line_prefix:(String.sub before start (head - start)));
+      true) mount.navigate
+  in
+  let at_document_edge ~up =
+    let state = state () in
+    let selection = State.Editor_selection.main (State.Editor_state.selection state) in
+    let anchor = State.Selection_range.anchor selection in
+    let head = State.Selection_range.head selection in
+    (* A selection collapses before the caret can leave the block. *)
+    anchor = head
+    && head = if up then 0 else State.Text.length (State.Editor_state.doc state)
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -560,11 +594,15 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
             (* Code blocks handle Escape through the conduit. File editors
                rely on native focus clearing to submit their draft on blur. *)
-            let mount = !binding in
-            Option.exists (fun handler ->
-              let source = storage_text mount editor (Textarea.snapshot editor).text in
-              with_entry (fun () -> handler ~key:"Escape" ~source);
-              true) mount.key_event
+            conduit_key "Escape"
+        | (Input.Arrow_left | Input.Arrow_up | Input.Arrow_right | Input.Arrow_down)
+          when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
+            let up = key = Input.Arrow_left || key = Input.Arrow_up in
+            at_document_edge ~up && leave_block ~up
+        | Input.Other (13 | 14 as scancode)
+          when mods.alt && mods.shift && not (mods.ctrl || mods.meta) ->
+            (* Alt+Shift+K / J leave the block from any caret position. *)
+            leave_block ~up:(scancode = 14)
         | _ -> false)
     }
   in
@@ -775,6 +813,6 @@ let install () =
   Native_code_backend.register
     { languages = Grammar_catalog.languages; normalize_source
     ; projected_text; folding; highlighting
-    ; wraps; has_instance; instance_source; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
+    ; wraps; has_instance; instance_source; has_focus; navigates; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
     ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }

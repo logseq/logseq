@@ -281,27 +281,31 @@ let is_inline_media = function
   | "mp4" | "webm" | "mov" | "flv" | "avi" | "mkv" -> true
   | _ -> false
 
-type asset_reference = Preview | Inline_reference | Standalone_reference
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
 
 (* A formatting span or video segment can fill its own input without
    filling the containing block. Only the whole title gets a caption. *)
 let nested_asset_context = function
+  | Editor_reference -> Editor_reference
   | Preview -> Preview
   | Inline_reference | Standalone_reference -> Inline_reference
 
 let image_reference kind ~title preview =
-  (* Keep the caption outside the lightbox target so a full-width image
-     still leaves a click target for editing its containing block. *)
   match kind with
   | Standalone_reference ->
       column ~gap:4
         [ preview
         ; text ~value:title ~min_height:24 ~font_size:"0.75rem"
             ~foreground:"var(--ls-secondary-text-color)" [] ]
-  | Inline_reference | Preview -> preview
+  | Inline_reference | Editor_reference | Preview -> preview
 
 (* Installed by the platform asset view, which depends on the editor. *)
 let inline_asset_renderer : (asset_reference -> string -> Model.block -> t) option ref = ref None
+
+let render_asset kind uuid block =
+  match !inline_asset_renderer with
+  | Some render -> render kind uuid block
+  | None -> invalid_arg "Inline asset renderer is not installed"
 
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
@@ -548,7 +552,8 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
             ~ref_wire:(Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
             (fun w ->
               match ref_meta_of_wire w with
-              | Some meta when String.trim meta.title <> "" ->
+              | Some meta when String.trim meta.title <> ""
+                               || (Ui_services.env_native_block_controls () && Option.is_some meta.asset) ->
                   Hashtbl.replace cache.c_uuid_meta uuid meta;
                   Hashtbl.remove minted_meta uuid;
                   Runtime.signal_set st meta
@@ -922,7 +927,8 @@ let day_diff ~y ~m ~d =
     utc_of (getFullYear now) (getMonth now +. 1.0) (getDate now)
   in
   let t1 = utc_of (float y) (float m) (float d) in
-  int_of_float ((t1 -. t0) /. 86400000. +. 0.5)
+  (* Both dates are UTC midnights. Their difference is an integral day count. *)
+  int_of_float ((t1 -. t0) /. 86400000.)
 
 let date_label ?title y m d =
   match day_diff ~y ~m ~d with
@@ -2833,9 +2839,7 @@ and resolved_ref ~asset_reference ?label ~refs ~self ?(table = false) uuid : t =
     let render_meta { title; is_page; is_math; node_icon; asset; hl_page } =
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
-          (match !inline_asset_renderer with
-           | Some render -> render asset_reference uuid b
-           | None -> invalid_arg "Inline asset renderer is not installed")
+          render_asset asset_reference uuid b
       | _ ->
       (* data-ref/data-uuid/tabindex/draggable are delegated-event +
          dnd hooks (a.page-ref) *)
@@ -3442,7 +3446,17 @@ and try_emoji s i =
   if j < n && s.[j] = ':' && j - i - 1 >= 1 && j - i - 1 <= 32 then
     let name = sub s (i + 1) (j - i - 1) in
     let length = j + 1 - i in
-    Some (Named_emoji (i, length, name), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    (* Only emoji-mart ids/aliases are inline emoji. Unknown shortcodes —
+       including numeric clock fragments such as :44: — remain ordinary
+       source text rather than becoming a zero-width emoji element. *)
+    match (try Emoji_mart.emoji_shortcode_id name with _ -> None) with
+    | Some resolved ->
+        Some (Named_emoji (i, length, resolved), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    | None ->
+        (* Keep the candidate opaque to nested inline markup: underscores or
+           other delimiter characters inside an unknown shortcode are source
+           text, not emphasis markers. *)
+        Some (Plain (i, ":" ^ name ^ ":"), length, Rs_plain)
   else None
 
 (* s renders as one bare text node when no inline markup fires —
@@ -3457,6 +3471,7 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
       match match_at i with
+      | Some (Plain _, len, Rs_plain) -> go (i + len)
       | Some _ -> None
       | None -> go (i + 1)
   in

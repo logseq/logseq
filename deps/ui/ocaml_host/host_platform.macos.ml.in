@@ -2,8 +2,15 @@
 let is_macos = true
 let platform_code = 1
 
+type selection_menu_start =
+  | Selection_menu_unavailable
+  | Selection_menu_started
+  | Selection_menu_chosen of int
+
 (* AppKit derives the localized text actions and Services from the selection. *)
-let selection_menu ~appkit _items = Some (appkit ())
+let start_selection_menu ~appkit _items = Selection_menu_chosen (appkit ())
+let poll_selection_menu () = -1
+let cancel_selection_menu () = false
 
 module Text = Lui_text
 

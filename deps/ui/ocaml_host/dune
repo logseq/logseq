@@ -1,4 +1,3 @@
-
 ; Experimental self-drawn host. Share the current native application and
 ; generated modules, while selecting the generic SDL host profile.
 
@@ -44,7 +43,7 @@
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -ldwmapi -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (target host_video_flags.sexp)
@@ -112,7 +111,7 @@
  (private_modules native_font_data)
  (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite
    lui.shell lui.shell_linux lui.shell_windows lui.a11y lui.ax_linux
-   lui.window_linux unix)
+   lui.window_linux lui.window lui.scene lui.sdl3 sdl3 logseq_ui_host_native unix)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (test
@@ -146,9 +145,10 @@
 
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login
-   host_deep_link host_quick_capture pane_driver_host host_terminal)
- (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
+ (modules logseq_native theme_scene settings_window capture_service capture_login
+   host_deep_link host_quick_capture pane_driver_host)
+ (libraries core_sidebar_native mtime.clock.os tgls.tgl3 ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
+   core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
    lui.store
@@ -172,7 +172,7 @@
    lui.gpu
    lui.svg
    lui.theme
-   lui.sdl3
+   sdl3 lui.sdl3
    ocaml-signal
    uri
    yojson
@@ -185,15 +185,23 @@
 (library
  (name logseq_native_host_services)
  (wrapped false)
- (modules host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_video host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
- (libraries logseq_ui_native logseq_ocaml_host_platform logseq_native_entry
-   logseq_native_interaction lui.host lui.window lui.paint lui.scene lui.store
+ (modules host_test_control host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_video host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
+ (libraries lui lui.ax lui.plugin_fetch lui.shell ocaml-signal
+   logseq_ui_native logseq_ocaml_host_platform logseq_native_entry
+   logseq_native_interaction decompress.de decompress.zl lui.image lui.resource lui.input lui.sdl3 sdl3 lui.host lui.window lui.paint lui.scene lui.store
    lui.layout lui.raster lui.text lui.text_dwrite lui.svg lui.theme lui.ime lui.webview lui.resource_loaders imagelib yojson str uucp moji uri unix threads.posix))
 
 (test
  (name host_export_svg_test)
  (modules host_export_svg_test)
- (libraries logseq_native_host_services logseq_native_entry))
+ (libraries logseq_ui_native
+   logseq_native_host_services logseq_native_entry))
+
+(test
+ (name host_test_control_test)
+ (modules host_test_control_test)
+ (libraries logseq_native_host_services unix)
+ (enabled_if (or (= %{system} macosx) (= %{system} linux))))
 
 (test
  (name host_requests_test)
@@ -203,7 +211,8 @@
  (action
   (setenv LOGSEQ_ICON_DATA %{dep:../assets/tabler-children.json}
    (run %{test})))
- (libraries logseq_native_host_services logseq_native_entry logseq_native_interaction
+ (libraries codemirror-ml.language codemirror-ml.state sqlite3 imagelib uri logseq_ui_native core_flashcards_native core_sidebar_native logseq_ocaml_host_platform lui lui.host lui.ime lui.input lui.layout lui.paint lui.retained lui.scene lui.store lui.svg lui.text lui.theme lui.window ocaml-signal unix yojson
+   logseq_native_host_services logseq_native_entry logseq_native_interaction
    logseq_native_code_runtime))
 
 (test
@@ -218,7 +227,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_desktop_server_test.exe}))
- (libraries logseq_ui_native str unix threads.posix yojson))
+ (libraries logseq_ui_native mcp-kit str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)
@@ -227,7 +236,8 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-fetch-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_fetch_test.exe}))
- (libraries logseq_ui_native logseq_native_host_services))
+ (libraries digestif logseq_native_entry core_sidebar_native logseq_ocaml_host_platform lui lui.layout lui.scene lui.store ocaml-signal threads.posix unix yojson
+   logseq_ui_native logseq_native_host_services))
 
 (test
  (name handbook_data_test)
@@ -238,9 +248,9 @@
 (library
  (name logseq_native_entry)
  (wrapped false)
- (modules native_embed bridge native_window)
+ (modules native_embed bridge native_window scroll_raster)
  (library_flags (:include host_link_flags.sexp))
- (libraries logseq_ui_native logseq_native_interaction lui.sdl3 lui.ax lui.ax_windows)
+ (libraries logseq_ui_native logseq_native_interaction yojson threads.posix unix lui.raster lui.retained lui.store lui.scene lui.host lui.window lui.input lui.ime sdl3 lui.sdl3 lui.ax lui.ax_windows)
  (foreign_stubs
   (language c)
   (names ocaml_host_stubs host_pdf_stubs host_pdf_export_stubs host_media_windows_stubs)
@@ -253,7 +263,8 @@
 (test
  (name native_lifecycle_test)
  (modules native_lifecycle_test)
- (libraries logseq_native_entry lui.layout))
+ (libraries core_sidebar_native lui lui.input lui.scene lui.sdl3 lui.store lui.window ocaml-signal
+   logseq_ui_native unix threads.posix yojson logseq_native_entry lui.layout))
 
 (test
  (name native_dictionary_test)
@@ -263,23 +274,25 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-dictionary-test-') as root:\n env = dict(os.environ, HOME=root, LOGSEQ_ROOT_DIR=root + '/graphs', LOGSEQ_UI_STATE_DIR=root + '/state', LOGSEQ_NO_LOGIN_DAEMON='1')\n dictionaries = os.path.join(os.environ['DUNE_SOURCEROOT'], '../../resources/dicts')\n sys.exit(subprocess.call([sys.argv[1], dictionaries], env=env))"
    %{exe:native_dictionary_test.exe}))
- (libraries logseq_native_entry))
+ (libraries core_sidebar_native lui ocaml-signal
+   logseq_ui_native unix threads.posix yojson logseq_native_entry))
 
 (test
  (name native_window_test)
  (modules native_window_test)
- (libraries logseq_native_entry logseq_ocaml_host_platform lui.metal lui.scene lui.raster))
+ (libraries lui threads.posix unix
+   logseq_native_interaction logseq_ui_native lui.store lui.host lui.window sdl3 lui.sdl3 logseq_native_entry logseq_ocaml_host_platform lui.metal lui.scene lui.raster))
 
 (library
  (name logseq_native_interaction)
  (wrapped false)
  (modules host_interaction)
- (libraries lui.store lui.scene lui.host lui.window))
+ (libraries lui lui.spatial lui.input lui.paint lui.ime lui.store lui.scene lui.host lui.window))
 
 (test
  (name host_interaction_test)
  (modules host_interaction_test)
- (libraries logseq_native_interaction lui.layout))
+ (libraries logseq_native_interaction lui lui.host lui.scene lui.store lui.window lui.paint lui.layout))
 
 (library
  (name logseq_renderer_metrics)
@@ -300,23 +313,15 @@
 (test
  (name host_images_test)
  (modules host_images_test)
- (libraries logseq_native_host_services lui.resource_loaders imagelib))
+ (libraries uri logseq_ui_native logseq_native_entry logseq_ocaml_host_platform lui lui.host lui.layout lui.paint lui.resource lui.scene lui.store threads.posix unix
+   logseq_native_host_services lui.resource_loaders imagelib))
 
 (test
  (name host_webviews_test)
  (modules host_webviews_test)
  (build_if (= %{system} macosx))
- (libraries logseq_native_host_services logseq_native_entry lui.sdl3))
-
-(test
- (name ghostty_test)
- (modules ghostty_test)
- (libraries logseq_ui_native))
-
-(test
- (name terminal_pty_test)
- (modules terminal_pty_test)
- (libraries logseq_ui_native unix))
+ (libraries lui lui.scene lui.store lui.webview unix
+   logseq_native_host_services logseq_native_entry sdl3 lui.sdl3))
 
 (test
  (name agent_access_test)

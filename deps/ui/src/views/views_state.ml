@@ -64,6 +64,7 @@ type vstate =
   ; sorting : sort_item list
   ; filters_or : bool
   ; filters : filter_clause list
+  ; filters_open : bool option (* None follows the view's title *)
   ; input : string
   ; search_open : bool
   ; new_row_title : string option
@@ -184,6 +185,7 @@ let empty_vstate () : vstate =
   ; sorting = []
   ; filters_or = false
   ; filters = []
+  ; filters_open = None
   ; input = ""
   ; search_open = false
   ; new_row_title = None
@@ -650,7 +652,7 @@ let ctx_of ?state inst : W.t =
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
     { (table_clear_selection s) with table_resize = None; table_flex_widths = Smap.empty;
-        edited_row = None; new_row_title = None } in
+        edited_row = None; new_row_title = None; filters_open = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
@@ -689,8 +691,73 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   ; group_desc = v.vgroup_desc
   }
 
+let default_view_title_key = function
+  | "linked-references" -> Some "view/linked-references"
+  | "unlinked-references" -> Some "view/unlinked-references"
+  | "class-objects" | "property-objects" | "all-pages" -> Some "view/all"
+  | _ -> None
+
+(* cljs display-view-title: default titles are persisted in the creation
+   locale. A title that still exactly matches one shipped translation of the
+   default is system-generated display text, so render it in the active
+   locale; any other title is user data and stays exactly as entered. *)
 let display_title (v : Views_wire.view_ent) =
-  if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
+  if String.trim v.vtitle = "" then (I18n.t "view/new-view")
+  else
+    match default_view_title_key v.vfeature with
+    | Some key when I18n.is_default_view_title_translation key v.vtitle ->
+        I18n.t key
+    | _ -> v.vtitle
+
+(* Reference sections fade their toolbar, so nothing would point to a hidden
+   filter row there. *)
+let filters_collapsible inst =
+  match inst.kind with
+  | KAllPages | KTagPage _ | KPropertyPage _ | KQuery _ -> true
+  | KLinkedRefs | KUnlinkedRefs -> false
+
+(* Advanced query titles live in the query source EDN, while a query block
+   converted from titled text can carry its title on the host block. *)
+let query_source_titled source =
+  let source = String.trim source in
+  if source = "" || source.[0] <> '{' then false
+  else
+    try
+      match Edn.parse source with
+      | W.Map _ as query -> (
+          match W.get query "title" with
+          | Some (W.String title) -> String.trim title <> ""
+          | Some (W.Array [] | W.List []) -> false
+          | Some (W.Array _ | W.List _) -> true
+          | _ -> false)
+      | _ -> false
+    with Edn.Parse_error _ -> false
+
+(* A title the user chose already describes the view, so its filter row starts
+   collapsed. An untitled or default view keeps its filters in sight. A query
+   has no view tabs; its own block is the view and its user-visible title can
+   come either from the host block or from the query source. *)
+let filters_shown inst (s : vstate) =
+  let titled (v : Views_wire.view_ent) =
+    String.trim v.vtitle <> ""
+    && not (Option.fold (default_view_title_key inst.feature) ~none:false
+      ~some:(fun key -> I18n.is_default_view_title_translation key v.vtitle)) in
+  s.filters <> []
+  && (not (filters_collapsible inst)
+      ||
+      match s.filters_open with
+      | Some shown -> shown
+      | None ->
+          let view = match inst.kind with
+            | KQuery _ -> s.view_ent
+            | _ -> List.find_opt (fun (v : Views_wire.view_ent) -> v.vu = s.view_uuid) s.views in
+          let user_titled =
+            Option.exists titled view
+            || (match inst.kind with
+                | KQuery _ -> query_source_titled s.qsrc
+                | _ -> false)
+          in
+          not user_titled)
 
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,
@@ -846,7 +913,7 @@ type ops =
   ; o_refresh_src : inst -> string -> unit
   ; o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit
   ; o_move_view : inst -> string -> int -> unit
-  ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t
+  ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t * (unit -> bool)
   ; o_export : inst -> unit
   ; o_add_object : ?title:string -> inst -> unit
   ; o_title_of_uuid : inst -> string -> string

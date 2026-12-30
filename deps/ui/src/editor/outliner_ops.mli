@@ -30,6 +30,7 @@ val invalidate_autosave : string -> unit
 val saves_in_flight : string -> bool
 val after_saves : string -> (unit -> unit) -> unit
 val await_saves : string -> unit Js.Promise.t
+val lookup_page_reference : origin_repo:string -> string -> string -> Wire.t Js.Promise.t
 val block_map_parsed_source :
   ?page:bool ->
   origin_repo:string ->
@@ -130,6 +131,7 @@ val fetch_page_blocks :
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_parents : string -> string -> Model.block list Js.Promise.t
 val fetch_unlinked_exists : stale:(unit -> bool) -> Model.page -> unit
+val publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref
 val refresh_page_then :
   ?owner:refresh_owner -> (unit -> unit Js.Promise.t) -> unit Js.Promise.t
 val refresh_page : unit -> unit Js.Promise.t
@@ -164,6 +166,7 @@ val accept_save : ?opts:Wire.t -> String.t -> string -> queued_save
 val release_save : queued_save -> unit
 val save_pending_result :
   ?current:(unit -> bool) ->
+  ?resolved_ref:(string * string) ->
   ?refresh_quick_add:bool -> queued_save -> Wire.t option Js.Promise.t
 val save_pending :
   ?current:(unit -> bool) ->
@@ -212,6 +215,7 @@ val apply_and_refresh_result :
 val fetch_block_by_uuid : string -> string -> Model.block option Js.Promise.t
 val resync_open_editor : ?force:bool -> unit -> unit Js.Promise.t
 val flush_pending_save : unit -> unit Js.Promise.t
+val flush_pending_save_for_unload : unit -> unit Js.Promise.t
 val history_cursor : Wire.t -> Wire.t option
 val undo : ?owner:refresh_owner -> unit -> unit Js.Promise.t
 val redo : ?owner:refresh_owner -> unit -> unit Js.Promise.t

@@ -380,6 +380,18 @@ let test_shape () =
   let m4 = M.set_source m "a [[x]] c" in
   check "shape changes on atomic" (M.shape m4 <> s0)
 
+let test_set_markup_collapsed_caret () =
+  let uuid = "123e4567-e89b-42d3-a456-426614174000" in
+  let source = "before [[" ^ uuid ^ "]] after" in
+  let atomic_end = String.length ("before [[" ^ uuid ^ "]]") in
+  let inside = atomic_end - 3 in
+  let model = M.select (M.create ~markup:false source) ~anchor:inside ~focus:inside in
+  let converted = M.set_markup model true in
+  eqi "markup conversion snaps a collapsed caret out of the reference"
+    atomic_end converted.M.caret;
+  check "markup conversion does not select the reference"
+    (not (M.has_selection converted))
+
 let test_source_replacement () =
   let before = "prefix short suffix" in
   let after = "prefix canonical title suffix" in
@@ -436,6 +448,7 @@ let test_unicode_sequences () =
 
 let run () =
   test_unicode_sequences ();
+  test_set_markup_collapsed_caret ();
   test_source_replacement ();
   test_double_click ();
   test_byte_exact ();

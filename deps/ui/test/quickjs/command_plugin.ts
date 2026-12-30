@@ -118,6 +118,44 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!builtinRejected) throw Error('built-in tag mutation allowed')
+    const taskTag = await editor.getTag(':logseq.class/Task')
+    if (!taskTag?.uuid) throw Error('missing built-in Task tag')
+    await editor.addBlockTag(block.uuid, taskTag.uuid)
+    if (!(await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not attached')
+    await editor.removeBlockTag(block.uuid, taskTag.uuid)
+    if ((await editor.getTagObjects(taskTag.uuid))?.some((value) => value.uuid === block.uuid))
+      throw Error('built-in Task tag not removed')
+    const privateTagAddRejected = await editor
+      .addBlockTag(block.uuid, ':logseq.class/Journal')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagAddRejected) throw Error('private built-in tag attach allowed')
+    const privateTagRemoveRejected = await editor
+      .removeBlockTag(page.uuid, ':logseq.class/Page')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!privateTagRemoveRejected) throw Error('private built-in tag detach allowed')
+    for (const structural of [':logseq.class/Comments', ':logseq.class/Comment', ':logseq.class/Code-block']) {
+      const addRejected = await editor
+        .addBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!addRejected) throw Error('structural built-in tag attach allowed: ' + structural)
+      const removeRejected = await editor
+        .removeBlockTag(block.uuid, structural)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Unsupported'
+        )
+      if (!removeRejected) throw Error('structural built-in tag detach allowed: ' + structural)
+    }
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })

@@ -23,7 +23,7 @@ val tag_name_at : string -> int -> resolved list -> resolved option
 val rewrite_page_refs :
   ?ranges:(string -> (int * int) list) ->
   string -> (string * string) list -> string
-val breadcrumb_display : refs:Wire.t option -> string -> string
+val breadcrumb_display : ?ranges:(string -> (int * int) list) -> refs:Wire.t option -> string -> string
 val breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list
 val rewrite_title :
   ?ranges:(string -> (int * int) list) -> string -> resolved list -> string
@@ -31,7 +31,8 @@ type parsed = { title : string; refs : Wire.t list; tags : Wire.t list; }
 val parse :
   ?query:bool ->
   ?staged:(bool * String.t, string * Wire.t) Hashtbl.t ->
-  ?origin_repo:string -> string -> parsed Js.Promise.t
+  ?origin_repo:string -> ?resolve_page:(string -> Wire.t Js.Promise.t) ->
+  string -> parsed Js.Promise.t
 val parser :
   origin_repo:string -> unit -> ?query:bool -> string -> parsed Js.Promise.t
 val kvs_of_parsed : parsed -> (Wire.t * Wire.t) list

@@ -280,6 +280,11 @@
   gap: 0.25rem;
 }
 
+/* Keyboard focus keeps the menu highlight without the pointer warning. */
+.ui__dropdown-menu-item[data-page-action="delete"]:focus-within:not(:hover) {
+  --lui-current-hover-fg: currentColor;
+}
+
 /* menu item internals — cljs keeps labels on one line (menu sizes to
    content); LUI's flex shrink would wrap two-word labels. The kind emits
    .lui-menu-item-label; .menu-item-label remains for imperative markup */
@@ -448,21 +453,8 @@
 /* the 280px/240px widths moved onto the popover emitters as ~width
    (page_menu.ml, popups_view.ml) */
 
-/* color swatch row + heading row inside the block context menu */
-.ls-cm-colors,
-.ls-cm-headings {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  padding-left: 0.5rem;
-  padding-right: 0.5rem;
-}
-
-.ls-cm-headings {
-  padding-top: 0.25rem;
-  padding-bottom: 0.5rem;
-}
+/* Color swatch and heading row geometry is typed in popups_view.ml so
+   web and native use the same menu-row metrics. */
 
 /* ---- cmdk palette ----------------------------------------------------- */
 

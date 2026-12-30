@@ -64,6 +64,36 @@ external buffer_utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"
 
 external url_can_parse : string -> bool = "canParse" [@@mel.scope "URL"]
 
+type navigator_object
+
+external navigator_global : navigator_object = "navigator"
+  [@@mel.scope "globalThis"]
+
+external navigator_locks : navigator_object -> Js.Json.t Js.Undefined.t = "locks"
+  [@@mel.get]
+
+external set_navigator_locks : navigator_object -> 'a -> unit = "locks"
+  [@@mel.set]
+
+let lock_request
+  : string -> Js.Json.t -> (Js.Json.t -> unit Js.Promise.t [@u])
+    -> unit Js.Promise.t [@u]
+  = fun [@u] _name _options callback -> callback Js.Json.null [@u]
+
+let lock_query () =
+  Js.Promise.resolve [%mel.obj { held = [||]; pending = [||] }]
+
+(* Node has no Web Locks implementation. Browser-runtime tests only need
+   immediate exclusive ownership; production still requires the real API. *)
+let install_browser_locks_stub () =
+  match Js.Undefined.toOption (navigator_locks navigator_global) with
+  | Some _ -> ()
+  | None ->
+      set_navigator_locks navigator_global
+        [%mel.obj { request = lock_request; query = lock_query }]
+
+let () = install_browser_locks_stub ()
+
 let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
 
 let archive_digest title =
@@ -527,7 +557,8 @@ let () =
         lstat = (fun path ->
           if Filename.basename path = "unreadable" then Js.Promise.reject (Failure "denied")
           else file_lstat missing);
-        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ()) }]);
+        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ());
+        flush = (fun () -> Js.Promise.resolve ()) }]);
     let open Db_worker_effect.Infix in
     let publish name = Asset_store.write_bytes_if_absent ~repo:"logseq_db_first" ~name "data" in
     let run =
@@ -539,6 +570,54 @@ let () =
       Db_worker_effect.pure ()
     in
     promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
+let () =
+  Fest.Promise.test "browser asset writes flush metadata before completion" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let after_write, signal_after_write = Db_worker_effect.wait () in
+    let flush_gate, finish_flush = Db_worker_effect.wait () in
+    let events = ref [] in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        writeFile = (fun _path _payload ->
+          events := "write" :: !events;
+          let byte_write = Js.Promise.resolve () in
+          (* The first turn is attached before the production write handler,
+             so its continuation is queued behind that handler. The second
+             turn therefore observes the state after the production write
+             continuation without using timers or arbitrary delays. *)
+          let first_turn =
+            Js.Promise.then_ (fun () -> Js.Promise.resolve ()) byte_write
+          in
+          ignore
+            (Js.Promise.then_ (fun () ->
+               Db_worker_effect.wakeup signal_after_write ();
+               Js.Promise.resolve ()) first_turn);
+          byte_write);
+        flush = (fun () ->
+          events := "flush" :: !events;
+          promise_of_task flush_gate) }]);
+    let write = Asset_store.write_bytes ~repo:"logseq_db_durable" ~name:"image.png" "bytes" in
+    let write_promise = promise_of_task write in
+    let write_completion =
+      Js.Promise.then_ (fun () ->
+        if Db_worker_effect.is_pending flush_gate then
+          failwith "asset write completed before its metadata flush";
+        Js.Promise.resolve ()) write_promise
+    in
+    let run =
+      Js.Promise.then_ (fun () ->
+        Fest.equal (Db_worker_effect.is_pending write) true Fest.expect;
+        Db_worker_effect.wakeup finish_flush ();
+        Js.Promise.then_ (fun () ->
+          Fest.equal (String.concat "," (List.rev !events)) "write,flush" Fest.expect;
+          Js.Promise.resolve ()) write_completion)
+        (promise_of_task after_write)
+    in
+    promise_finally run (fun [@u] () ->
         set_browser_process browser_global previous_process;
         set_browser_pfs browser_global previous_pfs))
 
@@ -556,6 +635,7 @@ let () =
       writeFile = (fun path data ->
           Hashtbl.replace files path (U8a.to_string data);
           Js.Promise.resolve ());
+      flush = (fun () -> Js.Promise.resolve ());
       unlink = (fun path -> Hashtbl.remove files path; Js.Promise.resolve ()) }]);
     let open Db_worker_effect.Infix in
     let run =
@@ -647,7 +727,8 @@ let () =
         writeFile = (fun _path payload ->
           Db_worker_effect.wakeup signal_started ();
           promise_of_task (Db_worker_effect.map (fun () ->
-              written := Some (U8a.to_string payload)) completion)) }]);
+              written := Some (U8a.to_string payload)) completion));
+        flush = (fun () -> Js.Promise.resolve ()) }]);
     Worker_state.set_datascript_conn repo source;
     let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
     let run = Db_worker_effect.bind started (fun () ->
@@ -1385,6 +1466,11 @@ let () =
     ; "sync-apply", (fun conn f -> ignore (Sync_replay.batch_transact_with_temp_conn_impl conn [] f ())) ]
 
 let () =
+  Fest.test "Nodes folds accents in indexed body text only for folded lookup" (fun () ->
+      let body = {js|Body Café|js} in
+      Fest.expect |> Fest.equal (Search_index.search_index_normalize body) "Body Cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize true body) "body cafe";
+      Fest.expect |> Fest.equal (Search_fuzzy.search_normalize false body) {js|body café|js});
   let marked s = Search_index.snippet_highlight_start ^ s ^ Search_index.snippet_highlight_end in
   List.iter
     (fun (name, title, query, expected) ->

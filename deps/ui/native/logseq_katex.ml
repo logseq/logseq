@@ -29,7 +29,7 @@ let fallback ?key ?foreground ~block ~tex () =
              let value = if line = "" then " " else line in
              Lui_elements.text ~white_space:`pre_wrap ~value [])
            lines)
-  else Lui_elements.text ?key ~style_class:"latex-inline" ~value:tex []
+  else Lui_elements.text ?key ?foreground ~style_class:"latex-inline" ~value:tex []
 
 let source_attr = "data-math-source"
 
@@ -62,7 +62,7 @@ let el ?key ?(display_row = false) ?(source_formula = false) ?color ?font_size ~
         else image
       in
       Lui_elements.mount context ?parent source
-  | Error message when block && Str_util.contains message "KaTeX parse error:" ->
+  | Error message when Str_util.contains message "KaTeX parse error:" ->
       Lui_elements.mount context ?parent
-        (fallback ?key ~foreground:"hsl(var(--destructive))" ~block ~tex ())
+        (fallback ?key ~foreground:Ui_theme.Semantic.danger_text ~block ~tex ())
   | Ok _ | Error _ -> Lui_elements.mount context ?parent (fallback ?key ~block ~tex ()))

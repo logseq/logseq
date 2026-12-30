@@ -609,6 +609,32 @@ let resolve_missing_journal ~source_repo ~current name =
       if current () then find () else Js.Promise.resolve None
   | _ -> Js.Promise.resolve existing
 
+let route_editor_scope () =
+  match !Editor_state.focused_pane_scope () with
+  | Some scope -> scope
+  | None -> Outline_viewport_state.scope_of_route (Runtime.route ())
+
+let finish_navigation_edit = function
+  | Some (uuid, caret, occurrence) when Editor_state.ready () && Editor_state.editing () = None ->
+      let module P = Outliner_projection in
+      let owner = route_editor_scope () in
+      let scope = Option.value occurrence ~default:owner in
+      let sections = Outline_viewport_state.sections (Runtime.model ())
+        |> List.map (fun (section : P.section) -> {section with scope = owner}) in
+      (match P.find_path ~children_of:Editor_state.children_of ~scope ~uuid sections with
+       | Some (row :: ancestors) when row.P.ancestor_scope = scope ->
+           (* Returning from zoom must respect the enclosing page's folds. *)
+           let folded = List.find_map (fun ancestor ->
+             let block = ancestor.P.ancestor_block in
+             if Editor_state.effective_collapsed ~scope:ancestor.ancestor_scope block
+             then block.block_uuid else None)
+             (List.rev ancestors) in
+           (match folded with
+            | Some parent -> Editor_actions.select_single_in ~scope:owner parent
+            | None -> Editor_actions.enter_edit ~scope uuid caret)
+       | _ -> ())
+  | _ -> ()
+
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   if accept_missing then loaded_route := None;
@@ -645,22 +671,7 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
         (Ui_services.dom_body ()).Ui_services.set_attr "data-page"
           p''.Model.page_title;
         (Ui_services.perf_mark "router:page-loaded"; Runtime.send (Action.Page_loaded p''));
-        Outliner_ops.fetch_unlinked_exists ~stale:is_stale p'';
-        (* block-ref-count scans every referring entity. The linked-refs
-           view kicks it after its own get-blocks is queued, so the
-           count cannot run ahead of the first rows. *)
-        (* zoom-out to a page parent keeps the zoomed
-           block in edit mode (cljs pending-edit) *)
-        (match Editor_actions.consume_pending_zoom ()
-         with
-         | Some u when Editor_state.ready () -> (
-             match Editor_state.find u with
-             | Some zb ->
-                 Editor_actions.enter_edit ~scope:"main"
-                   u
-                   (String.length zb.Model.block_title)
-             | None -> ())
-         | _ -> ()));
+        Outliner_ops.fetch_unlinked_exists ~stale:is_stale p'');
       Js.Promise.resolve ()
   | None -> (
       (* cljs journal nav lands on dates that have no page yet — the
@@ -684,34 +695,22 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~current ~source_repo uuid =
-  let* wire =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
-      (Wire.Array [Wire.Map
-        [ Wire.String "id", Wire.Uuid uuid
-        ; Wire.String "opts", Wire.Map
-            [ Wire.Keyword "children?", Wire.Bool true
-            ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
-  in
-  Outliner_ops.check_loader_result wire;
-  let block = match Wire.elems wire with
-    | [pair] -> (match Decode.nest_get_blocks pair with
-        | Some _ as nested -> nested
-        | None -> Wire.block_of_pair pair)
-    | _ -> None in
-  match block with
-  | Some (Wire.Map _ as wire) ->
+let fetch_block_zoom ?publish_collapsed ~current ~source_repo uuid =
+  let* wire = Outliner_ops.fetch_zoom_blocks source_repo uuid in
+  match Wire.elems wire with
+  | [Wire.Map _ as wire] ->
       let b = Decode.block_of_wire wire in
       let parents = Outliner_ops.fetch_page_parents source_repo uuid in
       let ancestors = Option.to_list b.Model.block_db_id in
       let collapsed = ref Editor_state.String_set.empty in
-      let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
+      let* blocks = Outliner_ops.fill_embed_children ~current source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
       (* Zoom expands the root, so its children are part of the first view. *)
       let exposed = List.map (fun (block : Model.block) ->
         {block with block_default_collapsed = false}) page_blocks in
       let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
+      Option.iter (fun publish -> publish ~current !collapsed) publish_collapsed;
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
         ; page_navigation_title = None
@@ -740,14 +739,6 @@ let fetch_block_zoom ~current ~source_repo uuid =
         ; page_can_restore = false })
   | _ -> Js.Promise.resolve None
 
-let finish_zoom_edit ~scope (page : Model.page) =
-  match Editor_actions.consume_pending_zoom () with
-  | Some uuid when Editor_state.ready () ->
-      let title = if page.page_uuid = Some uuid then Some page.page_title
-        else Option.map (fun b -> b.Model.block_title) (Editor_state.find uuid) in
-      Option.iter (fun title -> Editor_actions.enter_edit ~scope uuid (String.length title)) title
-  | _ -> ()
-
 let load_block_zoom uuid =
   incr Runtime.load_gen;
   let route = Model.Block_zoom uuid and source_repo = repo () and gen = !Runtime.load_gen in
@@ -768,8 +759,7 @@ let load_block_zoom uuid =
           Editor_state.clear_overrides ();
           loaded_route := Some route;
           Ui_services.perf_mark "router:page-loaded";
-          Runtime.send (Action.Page_loaded { page with Model.page_blocks });
-          finish_zoom_edit ~scope page);
+          Runtime.send (Action.Page_loaded { page with Model.page_blocks }));
    Js.Promise.resolve ())
   |> Js.Promise.catch (fun error ->
       if current () then Ui_services.log_error ("load_block_zoom failed", error);
@@ -839,6 +829,7 @@ let flush_departing_editor route =
   if not (Layout_state.owns_editor route) then Editor_actions.flush_edit ()
 
 let navigate ?boot_config ?sidebar_page requested =
+  let edit = Editor_actions.consume_pending_zoom () in
   let source_repo = repo () and origin_route = Runtime.route () in
   (* History and workspace changes update the layout before requesting
      a route. A new navigation updates it only when the route commits. *)
@@ -924,14 +915,14 @@ let navigate ?boot_config ?sidebar_page requested =
              Properties_state.prime_tree_in_background ~current:owns_route
                (List.concat_map (fun page -> page.Model.page_blocks) pages);
              maybe_fill_journals ~current:owns_route ()
-         | Model.Block_zoom uuid, Some (Action.Page_loaded page) ->
-             finish_zoom_edit ~scope:("zoom-" ^ uuid) page
+         | Model.Block_zoom _, Some (Action.Page_loaded _) -> ()
          | _, Some (Action.Page_loaded page) ->
              if Ui_services.env_paints_caret () then
                Properties_state.prime_tree_in_background ~current:owns_route page.Model.page_blocks;
-             Outliner_ops.fetch_unlinked_exists ~stale:(fun () -> not (owns_route ())) page;
-             finish_zoom_edit ~scope:"main" page
+             Outliner_ops.fetch_unlinked_exists ~stale:(fun () -> not (owns_route ())) page
          | _ -> ());
+        if Option.map Layout_state.leaf_of_focus !Layout_state.st_ref = owner then
+          finish_navigation_edit edit;
         Option.iter
           (fun st -> Layout_state.route_committed ~context st route)
           !Layout_state.st_ref
@@ -1035,10 +1026,10 @@ let navigate ?boot_config ?sidebar_page requested =
     let* publish_views = prepare_journals ~current route pages in
     commit route (Some (Action.Journals_loaded pages)) publish_views
   in
-  (match requested with
+  let load () = match requested with
    | Model.Page name -> (
        match Wire.page_ref name with
-       | Wire.Uuid uuid when Option.is_none boot_config &&
+       | Wire.Uuid uuid when Option.is_none boot_config && Option.is_none edit &&
            (match origin_route with Model.Page title -> title <> "Recycle" | _ -> false)
            && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
                 (Runtime.model ()).Model.route_page ->
@@ -1093,7 +1084,13 @@ let navigate ?boot_config ?sidebar_page requested =
             match Decode.page_of_route_info info with
             | Some summary -> page (Model.Page name) summary
             | None -> journals Model.Journals)
-   | _ -> commit_static requested None)
+   | _ -> commit_static requested None in
+  (* Reading before the departing editor's save completes would reopen
+     the previous title and discard the last keystroke on the next edit. *)
+  (if Option.is_some edit && Outliner_ops.saves_in_flight source_repo then
+     let* () = Outliner_ops.await_saves source_repo in
+     if current () then load () else Js.Promise.resolve ()
+   else load ())
   |> Js.Promise.catch (fun error ->
       if current () then Ui_services.log_error ("Navigation load failed", error);
       missing requested)
@@ -1105,7 +1102,12 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
     | _ -> sidebar_page in
   let displayed = Runtime.route () in
-  if Option.fold ~none:false
+  (* Router.init starts listening before the boot graph connection exists.
+     Until Boot_graph_ready the hash itself is the pending navigation state;
+     boot then re-reads that final hash when resolving the initial route.
+     Do not issue graph reads for the empty pre-boot repo. *)
+  if (Runtime.model ()).Model.phase = Model.Booting then ()
+  else if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
       ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
       !pending_navigation
   then ()
@@ -1115,7 +1117,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     let remapped = !resolved_hash = Some (source_repo, route, displayed) in
     if not remapped then resolved_hash := None;
     (* The same path in another graph needs a fresh route and page load. *)
-    if Option.is_none boot_config &&
+    if Option.is_none boot_config && not (Editor_actions.has_pending_zoom ()) &&
        (remapped || (displayed = route &&
         (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending)))
     then begin
@@ -1133,6 +1135,13 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
           Js.Promise.resolve ()))
     else begin
       let proceed () =
+        (* Back from a focused block can return to its containing outline
+           without going through the zoom-out command. *)
+        (match displayed, Editor_state.editing () with
+         | Model.Block_zoom _, Some e when e.scope = route_editor_scope ()
+             && Option.exists (fun st -> Layout_state.shows st route) !Layout_state.st_ref ->
+             Editor_actions.edit_after_navigation ~caret:(Editor_actions.committed_caret e) e.uuid
+         | _ -> ());
         flush_departing_editor route;
         if record_history && not (Option.exists (fun st -> Layout_state.shows st route)
                                       !Layout_state.st_ref) then

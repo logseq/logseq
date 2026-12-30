@@ -793,7 +793,10 @@ let require_repair_basis repo graph_id basis =
      || Sync_client_op.get_graph_uuid repo <> Some graph_id
      || Sync_client_op.journal_generation repo <> basis.generation
      || Sync_client_op.get_local_tx repo <> Some basis.cursor
-  then failwith "The graph changed during snapshot repair"
+  then
+    raise
+      (Sync_util.ex_info "The graph changed during snapshot repair"
+         [ Wire.Keyword "code", Wire.Keyword "snapshot-repair-concurrent-change" ])
 
 let fetch_snapshot_receipts ~base ~graph_id ~through ids =
   let rec take n batch rest =

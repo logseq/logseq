@@ -48,10 +48,22 @@ let row_uuids_of (d : Wr.view_data) : string list =
   | Wr.VEmpty -> []
 
 let title_of_uuid inst u =
+  let nonempty_prop_text v =
+    let text = Wr.prop_text v in
+    if text = "" then None else Some text
+  in
+  let fallback () =
+    Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+  in
   match Hashtbl.find_opt (V.get inst).V.blocks u with
   | Some b ->
-      Wr.prop_text (Option.value (W.get b "block/title") ~default:W.Nil)
-  | None -> Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+      (match nonempty_prop_text (Option.value (W.get b "block/title") ~default:W.Nil) with
+       | Some text -> text
+       | None ->
+           (match Option.bind (W.get b "logseq.property/value") nonempty_prop_text with
+            | Some text -> text
+            | None -> fallback ()))
+  | None -> fallback ()
 
 (* ---------- :view hiccup wire -> elements ---------- *)
 
@@ -878,13 +890,20 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           match !blocks_ready, !columns_ready with
           | Some (blocks, list_models, collapse), Some (all_props, asset_class, columns)
               ->
-              let targets = List.concat_map (fun (clause : V.filter_clause) ->
-                if List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns
-                then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
-                else []) state.V.filters
-                |> List.filter_map (fun uuid ->
-                  Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
-                    Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
+              let references keep = List.concat_map (fun (clause : V.filter_clause) ->
+                if keep clause then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
+                else []) state.V.filters in
+              let targets = match table_rows with
+                | Some (W.Array _) ->
+                    (* The row window carries only its own rows, so the
+                       filter values are not in [blocks]. *)
+                    List.map (fun uuid -> uuid, uuid) (references (fun _ -> true))
+                | _ ->
+                    references (fun clause ->
+                      List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns)
+                    |> List.filter_map (fun uuid ->
+                      Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
+                        Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
               Db.pull_node_labels ~on_error targets (fun node_filter_labels ->
                 if fresh () then begin
                   commit_watch ();
@@ -1382,7 +1401,7 @@ let configured_query ~(page : Model.page) query : t =
   in
   let on_press _ = toggle_collapsed () in
   let caret =
-    Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+    Ui_components.with_props [ Ui_components.Prop.opacity 0.5; Ui_components.Prop.cursor `pointer ]
       (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ~label:title_label
          ~style:(Slot_style.make ~cursor:`pointer ~hover_opacity:1.
                    ~hover_background:"transparent"
@@ -1699,25 +1718,28 @@ let ensure_default_view ?on_ready ?defer_creation inst =
    holds a block-container title editor (inline rename). The head mounts
    the returned box as MCustom inside the Rename MSub; the popup layer
    focuses the input when the sub-content opens. *)
-let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
- Lui_elements.scoped (fun context ->
-  let value = Signal.state context.Lui_ui.ui_scheduler v.Wr.vtitle in
+let rename_editor_box inst (v : Wr.view_ent) =
+  let value = Signal.state (Signal.signal_owner (sig_of inst)) v.Wr.vtitle in
+  let has_edits () = Signal.get_state value <> v.Wr.vtitle in
   let commit () =
+    let title = Signal.get_state value in
     P.close_all ();
-    Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
+    Db.save_block_title v.Wr.vu title (fun () ->
         load_views inst ~on_done:(fun () -> refresh inst))
   in
   let input_id = "view-rename-" ^ v.Wr.vu in
   let focus_input () =
     Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id)
   in
-  (column ~style_class:"block-title-wrap" ~padding:0 ~cross:`stretch
+  Lui_elements.scoped (fun ctx ->
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Signal.set value v.Wr.vtitle);
+    column ~style_class:"block-title-wrap" ~width:144 ~padding:0 ~cross:`stretch
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.focus_shadow "none" ]
         (Ui_components.input ~accessibility_identifier:input_id
-           ~width:168 ~height:28
-           ~padding_horizontal:8 ~padding_vertical:4 ~corner_radius:4
+           ~width:144 ~height:24
+           ~padding_horizontal:6 ~padding_vertical:2 ~corner_radius:4
            ~background:"transparent" ~border_width:0
            ~placeholder:(I.t "view/new-view")
            ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
@@ -1725,7 +1747,7 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
            ~foreground:"hsl(var(--popover-foreground))"
            ~on_input:(function
              | s -> Signal.set value s)
-           ~on_submit:(fun _ -> commit ()) []) ]))
+           ~on_submit:(fun _ -> commit ()) []) ]), has_edits
 
 let export_rows_wire (data : Wr.view_data) : W.t =
   W.Array (List.map (fun uuid -> W.Uuid uuid) (dedupe_uuids (row_uuids_of data)))

@@ -27,9 +27,10 @@ native() {
 native_ui() {
   (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
   xvfb-run -a -n 140 -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-  xvfb-run -a -n 140 node --test --test-concurrency=1 ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs
+  xvfb-run -a -n 140 node --test --test-concurrency=1 \
+    ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_file_editor.cjs
   local api_tests='^(scoped MCP reads|split search previews|Flashcards |SDK tab badge)'
-  local pane_tests='^(native workspace |native tab history |native split search |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
+  local pane_tests='^(native workspace |native tab history |native split search |focused block navigation |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
   xvfb-run -a -n 140 node --test --test-name-pattern="$api_tests" ocaml-e2e/native/test_http_api.cjs
   xvfb-run -a -n 140 node --test --test-name-pattern="$pane_tests" ocaml-e2e/native/test_cmdk.cjs
   fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
@@ -62,7 +63,7 @@ web_rtc() {
 worker() {
   cd deps/db-worker
   _build/default/test/native/test_db_native.exe test '^undo-redo$'
-  _build/default/test/native/test_db_sync_sim_native.exe test 'history-'
+  _build/default/test/native/test_db_sync_sim_native.exe test 'history-|^editor-|^merge-node-reference$'
 }
 
 status=0

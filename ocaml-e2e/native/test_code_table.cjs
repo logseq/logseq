@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
-test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+async function tableFixture(fixture) {
   const send = (op, args) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const journal = () => waitFor('journal', 15000, async () => {
@@ -16,6 +16,69 @@ test('native code tables preserve literal source and filter mixed language spell
     (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
   const pull = async (entity, attr) =>
     (await invoke('pull', '[:' + attr + ']', entity.uuid ? [kw('block/uuid'), entity] : entity)).map.find(([k]) => k.kw === attr)?.[1];
+  const insert = async blocks => {
+    const op = kw('insert-blocks');
+    const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+    await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  };
+  return { send, nodes, journal, kw, invoke, pull, insert };
+}
+
+test('yesterday’s deadline and scheduled times survive reopening the graph', () => withHost(async fixture => {
+  const { nodes, kw, invoke, insert } = await tableFixture(fixture);
+  const task = { uuid: randomUUID() };
+  await insert([{ map: [
+    [kw('block/uuid'), task], [kw('block/title'), 'Prepare the field report'],
+    [kw('block/tags'), [kw('logseq.class/Task')]],
+  ] }]);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const op = kw('set-block-property');
+  for (const [key, hour] of [['deadline', 17], ['scheduled', 13]]) {
+    const time = yesterday.setHours(hour, 0, 0, 0);
+    await invoke('apply-outliner-ops', [[op, [task, kw('logseq.property/' + key), time]]],
+      { map: [[kw('outliner-op'), op]] });
+  }
+  await fixture.restart();
+  const labels = await waitFor('both date pills', 5000, async () => {
+    const text = (await nodes()).map(n => n.text);
+    return text.includes('17:00') && text.includes('13:00') && text;
+  });
+  for (const time of ['17:00', '13:00']) assert.equal(labels[labels.indexOf(time) - 1], 'Yesterday');
+}));
+
+test('native task table shows one line for a multiline logbook and edits the full title', () => withHost(async fixture => {
+  const { send, nodes, kw, insert, pull } = await tableFixture(fixture);
+  const source = 'Due\n<2022-04-15 Fri>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
+  const uuid = randomUUID();
+  await insert([{ map: [
+    ['block/uuid', { uuid }], ['block/title', source], ['block/tags', [kw('logseq.class/Task')]],
+  ] }]);
+  await send('navigate', { path: '#/page/Task' });
+  const row = () => waitFor('task title', 5000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith('table-title-') && n.identifier.endsWith(uuid)));
+  await row();
+  const tree = await nodes();
+  const first = tree.find(n => n.text === 'Due');
+  const deadline = tree.find(n => n.text === '<2022-04-15 Fri>');
+  assert.ok(first && deadline, 'The title and timestamp should both be visible');
+  assert.equal(deadline.rect.y, first.rect.y, 'The preview must keep both lines on one baseline');
+  assert.ok(deadline.rect.x >= first.rect.x + first.rect.width, 'The deadline must not overlap the title');
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('original multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source);
+  const suffix = ' reviewed';
+  await send('type', { text: suffix });
+  await send('key', { key: 'Return' });
+  await waitFor('saved multiline title', 5000, async () =>
+    !(await send('state')).editing && await pull({ uuid }, 'block/title') === source + suffix);
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('reopened multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source + suffix);
+}));
+
+test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+  const { send, nodes, journal, kw, invoke, pull, insert } = await tableFixture(fixture);
   const tag = kw('logseq.class/Code-block');
   const page = await pull(tag, 'block/uuid');
   const source = '{{var}}{{var}}{{var}}\nreturn x';
@@ -26,9 +89,7 @@ test('native code tables preserve literal source and filter mixed language spell
     ['block/tags', [tag]], ['logseq.property.node/display-type', kw('code')],
     ['logseq.property.code/lang', lang],
   ] }));
-  const op = kw('insert-blocks');
-  const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
-  await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  await insert(blocks);
   await fixture.restart();
   await journal();
   const click = async (description, match) => {
@@ -75,3 +136,57 @@ test('native code tables preserve literal source and filter mixed language spell
   assert.equal(await pull(ids[1], 'block/title'), source);
   assert.equal(await pull(ids[1], 'logseq.property.code/lang'), 'go');
 }));
+
+test('table text previews resolve block and page references without changing the stored value',
+  () => withHost(async fixture => {
+    const { send, nodes, kw, invoke, pull, insert } = await tableFixture(fixture);
+    const map = fields => ({ map: Object.entries(fields).map(([k, v]) => [kw(k), v]) });
+    const apply = (op, ...args) =>
+      invoke('apply-outliner-ops', [[kw(op), args]], map({ 'outliner-op': kw(op) }));
+    await apply('create-page', 'Research', map({ 'class?': true }));
+    const { map: fields } = await invoke('get-case-page', 'Research');
+    const field = key => fields.find(([k]) => k.kw === key)[1];
+    const tag = field('block/uuid');
+    const notes = kw('user.property/notes');
+    await apply('upsert-property', notes, map({
+      'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': 'Notes' }));
+    await apply('class-add-property', tag, notes);
+    const assignee = kw('user.property/assignee');
+    await apply('upsert-property', assignee, map({
+      'logseq.property/type': kw('node'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': 'Assignee' }));
+    await apply('class-add-property', tag, assignee);
+    const row = { uuid: randomUUID() }, ref = { uuid: randomUUID() };
+    const person = { uuid: randomUUID() }, nested = { uuid: randomUUID() };
+    const hidden = { uuid: randomUUID() };
+    const name = 'VeryLongAssigneeNameForCheckingColumnBounds';
+    await insert([
+      map({ 'block/uuid': row, 'block/title': 'Outline', 'block/tags': [field('db/id')] }),
+      map({ 'block/uuid': ref, 'block/title': 'Report [[' + nested.uuid + ']]' }),
+      map({ 'block/uuid': nested, 'block/title': 'Summary' }),
+      map({ 'block/uuid': person, 'block/title': name }),
+      map({ 'block/uuid': hidden, 'block/title': '{{CLOZE hidden answer}}' }),
+    ]);
+    await apply('set-block-property', row, assignee, await pull(person, 'db/id'));
+    const literal = '`[[' + ref.uuid + ']]`';
+    const text = 'See [[' + ref.uuid + ']] and [[' + tag.uuid + ']] ' + literal + ' [[' + hidden.uuid + ']]';
+    await apply('create-property-text-block', row, notes, text, map({ 'set-block-property?': true }));
+    const value = await pull(row, 'user.property/notes');
+    const valueId = value.map.find(([k]) => k.kw === 'db/id')[1];
+    await fixture.restart();
+    await send('navigate', { path: '#/page/Research' });
+    const preview = await waitFor('property preview', 5000, async () =>
+      (await nodes()).find(n => n.label?.startsWith('See ') && n.label.includes('Summary')));
+    assert.match(preview.label, /Report.*Summary.*Research/);
+    assert.ok(preview.label.includes(literal), preview.label);
+    assert.ok(!preview.label.includes('hidden answer'), preview.label);
+    const tree = await nodes();
+    const header = tree.find(n => n.kind === 'button' && n.label === 'Assignee');
+    const chip = tree.find(n => n.kind === 'button' && n.label === name);
+    const content = tree.find(n => n.parent === chip.id && n.text === name);
+    const right = n => n.rect.x + n.rect.width;
+    assert.ok(content.rect.x >= chip.rect.x && right(content) <= right(chip));
+    assert.ok(chip.rect.x >= header.rect.x && right(chip) <= right(header));
+    assert.equal(await pull(valueId, 'block/title'), text);
+  }));

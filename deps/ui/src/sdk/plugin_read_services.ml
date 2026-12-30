@@ -59,6 +59,24 @@ let property_name id key =
     else key
   else property_prefix id ^ key
 
+(* Built-in classes that are structural/private or hidden from nodes and cannot
+   be attached or detached via generic block-tag mutations (mirrors
+   logseq.db.frontend.class). *)
+let private_built_in_tag cls =
+  let built_in = Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true) in
+  let hidden_from_node =
+    Wire.get cls "logseq.property.class/hide-from-node" = Some (Wire.Bool true)
+  in
+  (built_in && hidden_from_node) ||
+  match Wire.get cls "db/ident" with
+  | Some (Wire.Keyword ident) | Some (Wire.String ident) ->
+      List.mem ident
+        [ "logseq.class/Root"; "logseq.class/Page"; "logseq.class/Property";
+          "logseq.class/Tag"; "logseq.class/Asset"; "logseq.class/Journal";
+          "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation";
+          "logseq.class/Comments"; "logseq.class/Comment" ]
+  | _ -> false
+
 let find_tag repo identity =
   let open Promise_ext in
   let lookup = Sdk_util.get_by_id_for_repo repo in
@@ -574,9 +592,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         | Block_tag (target, identity, add) ->
             let* block, block_uuid = get target in
             let* cls = tag identity in
-            if Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true)
-              && Wire.get cls "logseq.property/public?" <> Some (Wire.Bool true)
-            then stop Unsupported;
+            if private_built_in_tag cls then stop Unsupported;
             let tid = eid cls in
             let* () = if not add then Js.Promise.resolve () else
               let* verdict = Runtime.invoke3 "thread-api/validate-block-tag"

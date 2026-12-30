@@ -12,20 +12,16 @@ let merge global graph =
 let graph_bindings repo =
   Option.value (Hashtbl.find_opt overrides repo) ~default:[]
 
-let global_bindings config =
+let config_bindings config =
   match Wire.get config "shortcuts" with
   | Some value -> entries value
-  | None ->
-      (* Profiles created before global shortcut persistence. *)
-      match Ui_services.storage_get "ls-shortcuts" with
-      | None -> []
-      | Some text -> entries (Edn.parse_exact text)
+  | None -> []
 
 let read () =
   try
     let text = Global_files.config () in
     let text = if String.trim text = "" then "{}" else text in
-    let global = global_bindings (Edn.parse_exact text) in
+    let global = config_bindings (Edn.parse_exact text) in
     let graph = graph_bindings (Runtime.repo ()) in
     let configured, invalid = Keymap_data.parse_user_shortcuts (Wire.Map (merge global graph)) in
     let profile = if graph = [] then None
@@ -60,7 +56,7 @@ let config_of_text text =
 
 let edit_global change raw =
   let text, original = config_of_text raw in
-  let global = global_bindings original in
+  let global = config_bindings original in
   let changes, result = change global in
   let config, content = if changes = [] then original, raw
     else Sdk_config.edit_config text (fun config ->
@@ -116,9 +112,7 @@ let update ~(restore : Keymap_data.sources option) ~on_saved (compute : Keymap_d
        edit. Do not hold the profile lock while waiting for the worker. *)
     let submitted = ref None in
     let write = Sdk_config.mutate_config repo (fun graph ->
-      let bindings = match Wire.get graph "shortcuts" with
-        | Some value -> entries value
-        | None -> [] in
+      let bindings = config_bindings graph in
       let config, sources, undo = update_global (fun before ->
         let written, (config, sources) = edit_global (prepare bindings) before in
         written, (config, sources, fun () -> rollback before written sources.global)) in

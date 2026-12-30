@@ -2,8 +2,16 @@
 (copy_files ../*.mli)
 
 (library
+ (name logseq_build_version)
+ (wrapped false)
+ (modules version_gen)
+ (modes byte native)
+ (flags (:standard -opaque)))
+
+(library
  (name logseq_ui_shared)
  (wrapped false)
+ (modules (:standard \ version_gen))
  (modes byte native)
- (libraries moji lui logseq_ui_contracts)
+ (libraries moji (re_export logseq_ui_contracts) (re_export logseq_build_version))
  (preprocess (pps lui.ppx)))

@@ -1,7 +1,11 @@
 (lang dune 3.23)
+(implicit_transitive_deps false)
 (using directory-targets 0.1)
 
 (using melange 1.0)
+
+; Core plugin bundles need the JavaScript files from the melange alias in copy sandboxes.
+(expand_aliases_in_sandbox true)
 
 (name logseq-ui)
 
@@ -26,6 +30,8 @@
   bigstringaf
   codemirror-ml
   digestif
+  spawn
+  eqaf
   httpun
   httpun-ws
   imagelib
@@ -40,6 +46,10 @@
   melange-transit-melange
   melange-transit-native
   melange-webapi
+  ca-certs-nss
+  domain-name
+  tls
+  mirage-crypto-pk
   mirage-crypto-rng
   mldoc
   moji

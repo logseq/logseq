@@ -2,6 +2,8 @@
  (name logseq_db_worker)
  (implements logseq_db_worker_spec)
  (modes native byte melange)
+ (instrumentation
+  (backend mutaml))
  (libraries
   logseq_db_worker_platform_spec
   datascript_ocaml)

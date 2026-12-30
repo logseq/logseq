@@ -148,7 +148,7 @@ let markdown_heading_level s =
   then Some i
   else None
 
-let strip_markdown_heading s lvl =
+let heading_bounds s lvl =
   let rec start i =
     if i < String.length s
        && List.mem s.[i] [ ' '; '\t'; '\n'; '\r'; '\012' ]
@@ -156,13 +156,13 @@ let strip_markdown_heading s lvl =
     else i
   in
   let i = start 0 in
-  let after = i + lvl + 1 in
+  i, i + lvl + 1
+
+let strip_markdown_heading s lvl =
+  let i, after = heading_bounds s lvl in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
-let is_source_block (block : Model.block) =
-  match block.block_display_type with
-  | Some ("code" | "math") -> true
-  | _ -> false
+let is_source_block = S.is_source_block
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 
@@ -178,16 +178,24 @@ let trim_char = function
   | ' ' | '\t' | '\r' | '\n' | '\012' -> true
   | _ -> false
 
+(* A stored blank first line must remain reachable with Backspace. *)
+let leading_break_at title i =
+  i < String.length title &&
+  (title.[i] = '\n' || (title.[i] = '\r' && i + 1 < String.length title && title.[i + 1] = '\n'))
+
 (* Map a caret in the pre-commit edit buffer onto the title that remains
-   after the editing boundary trim. The removed characters are ASCII
-   whitespace, so their width is one unit in both editor unit kinds. *)
+   after trimming and converting a Markdown heading to a property. *)
 let caret_after_title_trim uuid title caret =
   if source_block uuid then caret
   else begin
     let len = String.length title in
     if caret < 0 || caret > len then invalid_arg "caret_after_title_trim";
     let rec first i = if i < len && trim_char title.[i] then first (i + 1) else i in
-    let first = first 0 in
+    let first = match markdown_heading_level title with
+      | Some level ->
+          let _, after = heading_bounds title level in
+          if leading_break_at title after then after else first after
+      | None -> first 0 in
     if first = len then 0
     else begin
       let rec last i = if trim_char title.[i] then last (i - 1) else i in
@@ -250,6 +258,45 @@ let invalidate_autosave uuid =
   Hashtbl.remove autosave_revisions (repo, uuid);
   notify_saves repo
 
+exception Worker_load_error of Wire.t
+
+let check_loader_result value =
+  if Rtc_error.is_error value then raise (Worker_load_error value)
+
+(* A displayed page name may belong to both a journal and an ordinary
+   page. Block references stay UUIDs in the editor, so their titles must
+   never compete with named pages. *)
+let stored_page_refs origin_repo uuid =
+  let has_links title = Str_util.contains title "[[" in
+  let pages = Hashtbl.create 8 in
+  if Option.exists (fun block -> has_links block.Model.block_title) (S.find uuid)
+     || Option.exists (fun (e : S.editing) -> e.uuid = uuid && has_links e.base) (S.editing ())
+  then begin
+    let* source = Runtime.invoke3 "thread-api/pull" (Wire.String origin_repo)
+      (Wire.String "[{:block/refs [:block/uuid :block/title :block/name]}]")
+      (Title_refs.uuid_lookup uuid) in
+    check_loader_result source;
+    (* Only an unambiguous exact label identifies the saved page. The
+       order of the ref set must not decide which target receives a tag. *)
+    Option.iter (fun refs -> List.iter (fun node ->
+      match Wire.map_get_string node "block/name", Wire.map_get_string node "block/title" with
+      | Some key, Some title when String.trim key <> "" ->
+          Hashtbl.replace pages title (if Hashtbl.mem pages title then None else Some node)
+      | _ -> ()) (Wire.elems refs)) (Wire.get source "block/refs");
+    Js.Promise.resolve pages
+  end else Js.Promise.resolve pages
+
+let saved_page_ref refs name = Option.join (Hashtbl.find_opt refs name)
+
+let lookup_page_reference ~origin_repo uuid name =
+  let* known = if Wire.is_uuid_string name then Js.Promise.resolve None
+    else
+      let* refs = stored_page_refs origin_repo uuid in
+      Js.Promise.resolve (saved_page_ref refs name) in
+  match known with
+  | Some target -> Js.Promise.resolve target
+  | None -> Sdk_util.get_by_id_for_repo origin_repo (Wire.page_ref name)
+
 (* cljs wrap-parse-block on save: markdown headings normalize into
    logseq.property/heading, and [[page]]/#tag references resolve into
    block/refs + block/tags with the stored title rewritten to
@@ -273,7 +320,22 @@ let block_map_parsed_source ?(page = false) ~origin_repo ~source uuid title =
         (strip_markdown_heading title lvl, Some lvl)
     | _ -> (title, None)
   in
-  let* p = Title_refs.parse ~origin_repo title in
+  (* Reuse the stored UUID on later edits. Exact-title lookup by itself
+     would change a journal reference into a same-title ordinary page. *)
+  let refs = lazy (stored_page_refs origin_repo uuid) in
+  let resolve_page name =
+    if Wire.is_uuid_string name then Sdk_util.get_entity_for_repo origin_repo name
+    else
+      let* refs = Lazy.force refs in
+      match Option.bind (saved_page_ref refs name) (fun page -> Wire.map_get_uuid page "block/uuid") with
+      | Some id ->
+          let* page = Sdk_util.get_by_id_for_repo origin_repo (Wire.Uuid id) in
+          check_loader_result page;
+          if Wire.map_get_uuid page "block/uuid" <> Some id then
+            invalid_arg "Stored page reference disappeared during save";
+          Js.Promise.resolve page
+      | None -> Sdk_util.get_entity_for_repo origin_repo name in
+  let* p = Title_refs.parse ~origin_repo ~resolve_page title in
   Js.Promise.resolve
     (Wire.Map
        ([ str "block/uuid" (Wire.Uuid uuid)
@@ -537,11 +599,6 @@ let merge_collapsed ?current add rem =
   if S.ready () then S.set_silent apply
   else S.defer_init apply
 
-exception Worker_load_error of Wire.t
-
-let check_loader_result value =
-  if Rtc_error.is_error value then raise (Worker_load_error value)
-
 let block_ref_counts repo uuids =
   let uuids = List.sort_uniq String.compare uuids in
   let counts = Hashtbl.create (List.length uuids) in
@@ -585,14 +642,17 @@ let resolve_embed_ref_counts repo blocks =
    fetched trees; [ancestors] is the chain of linked db ids guarding
    self-embed loops, [collapsed] accumulates :block/collapsed? flags from
    the embed wires (Decode drops the flag). *)
-let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
+let rec fill_embed_children_at ?level ~current repo ancestors collapsed
     (blocks : Model.block list) : Model.block list Js.Promise.t =
   (* siblings fetch their children/embed trees in parallel —
      Promise.all preserves list order; the ancestors set still guards
      self-embed loops *)
   let item_p (b : Model.block) =
+    (* Zoomed rows can arrive without levels. Ordinary children nest one
+       level deeper, while the linked root replaces its host in place. *)
+    let level = Option.value level ~default:b.block_level in
     let children_p =
-      fill_embed_children ~current repo ancestors collapsed
+      fill_embed_children_at ~level:(level + 1) ~current repo ancestors collapsed
         b.Model.block_children
     in
     let embed_p =
@@ -630,19 +690,23 @@ let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
           in
           if not (current ()) then Js.Promise.resolve [] else
           let* roots = resolve_embed_ref_counts repo roots in
-          fill_embed_children ~current repo (link_id :: ancestors) collapsed roots
+          fill_embed_children_at ~level ~current repo (link_id :: ancestors) collapsed roots
           end
       | _ -> Js.Promise.resolve []
     in
     let* a = Js.Promise.all [| children_p; embed_p |] in
     Js.Promise.resolve
       { b with
-        Model.block_children = a.(0)
+        Model.block_level = level
+      ; block_children = a.(0)
       ; block_embed_children = a.(1)
       }
   in
   let* arr = Js.Promise.all (Array.of_list (List.map item_p blocks)) in
   Js.Promise.resolve (Array.to_list arr)
+
+let fill_embed_children ?(current = fun () -> true) repo ancestors collapsed blocks =
+  fill_embed_children_at ~current repo ancestors collapsed blocks
 
 let ancestors_of (page : Model.page) =
   match page.Model.page_db_id with Some id -> [ id ] | None -> []
@@ -1156,6 +1220,17 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
                 Js.Promise.resolve ()))
   | _ -> ()
 
+(* Optimistic structure edits already splice each mounted outline.
+   Mirror only accepted worker results here, in the route's flush. *)
+let publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref =
+  ref (fun ~base:_ _ -> ())
+
+let publish_refreshed_page ?owner ~base page =
+  Runtime.publish_together (fun () ->
+    send_refresh ?owner (Action.Page_loaded page);
+    if Option.exists ((==) page) (Runtime.model ()).route_page then
+      !publish_pane_blocks_hook ~base page)
+
 (* Refresh calls pile up during rapid editing (each op's
    apply_and_refresh plus remote sync-db-changes). Every refresh that
    lands runs a full reconcile, and a reparented row is dropped+recreated
@@ -1170,7 +1245,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
     let* () = Quick_add_state.refresh ~current () in
     if current () then after () else Js.Promise.resolve ())
   else match context.Model.repo, context.Model.route_page with
-  | Some repo, Some page -> (
+  | Some repo, Some base -> (
       let reserved =
         match owner with
         | None -> incr Runtime.load_gen; true
@@ -1186,13 +1261,13 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not reserved then Js.Promise.resolve () else (
       fetch_unlinked_exists
         ~stale:(fun () -> not (current ()))
-        page;
+        base;
       let blocks_p =
-        match context.route, page.Model.page_uuid with
+        match context.route, base.Model.page_uuid with
         | Model.Block_zoom _, Some u ->
             let* v = fetch_zoom_blocks repo u in
-            blocks_of_tree_wire_for ~current repo page v
-        | _ -> fetch_page_blocks_for ~current repo page
+            blocks_of_tree_wire_for ~current repo base v
+        | _ -> fetch_page_blocks_for ~current repo base
       in
       (let* blocks = blocks_p in
       (* a newer refresh superseded this fetch — a stale apply
@@ -1200,9 +1275,9 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not (current ()) then Js.Promise.resolve ()
       else
         let page =
-          { page with
+          { base with
             Model.page_blocks =
-              Model.merge_blocks page.Model.page_blocks blocks
+              Model.merge_blocks base.Model.page_blocks blocks
           }
         in
         let* page =
@@ -1222,7 +1297,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
            refetch was in-flight — never
            overwrite the new route's page *)
         Ui_services.perf_mark "refresh:page-loaded";
-        send_refresh ?owner (Action.Page_loaded page);
+        publish_refreshed_page ?owner ~base page;
         (* Page_loaded advances the authoritative context once. A further
            transition during publication must not restore old history. *)
         if current () then after () else Js.Promise.resolve ()
@@ -1431,7 +1506,7 @@ let release_save save =
     Hashtbl.remove autosave_revisions (save.context.repo, save.uuid);
   notify_saves save.context.repo
 
-let save_pending_result ?current ?(refresh_quick_add = true) save =
+let save_pending_result ?current ?resolved_ref ?(refresh_quick_add = true) save =
   if not (save_current save) then Js.Promise.resolve None else
   let previous = Hashtbl.find_opt submitted_saves save.context.repo in
   let release_queue = ref (fun () -> ()) in
@@ -1451,9 +1526,14 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
   end in
   let submit () =
     if not (save_current save) then Js.Promise.resolve None else
+    (* Keep the editor's display title while saving the exact reference
+       selected by tag completion, even when titles collide. *)
+    let title = match resolved_ref with
+      | Some reference when not save.source -> Title_refs.rewrite_page_refs save.title [reference]
+      | _ -> save.title in
     let* bm =
       block_map_parsed_source ~origin_repo:(Option.get save.context.repo)
-        ~source:save.source save.uuid save.title
+        ~source:save.source save.uuid title
     in
     if not (save_current save) then Js.Promise.resolve None else
     let* result = submit_result ?current save.context save.opts [ op "save-block" [ bm; Wire.Map [] ] ] in
@@ -1713,7 +1793,7 @@ let apply_queued ?owner _page delta =
                             | Some current -> current == base | None -> false) ->
                         let t0 = ms () in
                         Ui_services.perf_mark "splice:page-loaded";
-                        send_refresh ?owner (Action.Page_loaded page);
+                        publish_refreshed_page ?owner ~base page;
                         if perf then Printf.eprintf "[perf] op.send %.1fms\n%!" (ms () -. t0)
                     | _ -> ());
                    Ui_task.resolve (a, touched, deltas))
@@ -2289,10 +2369,7 @@ let title_for_edit (title : string) : string Js.Promise.t =
 let title_on_entry uuid title =
   if source_block uuid then Js.Promise.resolve title
   else
-    (* A stored blank first line must remain reachable with Backspace. *)
-    let leading_break = String.starts_with ~prefix:"\n" title
-                        || String.starts_with ~prefix:"\r\n" title in
-    title_for_edit (if leading_break then title else String.trim title)
+    title_for_edit (if leading_break_at title 0 then title else String.trim title)
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)
@@ -2466,6 +2543,47 @@ let flush_pending_save () =
   match take_pending_save () with
   | None -> Js.Promise.resolve ()
   | Some pending -> save_pending pending
+
+(* Unload cannot wait for renderer-side reference lookups. Raw input ops are
+   resolved inside the worker transaction, so the write request itself is the
+   only browser-side work needed before the page goes away. *)
+let flush_pending_save_for_unload () =
+  match take_pending_save () with
+  | None -> Js.Promise.resolve ()
+  | Some save ->
+      if not (save_current save) then Js.Promise.resolve ()
+      else begin
+        let bm =
+          Wire.Map
+            [ str "block/uuid" (Wire.Uuid save.uuid)
+            ; str "block/title" (Wire.String save.title) ]
+        in
+        let opts =
+          if not (!autocomplete_owns_save_block save.uuid) then save.opts
+          else
+            match save.opts with
+            | Wire.Map kvs ->
+                Wire.Map
+                  (Decode.map_assoc "logseq.outliner.input/parse-options"
+                     (Wire.Map
+                        [ Wire.kw "logseq.outliner.input/preserve-existing-relations?",
+                          Wire.Bool true ])
+                     kvs)
+            | _ -> save.opts
+        in
+        begin_save save.context.repo;
+        let write =
+          submit_result save.context opts
+            [ op "logseq.outliner/save-block-input" [ bm; Wire.Map [] ] ]
+        in
+        let complete () =
+          release_save save;
+          finish_save save.context.repo
+        in
+        write
+        |> Js.Promise.then_ (fun _ -> complete (); Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ -> complete (); Js.Promise.resolve ())
+      end
 
 let history_cursor result =
   match Wire.get result "editor-cursors" with

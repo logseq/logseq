@@ -355,8 +355,8 @@ let test_ensure_highlighted_snippet_multi_term_split () =
       (Search_index.ensure_highlighted_snippet None (Some text) "first last")
       ~default:"<nil>"
   in
-  check "split prefix ending inside a surrogate pair uses the replacement character"
-    (starts_with split (String.make 49 'a' ^ "�" ^ ellipsis));
+  check "split windows omit incomplete emoji"
+    (starts_with split (String.make 49 'a' ^ ellipsis) && not (str_contains split "�"));
   check "two distant hits survive astral character windows"
     (str_contains split (mk_open ^ "first" ^ mk_close)
      && str_contains split (mk_open ^ "last" ^ mk_close));
@@ -1030,6 +1030,19 @@ let test_highlight_unicode_case_expansion_offsets () =
     (mk_open ^ "\u{0130}" ^ mk_close)
     (Option.value overlap_result ~default:"<nil>")
 
+let test_normalized_snippet () =
+  List.iter (fun (needle, query) ->
+      let title = "που " ^ String.make 320 'z' ^ " 😀İ " ^ needle ^ " last" in
+      let conn, sdb = graph_with_blocks [title] in
+      Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+          let rows = run_search conn sdb query () |> outcome_rows in
+          check ("window marks original spelling: " ^ needle)
+            (match result_titles rows with
+             | [s] -> Unicode.js_length s < 250
+                      && str_contains s ("😀İ " ^ mk_open ^ needle ^ mk_close ^ " last")
+             | _ -> false)))
+    ["Café", "cafe"; "Cafe\u{0301}", "cafe"; "Ｘﬃ", "xffi"; "πού", "πού"]
+
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in
   let conn, sdb = graph_with_blocks [ "Unicode search fixture" ] in
@@ -1047,7 +1060,9 @@ let test_search_blocks_preserves_mixed_chinese_preview () =
          (Search_index.U16.to_string (Search_index.U16.of_string text)))
     [ ""; "中文"; "café"; "😀中文𠮷" ];
   check "fuzzy UTF-16 length includes surrogate pairs"
-    (Search_fuzzy.utf16_length "中文😀" = 4)
+    (Search_fuzzy.utf16_length "中文😀" = 4);
+  check "fuzzy match cannot combine halves of different scalars"
+    (Search_fuzzy.score "😀" "😁𠈀" = 0. && Search_fuzzy.score "😀" "😁😀" > 0.)
 
 let test_short_block_search () =
   let title = "安排会议时间 x😀😀y a_b 会_ Café% rate f% today c\\d" in
@@ -1087,6 +1102,69 @@ let test_search_blocks_fuzzy_matches_sanitized_umlaut () =
     run_search conn sdb "grün" ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
   in
   check "umlaut fuzzy finds Grun" (result_titles (outcome_rows res) = [ "Grun" ])
+
+let test_search_blocks_fuzzy_bounds_like_pattern () =
+  (* The ffi ligature keeps the indexed block below the 10000 UTF-16-unit
+     index cutoff while NFKC expands it into a long ASCII fuzzy target. *)
+  let title = repeat_str 9000 "\u{fb03}" in
+  let normalized_title = repeat_str 9000 "ffi" in
+  let query_buffer = Buffer.create (String.length normalized_title) in
+  String.iteri
+    (fun i c -> if (i + 1) mod 101 <> 0 then Buffer.add_char query_buffer c)
+    normalized_title;
+  let query = Buffer.contents query_buffer in
+  let conn, sdb = graph_with_blocks [ title ] in
+  let res =
+    run_search conn sdb query ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
+  in
+  check "a very long fuzzy query still finds its indexed title"
+    (result_titles (outcome_rows res) = [ title ])
+
+let test_search_blocks_fuzzy_long_query_survives_prefix_candidates () =
+  (* Prefix-only truncation must not let short-prefix candidates consume the
+     whole SQL candidate budget before the full-query match is scored. *)
+  let prefix = repeat_str 8192 "a" in
+  let query = prefix ^ repeat_str 100 "b" ^ "q" in
+  let filler = prefix ^ repeat_str 1000 "z" in
+  let target = query ^ "tail" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a long fuzzy query is not hidden by prefix-only candidates"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
+
+let test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget () =
+  let prefix = repeat_str 8191 "a" in
+  let query = prefix ^ "bq" in
+  let filler = prefix ^ "zq" in
+  let target = "x" ^ prefix ^ "xbq" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a fuzzy pattern within the byte budget keeps every scalar"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
 
 let test_search_blocks_fuzzy_prioritizes_page_candidates () =
   (* page row (id=page) "New Project" + block "New Project task" *)
@@ -1519,6 +1597,67 @@ let test_search_blocks_can_return_matched_count () =
 (* result record -> search_result_to_block_result *)
 let call_result_to_block conn q ?(code_class = None) o r =
   Search_index.search_result_to_block_result ~conn ~q ~code_class ~opts:o r
+
+let test_search_blocks_excludes_query_source_values () =
+  let conn = T.create_conn () in
+  let page_uuid = test_uuid_string 7300
+  and host_uuid = test_uuid_string 7301
+  and internal_uuid = test_uuid_string 7302
+  and visible_uuid = test_uuid_string 7303 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid %S :block/title \"P\" :block/name \"p\" :block/tags [:logseq.class/Page]}
+            {:block/uuid #uuid %S :block/title \"\" :block/page [:block/uuid #uuid %S]}
+            {:block/uuid #uuid %S :block/title \"needle\" :block/page [:block/uuid #uuid %S] :block/parent [:block/uuid #uuid %S] :logseq.property/created-from-property :logseq.property/query}
+            {:block/uuid #uuid %S :block/title \"needle visible\" :block/page [:block/uuid #uuid %S]}]"
+          page_uuid host_uuid page_uuid internal_uuid page_uuid host_uuid
+          visible_uuid page_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let indexed = index_conn_blocks conn sdb in
+      check "query-source value blocks are not indexed"
+        (not
+           (List.exists
+              (fun (it : Search_index.index_item) -> it.item_id = internal_uuid)
+              indexed));
+      let db = Datascript.db conn in
+      let internal_eid =
+        match Datascript.entity db (Lookup_ref ("block/uuid", Uuid internal_uuid)) with
+        | Some e -> e.id
+        | None -> failwith "query-source block missing"
+      in
+      check "batched query-source value blocks are not indexed"
+        (Search_index.index_batch db ~include_vector_title:false [ internal_eid ] = []);
+      let query_property =
+        { pulled_id = 20
+        ; pulled_attrs = [ pscalar "db/ident" (Keyword "logseq.property/query") ] }
+      in
+      let pulled_query_block =
+        pulled_node 10
+          [ pscalar "block/uuid" (Uuid internal_uuid)
+          ; pscalar "block/title" (String "needle")
+          ; ( Keyword "logseq.property/created-from-property"
+            , Pulled_entity query_property ) ]
+      in
+      check "pulled query-source value blocks are not indexed"
+        (Search_index.block_to_index pulled_query_block = None);
+      let bare_pulled_query_block =
+        pulled_node 11
+          [ pscalar "block/uuid" (Uuid visible_uuid)
+          ; pscalar "block/title" (String "needle visible")
+          ; pscalar "logseq.property/created-from-property" (Ref 20) ]
+      in
+      check "bare pulled property refs do not synthesize query-source data"
+        (Search_index.block_to_index bare_pulled_query_block <> None);
+      let rows =
+        run_search conn sdb "needle"
+          ~opts:(opts ~limit:1 ~enable_snippet:false ()) ()
+        |> outcome_rows
+      in
+      check_list "visible matches fill the final search limit" [ visible_uuid ]
+        (List.filter_map (fun row -> br_uuid row "block/uuid") rows)
+        Fun.id)
 
 let test_search_result_omits_empty_optional_fields () =
   let conn, _sdb = graph_with_blocks [ "logseq result" ] in
@@ -3269,6 +3408,7 @@ let () =
   test_node_picker_ranks_multiword ();
   test_page_prefix_keeps_whitespace_prefixed_pages ();
   test_highlight_unicode_case_expansion_offsets ();
+  test_normalized_snippet ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
   test_ensure_highlighted_snippet_keeps_existing ();
@@ -3293,6 +3433,9 @@ let () =
   test_search_blocks_fuzzy_matches_from_search_db ();
   test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
+  test_search_blocks_fuzzy_bounds_like_pattern ();
+  test_search_blocks_fuzzy_long_query_survives_prefix_candidates ();
+  test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
   test_search_blocks_namespace_page_filter ();
@@ -3309,6 +3452,7 @@ let () =
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
+  test_search_blocks_excludes_query_source_values ();
   test_search_result_omits_empty_optional_fields ();
   test_search_result_includes_canonical_breadcrumb ();
   test_breadcrumb_resolves_page_uuid_and_ident_refs ();

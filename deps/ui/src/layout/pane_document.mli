@@ -4,7 +4,7 @@ type t = {
   uuid : string option;
   title : string;
   blocks : Model.block list;
-  page : Model.page option;
+  page : Model.page;
 }
 val of_page : Model.page -> t
 val fetch_blocks : Model.page -> Model.page Js.Promise.t

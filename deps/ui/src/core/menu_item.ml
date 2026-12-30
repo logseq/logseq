@@ -32,10 +32,12 @@ let submenu_content ~label =
    content that is not an icon (extra slots shift the label) *)
 let el ?(cls = base_cls) ?(attrs = item_attrs) ~key ?(before = [])
     ?(after = []) ?(data_attrs = []) ?icon ?label ?label_signal
-    ?disabled ?disabled_signal ?checked ?checked_signal ?on_press_detail ~on_click () =
+    ?disabled ?disabled_signal ?checked ?checked_signal ?(destructive = false)
+    ?on_press_detail ~on_click () =
   ignore attrs;
   Ui_components.menu_item ~key ~style_class:cls ~data_attrs ?text:label ?text_signal:label_signal ?icon
        ?disabled ?disabled_signal ?checked ?checked_signal
+       ?variant:(if destructive then Some `destructive else None)
        ~gap:4 ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
     ~on_press:(fun _ -> on_click ()) ?on_press_detail
        (before @ after)
@@ -77,7 +79,7 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) ?(disabled_signals = []) 
     let label = I18n.t "ui/more-actions" in
     if compact then
       Ui_components.button ~text:"" ?text_signal:None ?icon:None ?icon_signal:None
-        ?icon_placement:None ~label ~size:`sm
+        ?icon_placement:None ~label ?label_signal:None ~size:`sm
     else
       Ui_components.icon_button ~icon:(Icons.name_ref "dots") ?icon_signal:None
         ?icon_placement:None ~label ?label_signal:None ~size:`icon

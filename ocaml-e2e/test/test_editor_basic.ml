@@ -51,14 +51,65 @@ let open_left_sidebar env =
     let* () = Pw.click env "#left-menu" in
     Pw.wait_for env "#left-sidebar.is-open"
 
+let block_bullet = "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
+
 let open_block_context_menu env =
   let* () = B.new_blocks env [ "hover target" ] in
   let* () = Util.exit_edit env in
-  let* () =
-    Pw.click_right env
-      ".ls-page-blocks .ls-block:not(.block-add-button) .bullet-container"
-  in
+  let* () = Pw.click_right env block_bullet in
   Pw.wait_for env ".ls-context-menu-content"
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "block-context-menu-reaction-picker-fits-narrow-window" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 640; height = 620}] in
+      let* () = open_block_context_menu env in
+      let check_picker label =
+        let item = "[role='menuitem']:has-text('" ^ label ^ "')" in
+        let* () = Pw.click env item in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
+        let* fits = Pw.eval_on_element env item {|
+          item => {
+            const trigger = item.getBoundingClientRect();
+            const picker = document.querySelector('.ls-icon-picker');
+            const panel = picker.getBoundingClientRect();
+            const cells = [...picker.querySelectorAll('.ls-emoji-preview')].slice(0, 9);
+            return (panel.bottom <= trigger.top || panel.top >= trigger.bottom) &&
+              panel.left >= 0 && panel.right <= innerWidth &&
+              panel.top >= 0 && panel.bottom <= innerHeight && cells.length === 9 &&
+              cells.every(cell => cell.getBoundingClientRect().top === cells[0].getBoundingClientRect().top) &&
+              [picker.querySelector('input'), ...cells].every(control => {
+                const rect = control.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                return rect.left >= panel.left && rect.right <= panel.right && control.contains(hit);
+              });
+          }|} in
+        Fest.deep_equal fits true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_picker "Add reaction" in
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = check_picker "Set icon" in
+      let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 900; height = 620}] in
+      let* () = Pw.wait_for env ".ls-icon-picker[data-side='right'] input:focus" in
+      let* beside = Pw.eval_on_element env ".ls-icon-picker" {|
+        picker => {
+          const panel = picker.getBoundingClientRect();
+          const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
+          return panel.left >= menu.right || panel.right <= menu.left;
+        }|} in
+      Fest.deep_equal beside true Fest.expect;
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+      let* () = K.esc env in
+      Pw.wait_for_hidden env ".ls-context-menu-content"))
 
 let open_page_context_menu env =
   let* () = Util.exit_edit env in
@@ -1135,6 +1186,88 @@ let () =
         let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
         Assert.have_count env
           ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
+
+    t "block-context-menu-remove-icon" (fun env ->
+        let* () = open_block_context_menu env in
+        let set_icon = "[role='menuitem']:has-text('Set icon')" in
+        let remove = ".ls-icon-picker button[data-action='del']" in
+        let books = block_bullet ^ " em-emoji[id='books']" in
+        let* () = Pw.click env set_icon in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Assert.have_count env remove 0 in
+        let* () = Pw.fill env ".ls-icon-picker input" "books" in
+        let* () = Pw.click env ".ls-icon-picker button:has(em-emoji[id='books'])" in
+        let* () = Pw.wait_for env books in
+        let* () = Pw.wait_for_hidden env ".ls-context-menu-content" in
+        let* () = Pw.click_right env block_bullet in
+        let* () = Pw.click env "[role='menuitem']:has-text('Add reaction')" in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let* () = Assert.have_count env remove 0 in
+        let* () = K.esc env in
+        let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+        let* () = Pw.click env set_icon in
+        let* () = Assert.have_count env remove 1 in
+        let* () = Pw.click env remove in
+        let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
+        let* () = Assert.have_count env books 0 in
+        Assert.have_count env block_bullet 1);
+
+    t "remove-icon-from-selected-page-title" (fun env ->
+        let* () = B.new_blocks env [ "plain block" ] in
+        let* () = Util.exit_edit env in
+        let* title = Pw.attr env ".ls-page-title .ls-block" "data-blockid" in
+        let* _ = Api.ls_api_call env "editor.setBlockIcon"
+          [| Api.str (Option.get title); Api.str "emoji"; Api.str "books" |] in
+        let icon = ".ls-page-icon em-emoji[id='books']" in
+        let* () = Pw.wait_for env icon in
+        let* () = Pw.click env ".block-title-wrap:text-is('plain block')" in
+        let* () = K.esc env in
+        let* () = K.shift_arrow_up env in
+        let* () = Assert.have_count env ".ls-page-title .ls-block.selected" 1 in
+        let* () = Assert.have_count env ".ls-block.selected" 2 in
+        let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+        let* () = Pw.click env "[role='menuitem']:has-text('Set icon')" in
+        let* () = Pw.wait_for env ".ls-icon-picker input:focus" in
+        let remove = ".ls-icon-picker button[data-action='del']" in
+        let* () = Assert.have_count env remove 1 in
+        let* () = Pw.click env remove in
+        let* () = Assert.have_count env icon 0 in
+        let* _ = Assert.is_visible env ".ls-page-title .ls-block" in
+        Assert.is_visible env ".block-title-wrap:text-is('plain block')");
+
+    let remove_from_mixed_selection via env =
+      let* () = B.new_blocks env [ "first"; "second" ] in
+      let* () = Util.exit_edit env in
+      let uuid title =
+        Pw.attr env (".ls-block[data-block-title='" ^ title ^ "']") "data-blockid"
+      in
+      let* first = uuid "first" in
+      let* second = uuid "second" in
+      let icon_owner =
+        match via with
+        | `Shortcut -> max (Option.get first) (Option.get second)
+        | `Menu -> Option.get second
+      in
+      let* _ = Api.ls_api_call env "editor.setBlockIcon"
+        [| Api.str icon_owner; Api.str "emoji"; Api.str "books" |] in
+      let books = block_bullet ^ " em-emoji[id='books']" in
+      let* () = Pw.wait_for env books in
+      let* () = Pw.click env ".block-title-wrap:text-is('second')" in
+      let* () = B.select_blocks env 2 in
+      let* () = Assert.have_count env ".ls-block.selected" 2 in
+      let* () =
+        match via with
+        | `Shortcut -> K.press_all env [ "p"; "i" ]
+        | `Menu ->
+            let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+            Pw.click env "[role='menuitem']:has-text('Set icon')"
+      in
+      let* () = Pw.click env ".ls-icon-picker button[data-action='del']" in
+      let* () = Assert.have_count env books 0 in
+      Assert.have_count env block_bullet 2
+    in
+    t "remove-icon-shortcut-in-mixed-selection" (remove_from_mixed_selection `Shortcut);
+    t "remove-icon-menu-in-mixed-selection" (remove_from_mixed_selection `Menu);
 
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in

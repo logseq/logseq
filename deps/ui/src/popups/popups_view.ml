@@ -492,7 +492,7 @@ let ac_popover (st : S.t) : t =
          | Some { anchor = Some anchor; _ } -> Float.max 0. (height -. anchor.top -. 5.)
          | _ -> 0.)
        vs (Signal.value viewport_height))
-     ~on_dismiss:(fun _ -> S.close_ac st)
+     ~on_dismiss:(fun _ -> S.dismiss_ac st)
      [ Ui_parts.class_signal vs
          (fun (v : S.view) ->
            "ui__popover-content "
@@ -614,11 +614,17 @@ let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
   S.close_cm_sub ?restore_trigger st
 
-let close_cm st =
+let close_cm_with ~keep_selection st =
   cm_cancel_pending st;
   let opened = (S.get st).S.cm <> None in
   S.close_cm st;
-  if opened then Editor_actions.clear_selection ()
+  if opened && not keep_selection then Editor_actions.clear_selection ()
+
+let close_cm st = close_cm_with ~keep_selection:false st
+
+let dismiss_cm st cm =
+  S.restore_cm_focus ();
+  close_cm_with ~keep_selection:cm.S.multi st
 
 let cm_color_row (st : S.t) : t =
   (* tailwind <color>-500 paints the web swatch dot; the --color-*
@@ -630,7 +636,7 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t ("color/" ^ c))
       ~on_press:(fun _ -> run_cm_color st c)
-      [ box ~key:"bg" ~style_class:"heading-bg" ~width:18 ~height:18
+      [ box ~key:"bg" ~style_class:"heading-bg" ~width:20 ~height:20
           ~corner_radius:9999 ~background:hex [] ]
   in
   let remove =
@@ -638,20 +644,17 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t "ui/remove-background")
       ~on_press:(fun _ -> run_cm_color st "")
-      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:18
-          ~height:18 ~corner_radius:9999 ~main:`center ~cross:`center
+      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:20
+          ~height:20 ~corner_radius:9999 ~main:`center ~cross:`center
           ~border_width:1
           ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
-          [ text ~key:"t" ~value:"-" ~font_size:"inherit" ~line_height:"1"
-              [] ] ]
+          [ box ~key:"line" ~width:8 ~height:1 ~corner_radius:1
+              ~background:"var(--lx-gray-09, hsl(var(--foreground)))" [] ] ]
   in
   row ~key:"colors" ~style_class:"ls-cm-colors" ~main:`space_between
-    ~cross:`center ~padding_vertical:4 ~padding_horizontal:8
-    [ (* web: inner flex-1 mx-2 justify-between — fixed gaps overflow
-         the 238px lane; space-between fits the lane exactly *)
-      row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
+    ~cross:`center ~padding_vertical:1 ~padding_horizontal:8
+    [ row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_top:8 ~margin_horizontal:8
         (List.map swatch S.colors @ [ remove ]) ]
 ;;
 
@@ -677,15 +680,13 @@ let cm_heading_row (st : S.t) : t =
           (icon ~key:"ic" ~name:(Icons.name_ref ("h-" ^ n)) ~point_size:18
              ~style_class:"ui__icon" []))
   in
-  (* web: pt-1 px-2 pb-2 outer, inner flex-1 mx-2 — a data_attrs style
-     string is dead on the native host, so the padding rides typed
-     props (4 top / 8 sides / 8 bottom via inner margin_bottom) *)
+  (* Match the ordinary menu rows' 32px height and horizontal inset;
+     the 30px glyph buttons supply the row's vertical content. *)
   row ~key:"headings" ~style_class:"ls-cm-headings"
     ~main:`space_between ~cross:`center
-    ~padding_vertical:4 ~padding_horizontal:8
+    ~padding_vertical:1 ~padding_horizontal:8
     [ row ~key:"headings-row" ~style_class:"ls-cm-headings-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_horizontal:8 ~margin_bottom:4
         (hs
         @ [ cm_heading_btn st "h-auto" (U.t "editor/auto-heading") "auto"
               (icon ~key:"ic" ~name:(Icons.name_ref "h-auto") ~point_size:18
@@ -817,9 +818,39 @@ let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
    dismissal and Escape follow the nested layer ownership. *)
 let cm_submenu_target idx : Lui_elements.popover_target =
   Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx)
-         ; align = `start; offset = (-4.); align_offset = (-4.) }
+         ; align = `start
+         ; offset = Ui_components.nested_menu_side_offset ~parent_padding:4
+         ; align_offset = (-4.) }
 
-let cm_sub_el (st : S.t) (idx : int) (y : float)
+let block_menu_width = 280
+let picker_border = 1
+let picker_gutter = 8.
+
+(* The block menu is centered on cx until it reaches the viewport gutter.
+   Pick an axis that preserves a full grid row. LUI handles the flip and
+   height constraint relative to the live trigger on that axis. *)
+let cm_picker_target idx cx viewport =
+  let menu_width = float_of_int block_menu_width in
+  let menu_gutter = 5. and gap = 4. in
+  let side_room =
+    Float.min (viewport -. menu_width -. menu_gutter)
+      (Float.max cx (viewport -. cx) -. menu_width /. 2.)
+  in
+  let panel_width = float_of_int (Icon_picker.picker_width + 2 * picker_border) in
+  if side_room >= panel_width +. gap +. picker_gutter then cm_submenu_target idx
+  else
+    Anchor { side = `below; source = Target ("cm-sub-" ^ string_of_int idx)
+           ; align = `start; offset = gap; align_offset = 0. }
+
+let block_picker_targets ~multi uuid =
+  let has_icon (block : Model.block) = Option.is_some block.block_icon in
+  if multi then
+    let selection = Editor_actions.selected_snapshot () in
+    selection.uuids, List.exists has_icon selection.blocks
+  else
+    [uuid], Option.exists has_icon (Editor_state.find uuid)
+
+let cm_sub_el (st : S.t) (idx : int) (cx, y)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
   | S.Sub_menu items ->
@@ -848,10 +879,7 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
            [ box ~key:"w" ~min_height:0
                (List.mapi (cm_sub_item_el st) items) ])
   | S.Sub_picker picker ->
-      let uuids =
-        if multi then Editor_actions.selected_uuids ()
-        else [ block_id ]
-      in
+      let uuids, has_icon = block_picker_targets ~multi block_id in
       let on_chosen choice =
         (match picker, choice with
          | S.Picker_icon, choice ->
@@ -861,30 +889,32 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
          | S.Picker_emoji, _ -> ());
         close_cm st
       in
-      Ui_components.with_props [ Ui_components.card_shadow ]
-        (popover ~transition:Ui_components.popover_transition
-           ~key:"cm-sub-picker" ~role:`dialog ~padding:0
-           ~target:(Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx);
-             align = `start; offset = (-4.); align_offset = (-4.) })
-           ~background:"hsl(var(--popover))"
-           ~foreground:"hsl(var(--popover-foreground))"
-           ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
-           ~available_height:
-             (Float.max (Ui_services.dom_viewport_height () -. y -. 8.) 120.)
-           ~style_class:"ui__popover-content ls-icon-picker"
-           ~data_attrs:
-             [ ("data-keep-selection", "true")
-             ; ("data-popup-owner", "block-context-menu") ]
-           ~on_dismiss:(fun _ -> cm_close_sub st)
-           [ Icon_picker.picker_view ~del:false
-               ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
-               ~close:(fun () -> cm_close_sub st) ])
+      Lui_elements.scoped (fun context ->
+        let viewport = Ui_services.viewport_width_signal
+            ~scheduler:context.ui_scheduler ~scope:context.ui_scope in
+        Ui_components.with_props
+          [ Ui_components.card_shadow; Ui_components.Prop.collision_padding picker_gutter ]
+          (popover ~transition:Ui_components.popover_transition
+             ~key:"cm-sub-picker" ~role:`dialog ~padding:0
+             ~target:(reactive (cm_picker_target idx cx) viewport) ~min_height:0
+             ~background:"hsl(var(--popover))"
+             ~foreground:"hsl(var(--popover-foreground))"
+             ~border_color:"hsl(var(--border))" ~border_width:picker_border ~corner_radius:6
+             ~style_class:"ui__popover-content ls-icon-picker"
+             ~data_attrs:
+               [ ("data-keep-selection", "true")
+               ; ("data-popup-owner", "block-context-menu") ]
+             ~on_dismiss:(fun _ -> cm_close_sub st)
+             [ row ~min_width:0 ~min_height:0 ~shrink:1.
+                 [ Icon_picker.picker_view ~del:(picker = S.Picker_icon && has_icon)
+                     ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
+                     ~close:(fun () -> cm_close_sub st) ] ]))
 ;;
 
 (* Keep only values needed to position/apply a child so highlight changes
    do not remount an open picker. *)
 let cm_sub_state (st : S.t)
-    : (int * float * string * bool * S.cm_sub) option Signal.signal =
+    : (int * (float * float) * string * bool * S.cm_sub) option Signal.signal =
   Signal.map
     (fun (v : S.view) ->
       match v.S.cm with
@@ -892,7 +922,7 @@ let cm_sub_state (st : S.t)
           let _, y = m.S.sub_xy in
           match List.nth_opt m.S.entries m.S.sub_open with
           | Some (S.Ci_sub (_, sub)) ->
-              Some (m.S.sub_open, y, m.S.block_id, m.S.multi, sub)
+              Some (m.S.sub_open, (m.S.cx, y), m.S.block_id, m.S.multi, sub)
           | _ -> None)
       | _ -> None)
     (Signal.value (st.S.vs))
@@ -981,12 +1011,14 @@ let cm_popover (st : S.t) : t =
            ~value:(reactive (fun (v : S.view) ->
              match v.S.cm with
              | Some m when m.S.tag <> None -> 240
-             | _ -> 280) vs)
+             | _ -> block_menu_width) vs)
            (Ui_components.menu_surface
              (popover ~transition:Ui_components.popover_transition ~key:"cm" ~role:`menu ~min_width:128 ~min_height:0
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries; highlighted = Some (S.Main_item index); _ } ->
+                    focus_cm_item st ~sub:false index (List.nth entries index)
                 | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
                     focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
@@ -1019,8 +1051,8 @@ let cm_popover (st : S.t) : t =
                 [ reactive
                     (fun sub ->
                       match sub with
-                      | Some (idx, y, block_id, multi, sub) ->
-                          cm_sub_el st idx y block_id multi sub
+                      | Some (idx, anchor, block_id, multi, sub) ->
+                          cm_sub_el st idx anchor block_id multi sub
                       | None -> Logseq_el.nothing)
                     (Logseq_el.own context (cm_sub_state st)) ]
               ])))))
@@ -1365,6 +1397,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
         |> List.filter (function _, (S.Ci_item _ | S.Ci_sub _) -> true | _ -> false)
       in
       match (ev.Ui_services.key, items) with
+      | Some "Enter", _ when ev.Ui_services.repeat -> true
       | Some "Tab", _ ->
           (* Base UI closes the menu for Tab and Shift+Tab. Shift+Tab
              from a submenu returns to its trigger; closing the root
@@ -1373,9 +1406,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
             cm_close_sub st;
             Option.iter (fun trigger -> trigger.Ui_services.focus ())
               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
-          else (
-            S.restore_cm_focus ();
-            close_cm st);
+          else dismiss_cm st cm;
           true
       | Some "ArrowRight", _ when not sub -> (
           let target_idx =
@@ -1488,22 +1519,16 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ())
   else
-    match ev.Ui_services.key with
-    | Some "Escape" when (S.get st).S.cm <> None ->
-        (match (S.get st).S.cm with
-         | Some cm when cm.S.sub_open >= 0 ->
-             cm_close_sub st;
-             Option.iter (fun trigger -> trigger.Ui_services.focus ())
-               (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
-         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
-             S.restore_cm_focus ();
-             close_cm st
-         | _ ->
-             S.restore_cm_focus ();
-             close_cm st);
+    match ev.Ui_services.key, (S.get st).S.cm with
+    | Some "Escape", Some cm ->
+        if cm.S.sub_open >= 0 then (
+          cm_close_sub st;
+          Option.iter (fun trigger -> trigger.Ui_services.focus ())
+            (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open)))
+        else dismiss_cm st cm;
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
-    | Some "Escape" when (S.get st).S.pv <> None ->
+    | Some "Escape", None when (S.get st).S.pv <> None ->
         (match Editor_state.editing () with
          | Some e when S.preview_editor_scope e.Editor_state.scope ->
              S.suppress_preview_edit_exit e.Editor_state.uuid
@@ -1649,9 +1674,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               | None -> ())
           | _ -> ())
       | None ->
-      match Sidebar_state.page_ref_target ev with
+      match Page_navigation.page_ref_target ev with
       | Some link -> (
-          match Sidebar_state.page_ref_destination link with
+          match Page_navigation.page_ref_destination link with
           | Some target ->
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_propagation ();
@@ -1813,9 +1838,8 @@ let open_block_picker uuid emoji_only =
     Ui_services.dom_query (".ls-block[data-blockid='" ^ uuid ^ "']")
   with
   | Some anchor ->
-      let uuids =
-        if Editor_state.is_selected uuid then Editor_actions.selected_uuids ()
-        else [uuid]
+      let uuids, has_icon =
+        block_picker_targets ~multi:(Editor_state.is_selected uuid) uuid
       in
       if emoji_only then
         ignore
@@ -1829,10 +1853,7 @@ let open_block_picker uuid emoji_only =
                      uuids
                | _ -> ()))
       else
-        ignore
-          (Icon_picker.open_picker_with_opts ~anchor ~del:false
-             ~opts:{ Icon_picker.emoji_only = false; sub = false }
-             ~on_chosen:(Page.set_icons uuids))
+        Icon_picker.open_picker ~anchor ~del:has_icon ~on_chosen:(Page.set_icons uuids)
   | None -> ()
 
 let handle_block_picker _st (ev : Ui_services.ev) =
@@ -1841,15 +1862,14 @@ let handle_block_picker _st (ev : Ui_services.ev) =
       open_block_picker uuid (ev.Ui_services.detail "kind" = Some "emoji")
   | None -> ()
 
-(* Set icon / Add reaction sub-triggers open the icon picker to the
-   right of the menu (base-ui inline-end placement); the choice applies
-   to every selected block for the multi-select menu *)
 let cm_open_sub_at st (trg : Ui_services.el) (idx : int) =
   cm_cancel_pending st;
   match S.cm_sub_at st idx with
   | Some (S.Sub_menu _ | S.Sub_picker _) ->
       let tx, ty, tw, _th = trg.Ui_services.rect () in
-      S.open_cm_sub st ~index:idx ~x:(tx +. tw -. 4.) ~y:(ty -. 4.)
+      S.open_cm_sub st ~index:idx
+        ~x:(tx +. tw +. Ui_components.nested_menu_side_offset ~parent_padding:4)
+        ~y:(ty -. 4.)
   | None -> ()
 ;;
 

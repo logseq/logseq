@@ -8,8 +8,17 @@ type stream =
 
 type scoped = { endpoint : Native_mcp_transport.t; live : bool Atomic.t }
 
+type endpoint = {
+  path : string;
+  handle : port:int -> Logseq_native_http.Http_server.req -> Logseq_native_http.Http_server.res -> unit;
+  announce : int -> unit;
+}
+
+type loopback = unit -> (endpoint option, string) result
+
 type t =
-  { invoke : Native_api_dispatcher.invoke
+  { loopback : loopback option
+  ; invoke : Native_api_dispatcher.invoke
   ; lifecycle : Native_api_dispatcher.lifecycle -> unit
   ; lock : Mutex.t
   ; mutable server : Http_server.server option
@@ -21,8 +30,8 @@ type t =
   ; streams : (string, stream list) Hashtbl.t
   }
 
-let create ~lifecycle invoke =
-  { invoke; lifecycle; lock = Mutex.create (); server = None; transport = None; bound_port = None
+let create ?loopback ~lifecycle invoke =
+  { loopback; invoke; lifecycle; lock = Mutex.create (); server = None; transport = None; bound_port = None
   ; scoped = Hashtbl.create 4
   ; config = Native_server_config.default; next_stream_id = 0; streams = Hashtbl.create 8
   }
@@ -283,9 +292,17 @@ let rec start t config =
   stop t;
   let max_body_bytes = 1024 * 1024 in
   update_config t config;
+  let ( let* ) = Result.bind in
+  let* endpoint = match t.loopback with
+    | Some create when config.host = "127.0.0.1" -> create ()
+    | _ -> Ok None in
   let server =
     Http_server.create ~max_body_bytes ~error_headers:cors_headers
-      (fun req res -> route t req res)
+      (fun req res ->
+        match endpoint, Mutex.protect t.lock (fun () -> t.bound_port) with
+        | Some extension, Some port when Http_server.req_url req = extension.path ->
+            extension.handle ~port req res
+        | _ -> route t req res)
   in
   match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
   | Error (Unix.Unix_error (error, _, _)) ->
@@ -303,6 +320,7 @@ let rec start t config =
       t.transport <- Some transport;
       t.bound_port <- Some port;
       Mutex.unlock t.lock;
+      Option.iter (fun extension -> extension.announce port) endpoint;
       Ok port
 
 and stop t =

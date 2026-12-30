@@ -62,7 +62,6 @@ type t = {
   rel_journal_day : int -> int;
   shift_journal_day : int -> int -> int;
   journal_title_of_day : int -> string;
-  search_revision : unit -> int * string option * bool;
   repo : unit -> string option;
   route_is_page : unit -> bool;
   route_is_block_zoom : unit -> bool;
@@ -112,7 +111,7 @@ type t = {
   move_blocks_bottom_op : string list -> string -> Wire.t;
   apply_ops : Wire.t list -> unit Ui_task.t;
   refresh_page : unit -> unit;
-  entity_has_prop : uuid:string -> prop:string -> bool Ui_task.t;
+  blocks_have_icon : string list -> bool Ui_task.t;
   open_tag_dialog : uuid:string -> db_id:int -> title:string -> unit;
   open_property_dialog : unit -> unit;
   open_named_property : uuids:string list -> ident:string -> unit;

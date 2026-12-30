@@ -68,7 +68,8 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
     | None -> At (x, y)
     | Some source -> Anchor {
         side = (if right then `right else `below); source; align = anchor_alignment;
-        offset = Option.value anchor_offset_override ~default:(if right then -4. else 0.);
+        offset = Option.value anchor_offset_override
+                   ~default:(if right then Ui_components.nested_menu_side_offset ~parent_padding:4 else 0.);
         align_offset = Option.value anchor_alignment_offset_override ~default:(if right then -4. else 0.) }
   in
   let view =
@@ -151,7 +152,8 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
     | _ -> None
   in
   let anchor_offset =
-    Option.value anchor_offset ~default:(if right then -4. else 0.)
+    Option.value anchor_offset
+      ~default:(if right then Ui_components.nested_menu_side_offset ~parent_padding:4 else 0.)
   in
   let anchor_alignment_offset =
     Option.value anchor_alignment_offset ~default:(if right then -4. else 0.)
@@ -180,7 +182,7 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
       in
       let x, y =
         if right then
-          x +. w +. anchor_alignment_offset, y +. anchor_offset
+          x +. w +. anchor_offset, y +. anchor_alignment_offset
         else
           x +. anchor_alignment_offset, y +. h +. anchor_offset
       in

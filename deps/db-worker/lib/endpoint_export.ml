@@ -176,8 +176,10 @@ let export_db_binary ~zip args =
         (fun data ->
           match snapshot with
           | None -> Wire.Binary data
-          | Some db ->
-              Wire.Map [Wire.Keyword "database", Wire.Binary data; Asset_backup.exclusions repo db])
+          | Some ((_, confirmed) as db) ->
+              Wire.Map [ Wire.Keyword "database", Wire.Binary data
+                       ; Asset_backup.exclusions repo db
+                       ; Asset_backup.required confirmed ])
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
 

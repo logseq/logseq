@@ -63,11 +63,6 @@ let icon_choice = function
   | Icon_picker.Emoji id -> Svs.Icon_emoji id
   | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
 
-let with_sidebar f =
-  match !Sidebar_state.st_ref with
-  | Some sst -> f sst
-  | None -> ()
-
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = env.publishing
   ; breadcrumb_titles = Title_refs.breadcrumb_titles
@@ -104,10 +99,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
              ; seconds = 0
              ; ms = 0
              }))
-  ; search_revision = (fun () ->
-      let model = Runtime.model () in
-      let build = model.Model.index_build in
-      model.context_revision, build.ib_build_id, build.ib_running)
   ; repo = (fun () -> (Runtime.model ()).Model.repo)
   ; route_is_page =
       (fun () -> (Runtime.model ()).Model.route_page <> None)
@@ -227,7 +218,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
-  ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:env.commands_desktop ()))
+  ; commands = (fun () ->
+      let model = Runtime.model () in
+      let hidden = Plugin_slots.navigation () |> List.filter_map (fun (item : Plugin_slots.navigation) ->
+        if item.enabled model then None else Some item.shortcut) in
+      Commands_data.current_table ~desktop:env.commands_desktop ()
+      |> List.filter_map (fun (c : Commands_data.cmd) ->
+           if List.mem c.id hidden then None else Some (cmd_of c)))
   ; plugin_commands =
       (fun () -> List.map cmd_of (Plugin_host.palette_commands ()))
   ; installed_themes = env.installed_themes
@@ -268,15 +265,13 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; apply_ops =
       (fun ops -> env.task_of (Outliner_ops.apply_and_refresh ops))
   ; refresh_page = (fun () -> ignore (Outliner_ops.refresh_page ()))
-  ; entity_has_prop =
-      (fun ~uuid ~prop ->
+  ; blocks_have_icon =
+      (fun uuids ->
         env.task_of
           (Js.Promise.then_
-             (fun first ->
-               Js.Promise.resolve
-                 (Properties_data.getf (Properties_data.untag first) prop
-                  <> None))
-             (Properties_data.entity_by_uuid uuid)))
+             (fun blocks ->
+               Js.Promise.resolve (List.exists (fun block -> Node_icon.own block <> None) blocks))
+             (Editor_cmds.get_blocks (Runtime.repo ()) uuids)))
   ; open_tag_dialog = Dialogs_state.open_tag
   ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =
@@ -336,10 +331,10 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
             Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
   ; layout_open_beside = (fun uuid -> Layout_state.open_beside uuid)
-  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
+  ; sidebar_toggle_cards = (fun () -> Ui_services.dom_dispatch "ls:toggle-cards")
   ; sidebar_toggle_favorite =
-      (fun () -> with_sidebar Sidebar_state.toggle_favorite)
-  ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage
+      Plugin_slots.toggle_favorite
+  ; sidebar_recent_ids = Page_navigation.recent_ids_of_storage
   ; exit_edit = (fun () -> Editor_actions.exit_edit ~select:false)
   ; append_block = Editor_actions.append_block
   ; clear_selection = Editor_actions.clear_selection

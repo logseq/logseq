@@ -573,23 +573,24 @@ let create_node prop text =
 
 let new_node ?(on_created = fun _ _ -> ()) ctx row ~close text =
   ignore
-    (let* res =
-       create_node (D.row_prop row) text
-     in
-     match D.create_result_uuid res with
-       | Some uuid -> (
-           let* id = D.db_id_of_uuid uuid in
-           match id with
-           | Some id ->
-               let* _ = select_reference ctx row id in
-               ctx.refresh ();
-               (* master value.cljs swaps the created entity into the
-                  open picker's selected choices before closing *)
-               on_created id (String.trim text);
-               close ();
-               Js.Promise.resolve ()
-           | None -> Js.Promise.resolve ())
-       | None -> Js.Promise.resolve ())
+    (Worker_client.recover_notification_rejection
+       (let* res =
+          create_node (D.row_prop row) text
+        in
+        match D.create_result_uuid res with
+          | Some uuid -> (
+              let* id = D.db_id_of_uuid uuid in
+              match id with
+              | Some id ->
+                  let* _ = select_reference ctx row id in
+                  ctx.refresh ();
+                  (* master value.cljs swaps the created entity into the
+                     open picker's selected choices before closing *)
+                  on_created id (String.trim text);
+                  close ();
+                  Js.Promise.resolve ()
+              | None -> Js.Promise.resolve ())
+          | None -> Js.Promise.resolve ()))
 
 (* ---------- views ---------- *)
 
@@ -726,7 +727,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
     | Some node_icon -> Icon_picker.icon_el ~size:14. node_icon
     | None ->
         icon ~name:(`app "line-dashed") ~point_size:14
-          ~foreground:"var(--lx-gray-09)" []
+          ~foreground:Ui_theme.Semantic.text_muted []
   in
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
@@ -834,7 +835,9 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
           Signal.on_unmount edit_context.Lui_ui.ui_scope (fun () -> live := false);
           Signal.on_dispose edit_context.Lui_ui.ui_scope off;
-          (Ui_components.text_field ~height:28 ~padding_vertical:0
+          (Ui_components.text_field ~height:(if bottom_pill then 20 else 28) ~padding_vertical:0
+            ?min_width:(if bottom_pill then Some 48 else None)
+            ?padding_horizontal:(if bottom_pill then Some 4 else None)
             ~autofocus:true ~submit_on_blur:true
             ~accessibility_identifier:field_id
             ~text:(reactive Fun.id (Signal.value buffer))
@@ -944,6 +947,46 @@ let pending_activation context ctx ident value_uuid activate =
        && take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid
     then activate ()
 
+let table_reference_label context title =
+  let ranges text =
+    let protected = Title_refs.source_ranges text in
+    let rec code start acc =
+      match String.index_from_opt text start '`' with
+      | None -> acc
+      | Some i when Title_refs.in_source protected i -> code (i + 1) acc
+      | Some i ->
+          match String.index_from_opt text (i + 1) '`' with
+          | None -> acc
+          | Some j -> code (j + 1) ((i, j + 1) :: acc) in
+    code 0 protected in
+  let references text =
+    let refs, _, _ = Title_refs.scan_title ~ranges text in
+    List.filter W.is_uuid_string refs in
+  match references title with
+  | [] -> None
+  | ids ->
+      let label = Signal.state context.Lui_ui.ui_scheduler title in
+      let seen = Hashtbl.create 4 and entries = ref [] in
+      (* Reuse the inline renderer's batched metadata pulls. Bound fan-out and
+         follow each target once, even when blocks refer back to one another. *)
+      let rec visit uuid =
+        if Hashtbl.length seen < 128 && not (Hashtbl.mem seen uuid) then begin
+          Hashtbl.add seen uuid ();
+          let meta = Render_inline.uuid_meta_state context uuid
+              ~fallback:(Render_inline.plain_ref_meta "" false false) () in
+          let update (target : Render_inline.ref_meta) =
+            if target.title <> "" && not (Str_util.contains_ci target.title "{{cloze") then begin
+              let name = Render_inline.first_line target.title in
+              entries := (W.Uuid uuid, W.String name) :: !entries;
+              Signal.set label (Title_refs.breadcrumb_display ~ranges ~refs:(Some (W.Map !entries)) title);
+              if String.contains name '[' then List.iter visit (references name)
+            end in
+          ignore (Signal.own context.ui_scope
+            (Signal.subscribe ~emit_initial:true (Signal.value meta) update))
+        end in
+      List.iter visit ids;
+      Some (Signal.value label)
+
 let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
@@ -1025,11 +1068,15 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                | Some block -> !block.Model.block_title
                | None -> initial in
              let content =
-               if title <> "" then
+               if title <> "" then scoped (fun preview ->
                    (* Cloze answers are hidden visually; never expose the raw
                       answer as the button's accessible label. *)
-                   let label =
-                     if contains_substring title "{{cloze" then None else Some title in
+                   let label, label_signal =
+                     if Str_util.contains_ci title "{{cloze" then None, None
+                     else match if compact && String.contains title '[' then
+                         table_reference_label preview title else None with
+                       | Some _ as resolved -> None, resolved
+                       | None -> Some title, None in
                    let content =
                      match Render_inline.plain_text ~allow_newlines:true title with
                      | Some value when compact ->
@@ -1050,7 +1097,8 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                       Ui_components.Prop.hover_background "transparent";
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
-                     (Ui_components.button ?label ?tooltip:(if compact then label else None)
+                     (Ui_components.button ?label ?label_signal ?tooltip_signal:label_signal
+                        ?tooltip:(if compact then label else None)
                         ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
@@ -1058,7 +1106,7 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
                         ((if D.row_type row = "url" then url_warning title else [])
-                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ]))
+                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ])))
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -1664,7 +1712,7 @@ let many_dates_view ~register_control ~hover ctx row : t =
   Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
     (List.concat_map (fun (index, value) ->
       let label = date_display value in
-      (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+      (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
          | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
@@ -1823,6 +1871,11 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",Ui_unicode.name_key title] @ uuid_attrs @ menu_attrs) [])]
+        else if table_view && not (D.row_many row) then
+          let display = (if class_p then "#" else "") ^ title in
+          Ui_components.button ~variant:`secondary ~size:`sm ~text:"" ~label:display
+            ~min_width:0 ~tooltip:display ~on_press_detail:note_press ~on_press:navigate
+            ~data_attrs:menu_attrs [text ~value:display ~min_width:0 ~truncate:true []]
         else if table_view then
           link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
             ~text:((if class_p then "#" else "") ^ title)
@@ -1842,7 +1895,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     | chip :: rest ->
         chip :: box ~opacity:0.5 ~margin_left:(-4) [text ~value:"," []] :: separated rest
   in
-  if table_view then table_ref_values chips
+  if table_view && D.row_many row then table_ref_values chips
   else if D.row_many row && D.row_type row <> "asset" then separated chips
   else chips
 
@@ -2003,7 +2056,7 @@ let positioned_icon_target row icons =
         (* A group can contain several status colors. Keep each glyph's own color. *)
         [ P.opacity 0.7; P.hover_opacity 1. ]
     | `Single (id, size, empty) ->
-        let rest, hover = Option.value (Icons.status_colors id)
+        let rest, hover = Option.value (Icons.choice_colors id)
           ~default:("var(--lx-gray-11, var(--rx-gray-11))", "var(--lx-gray-12, var(--rx-gray-12))") in
         (* Right-side rows have only a 2px gap. Keep the target clear of adjacent glyphs. *)
         let max_inset = if D.row_position row = "block-right" then 1 else 3 in
@@ -2041,7 +2094,7 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
     | None -> [ Ui_components.Prop.hover_background "var(--lx-gray-03)"
               ; Ui_components.Prop.hover_foreground "inherit" ] in
   let render_item index (icon_id, title) =
-    (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+    (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
     @ (match icon_id, icons with
        | None, _ -> []
        | Some id, Some (`Single _) ->
@@ -2357,23 +2410,25 @@ let open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row =
              && origin = (Runtime.repo (), Runtime.route ()) in
            let close () = if alive () then S.remove_view_overlay key in
            on_pick := (fun id ->
-             ignore (let* block = D.entity_by_uuid ctx.block_uuid in
-               let value = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
-               let* keys = reference_keys value in
-               if not (alive ()) then Js.Promise.resolve () else
-                 let id_key = "entity-" ^ string_of_int id in
-                 let remove = many && List.mem id_key keys in
-                 let* _ = if remove then
-                   D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
-                 else select_reference ctx row id in
-                 if alive () then (
-                   Runtime.signal_set selected (if remove then List.filter ((<>) id_key) keys
-                     else if many then id_key :: keys else [id_key]);
-                   if not many || (table_view && remove
-                     && List.length (D.value_elems !opening_value) <= 1)
-                   then close ());
-                 ctx.refresh ();
-                 Js.Promise.resolve ()));
+             ignore
+               (Worker_client.recover_notification_rejection
+                  (let* block = D.entity_by_uuid ctx.block_uuid in
+                   let value = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
+                   let* keys = reference_keys value in
+                   if not (alive ()) then Js.Promise.resolve () else
+                     let id_key = "entity-" ^ string_of_int id in
+                     let remove = many && List.mem id_key keys in
+                     let* _ = if remove then
+                       D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
+                     else select_reference ctx row id in
+                     if alive () then (
+                       Runtime.signal_set selected (if remove then List.filter ((<>) id_key) keys
+                         else if many then id_key :: keys else [id_key]);
+                       if not many || (table_view && remove
+                         && List.length (D.value_elems !opening_value) <= 1)
+                       then close ());
+                     ctx.refresh ();
+                     Js.Promise.resolve ())));
            let load () =
              let opening, initial_choices, on_search, expand =
                node_items_source ~block_uuid:ctx.block_uuid
@@ -2418,7 +2473,7 @@ let open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row =
            in
            load ();
            Ui_components.with_props [Ui_components.Prop.max_height_viewport 0.75]
-             (column ~min_width:224
+             (column ~min_width:224 ~max_width:600
                 [Sel.view ~selected_keys:(Signal.value selected) ~multiple_choices:many
                    ~presentation:Sel.Node_picker ~clear_input_on_choice:true
                    ~search_delay_ms:(if Option.is_some !load_more then 25 else 0)
@@ -2486,7 +2541,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () = open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row in
   let positioned_node = positioned && D.row_type row = "node" in
-  let chips = ref_chips ~asset_panel ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
+  let chips = ref_chips ~asset_panel ~table_view ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill || positioned_node then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
   let picker_button =
@@ -2527,6 +2582,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
         ?style_class:(if many || chips = [] then Some "pdf-export-exclude" else None)
         ~label:(I18n.t "property/select-property-placeholder")
         ~main:`start ~min_height:24 ~min_width:24
+        ?padding_horizontal:(if table_view then Some 0 else None)
         ~on_press:(fun _ -> activate ())
         (if many || chips = [] then [] else chips)
   in

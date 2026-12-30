@@ -9,6 +9,7 @@ val tbl_of_text : string -> string -> (string, string) Hashtbl.t
 val load : string -> unit Js.Promise.t
 val init : unit -> unit Js.Promise.t
 val en_text : string -> string
+val is_default_view_title_translation : string -> string -> bool
 val t_locale : string -> string option
 val t : string -> string
 val tf : string -> string list -> string
