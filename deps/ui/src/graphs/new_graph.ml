@@ -39,11 +39,12 @@ let keys_ready = function
 
 let needs_key_preparation cloud e2ee = Platform.desktop && cloud && e2ee
 
-let submit name_st cloud e2ee keys creating =
+let submit name_st cloud e2ee keys creating prepare =
   let name = String.trim (Runtime.signal_get name_st) in
   let cloud = Runtime.signal_get cloud and e2ee = Runtime.signal_get e2ee in
   if name = "" || Runtime.signal_get creating
-     || (needs_key_preparation cloud e2ee && not (keys_ready (Runtime.signal_get keys))) then ()
+     || (needs_key_preparation cloud e2ee
+         && match Runtime.signal_get keys with `Preparing _ -> true | _ -> false) then ()
   else if Graphs_ops.invalid_name name then
     Graphs_ops.warn_invalid_name name
   else if Graphs_ops.already_exists name then (
@@ -54,7 +55,11 @@ let submit name_st cloud e2ee keys creating =
     Runtime.flush ();
     ignore
       (let* rsa_keys_ready =
-         if cloud && e2ee && not Platform.desktop then Rtc_ops.prepare_rsa_keys ()
+         if cloud && e2ee then
+           if Platform.desktop then
+             if keys_ready (Runtime.signal_get keys) then Js.Promise.resolve true
+             else prepare ()
+           else Rtc_ops.prepare_rsa_keys ()
          else Js.Promise.resolve true
        in
        if not rsa_keys_ready then begin
@@ -84,24 +89,27 @@ let body (_ms : Model.t Signal.signal) : t =
   let prepare () =
     if needs_key_preparation (Runtime.signal_get cloud) (Runtime.signal_get e2ee) then
       match key_session (), Runtime.signal_get keys with
-      | None, _ -> ()
-      | Some current, (`Ready session | `Preparing session)
-        when same_session current session -> ()
+      | None, _ -> Js.Promise.resolve false
+      | Some current, `Ready session when same_session current session ->
+          Js.Promise.resolve true
+      | Some current, `Preparing session when same_session current session ->
+          Js.Promise.resolve false
       | Some session, _ ->
           Runtime.signal_set keys (`Preparing session);
-          ignore (let* ready = Rtc_ops.prepare_rsa_keys () in
-            if !alive then begin
-              match Runtime.signal_get keys with
-              | `Preparing current when same_session current session ->
-                  Runtime.signal_set keys (if ready then `Ready session else `Missing)
-              | _ -> ()
-            end;
-            Js.Promise.resolve ())
+          let* ready = Rtc_ops.prepare_rsa_keys () in
+          if !alive then begin
+            match Runtime.signal_get keys with
+            | `Preparing current when same_session current session ->
+                Runtime.signal_set keys (if ready then `Ready session else `Missing)
+            | _ -> ()
+          end;
+          Js.Promise.resolve ready
+    else Js.Promise.resolve true
   in
   let auth = Rtc_flows.auth_signal ctx in
-  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false auth (fun _ -> prepare ())));
-  let select st () = toggle st; prepare () in
-  let submit_now () = submit name_st cloud e2ee keys creating in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false auth (fun _ -> ignore (prepare ()))));
+  let select st () = toggle st; ignore (prepare ()) in
+  let submit_now () = submit name_st cloud e2ee keys creating prepare in
   (Ui_components.with_props [Ui_components.Prop.padding_top 8;Ui_components.Prop.padding_bottom 4]
     (column ~key:"new-graph" ~style_class:"new-graph" ~gap:16 ~padding_horizontal:4
       [ (* cljs shui/input is h-10; .ui__input defaults to the 29px
@@ -143,7 +151,9 @@ let body (_ms : Model.t Signal.signal) : t =
       ; Ui_components.button ~key:"ng-submit" ~variant:`primary
              ~text:(T.t "ui/submit")
              ~disabled:(reactive (fun creating cloud e2ee keys _ ->
-                 creating || (needs_key_preparation cloud e2ee && not (keys_ready keys)))
+                 creating
+                 || (needs_key_preparation cloud e2ee
+                     && match keys with `Preparing _ -> true | _ -> false))
                (Signal.value creating) (Signal.value cloud) (Signal.value e2ee) (Signal.value keys) auth)
              ~on_press:(fun _ -> submit_now ())
              []
