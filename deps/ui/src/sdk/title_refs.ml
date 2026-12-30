@@ -95,27 +95,6 @@ let source_end_containing ranges i = source_end_containing_scan i ranges
 
 let in_source ranges i = source_end_containing ranges i <> None
 
-let replace_all_outside ranges s ~pat ~rep =
-  let n = String.length s and m = String.length pat in
-  if m = 0 then s
-  else
-    let buf = Buffer.create n in
-    let rec go i =
-      match source_end_containing ranges i with
-      | Some finish ->
-          Buffer.add_substring buf s i (finish - i);
-          go finish
-      | None ->
-          if i + m <= n && Str_util.starts_at s i pat then (
-            Buffer.add_string buf rep;
-            go (i + m))
-          else if i < n then (
-            Buffer.add_char buf s.[i];
-            go (i + 1))
-    in
-    go 0;
-    Buffer.contents buf
-
 (* returns (ordered deduped ref names, tag names, hash names).
    `#name` lands in `hash` and `tags`: a bare hashtag creates the
    tag-class entity, joins block/refs AND block/tags, and the stored
@@ -325,11 +304,33 @@ let tag_name_at (s : string) i resolved =
     None resolved
 
 let rewrite_page_refs ?(ranges = source_ranges) title refs =
-  List.fold_left
-    (fun t (name, uuid) ->
-      replace_all_outside (ranges t) t
-        ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
-    title refs
+  if refs = [] then title else
+  let protected = ranges title in
+  let n = String.length title in
+  let buf = Buffer.create n in
+  (* Resolve whole tokens in the original text. A sibling reference can
+     also occur inside another page's name. *)
+  let rec go i =
+    if i < n then
+      match source_end_containing protected i with
+      | Some finish ->
+          Buffer.add_substring buf title i (finish - i);
+          go finish
+      | None when Str_util.starts_at title i "[[" ->
+          (match find_close title (i + 2) with
+           | None -> Buffer.add_substring buf title i (n - i)
+           | Some j ->
+               let name = Js.String.slice ~start:(i + 2) ~end_:j title in
+               (match List.assoc_opt name refs with
+                | Some target -> Buffer.add_string buf ("[[" ^ target ^ "]]")
+                | None -> Buffer.add_substring buf title i (j + 2 - i));
+               go (j + 2))
+      | None ->
+          Buffer.add_char buf title.[i];
+          go (i + 1)
+  in
+  go 0;
+  Buffer.contents buf
 
 let breadcrumb_display ~refs =
   let titles = match refs with
