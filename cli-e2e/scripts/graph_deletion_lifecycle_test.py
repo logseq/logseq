@@ -94,7 +94,7 @@ class GraphDeletionLifecycle(unittest.TestCase):
         return lock
 
     def graph_path(self):
-        return self.root / "graphs" / self.graph
+        return Path(lifecycle_info(self.root, self.graph)["ctx"]["graphDir"])
 
     def servers(self):
         return json.loads(self.ok(self.cli("server", "list")).stdout)["data"]
@@ -129,7 +129,7 @@ class GraphDeletionLifecycle(unittest.TestCase):
     def assert_removed(self, pid):
         self.assertFalse(alive(pid), f"Worker {pid} survived successful deletion")
         self.assertFalse(self.graph_path().exists())
-        saved = self.root / "graphs" / "Unlinked graphs" / self.graph
+        saved = self.root / "graphs" / "Unlinked graphs" / self.graph_path().name
         self.assertTrue((saved / "db.sqlite").is_file())
         self.assertTrue(Path(lifecycle_info(self.root, self.graph)["ownership"]).exists())
         self.assertNotIn(str(pid) + " ", (self.root / "server-list").read_text())
@@ -172,7 +172,7 @@ class GraphDeletionLifecycle(unittest.TestCase):
 
     def test_missing_graph_orphan_cleanup_reports_absence(self):
         lock = self.create()
-        saved = self.root / "graphs" / "Unlinked graphs" / self.graph
+        saved = self.root / "graphs" / "Unlinked graphs" / self.graph_path().name
         saved.parent.mkdir()
         self.graph_path().rename(saved)
         result = self.cli("graph", "remove")
@@ -181,6 +181,12 @@ class GraphDeletionLifecycle(unittest.TestCase):
         self.assertFalse(self.graph_path().exists())
         self.assertTrue(Path(lifecycle_info(self.root, self.graph)["ownership"]).exists())
         self.assertTrue((saved / "db.sqlite").is_file())
+
+    def test_unicode_graph_removal(self):
+        self.graph = "資料 é مَرْحَبًا 👩🏽‍💻"
+        lock = self.create()
+        self.ok(self.cli("graph", "remove"))
+        self.assert_removed(lock["pid"])
 
     def test_stopped_graph_removal_and_output_modes(self):
         for mode in ["human", "json", "edn"]:

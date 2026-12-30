@@ -92,3 +92,15 @@ test('named page writes protect schemas and date properties resolve to journals'
   assert.match(text, /Feb 29th, 2024/)
   assert.match(text, /Jan 1st, 2025/)
 })
+
+test('Unicode page titles survive upsert and lookup', async t => {
+  const { cli } = graph(t)
+  const title = '𠮷 École עברית 👩🏽‍💻'
+  const [id] = cli('upsert', 'page', '--page', title).result
+  const lookup = name => cli('show', '--page', name).root['db/id']
+  assert.equal(lookup(title), id)
+  assert.equal(lookup(title.normalize('NFD')), id)
+  await t.test('page lookup trims Unicode whitespace', { todo: 'CLI trims ASCII whitespace only' }, () => {
+    assert.equal(lookup('\u3000' + title + '\u00a0'), id)
+  })
+})

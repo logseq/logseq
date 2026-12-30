@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 MODULE_PATH = Path(__file__).resolve().parents[4] / "scripts" / "wait_sync_status.py"
 spec = importlib.util.spec_from_file_location("wait_sync_status", MODULE_PATH)
@@ -12,27 +14,29 @@ assert spec.loader is not None
 spec.loader.exec_module(wait_sync_status)
 
 
-def test_resolved_status_command_is_built_once_and_reused() -> None:
+@pytest.mark.parametrize("graph", ["demo", "图谱 é हिन्दी 👩🏽‍💻"])
+def test_resolved_status_command_is_built_once_and_reused(graph) -> None:
     args = SimpleNamespace(
         cli="~/repo/static/logseq-cli.js",
         root_dir="~/tmp/root",
         config="~/tmp/cli.edn",
-        graph="demo",
+        graph=graph,
     )
 
     command = wait_sync_status.status_command(args)
 
     assert command[0] == "node"
     assert command[2] == "--root-dir"
-    assert command[-2:] == ["--graph", "demo"]
+    assert command[-2:] == ["--graph", graph]
     assert Path(command[1]).is_absolute()
     assert Path(command[3]).is_absolute()
     assert Path(command[5]).is_absolute()
     assert wait_sync_status.status_command(args) is command
 
 
-def test_run_status_uses_precomputed_command() -> None:
-    command = ["node", "/abs/cli.js", "--graph", "demo"]
+@pytest.mark.parametrize("graph", ["demo", "图谱 é हिन्दी 👩🏽‍💻"])
+def test_run_status_uses_precomputed_command(graph) -> None:
+    command = ["node", "/abs/cli.js", "--graph", graph]
     args = SimpleNamespace(status_command=command)
     calls = []
 

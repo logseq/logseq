@@ -526,6 +526,25 @@ done"]
      :show ["--page" "--level" "--linked-references"]}},
    :tags [:upsert :show :smoke],
    :extends :non-sync/graph-json-env}
+  {:id "unicode-block-upsert-and-show-json",
+   :setup
+   ["{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json upsert page --graph {{graph-arg}} --page '資料 𠮷 👩🏽‍💻' >/dev/null"],
+   :cmds
+   ["{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json upsert block --graph {{graph-arg}} --target-page '資料 𠮷 👩🏽‍💻' --content 'é 한글 שָׁלוֹם क्‍ष 👨🏿‍🚀 🇰🇷' >/dev/null"
+    "{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json show --graph {{graph-arg}} --page '資料 𠮷 👩🏽‍💻' --level 2 --linked-references false"],
+   :expect
+   {:exit 0,
+    :stdout-json-paths
+    {[:status] "ok",
+     [:data :root :block/children 0 :block/title] "é 한글 שָׁלוֹם क्‍ष 👨🏿‍🚀 🇰🇷"}},
+   :covers
+   {:commands ["upsert block" "show"],
+    :options
+    {:global ["--config" "--graph" "--root-dir" "--output"],
+     :upsert ["--target-page" "--content"],
+     :show ["--page" "--level" "--linked-references"]}},
+   :tags [:upsert :show :smoke],
+   :extends :non-sync/graph-json-env}
   {:id "block-upsert-page-link-appears-in-linked-references-json",
    :setup
    ["{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json upsert page --graph {{graph-arg}} --page bar_page >/dev/null"],

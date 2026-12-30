@@ -85,6 +85,7 @@ class NativeProfileRunTest(unittest.TestCase):
     def test_clone_copies_committed_graph_and_omits_runtime_ownership(self):
         with tempfile.TemporaryDirectory() as directory:
             source, target = Path(directory) / "source", Path(directory) / "target"
+            values = [("original",), ("東京 é مرحبا 👩🏾‍🚀 𠮷",)]
             source.mkdir()
             (source / "last-repo").write_text("logseq_db_demo")
             (source / "server-list").write_text("1234")
@@ -96,15 +97,15 @@ class NativeProfileRunTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with sqlite3.connect(path) as connection:
                     connection.execute("create table sample (value text)")
-                    connection.execute("insert into sample values ('original')")
+                    connection.executemany("insert into sample values (?)", values)
             clone_graph(source, target)
             self.assertFalse((target / "runtime.json").exists())
             for name in names:
                 with sqlite3.connect(target / name) as connection:
-                    self.assertEqual([("original",)], connection.execute("select value from sample").fetchall())
+                    self.assertEqual(values, connection.execute("select value from sample order by rowid").fetchall())
                     connection.execute("delete from sample")
                 with sqlite3.connect(source / name) as connection:
-                    self.assertEqual(1, connection.execute("select count(*) from sample").fetchone()[0])
+                    self.assertEqual(len(values), connection.execute("select count(*) from sample").fetchone()[0])
             with self.assertRaises(FileExistsError):
                 clone_graph(source, target)
 

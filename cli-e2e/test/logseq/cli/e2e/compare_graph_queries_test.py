@@ -13,6 +13,9 @@ assert spec.loader is not None
 spec.loader.exec_module(compare_graph_queries)
 
 
+UNICODE_QUERY = '[:find ?x :where [?x :block/title "東京 é עברית 👩🏽‍💻"]]'
+
+
 def test_parse_args_supports_repeated_queries(monkeypatch) -> None:
     monkeypatch.setattr(
         compare_graph_queries.sys,
@@ -35,6 +38,8 @@ def test_parse_args_supports_repeated_queries(monkeypatch) -> None:
             "[:find ?x]",
             "--query",
             "[:find ?y]",
+            "--query",
+            UNICODE_QUERY,
         ],
     )
 
@@ -42,7 +47,7 @@ def test_parse_args_supports_repeated_queries(monkeypatch) -> None:
 
     assert args.root_dir_a == "/tmp/a"
     assert args.root_dir_b == "/tmp/b"
-    assert args.query == ["[:find ?x]", "[:find ?y]"]
+    assert args.query == ["[:find ?x]", "[:find ?y]", UNICODE_QUERY]
 
 
 def test_main_batches_multiple_queries_in_one_process(tmp_path: Path) -> None:
@@ -73,7 +78,7 @@ def test_main_batches_multiple_queries_in_one_process(tmp_path: Path) -> None:
     compare_graph_queries.parse_args = lambda: SimpleNamespace(
         cli=str(cli_path),
         graph="demo",
-        query=["[:find ?x]", "[:find ?y]"],
+        query=["[:find ?x]", "[:find ?y]", UNICODE_QUERY],
         config_a="/tmp/a.edn",
         root_dir_a="/tmp/a",
         config_b="/tmp/b.edn",
@@ -84,14 +89,15 @@ def test_main_batches_multiple_queries_in_one_process(tmp_path: Path) -> None:
 
     compare_graph_queries.main()
 
-    assert [item["query"] for item in left_queries] == ["[:find ?x]", "[:find ?y]"]
-    assert [item["query"] for item in right_queries] == ["[:find ?x]", "[:find ?y]"]
+    assert [item["query"] for item in left_queries] == ["[:find ?x]", "[:find ?y]", UNICODE_QUERY]
+    assert [item["query"] for item in right_queries] == ["[:find ?x]", "[:find ?y]", UNICODE_QUERY]
     assert printed == [
         {
             "status": "ok",
             "results": {
                 "[:find ?x]": [{"title": "[:find ?x]"}],
                 "[:find ?y]": [{"title": "[:find ?y]"}],
+                UNICODE_QUERY: [{"title": UNICODE_QUERY}],
             },
         }
     ]

@@ -15,6 +15,7 @@ test('shared surfaces dispatch through one slot and preserve only live targets',
     registerSurface: async descriptor => descriptors.set(descriptor.key, descriptor),
     setUiTree: async (key, tree) => trees.set(key, tree),
   }
+  const rowLabel = '行 é 한글 عربى 👩🏽‍💻'
   const view = () => {
     const rows = logseq.state(['A', 'B', 'C'])
     const count = logseq.state(0)
@@ -27,8 +28,8 @@ test('shared surfaces dispatch through one slot and preserve only live targets',
       ...rows.value.map(name => ui.button({ label: name, actionKey: 'remove:' + name, onPress: () => {
         rows.value = rows.value.filter(id => id !== name)
       } })),
-      ...Array.from({ length: count.value }, () => ui.column(Array.from({ length: 256 }, () =>
-        ui.button({ label: 'Row', onPress() {} })))),
+      ...Array.from({ length: count.value }, () => ui.column(Array.from({ length: 256 }, (_, index) =>
+        ui.button({ label: index === 0 ? rowLabel : 'Row', onPress() {} })))),
     ])
   }
   void logseq.ready(async () => {
@@ -52,6 +53,7 @@ test('shared surfaces dispatch through one slot and preserve only live targets',
     await press(beta)
     await press(more)
     assert.equal(children().at(-1).children.length, 256)
+    assert.equal(children().at(-1).children[0].label, rowLabel)
     await press(more)
     await press(more)
     const accepted = trees.get(key)

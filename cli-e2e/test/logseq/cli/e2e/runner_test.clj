@@ -3,18 +3,20 @@
             [logseq.cli.e2e.runner :as runner]))
 
 (deftest render-case-expands-template-values-recursively
-  (let [rendered (runner/render-case
-                  {:id "graph-create"
-                   :setup ["{{cli}} --graph {{graph-arg}}"]
-                   :cmds ["{{cli}} graph info --graph {{graph-arg}}"]
-                   :expect {:stdout-json-paths {[:data :graph] "{{graph}}"
-                                                [:status] "ok"}}}
-                  {:cli "node /tmp/logseq-cli.js"
-                   :graph "demo"
-                   :graph-arg "'demo'"})]
-    (is (= ["node /tmp/logseq-cli.js --graph 'demo'"] (:setup rendered)))
-    (is (= ["node /tmp/logseq-cli.js graph info --graph 'demo'"] (:cmds rendered)))
-    (is (= "demo" (get-in rendered [:expect :stdout-json-paths [:data :graph]])))))
+  (doseq [graph ["demo" "图谱 é מָקוֹם 👩🏽‍💻"]
+          :let [quoted (str "'" graph "'")
+                rendered (runner/render-case
+                          {:id "graph-create"
+                           :setup ["{{cli}} --graph {{graph-arg}}"]
+                           :cmds ["{{cli}} graph info --graph {{graph-arg}}"]
+                           :expect {:stdout-json-paths {[:data :graph] "{{graph}}"
+                                                        [:status] "ok"}}}
+                          {:cli "node /tmp/logseq-cli.js"
+                           :graph graph
+                           :graph-arg quoted})]]
+    (is (= [(str "node /tmp/logseq-cli.js --graph " quoted)] (:setup rendered)))
+    (is (= [(str "node /tmp/logseq-cli.js graph info --graph " quoted)] (:cmds rendered)))
+    (is (= graph (get-in rendered [:expect :stdout-json-paths [:data :graph]])))))
 
 (deftest run-case-executes-setup-before-main-command
   (let [calls (atom [])
@@ -107,12 +109,13 @@
                  :cmds ["node static/logseq-cli.js completion fish"]
                  :expect {:exit 1
                           :stdout-json-paths {[:status] "error"
-                                              [:error :code] "invalid-options"}}}
+                                              [:error :code] "invalid-options"
+                                              [:error :message] "错误 é שגיאה 👩🏽‍💻"}}}
                 {:context {}
                  :run-command (fn [{:keys [cmd]}]
                                 {:cmd cmd
                                  :exit 1
-                                 :out "{\"status\":\"error\",\"error\":{\"code\":\"invalid-options\"}}"
+                                 :out "{\"status\":\"error\",\"error\":{\"code\":\"invalid-options\",\"message\":\"错误 é שגיאה 👩🏽‍💻\"}}"
                                  :err ""})})]
     (is (= 1 (get-in result [:result :exit])))))
 
@@ -121,10 +124,10 @@
              {:id "graph-list-edn"
               :expect {:exit 0
                        :stdout-edn-paths {[:status] :ok
-                                          [:data :graphs] ["demo"]}}}
+                                          [:data :graphs] ["demo" "𠮷 é مرحبا 🇨🇳"]}}}
              {:cmd "node cli.js graph list"
               :exit 0
-              :out "{:status :ok, :data {:graphs [\"demo\"]}}"
+              :out "{:status :ok, :data {:graphs [\"demo\" \"𠮷 é مرحبا 🇨🇳\"]}}"
               :err ""}))))
 
 (deftest assert-result-validates-stdout-not-contains

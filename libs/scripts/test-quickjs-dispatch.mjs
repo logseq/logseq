@@ -84,7 +84,7 @@ test('one factory slot routes accepted actions and discards stale events', async
   assert.equal(trees.get(':5').children.length, 2)
   await open(':4')
   const action = trees.get(':4').onChange.slot
-  for (const value of ['r', 're', 'red']) {
+  for (const value of ['r', 're', 'red', '汉字かな한글', 'é é', 'مَرْحَبًا שלום', 'क्‍ष 👩🏽‍💻 🇯🇵', '𠮷𝄞️']) {
     await dispatch({ key: ':4', action, args: { value } })
     assert.equal(trees.get(':4').value, value)
   }

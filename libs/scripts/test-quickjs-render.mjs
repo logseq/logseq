@@ -35,6 +35,8 @@ test('first publication catches pending writes and updates only dependent views'
     await logseq.UI.pane({ key: 'other', title: 'Other' }, () => ui.text('other'))
     choice.value = true
     typed.value = 'ab'
+    const message = '行一 é\nשורה 👨‍👩‍👧‍👦 𠮷'
+    await logseq.UI.pane({ key: 'message', title: 'メモ' }, () => ui.text(message))
     void logseq.UI.pane({ key: 'unawaited', title: 'List' }, () =>
       ui.column(Array.from({ length: 20 }, () => ui.text('row'))))
   })
@@ -51,6 +53,7 @@ test('first publication catches pending writes and updates only dependent views'
   assert.equal(counts.get('unawaited'), 1)
   assert.equal(trees.get('filter'), 'ab')
   assert.equal(trees.get('ref'), 'ab')
+  assert.equal(trees.get('message'), '行一 é\nשורה 👨‍👩‍👧‍👦 𠮷')
   assert.equal(counts.get('static'), 1)
   assert.equal(counts.get('other'), 1)
 })

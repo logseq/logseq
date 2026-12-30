@@ -104,16 +104,17 @@
                   setup))))
 
 (deftest prepare-case-accepts-custom-e2ee-password
-  (let [suite-context {:sync-port "18080"
-                       :sync-http-base "http://127.0.0.1:18080"
-                       :sync-ws-url "ws://127.0.0.1:18080/sync/%s"
-                       :e2ee-password "pass word"}
-        prepared (sync-fixture/prepare-case {:id "sync-case"
-                                             :setup []
-                                             :cleanup []}
-                                            suite-context)]
-    (is (= "pass word" (get-in prepared [:vars :e2ee-password])))
-    (is (= "'pass word'" (get-in prepared [:vars :e2ee-password-arg])))))
+  (doseq [password ["pass word" "密碼 é हिन्दी 👩🏽‍💻"]]
+    (let [suite-context {:sync-port "18080"
+                         :sync-http-base "http://127.0.0.1:18080"
+                         :sync-ws-url "ws://127.0.0.1:18080/sync/%s"
+                         :e2ee-password password}
+          prepared (sync-fixture/prepare-case {:id "sync-case"
+                                               :setup []
+                                               :cleanup []}
+                                              suite-context)]
+      (is (= password (get-in prepared [:vars :e2ee-password])))
+      (is (= (str "'" password "'") (get-in prepared [:vars :e2ee-password-arg]))))))
 
 (deftest before-and-after-suite-only-manage-shared-sync-server-lifecycle
   (let [calls (atom [])

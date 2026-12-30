@@ -73,6 +73,10 @@ test('CLI metadata writes preserve named links, backlinks and recurring journal 
     for (const name of ['Topic', 'Topic2']) await command('upsert', 'tag', '--name', name);
     for (const name of ['p1', 'p2']) await command('upsert', 'property', '--name', name, '--type', 'node');
     await refreshServer();
+    const name = '資料 𠮷 שלום 👩🏽‍💻';
+    await command('upsert', 'page', '--page', name);
+    const linked = await command('upsert', 'block', '--target-page', 'Home', '--content', `é भारत [[${name}]]`);
+    await checkpoint('mixed-script named link', linked.result[0], [name]);
     const created = await command('upsert', 'block', '--target-page', 'Home', '--content', 'initial [[Alpha]]', '--update-tags', '["Topic"]');
     const block = created.result[0];
     await checkpoint('create with tag', block, ['Alpha', 'Tags', 'Topic']);

@@ -53,6 +53,15 @@ test('CLI remove resumes configuration cleanup while retaining missing-graph err
   assert.equal(run('demo', 'graph', 'remove').json.error.code, 'graph-not-exists');
 });
 
+test('CLI removal retires a graph with a Unicode name', t => {
+  const { storage, ok } = fixture(t);
+  const graph = '資料 é مرحبا 👩🏽‍💻';
+  ok(graph, 'graph', 'create');
+  ok(graph, 'graph', 'remove');
+  const { deletion } = lifecycle.snapshot(storage, graph);
+  assert.ok(fs.existsSync(deletion.destination));
+});
+
 test('consecutive CLI commands reuse the worker built from the same source', async t => {
   const { storage, ok } = fixture(t);
   ok('demo', 'graph', 'create');

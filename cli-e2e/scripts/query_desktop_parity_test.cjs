@@ -110,6 +110,7 @@ test('CLI and Desktop advanced queries execute against the same worker database'
     ['relative offset day', '[:-7d]'],
     ['day boundary milliseconds', '[:today-start]'],
     ['page reference string', '["[[Page]]"]', '"page"'],
+    ['mixed Unicode string', '["𠮷 é עברית 👩🏽‍💻"]', '"𠮷 é עברית 👩🏽‍💻"'],
     ['ordinary string', '["two words"]', '"two words"'],
     ['numeric string uses Desktop parsing', '["42"]', '42'],
     ['boolean string uses Desktop parsing', '["true"]', 'true'],

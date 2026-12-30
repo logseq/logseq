@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 import sys
 
+import pytest
+
 
 MODULE_PATH = Path(__file__).resolve().parents[4] / "scripts" / "random_bidirectional_block_ops.py"
 spec = importlib.util.spec_from_file_location("random_bidirectional_block_ops", MODULE_PATH)
@@ -13,7 +15,8 @@ sys.modules[spec.name] = random_bidirectional_block_ops
 spec.loader.exec_module(random_bidirectional_block_ops)
 
 
-def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
+@pytest.mark.parametrize("graph, page", [("demo", "Home"), ("图谱 𠮷", "עִבְרִית é 👩🏽‍💻")])
+def test_default_profile_is_faster_than_high_stress(monkeypatch, graph, page) -> None:
     monkeypatch.setattr(
         random_bidirectional_block_ops.sys,
         "argv",
@@ -22,7 +25,7 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
             "--cli",
             "/tmp/logseq-cli.js",
             "--graph",
-            "demo",
+            graph,
             "--config-a",
             "/tmp/a.edn",
             "--root-dir-a",
@@ -32,10 +35,11 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
             "--root-dir-b",
             "/tmp/b",
             "--page",
-            "Home",
+            page,
         ],
     )
     default_args = random_bidirectional_block_ops.parse_args()
+    assert (default_args.graph, default_args.page) == (graph, page)
 
     monkeypatch.setattr(
         random_bidirectional_block_ops.sys,
@@ -45,7 +49,7 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
             "--cli",
             "/tmp/logseq-cli.js",
             "--graph",
-            "demo",
+            graph,
             "--config-a",
             "/tmp/a.edn",
             "--root-dir-a",
@@ -55,7 +59,7 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
             "--root-dir-b",
             "/tmp/b",
             "--page",
-            "Home",
+            page,
             "--profile",
             "high-stress",
         ],
@@ -69,7 +73,8 @@ def test_default_profile_is_faster_than_high_stress(monkeypatch) -> None:
     assert default_args.rounds_per_client < high_stress_args.rounds_per_client
 
 
-def test_explicit_rounds_override_profile_default(monkeypatch) -> None:
+@pytest.mark.parametrize("graph, page", [("demo", "Home"), ("图谱 𠮷", "עִבְרִית é 👩🏽‍💻")])
+def test_explicit_rounds_override_profile_default(monkeypatch, graph, page) -> None:
     monkeypatch.setattr(
         random_bidirectional_block_ops.sys,
         "argv",
@@ -78,7 +83,7 @@ def test_explicit_rounds_override_profile_default(monkeypatch) -> None:
             "--cli",
             "/tmp/logseq-cli.js",
             "--graph",
-            "demo",
+            graph,
             "--config-a",
             "/tmp/a.edn",
             "--root-dir-a",
@@ -88,7 +93,7 @@ def test_explicit_rounds_override_profile_default(monkeypatch) -> None:
             "--root-dir-b",
             "/tmp/b",
             "--page",
-            "Home",
+            page,
             "--profile",
             "high-stress",
             "--rounds-per-client",
@@ -97,6 +102,7 @@ def test_explicit_rounds_override_profile_default(monkeypatch) -> None:
     )
 
     args = random_bidirectional_block_ops.parse_args()
+    assert (args.graph, args.page) == (graph, page)
 
     assert args.profile == "high-stress"
     assert args.rounds_per_client == 12

@@ -52,3 +52,8 @@
                                     (future {:exit 0}))]
       (shell/run! {:cmd "echo ok"}))
     (is (= ["bash" "-c" "echo ok"] @captured))))
+
+(deftest unicode-shell-streams
+  (let [text "𠮷 é עברית 👩🏽‍💻 हिन्दी"
+        result (shell/run! {:cmd (str "printf '%s' '" text "'; printf '%s' '" text "' >&2")})]
+    (is (= text (:out result) (:err result)))))

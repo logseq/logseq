@@ -111,3 +111,23 @@
              (sut/resolve-source-dir tmp-root)))
       (finally
         (fs/rmSync tmp-root #js {:recursive true :force true})))))
+
+(deftest unicode-chat-survives-html-and-graph-import
+  (let [nick "𠮷한글👩🏽‍💻"
+        message "é & שָׁלוֹם مَرْحَبًا क्‍ष 🇨🇳"
+        html (str "<tr id=\"t1245A\"><td><a href=\"#t1245A\">12:45</a></td>"
+                  "<td class=\"n2\">" nick "</td><td>é &amp; שָׁלוֹם مَرْحَبًا क्‍ष 🇨🇳</td></tr>")
+        rows (sut/extract-chat-rows html)
+        uuid #uuid "11111111-1111-1111-1111-111111111111"
+        users {nick uuid}
+        user (:page (first (sut/build-user-pages users)))
+        page (sut/build-page-and-blocks {:date "2008-02-01"
+                                         :day-path "2008/2008-02-01.html"
+                                         :base-url "https://example.org/"
+                                         :user->uuid users
+                                         :chat-rows rows})]
+    (is (= [{:time "12:45" :nick nick :message message}] rows))
+    (is (= nick (:block/title user) (get-in user [:build/properties :logseq.property.user/name])))
+    (is (= (str "12:45 " nick ": " message) (get-in page [:blocks 0 :block/title])))
+    (is (= [:block/uuid uuid]
+           (get-in page [:blocks 0 :build/properties :logseq.property/created-by-ref])))))

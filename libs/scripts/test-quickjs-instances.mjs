@@ -44,6 +44,10 @@ test('pane filters are disposable even if the initial render fails', async () =>
   assert.equal(shown.get(':2'), 'all/')
   await dispatch({ key: ':2', opened: true, visible: true })
   assert.equal(shown.get(':2'), 'recent/')
+  query.get(':2').value = '紫 é عربى 👩🏽‍💻'
+  await dispatch({ key: ':2', opened: true, visible: true })
+  assert.equal(shown.get(':2'), 'recent/紫 é عربى 👩🏽‍💻')
+  query.get(':2').value = ''
   await dispatch({ key: ':1', opened: false })
   query.get(':1').value = 'blue'
   shared.value = 'today'

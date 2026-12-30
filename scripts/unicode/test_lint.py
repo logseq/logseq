@@ -126,6 +126,9 @@ let prefix title = (String.sub title 0 2 [@unicode.allow "Validated ASCII header
         self.assertNotIn("sample.ml:1:", report)
         self.assertIn("sample.ml:2:", report)
         self.assertIn("new.ml:1:", report)
+        unicode_file = self.root / "診断 שלום 👩🏽‍💻.ml"
+        unicode_file.write_text("let bad tag = String.uppercase_ascii tag")
+        self.assertIn(f"{unicode_file.name}:1:", self.lint(1, "--base", base))
         tracked = self.lint(1, "--base", base, "--tracked-only")
         self.assertIn("sample.ml:2:", tracked)
         self.assertNotIn("new.ml", tracked)

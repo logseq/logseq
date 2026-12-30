@@ -59,6 +59,8 @@
                                                 (constantly "id"))))))
 
 (deftest parse-args-keeps-the-graph-name-separate-from-cli-options
+  (let [name "資料 é क्‍ष عربى 👩🏽‍💻"]
+    (is (= name (:graph-dir (sut/parse-args [name "-p" "3"])))))
   (let [{:keys [graph-dir options]} (sut/parse-args ["large-graph"
                                                      "-p" "3"
                                                      "-b" "2"

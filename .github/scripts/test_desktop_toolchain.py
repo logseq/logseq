@@ -154,7 +154,7 @@ class ArchiveToolchainTest(unittest.TestCase):
             shutil.rmtree(path.parent)
 
     def test_save_updated_switch_after_restore(self):
-        for version in ("original", "updated"):
+        for version in ("original", "updated", "更新 é קובץ 👩🏽‍💻"):
             self.save_and_clear(version)
             self.archive("restore")
             for path in self.files:

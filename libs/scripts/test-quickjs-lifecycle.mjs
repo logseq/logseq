@@ -97,6 +97,9 @@ test('tab headings accept up to three labeled icon actions', () => {
   const action = { icon: 'plus', label: 'New tab', onPress() {} }
   const group = { ...props, headingActions: [action] }
   assert.doesNotThrow(() => ui.tabList(group))
+  assert.doesNotThrow(() => ui.tabList({
+    ...props, heading: '标签 🇹🇼 é', headingActions: [{ ...action, label: 'افتح 👩🏽‍💻' }],
+  }))
   assert.throws(() => ui.tabList({ ...group, heading: '' }), /headingActions/)
   assert.throws(() => ui.tabList({ ...group, headingActions: Array(4).fill(action) }), /headingActions/)
   for (const invalid of [{ label: '' }, { icon: 'bad icon' }, { onPress: 0 }])

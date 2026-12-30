@@ -4,6 +4,8 @@
 
 (deftest translation-placeholders-detect-placeholder-sets
   (is (= #{"1" "2"}
+         (lang-lint/translation-placeholders "𠮷{2} 👩🏽‍💻 {1}مَرْحَبًا é{2}")))
+  (is (= #{"1" "2"}
          (lang-lint/translation-placeholders "Open {1} from {2}")))
   (is (= #{}
          (lang-lint/translation-placeholders "Search with Google"))))
@@ -125,3 +127,13 @@
                 :same-as-en-count 2}]
               lang-lint/sort-translation-summary-stats
               (mapv :lang)))))
+
+(deftest mixed-script-translation-diagnostics-preserve-text
+  (let [text "𠮷 é 한글 שָׁלוֹם 👨🏿‍🚀"
+        translations {:en {:ui/save text :ui/close "Close {1}"}
+                      :ko {:ui/save text :ui/close "닫기 हिन्दी 🇰🇷"}}]
+    (is (= [text] (mapv :default-value (lang-lint/identical-translation-findings translations :ko))))
+    (is (= ["닫기 हिन्दी 🇰🇷"]
+           (mapv :localized-value (lang-lint/placeholder-mismatch-findings translations))))
+    (is (= 1 (:same-as-en-count (first (filter #(= :ko (:lang %))
+                                              (lang-lint/translation-summary-stats translations))))))))

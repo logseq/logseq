@@ -35,8 +35,10 @@ try {
     await api.set_current_graph_configs({"publishing/all-pages-public?":true, "default-home":{"page":"Export home"}},null,null,null);
     await api.create_page("Export home", {}, {}, null);
     await api.insert_block("Export home", "Published from LUI", {}, null);
+    await api.insert_block("Export home", "公開 é שָׁלוֹם 👩🏽‍💻", {}, null);
     await api.create_page("Private export", {"logseq.property/publishing-public?":false}, {}, null);
     await api.insert_block("Private export", "Private export sentinel", {}, null);
+    await api.insert_block("Private export", "非公開の秘密 𠮷 🇰🇷", {}, null);
   });
   await page.keyboard.press("Meta+Shift+p");
   await page.locator(".cp__cmdk-search-input").fill("Export public graph pages as HTML");
@@ -46,6 +48,8 @@ try {
   assert.equal(result.suggestedFilename(), "index.html");
   const html = readFileSync(await result.path(), "utf8");
   assert.match(html, /Published from LUI/);
+  assert.ok(html.includes("公開 é שָׁלוֹם 👩🏽‍💻"));
+  assert.ok(!html.includes("非公開の秘密 𠮷 🇰🇷"));
   assert.ok(!html.includes("Private export sentinel"));
   assert.match(html, /type="module" src="static\/js\/main.js"/);
   assert.deepEqual(errors, []);

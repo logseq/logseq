@@ -55,6 +55,7 @@ test("translation validation accepts portable Unicode literals and ignores JavaS
   const result = validate(`
 (* Ordinary Unicode in comments: 中文 😀 *)
 let label = {js|中文 café é 😀|js}
+let mixed = {js|𠮷 한글 हिन्दी مَرْحَبًا שָׁלוֹם 👩🏽‍💻 🇰🇷|js}
 let punctuation = {js|⌘ ⇧ ⏎ · →|js}
 let raw = [%mel.raw {| "中文" |}]
 let translated = I18n.t "ui/cancel"
@@ -65,6 +66,7 @@ let translated = I18n.t "ui/cancel"
 test("translation validation rejects byte-oriented Unicode UI literals", () => {
   for (const source of [
     'let label = "中文 😀"',
+    'let label = "𠮷 é שלום 👩🏽‍💻"',
     String.raw`let label = "\xe2\x8c\x98"`,
     String.raw`let label = "\u{2318}"`,
     'let label = {|café|}',

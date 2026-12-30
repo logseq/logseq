@@ -234,6 +234,8 @@ test('extractTxRejectedDetailsFromError parses rtc-log payload JSON', () => {
   const errorText =
     'Evaluation error: Error: tx rejected rtc-log detected: {"type":":rtc.log/tx-rejected","messageType":"tx/reject","reason":"db transact failed","remoteTx":3}';
   const parsed = extractTxRejectedDetailsFromError(errorText);
+  const reason = 'خطأ é 𠮷 👨🏿‍🚀';
+  assert.equal(extractTxRejectedDetailsFromError(errorText.replace('db transact failed', reason)).reason, reason);
   assert.deepEqual(parsed, {
     type: ':rtc.log/tx-rejected',
     messageType: 'tx/reject',
@@ -310,6 +312,8 @@ test('shuffleOperationPlan is deterministic with seeded rng', () => {
 test('parseArgs accepts replay artifact path', () => {
   const args = parseArgs(['--replay', 'tmp/db-sync-repro/run-1/artifact.json']);
   assert.equal(args.replay, 'tmp/db-sync-repro/run-1/artifact.json');
+  const path = 'tmp/重放 é/مجلد 👩🏽‍💻/記録.json';
+  assert.equal(parseArgs(['--replay', path]).replay, path);
 });
 
 test('extractReplayContext returns args override and fixed client plans', () => {
