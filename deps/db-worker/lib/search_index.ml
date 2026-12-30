@@ -844,6 +844,12 @@ let search_index_normalize content =
 let fts_literal_search_input q =
   fts_phrase_input (search_index_normalize q)
 
+let reference_phrase_input q =
+  let indexed = search_index_normalize q in
+  (* Keep SQLite's case matches too: accent folding maps ƒ to f but leaves Ƒ unchanged. *)
+  if indexed = q then fts_phrase_input q
+  else fts_phrase_input q ^ " OR " ^ fts_phrase_input indexed
+
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
 let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
@@ -2733,7 +2739,7 @@ let keyword_candidates ?navigation ?(include_candidate_titles = false) graph_db 
       (* Match reference phrases against the same folded text as block_to_index.
          Classify operators before normalization and keep the original query for scoring. *)
       let match_input =
-        if opts.opt_page_ref then match_input_with_phrase fts_literal_search_input
+        if opts.opt_page_ref then match_input_with_phrase reference_phrase_input
         else get_match_input
       in
       search_blocks_aux ~match_input search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
