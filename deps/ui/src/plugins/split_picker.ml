@@ -66,13 +66,14 @@ let documents ?exclude_page repo query =
   (* Filter the worker’s candidate set before applying the picker row limit. *)
   let limit = if Option.is_some exclude_page then candidate_limit else result_limit in
   let* rows = search ~limit repo query in
-  Js.Promise.resolve (Wire.elems rows |> List.filter_map (fun row ->
+  let docs = Wire.elems rows |> List.filter_map (fun row ->
     match document ~recent:(query = "") row with
     | Some {title; target=Document payload; _} ->
         if Option.fold ~none:false ~some:(fun page -> excluded_page page row payload) exclude_page
         then None
         else Some (title, payload)
-    | _ -> None) |> List.take result_limit)
+    | _ -> None) in
+  Js.Promise.resolve (if query = "" then docs else List.take result_limit docs)
 
 let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in

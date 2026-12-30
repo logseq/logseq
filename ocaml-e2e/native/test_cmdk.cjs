@@ -1576,6 +1576,46 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('remove-0')));
   }));
 
+test('empty chat reference search keeps recent pages past the typed result limit',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const create = { kw: 'create-page' };
+    let parent = { uuid: journal.uuid };
+    const names = Array.from({ length: 13 }, (_, i) => 'Recent note ' + i);
+    for (const title of names) {
+      await send('invoke', { name: 'thread-api/apply-outliner-ops', args: [
+        repo, [[create, [title, { map: [] }]]], { map: [[{ kw: 'outliner-op' }, create]] },
+      ] });
+      const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, title] });
+      const page = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+      await insert(parent, [block({ uuid: randomUUID() }, '[[' + page.uuid + ']]')]);
+      parent = page;
+    }
+    await fixture.restart();
+    const click = async target => {
+      const node = await waitFor(JSON.stringify(target), 5000, async () =>
+        (await send('tree', { visible: true })).nodes.find(n =>
+          Object.entries(target).every(([k, v]) => n[k] === v)));
+      await send('click', { target: { id: node.id } });
+    };
+    for (const text of names) await click({ text });
+    await click({ identifier: 'split-add' });
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    for (const name of ['signin', 'draft']) await click({ identifier: 'chats-' + id + '-' + name });
+    await send('type', { text: '[[' });
+    const recent = await waitFor('recent choices', 5000, async () => {
+      const choices = (await send('tree')).nodes.filter(n => n.identifier?.startsWith('chats-' + id + '-pick-'));
+      return choices.length && choices.map(n => n.label);
+    });
+    assert.ok(recent.includes(names[0]), JSON.stringify(recent));
+  }));
+
 test('chat references omit saved conversations and keep multiline notes selectable',
   { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
     const send = (op, fields) => request(fixture, op, fields);
