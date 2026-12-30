@@ -9220,6 +9220,76 @@ let () =
              (Cli_result.Message "Line 1\nLine 2"))
           (config ())
       in
-      expect_equal "show text payload" "Line 1\nLine 2" show_output)
+      expect_equal "show text payload" "Line 1\nLine 2" show_output);
+
+  test "CLI parity list bounds reject invalid values and preserve controls"
+    (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let common argv =
+        match (expect_parse_ok "list bounds" (args argv)).command with
+        | Cli_request.List (List_command.Parsed_page opts) -> opts.common
+        | _ -> failwith "expected list page"
+      in
+      let fields argv =
+        let common = common argv in
+        (common.limit, common.offset)
+      in
+      let omitted = common "list page" in
+      if omitted.limit = None && omitted.offset = None then pass
+      else fail_test "omitted bounds";
+      expect_bool "list signed zero" true
+        (fields "list page --limit=-0 --offset=-0" = (Some 0, Some 0));
+      expect_bool "list prefixed max" true
+        (fields "list page --limit 0x10 --offset 2147483647"
+        = (Some 16, Some 2147483647));
+      expect_bool "list duplicate later value" true
+        (fields "list page --limit --limit 3 --offset --offset 0"
+        = (Some 3, Some 0));
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "list bounds" "invalid-options" (args argv))
+        [
+          "list page --limit 2147483648";
+          "list page --limit=-1";
+          "list page --limit";
+        ];
+      expect_int "zero limit window" 0
+        (List_command.apply_offset_limit
+           { empty_common_opts with limit = Some 0 }
+           (Vec.of_array [| entity ~id:1L (); entity ~id:2L () |])
+        |> Vec.length));
+
+  test "CLI parity show level bounds preserve omitted and zero error" (fun () ->
+      let args text = Array.of_list (String.split_on_char ' ' text) in
+      let opts argv =
+        match (expect_parse_ok "show level" (args argv)).command with
+        | Cli_request.Show (Show.Parsed_show opts) -> opts
+        | _ -> failwith "expected show"
+      in
+      expect_none "omitted level" (opts "show --page Home").level;
+      expect_int "level duplicate later value" 3
+        (expect_some "level duplicate"
+           (opts "show --page Home --level --level 3").level);
+      List.iter
+        (fun level ->
+          let result =
+            Show.validate_parsed
+              (Show.Parsed_show (opts ("show --page Home --level=" ^ level)))
+          in
+          expect_error_code "zero level" "invalid-options" result;
+          match result with
+          | Error err ->
+              expect_named_contains "zero level message" err.Error.message
+                "level must be >= 1"
+          | Ok _ -> fail_test "expected zero level error")
+        [ "0"; "-0" ];
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "show level" "invalid-options" (args argv))
+        [
+          "show --page Home --level 2147483648";
+          "show --page Home --level=-1";
+          "show --page Home --level";
+        ])
 
 let touch = ()

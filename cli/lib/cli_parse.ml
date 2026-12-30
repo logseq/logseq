@@ -117,8 +117,14 @@ let parse_csv value =
   |> Vec.map String.trim
   |> Vec.filter (fun value -> value <> "")
 
+let max_melange_int = 2147483647L
+
+let parse_melange_int value =
+  Cli_primitive.parse_nonnegative_int64 ~min:0L ~max:max_melange_int value
+
 let int_option key options =
-  Option.bind (option_value key options) int_of_string_opt
+  Option.bind (option_value key options) (fun value ->
+      Option.map Int64.to_int (parse_melange_int value))
 
 let id_option key options =
   Option.bind (option_value key options) Id_parse.parse_positive_id
@@ -407,6 +413,19 @@ let validate_integer_option key options =
       Error (invalid_value key value "Expected integer")
   | _ -> Ok ()
 
+let validate_melange_int_option key options =
+  match option_value key options with
+  | None when option_present key options ->
+      Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
+  | None -> Ok ()
+  | Some value -> (
+      match parse_melange_int value with
+      | Some _ -> Ok ()
+      | None ->
+          Error
+            (invalid_value key value "Expected integer between 0 and 2147483647")
+      )
+
 let validate_id_option key options =
   match option_value key options with
   | Some value when Option.is_none (Id_parse.parse_positive_id value) ->
@@ -498,8 +517,8 @@ let list_asset_sort_values =
     [| "id"; "title"; "asset-type"; "size"; "updated-at"; "created-at" |]
 
 let validate_list_common_values sort_values options =
-  Error.bind (validate_integer_option "limit" options) (fun () ->
-      Error.bind (validate_integer_option "offset" options) (fun () ->
+  Error.bind (validate_melange_int_option "limit" options) (fun () ->
+      Error.bind (validate_melange_int_option "offset" options) (fun () ->
           Error.bind
             (validate_member_option "order"
                (Vec.of_array [| "asc"; "desc" |])
@@ -647,7 +666,7 @@ let validate_option_values path options =
             validate_list_common_values list_node_sort_values options)
       else if path2 path "list" "asset" then
         validate_list_common_values list_asset_sort_values options
-      else if path1 path "show" then validate_integer_option "level" options
+      else if path1 path "show" then validate_melange_int_option "level" options
       else if path1 path "completion" then
         validate_member_option "shell"
           (Vec.of_array [| "zsh"; "bash" |])
