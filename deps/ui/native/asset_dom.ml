@@ -1189,9 +1189,11 @@ let close_image_lightbox () =
   clear_lightbox_handlers ();
   Properties_state.remove_view_overlay lightbox_key
 
-let zoom_lightbox_by_wheel ~capture_anchor delta =
+let zoom_lightbox_by_wheel ~momentum ~capture_anchor delta =
   match !lightbox_wheel_handler with
-  | Some zoom when delta <> 0. -> zoom ~capture_anchor delta; true
+  | Some zoom when delta <> 0. ->
+      if not momentum then zoom ~capture_anchor delta;
+      true
   | _ -> false
 
 (* The native DOM snapshot exposes each mounted image and its source. *)

@@ -145,6 +145,7 @@ val note_pointer : float -> float -> unit
 val handle_input :
   Lui_store.t ->
   scroll_input:(Lui_window.Input.t -> Lui_window.Input.t) ->
+  momentum:bool ->
   scale:float ->
   rect_of:(int -> Lui_scene.rect) ->
   hit_path:(x:float -> y:float -> int list) -> Lui_window.Input.t -> bool

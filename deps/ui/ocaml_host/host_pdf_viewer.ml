@@ -2535,7 +2535,7 @@ let handle_pointer_press ~focused ~hit_path =
    gated on pdf presence. *)
 let note_pointer x y = last_pointer := (x, y)
 
-let handle_input store ~scroll_input ~scale ~rect_of ~hit_path input =
+let handle_input store ~scroll_input ~momentum ~scale ~rect_of ~hit_path input =
   let find_pdf x y =
     let rec find = function
       | id :: _ when Lui_store.kind store id = "extension:logseq-pdf" -> Some id
@@ -2814,7 +2814,7 @@ let handle_input store ~scroll_input ~scale ~rect_of ~hit_path input =
                 let current_attrs = zoom_attrs state attrs in
                 sync_zoom state current_attrs geom;
                 if zoom then begin
-                  if dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
+                  if not momentum && dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
                 end else begin
                   let dx, dy = match scroll_input wheel with
                     | Lui_window.Input.Wheel (dx, dy)

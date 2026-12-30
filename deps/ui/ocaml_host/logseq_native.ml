@@ -4004,11 +4004,12 @@ let () =
   let module Wheel = Lui_scroll.Wheel in
   let wheel_motion = Wheel.create () in
   let native_wheel = ref None in
+  let momentum () = !native_wheel = Some Native_window.Momentum in
   (* Only normalize scrollable content. Terminals, plugin canvases and
      zoom commands consume the original event, not animation frames. *)
   let scroll_input = function
     | Input.Wheel_mods (dx, dy, mods) when Option.is_some !native_wheel ->
-        let precise = Option.get !native_wheel in
+        let precise = !native_wheel <> Some Native_window.Line in
         let dx, dy = Wheel.feed wheel_motion ~now:(perf_s ()) ~precise
           ~reduced_motion:(not precise && Native_window.reduced_motion ()) ~dx ~dy ~mods in
         Input.Wheel_mods (dx, dy, mods)
@@ -4058,7 +4059,7 @@ let () =
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
            fst (pdf_canvas_present ())
-           && Host_pdf_viewer.handle_input store ~scroll_input ~scale:!scale_cell
+           && Host_pdf_viewer.handle_input store ~scroll_input ~momentum:(momentum ()) ~scale:!scale_cell
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
@@ -6719,7 +6720,8 @@ let () =
         []
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
-           && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
+           && Asset_dom.zoom_lightbox_by_wheel ~momentum:(momentum ())
+                ~capture_anchor:capture_lightbox_wheel_anchor dy ->
         on_component_input (); []
     | _ when Host_interaction.handle_key_or_default input
                 ~handle_key:(handle_pdf_key ?key_name) ~handle_default:handle_windowed_input ->
@@ -7448,16 +7450,10 @@ let () =
             | Some sink, Input.Text_input text when composing_before ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
             | Some _, Input.Key_down _ when composing_before -> ()
-            | _, Input.Wheel_mods (_, _, mods) when Host_platform.is_macos && not injected ->
-                let source = Native_window.wheel_source event.window_id event.timestamp_ns in
-                if mods.ctrl || mods.meta then begin
-                  Wheel.cancel wheel_motion;
-                  if source <> Native_window.Momentum then dispatch_input ?key_name input
-                end else begin
-                  native_wheel := Some (source <> Native_window.Line);
-                  dispatch_input ?key_name input;
-                  native_wheel := None
-                end
+            | _, Input.Wheel_mods _ when Host_platform.is_macos && not injected ->
+                native_wheel := Some (Native_window.wheel_source event.window_id event.timestamp_ns);
+                dispatch_input ?key_name input;
+                native_wheel := None
             | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
