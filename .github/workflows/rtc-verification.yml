@@ -19,9 +19,12 @@ jobs:
         include:
           - name: Lean
             check: Lean
-          - name: Veil db-sync
+          - name: Veil db-sync (1/2)
             check: Veil
-            target: db-sync
+            target: db-sync-1
+          - name: Veil db-sync (2/2)
+            check: Veil
+            target: db-sync-2
           - name: Veil outliner
             check: Veil
             target: outliner

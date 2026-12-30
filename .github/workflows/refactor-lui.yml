@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [web, native, contracts, sdk, package]
+        suite: [web, contracts, native, unicode, sdk, package]
     runs-on: ubuntu-24.04
     env:
       SUITE: ${{ matrix.suite }}
@@ -430,23 +430,28 @@ jobs:
         run: |
           pnpm exec playwright install --with-deps chromium &
           browser_pid=$!
-          pnpm gulp:build
+          (cd ocaml-e2e && opam exec -- dune build @test/test_node) &
+          runner_pid=$!
           (cd deps/ui && opam exec -- dune build js_app) &
           ui_pid=$!
+          pnpm gulp:build
           pnpm db-worker:build
-          node --test scripts/test/logseq/db-worker-node-startup.test.mjs
+          node --test scripts/test/logseq/db-worker-node-startup.test.mjs &
+          startup_pid=$!
           wait "$ui_pid"
           pnpm ui:build
+          wait "$startup_pid"
+          wait "$runner_pid"
           wait "$browser_pid"
 
       - name: Cache-safe asset contract
         if: matrix.suite == 'web'
         run: node deps/ui/scripts/test-cache-safe-assets.mjs
 
-      - name: Build ocaml-e2e shared runners
-        if: matrix.suite == 'web' || matrix.suite == 'native'
+      - name: Build ocaml-e2e native runner
+        if: matrix.suite == 'native'
         working-directory: ocaml-e2e
-        run: opam exec -- dune build ${{ matrix.suite == 'web' && '@test/test_node' || '@native/test_native' }}
+        run: opam exec -- dune build @native/test_native
 
       - name: Serve app build for shared E2E
         if: matrix.suite == 'web'
@@ -526,19 +531,19 @@ jobs:
           grep -Fq "$source_url" deps/db-worker/dune-project
           grep -Fq "$source_url" cli/dune-project
       - name: Check Native and Melange text contracts
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'unicode'
         run: opam exec -- python3 scripts/unicode/test.py
 
       # The worker suite uses navigator.locks. Keep the build and existing
       # regression lanes on the repository's default Node version.
       - name: Set up Node with Web Locks for the worker tests
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'unicode'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Check Unicode in worker responses and UI updates
-        if: matrix.suite == 'contracts'
+        if: matrix.suite == 'unicode'
         run: |
           (cd deps/db-worker && opam exec -- dune build @test/test_node &&
             node --test _build/default/test/test_node/test/test_worker_melange.js) &

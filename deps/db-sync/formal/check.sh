@@ -11,8 +11,13 @@ case "${1:-}" in
     ;;
   Veil)
     case "${3:-}" in
-      db-sync)
+      db-sync|db-sync-1|db-sync-2)
         files=("$rtc"/veil/*.lean)
+        half=$(( (${#files[@]} + 1) / 2 ))
+        case "$3" in
+          db-sync-1) files=("${files[@]:0:half}") ;;
+          db-sync-2) files=("${files[@]:half}") ;;
+        esac
         ;;
       outliner)
         files=("$outliner"/veil/*.lean)
@@ -21,7 +26,7 @@ case "${1:-}" in
         files=("$rtc"/veil/*.lean "$outliner"/veil/*.lean)
         ;;
       *)
-        echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner]" >&2
+        echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|db-sync-1|db-sync-2|outliner]" >&2
         exit 2
         ;;
     esac
