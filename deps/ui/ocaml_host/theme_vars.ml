@@ -4,8 +4,10 @@
 
 module J = Yojson.Safe
 
-let light_vars : (string, string) Hashtbl.t = Hashtbl.create 256
-let dark_vars : (string, string) Hashtbl.t = Hashtbl.create 256
+let light_vars : (string, string) Hashtbl.t = Hashtbl.create 16
+let dark_vars : (string, string) Hashtbl.t = Hashtbl.create 16
+let light_dirty = ref true
+let dark_dirty = ref true
 let light_overrides : (string, string) Hashtbl.t = Hashtbl.create 256
 let dark_overrides : (string, string) Hashtbl.t = Hashtbl.create 256
 let mode : Lui_theme.mode ref = ref Lui_theme.Light
@@ -15,9 +17,13 @@ let code_uses_radix = ref false
 let generation = ref 0
 let resolution_revision = ref 0
 
-let vars_of_mode = function
+let raw_vars_of_mode = function
   | Lui_theme.Dark -> dark_vars
   | Lui_theme.Light -> light_vars
+
+let dirty_of_mode = function
+  | Lui_theme.Dark -> dark_dirty
+  | Lui_theme.Light -> light_dirty
 
 let overrides_of_mode = function
   | Lui_theme.Dark -> dark_overrides
@@ -37,10 +43,18 @@ let rebuild mode =
     (overrides_of_mode mode) [] in
   let application = resolve_layers ~root:palette.root ~body:palette.body
     ~application:palette.application ~overrides in
-  let table = vars_of_mode mode in
+  let table = raw_vars_of_mode mode in
   Hashtbl.reset table;
   Hashtbl.iter (Hashtbl.replace table) application;
+  dirty_of_mode mode := false;
   incr resolution_revision
+
+let ensure_mode mode =
+  if !(dirty_of_mode mode) then rebuild mode
+
+let vars_of_mode mode =
+  ensure_mode mode;
+  raw_vars_of_mode mode
 
 let set_dark is_dark =
   let next = if is_dark then Lui_theme.Dark else Lui_theme.Light in
@@ -55,8 +69,9 @@ let set_accent value =
     invalid_arg ("Unknown theme accent: " ^ value);
   if value <> !accent then begin
     accent := value;
-    rebuild Lui_theme.Light;
-    rebuild Lui_theme.Dark;
+    light_dirty := true;
+    dark_dirty := true;
+    incr resolution_revision;
     incr generation
   end
 
