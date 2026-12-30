@@ -25,8 +25,10 @@ case "${1:?Missing archive operation}" in
     staged_root=$(mktemp -d "$root.XXXXXX")
     trap 'rm -rf "$staged_root" "${staged_switch:-}"' EXIT
     staged_switch=$(mktemp -d _opam.XXXXXX)
-    zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -
-    zstd -dc "$archive/switch.tar.zst" | tar -C "$staged_switch" -xf -
+    unpack=tar
+    if [[ "$RUNNER_OS" == macOS ]] && command -v gtar >/dev/null; then unpack=gtar; fi
+    zstd -dc "$archive/root.tar.zst" | "$unpack" -C "$staged_root" -xf -
+    zstd -dc "$archive/switch.tar.zst" | "$unpack" -C "$staged_switch" -xf -
     mv "$staged_root" "$root"
     if ! mv "$staged_switch" _opam; then
       mv "$root" "$staged_root"
