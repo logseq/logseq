@@ -79,18 +79,7 @@ let normalize_stdin_id = function
       else
         let lines = split_lines text in
         let last_line = Option.value (Vec.peek_back_opt lines) ~default:"" in
-        if bracketed_id_vector last_line then Some last_line
-        else
-          let tokens = split_ws text in
-          if (not (Vec.is_empty tokens)) && Vec.for_all is_integer_text tokens
-          then
-            Some
-              (Melange_edn_melange.to_edn_string
-                 (Edn_util.vector_vec
-                    (tokens
-                    |> Vec.map (fun token ->
-                        Edn_util.int64 (Int64.of_string token)))))
-          else Some text
+        if bracketed_id_vector last_line then Some last_line else Some text
   | None -> None
 
 let id_raw opts =
