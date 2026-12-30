@@ -842,6 +842,14 @@ let cm_picker_target idx cx viewport =
     Anchor { side = `below; source = Target ("cm-sub-" ^ string_of_int idx)
            ; align = `start; offset = gap; align_offset = 0. }
 
+let block_picker_targets ~multi uuid =
+  let has_icon (block : Model.block) = Option.is_some block.block_icon in
+  if multi then
+    let selection = Editor_actions.selected_snapshot () in
+    selection.uuids, List.exists has_icon selection.blocks
+  else
+    [uuid], Option.exists has_icon (Editor_state.find uuid)
+
 let cm_sub_el (st : S.t) (idx : int) (cx, y)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
@@ -871,10 +879,7 @@ let cm_sub_el (st : S.t) (idx : int) (cx, y)
            [ box ~key:"w" ~min_height:0
                (List.mapi (cm_sub_item_el st) items) ])
   | S.Sub_picker picker ->
-      let uuids =
-        if multi then Editor_actions.selected_uuids ()
-        else [ block_id ]
-      in
+      let uuids, has_icon = block_picker_targets ~multi block_id in
       let on_chosen choice =
         (match picker, choice with
          | S.Picker_icon, choice ->
@@ -901,7 +906,7 @@ let cm_sub_el (st : S.t) (idx : int) (cx, y)
                ; ("data-popup-owner", "block-context-menu") ]
              ~on_dismiss:(fun _ -> cm_close_sub st)
              [ row ~min_width:0 ~min_height:0 ~shrink:1.
-                 [ Icon_picker.picker_view ~del:false
+                 [ Icon_picker.picker_view ~del:(picker = S.Picker_icon && has_icon)
                      ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
                      ~close:(fun () -> cm_close_sub st) ] ]))
 ;;
@@ -1856,9 +1861,8 @@ let open_block_picker uuid emoji_only =
     Ui_services.dom_query (".ls-block[data-blockid='" ^ uuid ^ "']")
   with
   | Some anchor ->
-      let uuids =
-        if Editor_state.is_selected uuid then Editor_actions.selected_uuids ()
-        else [uuid]
+      let uuids, has_icon =
+        block_picker_targets ~multi:(Editor_state.is_selected uuid) uuid
       in
       if emoji_only then
         ignore
@@ -1872,10 +1876,7 @@ let open_block_picker uuid emoji_only =
                      uuids
                | _ -> ()))
       else
-        ignore
-          (Icon_picker.open_picker_with_opts ~anchor ~del:false
-             ~opts:{ Icon_picker.emoji_only = false; sub = false }
-             ~on_chosen:(Page.set_icons uuids))
+        Icon_picker.open_picker ~anchor ~del:has_icon ~on_chosen:(Page.set_icons uuids)
   | None -> ()
 
 let handle_block_picker _st (ev : Ui_services.ev) =

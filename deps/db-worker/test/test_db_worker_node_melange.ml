@@ -1002,7 +1002,8 @@ let () =
         [ { Db_worker_node.sink_id = -1
           ; native_graph = false
           ; write = (fun m -> writes := !writes @ [ m ])
-          ; close = (fun () -> ()) } ];
+          ; close = (fun () -> ())
+      ; write_state = None } ];
       Db_worker_node.handle_event "sync-db-changes"
         (Transit_codec.to_string (kvs [ "repo", str "graph-a" ]));
       Fest.expect |> Fest.equal (List.length !writes) 1;
@@ -1034,7 +1035,8 @@ let () =
         [ { Db_worker_node.sink_id = -1
           ; native_graph = false
           ; write = (fun m -> writes := !writes @ [ m ])
-          ; close = (fun () -> ()) } ];
+          ; close = (fun () -> ())
+      ; write_state = None } ];
       Db_worker_node.handle_event "db-worker/ui-request"
         (Transit_codec.to_string (kvs [ "request-id", str "r1" ]));
       Fest.expect |> Fest.equal (List.length !writes) 1;

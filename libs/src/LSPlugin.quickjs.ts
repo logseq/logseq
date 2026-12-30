@@ -1865,65 +1865,40 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
 type EventKind = 'query' | 'workspace' | 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'channel' | 'link-hover' | 'macro-render' | 'external-model'
-const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
-  query: [],
-  workspace: [],
-  db: [],
-  settings: [],
-  theme: [],
-  graph: [],
-  key: [],
-  network: [],
-  channel: [],
-  'link-hover': [],
-  'macro-render': [],
-  'external-model': [],
-}
-const eventSubscribed: Record<EventKind, boolean> = {
-  query: false,
-  workspace: false,
-  db: false,
-  settings: false,
-  theme: false,
-  graph: false,
-  key: false,
-  network: false,
-  channel: false,
-  'link-hover': false,
-  'macro-render': false,
-  'external-model': false,
-}
+type HostEventHandler = (payload: Record<string, unknown>) => unknown
+const eventSubscriptions = new Map<EventKind, { ready: Promise<void>; handlers: HostEventHandler[] }>()
 
-/* A rejected subscription must leave no trace: the handler would otherwise
-   stay bound, and a later retry for the same kind would subscribe once but
-   dispatch every event to both the failed and the successful handler. */
-function onHostEvent(
-  kind: EventKind,
-  handler: (payload: Record<string, unknown>) => unknown
-): Promise<void> {
+function onHostEvent(kind: EventKind, handler: HostEventHandler): Promise<void> {
   if (typeof handler !== 'function') failure('Invalid_request')
-  eventHandlers[kind].push(handler)
-  if (eventSubscribed[kind]) return Promise.resolve()
-  return call((host) =>
+  const existing = eventSubscriptions.get(kind)
+  if (existing) {
+    existing.handlers.push(handler)
+    return existing.ready
+  }
+  const handlers = [handler]
+  const ready = call(host =>
     host.subscribeEvent(kind, (current: QuickjsHost, args: Data) =>
       withHost(current, async () => {
         const payload = data(args) as Record<string, unknown>
-        for (const fn of eventHandlers[kind]) await fn(payload)
+        for (const fn of handlers) await fn(payload)
         return []
       })
     )
-  ).then(
-    () => {
-      eventSubscribed[kind] = true
-    },
-    (error: unknown) => {
-      const index = eventHandlers[kind].indexOf(handler)
-      if (index >= 0) eventHandlers[kind].splice(index, 1)
-      throw error
-    }
-  )
+  ).catch((error: unknown) => {
+    eventSubscriptions.delete(kind)
+    throw error
+  })
+  eventSubscriptions.set(kind, { ready, handlers })
+  return ready
 }
 
+// These host callbacks already multiplex their own listeners.
+function ensureDispatcher(
+  kind: 'channel' | 'network' | 'query' | 'workspace',
+  dispatch: HostEventHandler
+): Promise<void> {
+  return eventSubscriptions.get(kind)?.ready ?? onHostEvent(kind, dispatch)
+}
 
 export interface ProcessHandlers {
   onStdout?: (chunk: string) => void
@@ -1970,19 +1945,13 @@ function decodeFrame(text: string): Uint8Array {
 
 type ChannelEvent = Record<string, unknown>
 const channels = new Map<number, (event: ChannelEvent) => unknown>()
-let channelEvents: Promise<void> | undefined
-
 async function openChannel(open: (host: QuickjsHost) => Promise<Data>, receive: (event: ChannelEvent) => unknown) {
-  channelEvents ??= onHostEvent('channel', event => {
+  await ensureDispatcher('channel', event => {
     if (typeof event.channelId !== 'number') failure('Invalid_request')
     const handler = channels.get(event.channelId)
     if (event.type === 'exit' || event.type === 'error') channels.delete(event.channelId)
     return handler?.(event)
-  }).catch(error => {
-    channelEvents = undefined
-    throw error
   })
-  await channelEvents
   const response = data(await call(open))
   if (!response || typeof response !== 'object' || Array.isArray(response)) failure('Invalid_request')
   const id = response.channelId
@@ -2107,7 +2076,6 @@ type NetworkStreamHandlerCopy = {
   onError?: NetworkStreamHandlers['onError']
 }
 const networkStreams = new Map<number, NetworkStreamHandlerCopy>()
-let networkEventsReady: Promise<void> | null = null
 
 function networkStreamHandlers(value: unknown): NetworkStreamHandlerCopy {
   if (value === undefined) return {}
@@ -2162,22 +2130,6 @@ async function dispatchNetworkStreamEvent(
       })
     }
   }
-}
-
-function ensureNetworkEvents(): Promise<void> {
-  if (!networkEventsReady) {
-    /* A transient subscription failure (stale context, retired invocation)
-       must not cache a rejected promise and disable streaming for the rest of
-       the session. */
-    const attempt = onHostEvent('network', (payload) =>
-      dispatchNetworkStreamEvent(payload)
-    )
-    networkEventsReady = attempt
-    void attempt.catch(() => {
-      if (networkEventsReady === attempt) networkEventsReady = null
-    })
-  }
-  return networkEventsReady
 }
 
 type SurfaceKind = 'popup' | 'pane' | 'sidebar' | 'sidebar-widget' | 'review-widget'
@@ -2361,7 +2313,7 @@ function subscribeDB(handler: (event: DBChange) => unknown): () => void {
   if (typeof handler !== 'function') failure('Invalid_request')
   if (!info?.grantedCapabilities.includes('graph_read') ||
       !info.grantedCapabilities.includes('db_query')) failure('Permission_denied')
-  if (!eventHandlers.db.length) {
+  if (!eventSubscriptions.has('db')) {
     void onHostEvent('db', async (payload) => {
       for (const listener of [...dbListeners]) {
         if (dbListeners.has(listener)) await listener(payload as unknown as DBChange)
@@ -2385,7 +2337,6 @@ export interface QueryUpdate<Row extends QueryRow = QueryRow> {
 
 let nextQuery = 0
 const queryObservers = new Set<(reset: boolean) => Promise<void>>()
-let querySubscription: Promise<void> | undefined
 
 async function watchQuery<Row extends QueryRow = QueryRow>(
   options: { query: string; inputs?: Data[]; limit?: number },
@@ -2396,14 +2347,13 @@ async function watchQuery<Row extends QueryRow = QueryRow>(
   if (!query || typeof query !== 'string' || !Array.isArray(inputs) ||
       !Number.isInteger(limit) || limit < 1 || limit > 128 || typeof onChange !== 'function')
     failure('Invalid_request')
-  if (!querySubscription) querySubscription = onHostEvent('query', async event => {
+  await ensureDispatcher('query', async event => {
     for (const notify of [...queryObservers]) {
       if (!queryObservers.has(notify)) continue
       try { await notify(event.reset === true) }
       catch (error) { diagnostic('error', [error]) }
     }
-  }).catch(error => { querySubscription = undefined; throw error })
-  await querySubscription
+  })
   const id = ++nextQuery
   let revision = 0
   let disposed = false
@@ -2455,17 +2405,15 @@ async function workspaceSnapshot(): Promise<WorkspaceSnapshot> {
 }
 
 const workspaceObservers = new Set<(snapshot: WorkspaceSnapshot) => unknown>()
-let workspaceSubscription: Promise<void> | undefined
 async function observeWorkspace(fn: (snapshot: WorkspaceSnapshot) => unknown): Promise<() => void> {
   if (typeof fn !== 'function') failure('Invalid_request')
-  if (!workspaceSubscription) workspaceSubscription = onHostEvent('workspace', async () => {
+  await ensureDispatcher('workspace', async () => {
     if (!workspaceObservers.size) return
     const snapshot = await workspaceSnapshot()
     for (const observer of workspaceObservers) {
       try { await observer(snapshot) } catch (error) { diagnostic('error', [error]) }
     }
-  }).catch(error => { workspaceSubscription = undefined; throw error })
-  await workspaceSubscription
+  })
   let previous: string | undefined
   const notify = async (snapshot: WorkspaceSnapshot) => {
     const key = JSON.stringify(snapshot)
@@ -2990,7 +2938,7 @@ export const logseq = surface({
     ): Promise<NetworkStreamHandle> {
       const wire = networkRequest(request)
       const callbacks = networkStreamHandlers(handlers)
-      await ensureNetworkEvents()
+      await ensureDispatcher('network', dispatchNetworkStreamEvent)
       const reply = data(await call((host) => host.networkFetchStream(wire)))
       if (
         !reply ||

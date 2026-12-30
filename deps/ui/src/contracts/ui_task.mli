@@ -23,4 +23,7 @@ val cancel : 'a t -> unit
 (* Cancellation immediately retires a pending task on the application thread,
    releases observations, and invokes its cancellation hook once. Rejection
    observers remain deferred, and later I/O completions are ignored. *)
+(* For a single owner giving up a resource before its deferred observer
+   runs. Call once. Observers still run for an already settled task. *)
+val cancel_or_dispose : 'a t -> ('a -> unit) -> unit
 val ( let* ) : 'a t -> ('a -> 'b t) -> 'b t

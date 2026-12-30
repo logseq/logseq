@@ -37,6 +37,9 @@
 #include <fcntl.h>
 #endif
 #include <SDL3/SDL.h>
+#if defined(_WIN32)
+#include "windows_caption.h"
+#endif
 #include <webp/decode.h>
 #include <webp/demux.h>
 #if defined(__linux__)
@@ -843,6 +846,38 @@ static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
   return DefSubclassProc(hwnd, message, wp, lp);
 }
 #endif
+
+CAMLprim value logseq_install_windows_caption(value id_v) {
+#if defined(_WIN32)
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
+  if (!hwnd || !install_caption(hwnd))
+    caml_failwith("Cannot install Windows caption buttons");
+#else
+  (void)id_v;
+  caml_failwith("Windows caption buttons require Windows");
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_windows_caption_size(value id_v, value dark_v) {
+#if defined(_WIN32)
+  CAMLparam2(id_v, dark_v);
+  CAMLlocal1(pair);
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
+  SIZE size;
+  if (!caption_bounds(hwnd, &size)) CAMLreturn(Val_none);
+  BOOL dark = Bool_val(dark_v);
+  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  pair = caml_alloc_tuple(2);
+  Store_field(pair, 0, Val_long(size.cx));
+  Store_field(pair, 1, Val_long(size.cy));
+  CAMLreturn(caml_alloc_some(pair));
+#else
+  (void)id_v;
+  (void)dark_v;
+  caml_failwith("Windows caption buttons require Windows");
+#endif
+}
 
 CAMLprim value logseq_native_ax_window(value id_v) {
   CAMLparam1(id_v);
@@ -7147,12 +7182,17 @@ CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_
   CAMLreturn(Val_none);
 }
 
-CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
-  CAMLparam1(window_id_v);
+CAMLprim value logseq_native_cpu_presenter_present(value window_id_v, value caption_v) {
+  CAMLparam2(window_id_v, caption_v);
   LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
   if (!presenter) caml_invalid_argument("CPU presenter present requires a live presenter");
   if (!SDL_RenderTexture(presenter->renderer, presenter->texture, NULL, NULL))
     caml_failwith(SDL_GetError());
+#if defined(_WIN32)
+  int width = Int_val(Field(caption_v, 0)), height = Int_val(Field(caption_v, 1));
+  if (width && !reveal_caption(presenter->renderer, width, height))
+    caml_failwith(SDL_GetError());
+#endif
   if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
   CAMLreturn(Val_unit);
 }

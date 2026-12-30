@@ -328,6 +328,129 @@ let test_date_time_edges () =
   check "int-to-journal-title formats month and day"
     (Date_time_util.int_to_journal_title 20240203 "yyyy-MM-dd" = "2024-02-03")
 
+let test_string_scan_edges () =
+  check "string-scan empty pattern starts at zero"
+    (String_scan.index_of "abc" "" = Some 0
+     && String_scan.contains "abc" "");
+  check "string-scan prefix and suffix boundaries"
+    (String_scan.starts_with "abc" "ab"
+     && String_scan.ends_with "abc" "bc"
+     && not (String_scan.ends_with "abc" "abcd"));
+  let pattern = String.concat "" (List.init 8 (fun _ -> "aaba")) in
+  let text = String.make 260 'x' ^ pattern in
+  check "string-scan KMP finds a long trailing pattern"
+    (String_scan.index_of text pattern = Some 260
+     && String_scan.contains text pattern);
+  check "string-scan KMP rejects an absent long pattern"
+    (String_scan.index_of text (pattern ^ "z") = None);
+  let reference_index text pattern =
+    let text_len = String.length text and pattern_len = String.length pattern in
+    if pattern_len = 0 then Some 0
+    else
+      let rec scan index =
+        if index + pattern_len > text_len then None
+        else if String.sub text index pattern_len = pattern then Some index
+        else scan (index + 1)
+      in
+      scan 0
+  in
+  let repeat count piece = String.concat "" (List.init count (fun _ -> piece)) in
+  let patterns =
+    [ repeat 8 "aaba"; repeat 8 "aaab"; repeat 16 "ab"; repeat 10 "abcab"
+    ; repeat 8 "xyzzy" ]
+  in
+  List.iter
+    (fun pattern ->
+      let prefix = String.make 260 'x' in
+      let almost =
+        prefix ^ String.sub pattern 0 (String.length pattern - 1) ^ "z"
+      in
+      List.iter
+        (fun text ->
+          check "string-scan KMP agrees with a naive first-match scan"
+            (String_scan.index_of text pattern = reference_index text pattern))
+        [ prefix ^ pattern; almost ^ pattern; almost ])
+    patterns
+
+let test_db_order_fractional_keys () =
+  let open Db_order in
+  let key a b = generate_key_between a b in
+  check "db-order canonical empty key"
+    (key None None = "a0");
+  check "db-order canonical neighbor keys"
+    (key None (Some "a0") = "Zz"
+     && key (Some "a0") None = "a1"
+     && key (Some "a0") (Some "a1") = "a0V");
+  List.iter
+    (fun (a, b, expected) ->
+      check ("db-order upstream key vector " ^ expected)
+        (key a b = expected))
+    [ (None, Some "Zz", "Zy")
+    ; (Some "a1", None, "a2")
+    ; (Some "a1", Some "a2", "a1V")
+    ; (Some "a0V", Some "a1", "a0l")
+    ; (Some "Zz", Some "a0", "ZzV")
+    ; (Some "Zz", Some "a1", "a0")
+    ; (None, Some "Y00", "Xzzz")
+    ; (Some "bzz", None, "c000")
+    ; (Some "a0", Some "a0V", "a0G")
+    ; (Some "a0", Some "a0G", "a08")
+    ; (Some "b125", Some "b129", "b127")
+    ; (Some "a0", Some "a1V", "a1")
+    ; (Some "Zz", Some "a01", "a0")
+    ; (None, Some "a0V", "a0G")
+    ; (None, Some "b999", "b995")
+    ; (Some "Yzz", None, "Z0")
+    ; (None, Some "b00", "az")
+    ; (Some "a0A", Some "a0B", "a0AV")
+    ; (Some "a0V", Some "a0W", "a0VV")
+    ; ( Some "zzzzzzzzzzzzzzzzzzzzzzzzzzz", None
+      , "zzzzzzzzzzzzzzzzzzzzzzzzzzzV" ) ];
+  let rejects key =
+    try
+      ignore (generate_key_between (Some key) None);
+      false
+    with Invalid_argument _ -> true
+  in
+  check "db-order rejects reserved and trailing-zero keys"
+    (rejects ("A" ^ String.make 26 '0') && rejects "a0V0");
+  let keys =
+    generate_n_keys_between (Some "a0") (Some "a1") 5
+  in
+  check "db-order multi-key generation is balanced, ordered and bounded"
+    (keys = [ "a08"; "a0G"; "a0V"; "a0d"; "a0l" ]
+     && List.sort_uniq String.compare keys = keys
+     && List.for_all
+          (fun k -> String.compare "a0" k < 0 && String.compare k "a1" < 0)
+          keys)
+
+let test_worker_text_utf16_cursor_edges () =
+  check "utf16 scalar width combines a surrogate pair"
+    (Worker_text.scalar_width [| 0xD83D; 0xDE00 |] 0 = 2
+     && Worker_text.scalar_width [| 0xD83D; 0xDE00 |] 1 = 1
+     && Worker_text.scalar_width [| Char.code 'a' |] 0 = 1);
+  let cursor =
+    { Worker_text.text = ""
+    ; units = Some [| 0xD83D; 0xDE00 |]
+    ; pos = 0
+    ; pending_low = -1
+    ; units_read = 0 }
+  in
+  check "utf16 cursor counts provided units"
+    (Worker_text.next_unit cursor = 0xD83D
+     && Worker_text.next_unit cursor = 0xDE00
+     && Worker_text.next_unit cursor = -1
+     && cursor.units_read = 2)
+
+let test_worker_util_base64url_edges () =
+  check "base64url decodes canonical unpadded input"
+    (Worker_util.decode_base64url "TWFu" = "Man"
+     && Worker_util.decode_base64url "-_--" = "\251\255\190");
+  check "base64url ignores optional padding"
+    (Worker_util.decode_base64url "TQ" = "M"
+     && Worker_util.decode_base64url "TQ==" = "M"
+     && Worker_util.decode_base64url "TWE=" = "Ma")
+
 (* ---------- deps/common config_test.cljs ---------- *)
 
 (* deftest remove-hidden-files *)
@@ -626,7 +749,14 @@ let () =
         ; Alcotest.test_case "protect-runs-finally-on-exception" `Quick
             test_protect_runs_finally_on_exception
         ; Alcotest.test_case "page-ref-edges" `Quick test_page_ref_edges
-        ; Alcotest.test_case "date-time-edges" `Quick test_date_time_edges ] )
+        ; Alcotest.test_case "date-time-edges" `Quick test_date_time_edges
+        ; Alcotest.test_case "string-scan-edges" `Quick test_string_scan_edges
+        ; Alcotest.test_case "db-order-fractional-keys" `Quick
+            test_db_order_fractional_keys
+        ; Alcotest.test_case "worker-text-utf16-cursor-edges" `Quick
+            test_worker_text_utf16_cursor_edges
+        ; Alcotest.test_case "worker-util-base64url-edges" `Quick
+            test_worker_util_base64url_edges ] )
     ; ( "config_test"
       , [ Alcotest.test_case "remove-hidden-files" `Quick
             test_remove_hidden_files

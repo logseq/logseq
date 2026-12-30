@@ -128,4 +128,11 @@ let cancel task =
       settle task (Error Cancelled);
       List.iter (fun hook -> hook ()) hooks
 
+let cancel_or_dispose task dispose =
+  owner ();
+  match task.state with
+  | Pending -> cancel task
+  | Settled (Ok value) -> dispose value
+  | Settled (Error _) -> ()
+
 let ( let* ) = bind

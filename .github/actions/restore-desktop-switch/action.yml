@@ -1,11 +1,11 @@
 name: Restore desktop OCaml switch
-description: Prefer a same-branch toolchain artifact on slow runners, then the shared Actions cache.
+description: Prefer a same-branch toolchain artifact, then the shared Actions cache.
 inputs:
   key:
     description: Full dependency key
     required: true
   prefix:
-    description: Compatible artifact prefix for slow runners
+    description: Optional prefix for compatible switches
     default: ''
   family:
     description: Compiler and SDK compatibility fingerprint
@@ -28,13 +28,12 @@ outputs:
     value: ${{ steps.unpack.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
-    value: ${{ inputs.prefix != '' && steps.unpack.outputs.key != inputs.key }}
+    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != inputs.key }}
 runs:
   using: composite
   steps:
     - id: find
       continue-on-error: true
-      if: inputs.prefix != '' || inputs.compiler-source != ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

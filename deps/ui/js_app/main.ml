@@ -250,7 +250,6 @@ let main root =
   Lui_web.mount renderer (Lui_app.root_node app) root;
   Logseq_virt.sync ();
   Sdk_api.install ();
-  Webview_host.install ();
   Popups_state.webview_asset_creators_hook := Webview_host.slash_asset_creators;
   Asset_dom.whiteboard_plugin_lookup := (fun ext ->
       match Webview_host.plugin_for_ext ext with

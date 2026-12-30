@@ -104,7 +104,11 @@ let invoke_transit name transit_args =
               | None -> exn_message exn)
           | _ -> exn_message exn
         in
-        Worker_log.error "api/error"
+        (* Validation notifications are expected user-input outcomes and
+           have already been broadcast to clients. Keep the endpoint payload
+           available as diagnostic info without presenting the handled edit
+           as a worker error. *)
+        Worker_log.info "api/validation"
           [ "endpoint", name
           ; "message", message
           ; "data", Transit_codec.to_string w ]

@@ -6,6 +6,7 @@
 
 (melange.emit
  (target js)
+ (runtime_deps package.json)
  (modules logseq navigation layout_json layout_model fsrs_sched layout flashcards)
  (module_systems esm)
  (libraries logseq_ui_contracts_web logseq_ui_shared_web melange.js)

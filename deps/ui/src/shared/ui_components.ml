@@ -30,13 +30,11 @@ let popover_transition =
 let dialog_transition =
   "opacity 200ms ease-out, transform 200ms ease-out"
 
-(* cljs .ls-block motion: transform 0.3s on the base rule plus the
-   background-color 0.2s cubic-bezier of .block-highlight /
-   .ls-block.selected — merged into one shorthand on the selectable row
-   emitters. Rows that can never gain .selected use plain
-   "transform 0.3s ease". *)
+(* Native interpolates transparent through black. Switch the row fill
+   immediately, in sync with the highlight on its projected children. *)
 let block_transition =
-  "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
+  if Sys.backend_type = Sys.Native then "transform 0.3s ease"
+  else "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
 
 (* Typed prop binds — see Ui_parts.Prop. *)
 module Prop = Ui_parts.Prop
