@@ -1086,25 +1086,22 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
       | _ -> (
           match b.Model.block_display_type with
           | Some "code" ->
-              (* Esc from CodeMirror sets raw-mode (cljs :editor/raw-mode-block)
-                 and re-enters the plain editor; otherwise CM stays mounted *)
-              if editing && editable && Editor_state.is_raw_code uuid then
-                editor_el uuid scope
-              else
-                content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b
+              content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b
+          | Some "math" when editing && editable ->
+              Render_code.block ~self:uuid ~lang:"" ~source_role:"block"
+                ~native:(Ui_services.env_native_block_controls ())
+                ~on_event:(Code_mirror.on_native_event uuid) b.block_title
           | _ ->
               if editing && editable then
-                if Outliner_ops.is_source_block b then editor_el uuid scope
-                else
-                  (match block_heading_tag b with
-                   | Some tag ->
-                       editor_el ~cls:(" uniline-block " ^ tag)
-                         ~typography:(Render.heading_typography_props tag) uuid scope
-                   | None ->
-                       let editor = editor_el uuid scope in
-                       if Render.quote_body b.block_title <> None
-                       then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
-                       else editor)
+                (match block_heading_tag b with
+                 | Some tag ->
+                     editor_el ~cls:(" uniline-block " ^ tag)
+                       ~typography:(Render.heading_typography_props tag) uuid scope
+                 | None ->
+                     let editor = editor_el uuid scope in
+                     if Render.quote_body b.block_title <> None
+                     then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
+                     else editor)
               else content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b))
     editing
 

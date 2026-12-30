@@ -200,15 +200,37 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     key('Escape'); await pause(450);
     assert(document.getElementById('block-content-' + blocks[0].uuid).querySelector('.katex'), {mode: 'read'});
   });
+  const mathEditor = async () => {
+    const editor = () => document.querySelector('[data-node-type="math"] .CodeMirror')?.CodeMirror;
+    await wait(() => editor()?.hasFocus());
+    return editor();
+  };
+  const pasteSource = (cm, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    cm.getInputField().dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+  };
+  const sourceKey = (cm, key) => cm.getInputField().dispatchEvent(
+    new KeyboardEvent('keydown', {key, code: key, bubbles: true, cancelable: true}));
   for (const [marker, type] of [['$$', 'math'], ['> ', 'quote']]) {
     await test('Regression: leading ' + JSON.stringify(marker) + ' converts while typing', async () => {
       const {blocks: [block]} = await fixture(['']);
       for (const character of marker) insert(character);
       assert(text() === '', {marker, value: text()});
       insert('x');
-      await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === type && text() === 'x');
-      assert(text() === 'x' && document.activeElement === input(), {value: text(), type});
-      key('Escape');
+      if (type === 'math') {
+        insert('y');
+        input().dispatchEvent(new InputEvent('beforeinput', {
+          inputType: 'deleteContentBackward', bubbles: true, cancelable: true,
+        }));
+        const cm = await mathEditor();
+        await wait(() => cm.getValue() === 'x');
+        sourceKey(cm, 'Escape');
+      } else {
+        await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === type && text() === 'x');
+        assert(text() === 'x' && document.activeElement === input(), {value: text(), type});
+        key('Escape');
+      }
       await wait(async () => (await logseq.api.get_block(block.uuid)).content === 'x');
       const saved = await logseq.api.get_block(block.uuid);
       assert(saved[':logseq.property.node/display-type'] === type, {saved});
@@ -266,8 +288,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     insert('$');
     await wait(async () => (await logseq.api.get_block(block.uuid)).content === '$$');
     insert('$');
-    await wait(() => surface()?.closest('[data-node-type]')?.dataset.nodeType === 'math');
-    assert(text() === '', {value: text()});
+    const cm = await mathEditor();
+    assert(cm.getValue() === '', {value: cm.getValue()});
   });
   await test('Regression: math prefix ignores existing and revisited delimiters', async () => {
     for (const source of ['$$x^2$$ tail', 'tail']) {
@@ -313,6 +335,13 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       const {blocks: [block]} = await fixture(['中😀']);
       key('Home');
       for (const character of marker) insert(character);
+      if (type === 'math') {
+        const cm = await mathEditor();
+        pasteSource(cm, 'x');
+        assert(cm.getValue() === 'x中😀', {marker, value: cm.getValue()});
+        sourceKey(cm, 'Escape');
+        continue;
+      }
       await wait(() => type === 'number'
         ? document.getElementById('dot-' + block.uuid)?.classList.contains('as-order-list')
         : surface()?.closest('[data-node-type]')?.dataset.nodeType === type);
@@ -363,8 +392,9 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const {blocks: [target]} = await fixture(['']);
     insert('/'); insert('math'); await wait(() => document.querySelector('[role=dialog]'));
     key('Enter');
-    await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
-    insert('x^2\nhidden line'); key('Escape');
+    const cm = await mathEditor();
+    pasteSource(cm, 'x^2\nhidden line');
+    sourceKey(cm, 'Escape');
     await wait(async () => (await logseq.api.get_block(target.uuid)).content === 'x^2\nhidden line');
     const math = await logseq.api.get_block(target.uuid);
     assert(math[':logseq.property.node/display-type'] === 'math', {math});
@@ -1268,10 +1298,30 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   });
   await test('Repeated Delete preserves the merge boundary and preceding text', async () => {
     const {page} = await fixture(['first', 'A', 'B', 'C', 'D']); key('End');
-    for (let i = 0; i < 4; i++) { key('Delete', {repeat: i > 0}); await pause(10); }
-    await pause(800);
-    const tree = await logseq.api.get_page_blocks_tree(page.uuid);
-    assert(JSON.stringify(tree.map(b => b.content)) === JSON.stringify(['first', 'C', 'D']), {tree, text: text()});
+    // Hold the first merge so the next three key repeats replay in one turn.
+    const original = Worker.prototype.postMessage;
+    let release;
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (!release && message.argumentList?.[0]?.value === 'thread-api/apply-outliner-ops'
+          && message.argumentList?.[1]?.value.includes('delete-blocks')) {
+        release = () => original.call(this, message, ...rest);
+        return;
+      }
+      return original.call(this, message, ...rest);
+    };
+    try {
+      key('Delete');
+      await wait(() => release);
+      for (let i = 0; i < 3; i++) key('Delete', {repeat: true});
+    } finally {
+      Worker.prototype.postMessage = original;
+      release?.();
+    }
+    await wait(async () => {
+      const tree = await logseq.api.get_page_blocks_tree(page.uuid);
+      return JSON.stringify(tree.map(b => b.content)) === JSON.stringify(['first', 'C', 'D']);
+    });
+    assert(text() === 'first', {text: text()});
   });
   await test('Rejected optimistic split preserves subsequent input and splits', async () => {
     const {page} = await fixture(['before']); key('End');
@@ -1808,41 +1858,27 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(reopened.getValue() === source, {phase: 'reopen', value: reopened.getValue()});
     escape(reopened); await pause(450);
   });
-  const editMathBlock = async () => {
+  await test('Review follow-up: math source preserves whitespace and literal references', async () => {
     const {blocks: [block]} = await fixture(['']);
     document.dispatchEvent(new CustomEvent('ls:editor-command', {detail: {command: 'math-block', block: block.uuid, from: 0, to: 0}}));
-    await wait(() => surface()?.closest('[data-node-type="math"]') && document.activeElement === input());
-    return block;
-  };
-  await test('Math keeps fullwidth brackets literal during selection and composition', async () => {
-    const block = await editMathBlock();
-    insert('x');
-    key('ArrowLeft', {shiftKey: true});
-    insert('【');
-    assert(text() === '【', {phase: 'replace selection', value: text()});
-    composition('start'); composition('update', '【'); composition('end', '【');
-    await wait(async () => (await logseq.api.get_block(block.uuid)).content === '【【');
-    assert(text() === '【【' && !document.querySelector('[role=dialog]'), {value: text()});
-    key('Escape');
-  });
-  await test('Review follow-up: math source preserves whitespace and literal references', async () => {
-    const block = await editMathBlock();
+    const cm = await mathEditor();
+    const wrapper = cm.getWrapperElement();
     const source = '# a [[not a page]] 中😀\n  #literal [[second ref]]\n';
-    insert(source);
+    pasteSource(cm, source);
     await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
     const saved = await logseq.api.get_block(block.uuid);
-    assert(saved.content === source, {phase: 'autosave', saved, value: text()});
-    assert(text() === source, {phase: 'raw source rendering', value: text()});
-    assert(!surface().querySelector('.ed-page-ref, .ed-tag-ref, .ed-block-ref'),
-      {phase: 'reference chrome', html: surface().innerHTML.slice(0, 500)});
-    assert(!surface().classList.contains('uniline-block') && !surface().classList.contains('h1'),
-      {phase: 'heading chrome', className: surface().className});
-    insert('/');
+    assert(saved.content === source, {phase: 'autosave', saved, value: cm.getValue()});
+    assert(cm.getValue() === source, {phase: 'raw source rendering', value: cm.getValue()});
+    assert(!wrapper.querySelector('.ed-page-ref, .ed-tag-ref, .ed-block-ref'),
+      {phase: 'reference chrome', html: wrapper.innerHTML.slice(0, 500)});
+    assert(!wrapper.classList.contains('uniline-block') && !wrapper.classList.contains('h1'),
+      {phase: 'heading chrome', className: wrapper.className});
+    pasteSource(cm, '/');
     await pause(100);
     assert(!document.querySelector('[role=dialog]'), {phase: 'slash autocomplete'});
-    key('Backspace');
+    sourceKey(cm, 'Backspace');
     await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
-    key('Escape');
+    sourceKey(cm, 'Escape');
     await wait(() => {
       const rendered = document.querySelector('#block-content-' + block.uuid + ' .latex');
       return rendered && !rendered.querySelector('.opacity-0');

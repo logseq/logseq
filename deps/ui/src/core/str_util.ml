@@ -324,6 +324,10 @@ let escape_markdown_destination url =
           String.split_on_char c text |> String.concat ("\\" ^ String.make 1 c) in
         url |> escape '\\' |> escape '(' |> escape ')'
 
+let is_url s =
+  let t = String.trim s in
+  starts_with t "http://" || starts_with t "https://"
+
 let markdown_link ~label url =
   "[" ^ label ^ "](" ^ escape_markdown_destination url ^ ")"
 

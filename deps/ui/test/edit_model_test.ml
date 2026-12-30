@@ -603,12 +603,68 @@ let test_unicode_sequences () =
     exercise M.U16 (fun s -> Ui_text.of_utf8 s |> Ui_text.to_string) (fun p -> p.units) seed
   done
 
+let test_block_commands units emoji =
+  let module C = Codemirror_ml_state in
+  let updates = ref 0 in
+  let observer = C.Facet.of_ C.Editor_state.transaction_extender
+      (fun _ -> incr updates; None) in
+  let observe (m : M.t) =
+    let effects = [C.State_effect.of_ C.State_effect.append_config observer] in
+    let tr = C.Editor_state.update m.document [C.Transaction.spec ~effects ()] in
+    { m with document = C.Transaction.state tr } in
+  let run id m =
+    updates := 0;
+    let result = M.run_command id m in
+    check (id ^ " single transaction") (!updates = 1);
+    eqs (id ^ " projection") result.source
+      (Block_document.decode units (C.Editor_state.doc result.document));
+    result in
+  let select text a b = observe (M.select (M.create ~units text) ~anchor:a ~focus:b) in
+  List.iter (fun (id, mark) ->
+    let width = String.length mark in
+    let point = run id (select emoji (String.length emoji) (String.length emoji)) in
+    eqs (id ^ " empty") (emoji ^ mark ^ mark) point.source;
+    check (id ^ " inside") (point.caret = String.length emoji + width);
+    eqs (id ^ " toggle off") emoji (run id point).source;
+    let plain = "a\t" ^ emoji ^ "\nb" in
+    let wrapped = run id (select plain (String.length plain - 1) 1) in
+    eqs (id ^ " reversed selection") ("a\t" ^ mark ^ emoji ^ mark ^ "\nb") wrapped.source;
+    check (id ^ " after selection") (wrapped.caret = String.length wrapped.source - 2);
+    let lo = 2 + width in
+    let unwrapped = run id (M.select wrapped ~anchor:lo ~focus:(lo + String.length emoji)) in
+    eqs (id ^ " unwrap") plain unwrapped.source;
+    check (id ^ " select unwrapped") (unwrapped.anchor = Some 2 && unwrapped.caret = 2 + String.length emoji);
+    let blank = run id (select "a  b" 1 3) in
+    eqs (id ^ " blank") ("a" ^ mark ^ "  " ^ mark ^ "b") blank.source;
+    check (id ^ " blank selection") (blank.anchor = Some (1 + width) && blank.caret = 3 + width);
+    let source = M.set_markup point false in
+    check (id ^ " unavailable in source") (M.run_command id source == source);
+    eqs (id ^ " restore extension") emoji (run id (M.set_markup source true)).source;
+    let ime = M.composition_begin point point.caret in
+    check (id ^ " preedit") (M.run_command id ime == ime))
+    ["editor/bold", "**"; "editor/italics", "*"; "editor/highlight", "=="; "editor/strike-through", "~~"];
+  let literal = M.create ~units ~markup:false "x" in
+  check "source has no Logseq commands" (C.Editor_state.facet literal.document Block_commands.commands = []);
+  check "source has no Logseq shortcuts"
+    (List.for_all (fun (key, shift) -> Block_commands.shortcut literal.document ~shift key = None)
+       ["b", false; "i", false; "s", true; "h", true; "enter", false]);
+  let pair = run "[" (select emoji 0 (String.length emoji)) in
+  eqs "pair keeps emoji" ("[" ^ emoji ^ "]") pair.source;
+  let link = run "editor/insert-link" (select emoji 0 (String.length emoji)) in
+  eqs "link keeps emoji" ("[" ^ emoji ^ "]()") link.source;
+  eqs "clear" "" (run "editor/clear-block" link).source
+
 let run () =
+  test_block_commands M.Bytes "🦉";
+  test_block_commands M.U16 {js|🦉|js};
   test_unicode_sequences ();
   test_set_markup_collapsed_caret ();
   test_document_transactions M.Bytes "中" "🦉" "文";
   test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
   let lone = Js.String.fromCharCode 0xd800 ^ "x" in
+  let label = M.select (M.create ~units:M.U16 lone) ~anchor:0 ~focus:2 in
+  eqs "keep unpaired UTF-16 in a link label" ("[" ^ lone ^ "]()")
+    (M.run_command "editor/insert-link" label).source;
   check "a lone high surrogate does not consume the next character"
     (M.cp_len M.U16 lone 0 = 1 && M.decode_cp M.U16 lone 0 = Char.code lone.[0]);
   test_source_replacement ();

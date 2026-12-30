@@ -145,6 +145,71 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(async id => (await logseq.api.get_block(id)).content === "gh`z", code);
 
+  await page.waitForSelector(".cm-content:focus", {state: "detached"});
+  const expectSource = async (id, text) => {
+    await page.waitForFunction(async ([id, text]) => {
+      const cm = document.activeElement.closest(".CodeMirror")?.CodeMirror;
+      const block = await logseq.api.get_block(id);
+      return cm?.getValue() === text && block.content === text;
+    }, [id, text]);
+    const rows = await page.evaluate(async id => {
+      const block = await logseq.api.get_block(id);
+      return (await logseq.api.get_page_blocks_tree(block.pageUuid))
+        .map(row => [row.uuid, row.tags?.some(tag => tag.title === "Task")]);
+    }, id);
+    assert.deepEqual(rows, [[id, false]]);
+    assert.equal(await page.locator("a.menu-link").count(), 0);
+  };
+  const sourceKeys = async () => {
+    await page.keyboard.type(" /");
+    for (const key of ["b", "i", "Shift+h", "Shift+s", "Enter"])
+      await page.keyboard.press("ControlOrMeta+" + key);
+    await page.keyboard.type("y");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("z");
+  };
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("End");
+  await sourceKeys();
+  await expectSource(code, "gh`z /\ny\nz");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".cm-content:focus", {state: "detached"});
+
+  // Hold the math editor's first mount, including a paste and Mod-Enter.
+  const math = await createBlock("");
+  await page.reload();
+  await edit(math);
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/code_mirror_ml-*.js", async route => {
+    await pending;
+    await route.continue();
+  });
+  const mathLoading = page.waitForRequest("**/code_mirror_ml-*.js");
+  await page.evaluate(() => navigator.clipboard.writeText("x/"));
+  await page.keyboard.type("/math block");
+  await page.locator("a.menu-link.chosen").filter({hasText: /math block/i}).first().waitFor();
+  await page.keyboard.press("Enter");
+  await mathLoading;
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.keyboard.type("ab");
+  await page.keyboard.press("Backspace");
+  release();
+  await page.waitForSelector(".cm-content:focus");
+  await expectSource(math, "x/\na");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await commit("【");
+  await mark("【");
+  await commit("【");
+  await expectSource(math, "x/\n【【");
+  await sourceKeys();
+  await expectSource(math, "x/\n【【 /\ny\nz");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#block-content-" + math + " .latex");
+  await page.locator("#block-content-" + math + " .latex").click();
+  await expectSource(math, "x/\n【【 /\ny\nz");
+  await page.keyboard.press("Escape");
+
   const date = await createBlock("Date");
   await edit(date);
   await page.keyboard.type(" /date picker");

@@ -123,7 +123,7 @@ val boundary_merge_allowed : Model.block -> Model.block -> bool
 val merge_source : string -> string -> string * int
 val can_backspace_optimistically : String.t -> bool
 val move_children_except_ops : Model.block -> string -> string -> Wire.t list
-val merge_next : String.t -> unit
+val merge_next : repeat:bool -> String.t -> unit
 val flat_uuids : unit -> string list
 val selection_forest : unit -> Model.block list
 type selected_snapshot = {
@@ -192,7 +192,6 @@ val cut_selection_text : unit -> unit
 val cut_selection_from_block_menu : unit -> unit
 val copy_selection : Ui_services.ev -> unit
 val cut_selection : Ui_services.ev -> unit
-val is_url : string -> bool
 val outline_serialization_text : string -> string option
 val paste_source_text : text:string -> html:string -> string
 val paste_editor_text : Edit_model.t -> text:string -> html:string -> string

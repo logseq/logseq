@@ -586,23 +586,21 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             move_across_display key mods
         | Input.Tab when not (!effective_read_only || mods.ctrl || mods.meta || mods.alt) ->
             editing_key ~repeat mods "Tab"
-        | Input.Return when not (!effective_read_only || mods.shift || mods.alt) ->
-            editing_key ~repeat mods "Enter"
+        | Input.Return when not (!effective_read_only || mods.alt) ->
+            editing_key ~repeat { mods with shift = false } "Enter"
         | (Input.Backspace | Input.Delete) when not !effective_read_only ->
             unfold_at_delete_boundary key
             || editing_key ~repeat mods (if key = Input.Backspace then "Backspace" else "Delete")
         | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
             (* Code blocks handle Escape through the conduit. File editors
                rely on native focus clearing to submit their draft on blur. *)
-            conduit_key "Escape"
+            let handled = conduit_key "Escape" in
+            if handled && Ui.focused ui = node then Ui.set_focused ui store 0;
+            handled
         | (Input.Arrow_left | Input.Arrow_up | Input.Arrow_right | Input.Arrow_down)
           when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
             let up = key = Input.Arrow_left || key = Input.Arrow_up in
             at_document_edge ~up && leave_block ~up
-        | Input.Other (13 | 14 as scancode)
-          when mods.alt && mods.shift && not (mods.ctrl || mods.meta) ->
-            (* Alt+Shift+K / J leave the block from any caret position. *)
-            leave_block ~up:(scancode = 14)
         | _ -> false)
     }
   in

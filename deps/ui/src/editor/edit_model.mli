@@ -54,6 +54,7 @@ val atomic_expanded : t -> E.run -> bool
 val pointer_offset : ?extend:bool -> t -> int -> int
 val revealed_delims : t -> E.run list
 val shape : t -> string
+val run_command : string -> t -> t
 val splice : t -> int -> int -> string -> t
 val insert_text : t -> string -> t
 val atomic_ending_at : t -> int -> E.run option

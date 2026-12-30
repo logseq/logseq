@@ -21,7 +21,7 @@ let import_cm_ml () : cm_module Js.Promise.t =
 external create_editor : cm_module -> D.el -> Js.Json.t -> t
   = "createEditor" [@@mel.send]
 
-external insert_text : t -> string -> unit = "insertText" [@@mel.send]
+external replay : t -> Edit_input.event -> unit = "replayInput" [@@mel.send]
 external get_value : t -> string = "getValue" [@@mel.send]
 external set_value : t -> string -> unit = "setValue" [@@mel.send]
 external destroy : t -> unit = "destroy" [@@mel.send]
@@ -244,50 +244,49 @@ let instance uuid =
 
 (* Exit paths must not read the editor's mutable document. *)
 let live_value uuid =
-  if S.is_raw_code uuid then None
-  else Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
+  Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
 
-(* installed as the code-block focus provider: focus() then place the cursor;
-   a click that already focused the editor keeps the native cursor position *)
+(* The outliner may have queued input on the previous surface while a
+   prefix such as $$ was still being committed. *)
+let replay_input uuid event =
+  match event with
+  | Edit_input.Insert _ | Key _ | Delete _ | Composition (Comp_end, _) ->
+      (match !S.pending_focus with
+       | Some ({ S.focus_uuid; code_input = Some events; _ } as request)
+         when focus_uuid = uuid ->
+           request.code_input <- Some (event :: events);
+           true
+       | _ ->
+           match instance uuid with
+           | Some c when has_focus c -> replay c event; true
+           | _ -> false)
+  | _ -> false
+
 let focus_block ~caret uuid =
-  if S.is_raw_code uuid then false
-  else match instance uuid with
+  match instance uuid with
   | Some c ->
-      if has_focus c then true
-      else begin
-        let pending = !S.pending_focus in
-        cm_focus c;
-        if has_focus c then begin
-          set_cursor_offset c caret;
-          (match pending with
-           | Some { S.focus_uuid; code_input = Some input; _ }
-             when focus_uuid = uuid && input.source <> "" ->
-               insert_text c input.source;
-               if input.caret <> String.length input.source then set_cursor_offset c input.caret
-           | _ -> ());
-          true
-        end
-        else false
-      end
+      let pending = !S.pending_focus in
+      let focused = has_focus c in
+      if not focused then cm_focus c;
+      if has_focus c then begin
+        if not focused then set_cursor_offset c caret;
+        (match pending with
+         | Some ({ S.focus_uuid; code_input = Some events; _ } as request)
+           when focus_uuid = uuid ->
+             request.code_input <- None;
+             List.iter (fun event -> if has_focus c then replay c event) (List.rev events)
+         | _ -> ());
+        true
+      end else false
   | None -> false
 
 (* -- editor event handlers -- *)
 
-(* Esc: persist, arm raw-mode, then re-enter the plain block editor at end
-   (via exit_edit finish). A second Esc selects. *)
 let on_escape instance_key uuid =
   match block_instance instance_key with
   | Some st when st.composition = None ->
       A.sync_buffer uuid (A.code_source uuid st.committed);
-      Editor_state.pending_raw_reenter := Some uuid;
-      A.exit_edit ~select:false
-  | _ -> ()
-
-(* Shift-Enter: save + insert a sibling block *)
-let on_shift_enter instance_key uuid =
-  match block_instance instance_key with
-  | Some st when st.composition = None ->
-      A.insert_sibling_after ~force_sibling:true ~source:(A.code_source uuid st.committed) uuid
+      A.exit_edit ~select:true
   | _ -> ()
 
 (* Web CodeMirror owns its output DOM directly; calc output is not part of
@@ -395,7 +394,7 @@ let wrapper_pointerdown _uuid ev =
 
 (* -- mount -- *)
 
-let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change
+let make_spec ~id ~lang ~options ?on_escape ?on_change
     ?on_composition_start ?on_composition_end ?on_focus ?on_blur () =
   let dict = Js.Dict.empty () in
   Js.Dict.set dict "id" (Js.Json.string id);
@@ -403,7 +402,6 @@ let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change
   Js.Dict.set dict "options" (options_json options);
   let spec = Js.Json.object_ dict in
   Option.iter (fun f -> Web_dom.js_set spec "onEscape" f) on_escape;
-  Option.iter (fun f -> Web_dom.js_set spec "onShiftEnter" f) on_shift_enter;
   Option.iter (fun f -> Web_dom.js_set spec "onChange" f) on_change;
   Option.iter
     (fun f -> Web_dom.js_set spec "onCompositionStart" f)
@@ -461,16 +459,16 @@ let mount ?(read_only = false) ?query ~instance_key uuid textarea =
   let in_outline f c =
     if current_instance instance_key c <> None then f instance_key uuid
   in
-  let escape, shift_enter, input, focus =
+  let escape, input, focus =
     match query with
-    | None -> in_outline on_escape, Some (in_outline on_shift_enter), None,
+    | None -> in_outline on_escape, None,
               Some (on_cm_focus instance_key uuid)
     | Some (publish, flush) ->
         (fun c -> if current_instance instance_key c <> None then flush ()),
-        None, Some publish, None
+        Some publish, None
   in
   let spec =
-    make_spec ~id ~lang ~options ~on_escape:escape ?on_shift_enter:shift_enter
+    make_spec ~id ~lang ~options ~on_escape:escape
       ~on_change:(on_change ?on_input:input instance_key uuid)
       ~on_composition_start:(fun c ->
         match current_instance instance_key c with
@@ -556,7 +554,8 @@ let sync_titles (_st : S.t) =
     (fun instance_key st ->
       match S.find st.uuid with
       | Some b when not (has_focus st.cm) && D.el_is_connected (get_wrapper st.cm) ->
-          let code, _ = A.code_document b in
+          let title = S.title_for st.uuid b.block_title in
+          let code, _ = A.code_document { b with block_title = title } in
           if get_value st.cm <> code then set_controlled_value instance_key code
       | _ -> ())
     instances
@@ -820,7 +819,10 @@ let install () =
   if not !installed then begin
     installed := true;
     S.code_buffer_of := live_value;
-    S.code_instance_live := (fun uuid -> block_instance_for_uuid uuid <> None);
     S.code_focus := focus_block;
-    ()
+    S.code_replay := replay_input;
+    S.on_edit_exit (fun ~scope uuid ->
+      match Option.bind (Hashtbl.find_opt focused_instances uuid) block_instance with
+      | Some st when scope = instance_scope st && has_focus st.cm -> D.el_blur (get_input st.cm)
+      | _ -> ())
   end

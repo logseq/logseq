@@ -345,16 +345,8 @@ let apply_cocoa_editing_key ~conduit (kev : Edit_model.key_event)
         in
         Some result
 
-(* cljs editor/clear-block *)
-let clear_block (m : Edit_model.t) =
-  Edit_model.splice m 0 (String.length m.Edit_model.source) ""
-
-(* cljs autopair overtype: typing the closer that already sits at the
-   caret skips it instead of inserting *)
-let autopairs =
-  [ "[", "]"; "{", "}"; "(", ")"; "`", "`"; "~", "~"
-  ; "*", "*"; "_", "_"; "$", "$"; "^", "^"; "=", "="
-  ; "/", "/"; "+", "+" ]
+let source_editor target =
+  closest ".CodeMirror, .code-editor, [data-native-code-editor]" target <> None
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
@@ -362,7 +354,7 @@ let overtype (m : Edit_model.t) text =
   | `Ref n, "]" ->
       { m with pending_closer = if n = 1 then `None else `Ref (n - 1) }
   | _ when
-    text <> "`" && List.exists (fun (_, closer) -> closer = text) autopairs
+    text <> "`" && List.exists (fun (_, closer) -> closer = text) Block_commands.pairs
     && pos < String.length m.Edit_model.source
     && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
          pos
@@ -371,16 +363,7 @@ let overtype (m : Edit_model.t) text =
       Edit_model.select m ~anchor:c ~focus:c
   | _ -> m
 
-let delete_pair (m : Edit_model.t) =
-  let pos = m.Edit_model.caret and src = m.Edit_model.source in
-  if Edit_model.has_selection m || pos = 0 || pos = String.length src then m
-  else
-    let previous = Edit_model.prev_cp m.units src pos in
-    let opener = String.sub src previous (pos - previous) in
-    match List.assoc_opt opener ((":", ":") :: autopairs) with
-    | Some closer when opener <> "/" && Str_util.starts_at src pos closer ->
-        Edit_model.splice m previous (pos + String.length closer) ""
-    | _ -> m
+let delete_pair = Edit_model.run_command "delete-pair"
 
 (* Master's dollar rule distinguishes the middle of an empty pair from
    the second character of an existing display-math closer. Backtick
@@ -440,12 +423,11 @@ let insert_autopair (m : Edit_model.t) text =
     else updated in
   let selected = String.sub m.source lo (hi - lo) in
   let selected_nonblank = String.trim selected <> "" in
-  let pair closer =
-    let selected = if selected_nonblank then selected else "" in
-    let stop = if selected_nonblank then hi else lo in
-    let updated = Edit_model.splice m lo stop (text ^ selected ^ closer) in
-    Edit_model.select updated ~anchor:(lo + String.length text)
-      ~focus:(lo + String.length text + String.length selected)
+  let pair () =
+    let model =
+      if hi = lo || selected_nonblank then m
+      else Edit_model.select m ~anchor:lo ~focus:lo in
+    Edit_model.run_command text model
   in
   if text = "$" && not selected_nonblank then
     if Str_util.starts_at m.source lo "$"
@@ -453,7 +435,7 @@ let insert_autopair (m : Edit_model.t) text =
            || closing_display_math_dollar m.source lo)
     then overtype m text
     else
-      let paired = pair "$" in
+      let paired = pair () in
       if lo = 0 && hi = 0 then { paired with pending_closer = `Leading_dollar }
       else paired
   else
@@ -462,9 +444,9 @@ let insert_autopair (m : Edit_model.t) text =
     else if List.mem text [ "*"; "^"; "_"; "="; "+"; "/" ] && not selected_nonblank
          || Popups_state.ac_open () then insert ()
     else
-      match List.assoc_opt text autopairs with
+      match List.assoc_opt text Block_commands.pairs with
       | None -> insert ()
-      | Some closer ->
+      | Some _ ->
           let pos = lo in
           let prev = if pos = 0 then ' ' else m.source.[pos - 1] in
           if text = "(" && not selected_nonblank
@@ -473,7 +455,7 @@ let insert_autopair (m : Edit_model.t) text =
           else if text = "`" && pos < String.length m.source
                   && m.source.[pos] = '`' && prev <> '`' then
             Edit_model.select m ~anchor:(pos + 1) ~focus:(pos + 1)
-          else pair closer
+          else pair ()
 
 (* paste clipboard text into the editing block at the caret as a single
    block (cljs editor/paste-text-in-one-block-at-point) *)
@@ -625,43 +607,8 @@ let whole_selected (m : Edit_model.t) =
   let lo, hi = A.sel_span_of m in
   lo = 0 && hi = String.length m.Edit_model.source
 
-(* Match master's normal-text formatting; retain whitespace-only behavior. *)
-let wrap_model (m : Edit_model.t) marker =
-  let s, e = A.sel_span_of m in
-  let ml = String.length marker in
-  let selected = String.sub m.Edit_model.source s (e - s) in
-  let blank = s <> e && String.trim selected = "" in
-  let lo, hi =
-    if blank then s, e
-    else
-      let rec left i =
-        if i < e && m.source.[i] = ' ' then left (i + 1) else i in
-      let rec right i =
-        if i > s && m.source.[i - 1] = ' ' then right (i - 1) else i in
-      left s, right e
-  in
-  let inner = if blank then selected else String.trim selected in
-  if not blank && Str_util.starts_at m.source (lo - ml) marker
-     && Str_util.starts_at m.source hi marker then
-    Edit_model.select (Edit_model.splice m (lo - ml) (hi + ml) inner)
-      ~anchor:(lo - ml) ~focus:(hi - ml)
-  else
-    let updated = Edit_model.splice m lo hi (marker ^ inner ^ marker) in
-    if lo = hi || blank then
-      Edit_model.select updated ~anchor:(lo + ml) ~focus:(hi + ml)
-    else updated
-
-let insert_link_model (m : Edit_model.t) =
-  let lo, hi = A.sel_span_of m in
-  let selected = String.sub m.source lo (hi - lo) in
-  let content, forward =
-    if selected = "" then "[]()", 1
-    else if A.is_url selected then Str_util.markdown_link ~label:"" selected, 1
-    else "[" ^ selected ^ "]()", String.length selected + 3
-  in
-  let updated = Edit_model.splice m lo hi content in
-  Edit_model.select updated ~anchor:(lo + forward) ~focus:(lo + forward)
-
+(* Both the draft and outline keyboard routes use the same commands as
+   configured shortcuts. The global chord layer resolves remapped keys. *)
 (* up/down inside the editing model: alt/meta+shift moves the block, mod
    collapses, boundary arrows leave the buffer *)
 let move_block_chord ~key ~shift ~alt ~meta ~ctrl =
@@ -830,6 +777,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, repeat))
   in
   let cocoa_editing = lazy (apply_cocoa_editing_key ~conduit kev m) in
+  let inline =
+    if primary then Block_commands.shortcut m.document ~shift (shortcut_key_str key)
+    else None in
   if Edit_model.composing m then m
   else if edit_context_menu_key kev then (
     if not repeat then open_edit_context_menu uuid;
@@ -868,7 +818,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     Edit_input.handle ~route ~conduit m (Edit_input.Delete intent)
   else if Lazy.force cocoa_editing <> None then
     Option.get (Lazy.force cocoa_editing)
-  else if (match S.editing () with Some e -> e.S.uuid = uuid && S.is_draft e | None -> false) then
+  else match inline with
+  | Some (Block_commands.Format id) -> Edit_model.run_command id m
+  | _ when Option.exists (fun e -> e.S.uuid = uuid && S.is_draft e) (S.editing ()) ->
     (match key with
      | "Enter" when shift -> Edit_model.insert_text m "\n"
      | "Enter" -> A.submit_draft uuid; m
@@ -876,20 +828,13 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
      | "Backspace" when not (primary || kev.alt) ->
          let paired = delete_pair m in if paired != m then paired else defer ()
      | _ -> match shortcut_key_str key with
-       | "b" when primary && not shift -> wrap_model m "**"
-       | "i" when primary && not shift -> wrap_model m "*"
-       | "s" when primary && shift -> wrap_model m "~~"
-       | "h" when primary && shift -> wrap_model m "=="
-       | "l" when primary && not shift -> insert_link_model m
+       | "l" when primary && not shift -> Edit_model.run_command "editor/insert-link" m
        | "v" when primary && shift -> paste_text_at_caret uuid; m
        | "z" | "y" when primary -> m
        | _ -> defer ())
-  else
+  | Some Block_commands.Cycle_todo -> Editor_commands.cycle_todo uuid; m
+  | None ->
     match key with
-    | "Enter" when primary && not shift ->
-        (* cljs editor/cycle-todo — mod+enter never splits *)
-        Editor_commands.cycle_todo uuid;
-        m
     | "Enter" when primary && shift -> m
     | "Enter" when not kev.alt && between_code_fences m ->
         let inserted = Edit_model.insert_text m "\n\n" in
@@ -910,7 +855,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     | "Delete" when not (shift || meta || ctrl || kev.alt) ->
         let s, e = A.sel_span_of m in
         if s = e && e = String.length m.Edit_model.source then (
-          A.merge_next uuid;
+          A.merge_next ~repeat uuid;
           m)
         else defer ()
     | "ArrowUp" | "ArrowDown" ->
@@ -937,7 +882,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         (* Non-mac ctrl edit keys — before the mod cases: mods ⊃ ctrl.
            On macOS the shared Cocoa mapper owns the standard control
            editing chords above. *)
-        | "l" when ctrl && not meta && not (Ui_services.env_is_mac ()) -> clear_block m
+        | "l" when ctrl && not meta && not (Ui_services.env_is_mac ()) -> Edit_model.run_command "editor/clear-block" m
         | "u" when ctrl && not meta -> kill_line_before m
         | "w" when ctrl && not meta -> kill_word_forward m
         | "b" when ctrl && shift && not (Ui_services.env_is_mac ()) ->
@@ -963,10 +908,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
               A.exit_edit ~select:true;
               m)
             else defer () (* keymap mod+a -> Select_all *)
-        | "b" when primary && not shift -> wrap_model m "**"
-        | "i" when primary && not shift -> wrap_model m "*"
-        | "s" when primary && shift -> wrap_model m "~~"
-        | "h" when primary && shift -> wrap_model m "=="
         | ";" when primary && not shift ->
             A.toggle_children_collapse ();
             m
@@ -993,7 +934,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             follow_link m;
             m
         | "l" when meta && not shift ->
-            insert_link_model m
+            Edit_model.run_command "editor/insert-link" m
         | "c" when primary && shift ->
             A.copy_selection_text ~plain:true ();
             m
@@ -1227,10 +1168,7 @@ let title_tab_traversal ev =
    while editing, non-editor commands still fire (global-prevent-default)
    except the non-editing-only set *)
 let chord_may_run ~target ~control ~title_tab editing cid =
-  if (cid = "go/backward" || cid = "go/forward")
-     && closest ".CodeMirror, .code-editor" target <> None
-  then false
-  else if editing && (cid = "editor/copy" || cid = "editor/cut") then false
+  if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
     not control && (S.editing () <> None || !S.pending_focus <> None
                     || (S.selection_active () && not title_tab))
@@ -1314,7 +1252,7 @@ let page_menu_key ev =
 let typing_text ev =
   Shortcut_key.text_event ev
   && (is_editable_target ev.Ui_services.target
-      || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+      || closest ".ed-input, .cp__cmdk-search-input" ev.target <> None
       || (Option.is_some (S.editing ()) && not (palette_open ())))
 
 (* Cocoa editing owns unmodified Control chords inside editable text.
@@ -1342,7 +1280,8 @@ let local_navigation ev =
   | _ -> false
 
 let on_global_key ev =
-  if page_menu_key ev then ()
+  if source_editor ev.Ui_services.target then cancel_pending_chord ()
+  else if page_menu_key ev then ()
   else if Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus
           && not (is_editable_target ev.target) then cancel_pending_chord ()
   else if !Runtime.editor_popup_open && (ev_key ev = "Enter" || ev_key ev = "Escape") then
@@ -1354,7 +1293,7 @@ let on_global_key ev =
   then cancel_pending_chord ()
   else if cocoa_editing_key ev
      && (is_editable_target ev.Ui_services.target
-         || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+         || closest ".ed-input, .cp__cmdk-search-input" ev.target <> None
          || S.editing () <> None)
   then cancel_pending_chord ()
   else
@@ -1396,6 +1335,9 @@ let on_global_key ev =
                 (closest ".block-add-button" ev.target);
             let yield_to_editor =
               match cid, S.editing () with
+              | "editor/delete", Some _ when ev_key ev = "Delete" && ev.repeat ->
+                  (* A synthesized command would lose the repeat bit. *)
+                  true
               | "editor/select-parent", Some e -> not (whole_selected e.S.model)
               | _ -> false
             in
@@ -1690,7 +1632,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | Some { Model.block_display_type = None; _ } ->
         Some (stop, "", kind)
     | _ -> None in
-  if Edit_model.composing model then None
+  if Edit_model.composing model || not (Block_commands.enabled model.document) then None
   else match inserted with
     | ">" | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
@@ -2148,6 +2090,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   if S.structure_pending () && must_wait ev
   then enqueue ~real:true (fun e -> apply_input ~vertical_retry ?frame:!S.active_frame e.S.uuid ev)
   else match S.editing () with
+  | Some e when e.S.uuid = uuid && not e.S.model.markup && !S.code_replay uuid ev -> ()
   | Some e when e.S.uuid = uuid -> (
       if local && not vertical_retry then (
         incr S.optimistic_input_seq;
@@ -2255,6 +2198,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               Edit_input.handle ~route ~conduit m0 ev
             else insert_autopair (Edit_model.composition_cancel m0)
               (if text = {js|【|js} then "[" else "(")
+        | Edit_input.Insert text when not m0.markup -> Edit_model.insert_text m0 text
         | Edit_input.Insert text ->
             (match prefix with
              | Some (0, "", `Quote) when text = ">" ->
@@ -2280,7 +2224,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
       let typed_code_fence =
-        not (S.is_draft e)
+        m0.markup && not (S.is_draft e)
         && (match ev with
             | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
             | _ -> false)
@@ -2367,12 +2311,13 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        | _ -> ());
       if m'.Edit_model.source <> m0.source then begin
         if Option.is_none prefix && not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
-        Popups_state.on_model_input ~before:m0 ~deleted:
-          (match ev with
-           | Edit_input.Delete _
-           | Edit_input.Key ({key = "Backspace" | "Delete"; _}, _) -> true
-           | _ -> false)
-          uuid
+        if Block_commands.enabled m'.document then
+          Popups_state.on_model_input ~before:m0 ~deleted:
+            (match ev with
+             | Edit_input.Delete _
+             | Edit_input.Key ({key = "Backspace" | "Delete"; _}, _) -> true
+             | _ -> false)
+            uuid
       end;
       match frame, S.editing () with
       | Some fr, Some live
@@ -2455,6 +2400,9 @@ let dispatch_command cid =
         (Edit_input.Key (Edit_model.key_ev ~synthetic:true key, false))) (S.editing ())
   in
   match S.editing (), cid with
+  | Some e, _ when not e.S.model.markup -> ()
+  | Some e, _ when Option.is_some (Block_commands.find e.S.model.document cid) ->
+      update (Edit_model.run_command cid)
   | _, "editor/copy-page-url" ->
       Page_ops.copy_url (Option.bind !Runtime.current_page (fun page -> page.Model.page_uuid))
   | Some editing, ("editor/move-block-up" | "editor/move-block-down")
@@ -2494,7 +2442,6 @@ let dispatch_command cid =
           (Edit_input.Key (Edit_model.key_ev key, false)) in
       if Ui_services.env_edit_units () = `U16 then Runtime.publish_together move
       else move ()
-  | Some _, "editor/insert-link" -> update insert_link_model
   | Some editing, "editor/follow-link" ->
       follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
@@ -2511,10 +2458,6 @@ let dispatch_command cid =
       Option.iter (fun editing ->
           apply_input ?frame:!S.active_frame editing.S.uuid
             (Edit_input.Key ({(Edit_model.key_ev "Enter") with shift = true}, false))) (S.editing ())
-  | _, "editor/bold" -> update (fun model -> wrap_model model "**")
-  | _, "editor/italics" -> update (fun model -> wrap_model model "*")
-  | _, "editor/strike-through" -> update (fun model -> wrap_model model "~~")
-  | _, "editor/highlight" -> update (fun model -> wrap_model model "==")
   | Some _, "editor/insert-youtube-timestamp" ->
       (match !(Runtime.video_timestamp) () with
        | Runtime.No_video | Runtime.Player_pending ->
@@ -2522,7 +2465,6 @@ let dispatch_command cid =
        | Runtime.Playback_time seconds ->
            update (fun model -> Edit_model.insert_text model
              (Printf.sprintf "{{youtube-timestamp %d}} " seconds)))
-  | _, "editor/clear-block" -> update clear_block
   | _, "editor/kill-line-before" -> update kill_line_before
   | _, "editor/kill-line-after" -> update kill_line_after
   | _, "editor/backward-kill-word" -> update kill_word_backward
@@ -2749,7 +2691,8 @@ let consume_drag_click () =
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
-  if table_navigation_key ev then begin
+  if source_editor ev.Ui_services.target then ()
+  else if table_navigation_key ev then begin
     (* F2 is outside the standard LUI navigation keys. Activate the same
        editor as a pointer press, leaving links and row actions alone.
        Checkbox cells enter editing by focusing their control; Space then
@@ -2802,14 +2745,7 @@ let on_keydown ev =
     else if control || local_navigation ev then ()
     else
       let target = ev.Ui_services.target in
-      (* CodeMirror surfaces (fenced-code editor, query source editor)
-         own their keys — Esc/arrows/Tab go through the editor's own
-         listeners, never the block-editor dispatch. On the native host
-         no inner .CodeMirror div exists, so the emitted .code-editor
-         wrap around the mount is the guard ancestor instead. *)
-      match closest ".CodeMirror, .code-editor" target with
-      | Some _ -> ()
-      | None -> (
+      (
           (* property value textareas own their key handling
              (properties_value.ml) — the block-editor dispatch below must
              leave their keys alone *)
@@ -2817,22 +2753,17 @@ let on_keydown ev =
           | Some _ when closest ".ed-input" target = None && not (selected_property_target target) -> ()
           | _ -> (
           match (S.editing (), !S.pending_focus) with
-          | None, Some ({ S.code_input = Some input; _ } as request)
+          | editing, Some ({ S.code_input = Some input; _ } as request)
             when not (is_editable_target target)
+                 && not (Option.exists (fun e -> e.S.uuid <> request.focus_uuid) editing)
                  && not (Option.exists (( <> ) request.focus_uuid) (racing_edit_uuid ())) ->
-              let consume next =
-                ev.prevent_default ();
-                ev.stop_immediate ();
-                request.code_input <- Some next
-              in
-              (match pending_event ev with
-               | Some (Edit_input.Insert glyph) -> consume (Edit_model.insert_text input glyph)
-               | Some (Edit_input.Key (key, _)) ->
-                   (match Edit_model.handle_key input key with
-                    | _, SplitBlock -> consume (Edit_model.insert_text input "\n")
-                    | _, Pass | _, Cancel -> on_normal_key ev
-                    | next, _ -> consume next)
-               | _ -> ())
+              (* Preserve source keystrokes until the lazy editor can apply
+                 its own keymap to the actual document and selection. *)
+              if not (mods ev && shortcut_key_str (ev_key ev) = "v") then
+                Option.iter (fun event ->
+                  ev.prevent_default ();
+                  ev.stop_immediate ();
+                  request.code_input <- Some (event :: input)) (pending_event ev)
           | Some e, Some request
             when e.S.uuid = request.S.focus_uuid
                  && not (targets_block_editor request.S.focus_uuid target) -> (
@@ -2957,9 +2888,16 @@ let selection_clipboard_target target =
    .block-editor rather than the conduit .ed-input. Without this,
    URL-over-selection paste is a no-op and the caret stays at 0. *)
 let on_paste ev =
-  if Paste_capture.dispatch ev then () else
+  if source_editor ev.Ui_services.target then ()
+  else if Paste_capture.dispatch ev then () else
   if Ui_services.env_publishing () then () else begin
   if S.ready () then
+    match !S.pending_focus with
+    | Some ({ S.code_input = Some events; _ } as request) when not (is_editable_target ev.target) ->
+        ev.prevent_default ();
+        ev.stop_immediate ();
+        request.code_input <- Some (Edit_input.Insert (ev.clipboard_get "text/plain") :: events)
+    | _ ->
     let editor_target =
       match S.editing () with
       | Some e ->
@@ -3000,7 +2938,7 @@ let on_paste ev =
   end
 
 let on_copy ev =
-  if S.ready () then
+  if S.ready () && not (source_editor ev.Ui_services.target) then
     match S.editing () with
     | Some e
       when editing_clipboard_target e.S.uuid (ev.Ui_services.target)
@@ -3025,7 +2963,7 @@ let on_copy ev =
     | None -> ()
 
 let on_cut ev =
-  if Ui_services.env_publishing () then () else begin
+  if source_editor ev.Ui_services.target || Ui_services.env_publishing () then () else begin
   if S.ready () then
     match S.editing () with
     | Some e

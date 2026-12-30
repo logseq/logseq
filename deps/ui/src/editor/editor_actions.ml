@@ -450,9 +450,14 @@ let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
          | _ -> None)
     | None -> None
   in
+  let code_input =
+    if S.edit_units = Edit_model.U16 && S.ready ()
+       && Option.exists S.is_source_block (S.find uuid)
+    then Some []
+    else None in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
   ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
-  ; focus_click = click; focus_owner = owner; code_input = None }
+  ; focus_click = click; focus_owner = owner; code_input }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -1185,17 +1190,6 @@ let rec exit_edit_impl mode =
                  Printf.eprintf "PERF editing-clear src=exit_edit uuid=%s\n%!" e.uuid);
               Editor_sink.invalidate e.uuid;
               S.clear_editor_start_pos ();
-              let reenter =
-                match !(S.pending_raw_reenter) with
-                | Some u when u = e.uuid && not select ->
-                    S.pending_raw_reenter := None;
-                    S.set_raw_code (Some u);
-                    Some u
-                | _ ->
-                    S.pending_raw_reenter := None;
-                    S.set_raw_code None;
-                    None
-              in
               S.set (fun st ->
                   { st with
                     S.editing = None
@@ -1220,12 +1214,7 @@ let rec exit_edit_impl mode =
                   ; action_bar =
                       (if select then false else st.action_bar)
                   });
-              S.notify_edit_exit ~scope:e.scope e.uuid;
-              (* Publish the cleared target before re-entering raw mode; the
-                 same uuid/scope pair would otherwise coalesce and the row
-                 would never observe the raw-mode transition. *)
-              if reenter <> None then Runtime.flush_now ();
-              Option.iter (fun u -> enter_edit ~scope:e.scope u (-1)) reenter
+              S.notify_edit_exit ~scope:e.scope e.uuid
           | _ -> ()
         in
         (* Exit belongs to the editing session, even when its route changes
@@ -2356,9 +2345,12 @@ let merge_next_now uuid =
    Delete must not produce a merge at all. A merge_next arriving while
    a plan is armed is part of the same burst: the armed plan already
    supersedes it. *)
-let merge_next uuid =
+let merge_next ~repeat uuid =
   match !S.merge_plan_seq with
   | Some _ -> ()
+  (* An auto-repeat burst can be drained in a single turn after a worker
+     reply. Start the next merge before replaying the following Delete. *)
+  | None when repeat -> merge_next_now uuid
   | None ->
       let plan = !S.edit_input_seq in
       S.merge_plan_seq := Some plan;
@@ -3572,10 +3564,6 @@ let cut_selection ev =
    by blank lines becomes one block per paragraph; anything else is a
    plain text insert. *)
 
-let is_url s =
-  let t = String.trim s in
-  Str_util.starts_with t "http://" || Str_util.starts_with t "https://"
-
 (* extensions/video.cljs's host set — the regexes also pin the path
    shape, but for macro-wrapping a url the host check is what matters *)
 let is_video_url url =
@@ -3733,7 +3721,7 @@ let paste_source_text ~text ~html =
   match html_md with
   | Some s when String.trim s <> "" -> s
   | _ -> (
-      if is_url text then
+      if Str_util.is_url text then
         match wrap_macro_url text with
         | Some m -> m
         | None -> text
@@ -3778,7 +3766,7 @@ let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
   let text = normalize_clipboard_newlines text in
-  let text_url = is_url text and selected_url = is_url selected in
+  let text_url = Str_util.is_url text and selected_url = Str_util.is_url selected in
   match block_ref_id text with
   | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
   | _ ->
@@ -4815,19 +4803,7 @@ let route_of uuid : Edit_input.route =
       with_escape_edit_exit (fun () ->
         match draft () with
         | Some e -> dismiss_draft e
-        | None ->
-            (* Master: the first Esc in a live code surface persists and
-               re-enters the plain block editor in raw mode; a second Esc
-               (raw mode, no cm instance) selects. On web the cm keymap
-               consumes Esc before this path; on native the shared keydown
-               is the only dispatch. *)
-            if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
-              S.pending_raw_reenter := Some uuid;
-              exit_edit ~select:false
-            end
-            else begin
-              exit_edit ~select:(not (submit_on_enter ()))
-            end))
+        | None -> exit_edit ~select:(not (submit_on_enter ()))))
   ; focused =
       (fun b ->
         S.focused_block := (if b then Some uuid else None))

@@ -89,8 +89,12 @@ let exit_to_props uuid ops =
   let recover current =
     match current, restore, !S.pending_focus with
     | true, Some e, Some { focus_uuid; code_input = Some input; _ }
-      when focus_uuid = uuid && input.source <> "" ->
-        Some (S.with_model e (Edit_model.insert_text e.model input.source))
+      when focus_uuid = uuid && input <> [] ->
+        let replay model = function
+          | Edit_input.Insert text -> Edit_model.insert_text model text
+          | Key (key, _) -> fst (Edit_model.handle_key model key)
+          | _ -> model in
+        Some (S.with_model e (List.fold_left replay e.model (List.rev input)))
     | _ -> restore
   in
   A.with_focus_after ~recover ~restore uuid 0
@@ -100,7 +104,7 @@ let exit_to_props uuid ops =
      on its focus request so cancellation also discards the pending text. *)
   if Ui_services.env_edit_units () = `U16 then
     match !S.pending_focus with
-    | Some request when request.focus_uuid = uuid -> request.code_input <- Some (Edit_model.create ~markup:false ~units:U16 "")
+    | Some request when request.focus_uuid = uuid -> request.code_input <- Some []
     | _ -> ()
 
 (* ---------- calendar ---------- *)

@@ -160,7 +160,7 @@ type focus_request =
   ; focus_input_seq : int
   ; focus_reveal_row : bool
   ; mutable focus_click : (float * float * float) option
-  ; mutable code_input : Edit_model.t option
+  ; mutable code_input : Edit_input.event list option
   ; mutable focus_owner : (string * int ref) option
   }
 
@@ -1382,25 +1382,10 @@ let prune_overrides touched =
    Code_mirror.install — refs so Editor_actions needs no CM module dep *)
 let code_buffer_of : (string -> string option) ref = ref (fun _ -> None)
 
+let code_replay : (string -> Edit_input.event -> bool) ref = ref (fun _ _ -> false)
+
 let code_focus : (caret:int -> string -> bool) ref =
   ref (fun ~caret:_ _ -> false)
-
-(* Live CodeMirror instance presence for a block uuid — decides the
-   raw-mode reenter on Escape. Wired per-platform by Code_mirror.install. *)
-let code_instance_live : (string -> bool) ref = ref (fun _ -> false)
-
-(* cljs :editor/raw-mode-block — Esc from CodeMirror re-enters the
-   plain block editor for this uuid instead of remounting CM *)
-let raw_code_uuid : string option ref = ref None
-
-(* Queued by Code_mirror.on_escape; consumed in exit_edit finish so the
-   re-enter happens after the CM session is cleared. *)
-let pending_raw_reenter : string option ref = ref None
-
-let set_raw_code uuid = raw_code_uuid := uuid
-
-let is_raw_code uuid =
-  match !raw_code_uuid with Some u -> u = uuid | None -> false
 
 let rec sibling_index uuid index = function
   | [] -> None

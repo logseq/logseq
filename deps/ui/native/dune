@@ -220,6 +220,8 @@
 (rule
  (copy ../src/editor/edit_input.ml edit_input.ml))
 (rule
+ (copy ../src/editor/block_commands.ml block_commands.ml))
+(rule
  (copy ../src/editor/block_document.ml block_document.ml))
 (rule
  (copy ../src/editor/edit_input.mli edit_input.mli))

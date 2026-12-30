@@ -19179,16 +19179,8 @@ let () = with_test_entry (fun () ->
          input (W.Input.Key_down
            (W.Input.Return, { W.Input.mods_none with shift = true }, false))
      | None -> ());
-    let shift_enter_events =
-      List.filter
-        (fun event ->
-          match event with
-          | "key", _, Some "Shift-Enter" -> true
-          | _ -> false)
-        !events
-    in
-    expect "Native textarea Shift-Enter did not emit exactly one cm key event"
-      (shift_enter_events = [ "key", Some "1+1\r\n2+3\r\n4", Some "Shift-Enter" ]);
+    expect "Shift-Enter inserts a newline through the code editor"
+      (List.nth_opt !events 0 = Some ("input", Some "1+1\r\n2+3\r\n4\r\n", None));
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")
@@ -19241,13 +19233,10 @@ let () = with_test_entry (fun () ->
       (press W.Input.Arrow_left = [] && press W.Input.Arrow_right = []
        && press W.Input.Arrow_up = []);
     place 3;
-    check "Alt-Shift-K and Alt-Shift-J leave a code block from any caret position"
-      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", ""]
-       && press ~mods:chord (W.Input.Other 13) = ["navigate-down", ""]
+    check "Alt-Shift-K and Alt-Shift-J stay in the source editor"
+      (press ~mods:chord (W.Input.Other 14) = []
+       && press ~mods:chord (W.Input.Other 13) = []
        && W.Ui.shadow ui = "ab\ncd");
-    place 4;
-    check "Leaving a code block reports the text before the caret on its line"
-      (press ~mods:chord (W.Input.Other 14) = ["navigate-up", "c"]);
     List.iter (fun (arrow, caret) ->
       place 0;
       for _ = 1 to 5 do ignore (press ~mods:shift W.Input.Arrow_right) done;

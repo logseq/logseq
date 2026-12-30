@@ -18,18 +18,6 @@ let () =
     [ctrl, "r"; both, "n"]
 
 let () =
-  let leaves = Host_interaction.code_block_leave_chord in
-  let chord = { Lui_window.Input.mods_none with alt = true; shift = true } in
-  check "Alt+Shift+K and Alt+Shift+J are the code block chords"
-    (leaves (Lui_window.Input.Other 14) chord && leaves (Lui_window.Input.Other 13) chord);
-  check "Other modifiers and keys keep their text input"
-    (not (leaves (Lui_window.Input.Other 15) chord)
-     && not (leaves (Lui_window.Input.Other 14) { chord with shift = false })
-     && not (leaves (Lui_window.Input.Other 14) { chord with alt = false })
-     && not (leaves (Lui_window.Input.Other 14) { chord with meta = true })
-     && not (leaves (Lui_window.Input.Other 14) { chord with ctrl = true }))
-
-let () =
   let allowed = Host_interaction.read_copy_allowed in
   check "A rendered block can supply Copy on the document" (allowed ~target:"text" ~focused:"");
   List.iter (fun kind ->

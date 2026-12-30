@@ -11,7 +11,16 @@ type t = State.t
 
 (* Only LF is structural. Normalizing CRLF here would change stored text
    and invalidate selections and the offsets of every subsequent run. *)
-let extensions = Cm.Facet.of_ State.line_separator (Cm.Utf16.of_utf8 "\n")
+let line_separator = Cm.Facet.of_ State.line_separator (Cm.Utf16.of_utf8 "\n")
+let block = Cm.Compartment.create ()
+let commands markup = if markup then Block_commands.extension else Cm.Extension.empty
+let extensions markup = Cm.Extension.group [line_separator; Cm.Compartment.of_ block (commands markup)]
+let rich = extensions true
+let plain = extensions false
+
+let configure markup state =
+  let effects = [Cm.Compartment.reconfigure block (commands markup)] in
+  Cm.Transaction.state (State.update state [Cm.Transaction.spec ~effects ()])
 
 let encode units s =
   match units with
@@ -21,8 +30,8 @@ let encode units s =
       | Ok text -> text
       | Error _ -> invalid_arg "Invalid block code unit"
 
-let create units source =
-  State.create ~extensions ~doc:(Cm.Change_set.String (encode units source)) ()
+let create ~markup units source =
+  State.create ~extensions:(if markup then rich else plain) ~doc:(Cm.Change_set.String (encode units source)) ()
 
 let decode units doc =
   match units with
@@ -75,13 +84,16 @@ let replace units source state lo hi text =
   let selection = Selection.single (from + Cm.Utf16.length insert) in
   State.update state [Cm.Transaction.spec ~changes ~selection ()]
 
+let splice source lo hi text =
+  let before = Js.String.slice source ~start:0 ~end_:lo in
+  let after = Js.String.slice source ~start:hi ~end_:(String.length source) in
+  before ^ text ^ after
+
 (* LUI needs a flat string. Project just the inserted text from the single
    replacement instead of transcoding every unchanged line on every key. *)
 let project units source lo hi transaction =
   let result = ref source in
   Cm.Change_set.iter_changes (Cm.Transaction.changes transaction)
     (fun _ _ _ _ inserted ->
-      let before = Js.String.slice source ~start:0 ~end_:lo in
-      let after = Js.String.slice source ~start:hi ~end_:(String.length source) in
-      result := before ^ decode units inserted ^ after);
+      result := splice source lo hi (decode units inserted));
   !result

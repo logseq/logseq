@@ -301,20 +301,22 @@ let next_word_start m =
 
 (* Plugins and CodeMirror address the logical document in UTF-16. Reject
    partial scalars instead of retargeting a plugin edit to nearby text. *)
-let offset_of_utf16 m target =
-  let n = String.length m.source in
+let host_offset units source target =
+  let n = String.length source in
   if target < 0 || target > n then None else
-  match m.units with
-  | U16 -> if target < n && is_cont U16 m.source target then None else Some target
+  match units with
+  | U16 -> if target < n && is_cont U16 source target then None else Some target
   | Bytes ->
       let rec walk i pos =
         if pos = target then Some i
         else if i = n || pos > target then None
         else
-          let width = cp_len Bytes m.source i in
+          let width = cp_len Bytes source i in
           walk (i + width) (pos + if width = 4 then 2 else 1)
       in
       walk 0 0
+
+let offset_of_utf16 m target = host_offset m.units m.source target
 
 let with_selection ?(keep_folded = false) m ~caret ~anchor =
   let document = Block_document.select m.units m.source m.document ~anchor ~caret in
@@ -339,7 +341,7 @@ let rebuild m transaction source ~caret ~anchor ~dirty =
 
 let create ?(markup = true) ?(units = Bytes) source =
   { source
-  ; document = Block_document.create units source
+  ; document = Block_document.create ~markup units source
   ; stops = ref None
   ; version = 0
   ; runs = display_runs markup source
@@ -361,7 +363,8 @@ let set_markup m markup =
   if m.markup = markup then m
   else
     let next =
-      { m with markup; runs = display_runs markup m.source
+      { m with markup; document = Block_document.configure markup m.document
+      ; runs = display_runs markup m.source
       ; lines = lines_of_source m.source; vertical_goal_x = None }
     in
     let caret = snap_ref next next.caret ~forward:true in
@@ -548,6 +551,51 @@ let splice m lo hi text =
   let inserted = String.length text in
   rebuild m transaction source ~caret:(lo + inserted) ~anchor:None
     ~dirty:(Some (lo, hi - lo, inserted))
+
+(* Commands own their selection in the resulting document. Convert offsets
+   only at the host boundary and publish the edit once, including its caret. *)
+let apply_command m transaction =
+  let module Cm = Codemirror_ml_state in
+  let offset source doc pos =
+    if m.units = Bytes && String.length source = Cm.Text.length doc then pos
+    else match host_offset m.units source pos with
+    | Some n -> n
+    | None -> invalid_arg "Block command split a scalar"
+  in
+  let selection = Cm.Editor_selection.main (Cm.Transaction.new_selection transaction) in
+  let doc = Cm.Transaction.new_doc transaction in
+  let current = Cm.Editor_state.doc m.document in
+  let changes = Cm.Transaction.changes transaction in
+  let first = ref None and last = ref (0, 0) in
+  Cm.Change_set.iter_changed_ranges changes (fun a b c d ->
+    if !first = None then first := Some (a, c);
+    last := (b, d));
+  match !first with
+  | None ->
+      with_selection { m with document = Cm.Transaction.state transaction }
+        ~caret:(offset m.source doc (Cm.Selection_range.head selection))
+        ~anchor:(Some (offset m.source doc (Cm.Selection_range.anchor selection)))
+  | Some (start, from) ->
+      let stop, to_ = !last in
+      let lo = offset m.source current start and hi = offset m.source current stop in
+      let text = Block_document.decode m.units (Cm.Text.slice doc ~from ~to_ ()) in
+      let source = Block_document.splice m.source lo hi text in
+      let caret = offset source doc (Cm.Selection_range.head selection) in
+      let anchor = offset source doc (Cm.Selection_range.anchor selection) in
+      let anchor =
+        if anchor <> caret || caret <> lo + String.length text then Some anchor else None in
+      rebuild m transaction source ~caret ~anchor
+        ~dirty:(Some (lo, hi - lo, String.length text))
+
+let run_command id m =
+  if Option.is_some m.composition then m else
+  match Block_commands.find m.document id with
+  | None -> m
+  | Some command ->
+      let result = ref m in
+      let dispatch tr = result := apply_command m tr in
+      ignore (command ~state:m.document ~dispatch);
+      !result
 
 let insert_text m text =
   match selection_range m with
