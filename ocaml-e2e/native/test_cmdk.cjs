@@ -1597,7 +1597,8 @@ test('chat references omit saved conversations and keep multiline notes selectab
     const chats = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
     const thread = { uuid: randomUUID() };
     await insert(chats, [block(thread, 'ChatGPT · Orbit questions')]);
-    await insert(thread, [block({ uuid: randomUUID() }, '**You**\nOrbit questions'),
+    await insert(thread, [...Array.from({ length: 14 }, () => block({ uuid: randomUUID() }, 'Orbit')),
+      block({ uuid: randomUUID() }, '**You**\nOrbit questions'),
       block({ uuid: randomUUID() }, '**ChatGPT**\nOrbit overview\nDetails')]);
     await insert({ uuid: journal.uuid }, [block({ uuid: randomUUID() }, 'Orbit\nFriday'),
       block({ uuid: randomUUID() }, 'Orbit research')]);
@@ -1613,9 +1614,11 @@ test('chat references omit saved conversations and keep multiline notes selectab
       const rows = (await nodes()).filter(n => n.identifier?.startsWith(chat('pick-')));
       return rows.some(n => n.label === 'Orbit research') && rows;
     });
-    assert.equal(choices.length, 2);
-    await click(choices.find(n => n.label === 'Orbit research').identifier);
-    await waitFor('selected note', 5000, async () => (await nodes()).some(n => n.text === '[[Orbit research]]'));
+    assert.deepEqual(choices.map(n => n.label).sort(), ['Orbit Friday', 'Orbit research']);
+    const [first, second] = choices.map(n => n.rect).sort((a, b) => a.y - b.y);
+    assert.ok(first.y + first.height <= second.y);
+    await click(choices.find(n => n.label === 'Orbit Friday').identifier);
+    await waitFor('selected note', 5000, async () => (await nodes()).some(n => n.text === '[[Orbit\nFriday]]'));
   }));
 
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {
