@@ -138,24 +138,28 @@ test('an image selected from autocomplete has a menu and an editable reference',
 }));
 
 test('duplicate drop restores the original asset file without creating a second asset', () => withHost(async fixture => {
-  const { state, input, add, finish, repo } = await journalEditor(fixture);
+  const { state, nodes, input, add, finish, repo } = await journalEditor(fixture);
   const dir = dirname(fixture.socketPath);
-  const source = join(dir, 'Report.txt');
-  const payload = 'Uploaded again with the same checksum';
+  const source = join(dir, 'Report.png');
+  const payload = readFileSync(join(__dirname, '../../resources/icons/logseq.png'));
   writeFileSync(source, payload);
   await add();
   await input('drop-files', { paths: [source] });
   const asset = await waitFor('first upload', 5000, async () =>
     (await state()).journals[0].blocks.find(b => b.title === 'Report'));
   await finish();
-  const file = join(dir, 'graphs', repo.replace(/^logseq_db_/, ''), 'assets', asset.uuid + '.txt');
-  assert.equal(readFileSync(file, 'utf8'), payload);
+  const file = join(dir, 'graphs', repo.replace(/^logseq_db_/, ''), 'assets', asset.uuid + '.png');
+  assert.deepEqual(readFileSync(file), payload);
   const retry = join(dir, 'Retry.md');
   writeFileSync(retry, payload);
   unlinkSync(file);
+  await fixture.restart();
   await add();
+  const imageVisible = async () => (await nodes()).some(n => n.identifier === 'asset-img-' + asset.uuid);
+  assert.equal(await imageVisible(), false);
   await input('drop-files', { paths: [retry] });
-  await waitFor('restored payload', 5000, () => existsSync(file) && readFileSync(file, 'utf8') === payload);
+  await waitFor('restored payload', 5000, () => existsSync(file) && readFileSync(file).equals(payload));
+  await waitFor('restored image without another edit', 3000, imageVisible);
   await finish();
   writeFileSync(file, 'Local edits');
   await add();
