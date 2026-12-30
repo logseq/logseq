@@ -4058,7 +4058,7 @@ let () =
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
            fst (pdf_canvas_present ())
-           && Host_pdf_viewer.handle_input store ~scale:!scale_cell
+           && Host_pdf_viewer.handle_input store ~scroll_input ~scale:!scale_cell
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input

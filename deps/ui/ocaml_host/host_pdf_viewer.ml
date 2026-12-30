@@ -2535,7 +2535,7 @@ let handle_pointer_press ~focused ~hit_path =
    gated on pdf presence. *)
 let note_pointer x y = last_pointer := (x, y)
 
-let handle_input store ~scale ~rect_of ~hit_path input =
+let handle_input store ~scroll_input ~scale ~rect_of ~hit_path input =
   let find_pdf x y =
     let rec find = function
       | id :: _ when Lui_store.kind store id = "extension:logseq-pdf" -> Some id
@@ -2794,7 +2794,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           )
         states;
       !result)
-  | (Lui_window.Input.Wheel (dx, dy) | Lui_window.Input.Wheel_mods (dx, dy, _)) as wheel -> (
+  | (Lui_window.Input.Wheel (_, dy) | Lui_window.Input.Wheel_mods (_, dy, _)) as wheel -> (
       let zoom = match wheel with
         | Lui_window.Input.Wheel_mods (_, _, mods) -> mods.ctrl || mods.meta
         | _ -> false
@@ -2816,10 +2816,13 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 if zoom then begin
                   if dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
                 end else begin
-                  (* Match Lui_scroll's points per SDL wheel unit. *)
-                  let wheel_scale = 44. *. scale in
+                  let dx, dy = match scroll_input wheel with
+                    | Lui_window.Input.Wheel (dx, dy)
+                    | Lui_window.Input.Wheel_mods (dx, dy, _) -> dx, dy
+                    | _ -> assert false in
+                  let points delta = Lui_scroll.Wheel.points delta *. scale in
                   scroll_document id attrs state geom
-                    ~dx:(dx *. wheel_scale) (`By (-1. *. dy *. wheel_scale))
+                    ~dx:(points dx) (`By (-. (points dy)))
                 end
               end;
               true))
