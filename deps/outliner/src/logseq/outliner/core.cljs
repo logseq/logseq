@@ -11,6 +11,7 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.build :as db-property-build]
             [logseq.db.frontend.schema :as db-schema]
@@ -316,32 +317,51 @@
                                      (:db/ident existing))))
        tx-data])))
 
+(defn- nested-page-candidate
+  [db title]
+  (let [page (ldb/get-page db title)]
+    (if (ldb/recycled? page)
+      (or (some (fn [datom]
+                  (let [candidate (d/entity db (:e datom))]
+                    (when-not (ldb/recycled? candidate) candidate)))
+                (entity-util/get-pages-by-name db title))
+          page)
+      page)))
+
 (defn- nested-ref-name
-  "Resolve inside out: the indexed name of each enclosing page uses its direct child's UUID."
+  "Keep both names at each depth. Created pages can have literal titles while
+  edited titles contain the UUIDs of their direct children."
   [db page-name]
-  (let [parts (string/split page-name #"(\[\[|\]\])")
-        stack (reduce (fn [stack part]
-                        (cond
-                          (= part page-ref/left-brackets) (conj stack "")
-                          (and (= part page-ref/right-brackets) (> (count stack) 1))
-                          (let [title (peek stack)
-                                id (:block/uuid (ldb/get-page db title))
-                                parent (pop stack)]
-                            (conj (pop parent) (str (peek parent) (page-ref/->page-ref (or id title)))))
-                          :else (conj (pop stack) (str (peek stack) part))))
-                      [""]
-                      parts)]
-    (when (= 1 (count stack)) (peek stack))))
+  (let [step (fn [stack part]
+               (let [[literal stored] (peek stack)]
+                 (cond
+                   (= part page-ref/left-brackets) (conj stack ["" ""])
+                   (= part page-ref/right-brackets)
+                   (if (= 1 (count stack))
+                     (reduced nil)
+                     (let [page (nested-page-candidate db literal)
+                           child (if (and (not= literal stored) (or (nil? page) (ldb/recycled? page)))
+                                   (or (nested-page-candidate db stored) page)
+                                   page)
+                           parent (pop stack)
+                           [parent-text parent-name] (peek parent)]
+                       (conj (pop parent)
+                             [(str parent-text (page-ref/->page-ref literal))
+                              (str parent-name (page-ref/->page-ref (or (:block/uuid child) stored)))])))
+                   :else (conj (pop stack) [(str literal part) (str stored part)]))))
+        stack (reduce step [["" ""]] (string/split page-name #"(\[\[|\]\])"))]
+    (when (= 1 (count stack)) (second (peek stack)))))
 
 (defn- existing-ref-page
   [db page-name]
-  (let [page (ldb/get-page db page-name)]
-    (or (when (and (string/includes? page-name page-ref/left-brackets)
-                   (or (nil? page) (ldb/recycled? page)))
-          (when-let [stored-name (nested-ref-name db page-name)]
-            (let [candidate (ldb/get-page db stored-name)]
-              (when-not (ldb/recycled? candidate) candidate))))
-        page)))
+  (if (string/includes? page-name page-ref/left-brackets)
+    (let [page (nested-page-candidate db page-name)]
+      (or (when (or (nil? page) (ldb/recycled? page))
+            (when-let [stored (nested-ref-name db page-name)]
+              (let [candidate (nested-page-candidate db stored)]
+                (when-not (ldb/recycled? candidate) candidate))))
+          page))
+    (ldb/get-page db page-name)))
 
 (defn- resolve-page-ref
   [db ref tag-names]
