@@ -1,4 +1,4 @@
-let loopback = Chats_endpoint.create
+let loopback = Chats_pane_host.loopback
 
 let install registry =
   Installed_plugins.install ();

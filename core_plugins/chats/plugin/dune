@@ -1,0 +1,34 @@
+(executable
+ (name logseq_chats_plugin)
+ (modules logseq_chats_plugin)
+ (enabled_if (= %{system} macosx))
+ (modes (native plugin))
+ (link_flags (:standard -cclib -Wl,-fixup_chains))
+ (libraries core_chats_native logseq_ui_native)
+ (embed_in_plugin_libraries
+   spawn
+   fmt
+   logs
+   ptime
+   ptime.clock
+   ptime.clock.os
+   mirage-ptime
+   zarith
+   gmap
+   ohex
+   asn1-combinators
+   domain-name
+   macaddr
+   ipaddr
+   kdf.hkdf
+   kdf.pbkdf
+   mirage-crypto-ec
+   mirage-crypto-pk
+   x509
+   ca-certs-nss
+   tls
+   tls.unix
+   xmlm
+   mldoc
+   logseq_chats
+   core_chats_native))

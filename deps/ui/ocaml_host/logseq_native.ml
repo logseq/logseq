@@ -1608,6 +1608,7 @@ let () =
     (if Host_platform.is_macos then Unix.realpath Sys.executable_name
      else Sys.executable_name) in
   Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
+  Native_chats_backend.set_loader (fun () -> Chats_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
   let accessory = capture_window || Settings_window.accessory in
@@ -4454,12 +4455,12 @@ let () =
         match paths with
         | _ :: _ ->
             Host.enqueue (fun () ->
-              Chats_host.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
+              Native_chats_backend.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
             true
         | [] ->
             let files = if Host_platform.is_macos then clipboard_files ()
               else Option.to_list (Host_requests.clipboard_image ()) in
-            if files <> [] then Host.enqueue (fun () -> Chats_host.deliver id files);
+            if files <> [] then Host.enqueue (fun () -> Native_chats_backend.deliver id files);
             files <> []
   in
   let rec apply_action = function
@@ -4613,8 +4614,8 @@ let () =
       if not (paste_to_chat ()) then (match Lui_shell.clipboard_read () with
        | Some s ->
          (match Option.bind (chat_draft ()) (fun id ->
-           Option.map (fun file -> id, file) (Chats_draft.pasted s)) with
-          | Some (id, file) -> Host.enqueue (fun () -> Chats_host.deliver_files id [file])
+           Option.map (fun file -> id, file) (Native_chats_backend.pasted s)) with
+          | Some (id, file) -> Host.enqueue (fun () -> Native_chats_backend.deliver_files id [file])
           | None -> apply_actions (handle_input (Input.Paste s)))
        | None -> ())
     | Resize_host _ ->
@@ -7093,7 +7094,7 @@ let () =
                if paths <> [] then
                  (match List.find_map (fun node -> Option.bind
                     (Lui_query.data_attr store node "data-chat-pane") int_of_string_opt) path with
-                 | Some id -> Host.enqueue (fun () -> Chats_host.deliver id (chat_paths paths))
+                 | Some id -> Host.enqueue (fun () -> Native_chats_backend.deliver id (chat_paths paths))
                  | None -> Native_embed.enqueue_platform_event "file-drop"
                    (Js.Json.JObject
                      [ "paths", Js.Json.JArray
