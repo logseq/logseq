@@ -54,6 +54,73 @@ class ToolchainApiTest(unittest.TestCase):
 
 
 class DesktopBuildTest(unittest.TestCase):
+    def test_worker_key_tracks_worker_inputs_sdk_and_ui_pins(self):
+        script = Path(__file__).resolve().with_name("desktop-worker-key.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "deps/db-worker/scripts/install-opam-deps.sh"
+            ui = root / "deps/ui/scripts/install-opam-deps.sh"
+            worker.parent.mkdir(parents=True)
+            ui.parent.mkdir(parents=True)
+            worker.write_text("pin_git example git+https://github.com/test/worker.git#main\n")
+            pkg = root / "pkg-config"
+            pkg.write_text('#!/bin/sh\necho "$SDK"\nexit "$STATUS"\n')
+            pkg.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_OS="Linux",
+                       RUNNER_ARCH="X64", ImageOS="ubuntu24", OCAML_VERSION="5.5.2",
+                       WORKER_RECIPES="worker", STATUS="0", SDK="first")
+
+            def key(pin="123", lui="a", extra="", **changes):
+                (root / "release-pins.txt").write_text(f"test/worker.git main {pin}\nlogseq/lui.git main {lui}\n")
+                ui.write_text(f"opam pin add -y -n lui git+https://github.com/logseq/lui.git#{lui * 40}\n" + extra)
+                return subprocess.check_output(["bash", script], cwd=tmp, env=dict(env, **changes),
+                                               stderr=subprocess.PIPE, text=True)
+
+            original = key()
+            self.assertEqual(original, key(lui="b", extra="opam install --deps-only lui"))
+            self.assertNotEqual(original, key(extra="pin_git extra git+https://github.com/new/pin#main"))
+            self.assertNotEqual(original, key(pin="456"))
+            for name in ("WORKER_RECIPES", "SDK", "RUNNER_ARCH", "ImageOS", "OCAML_VERSION"):
+                self.assertNotEqual(original, key(**{name: "changed"}))
+            with self.assertRaises(subprocess.CalledProcessError):
+                key(STATUS="1")
+            worker.write_text(worker.read_text().replace("#main", "#missing"))
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                key()
+            self.assertIn("Missing worker pin", failure.exception.stderr)
+
+    def test_exact_worker_beats_partial_switch_but_does_not_skip_ui(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH, GITHUB_RUN_ID="4",
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="win-full", SWITCH_PREFIX="win-", SWITCH_WORKER="worker-current"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run(), make_run(2), make_run(3)]},
+                                       {"artifacts": []}, {"artifacts": []}, {"artifacts": []},
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-old-worker-old")]},
+                                       {"artifacts": [make_artifact("toolchain-old-win-base-old-worker-current", 2,
+                                                                    sha="wrong")]},
+                                       {"artifacts": [make_artifact("toolchain-old-win-base-old-worker-current", 3)]}]
+                main()
+            self.assertEqual(out.read_text(), "run=3\nartifact=30\nkey=worker-current\n")
+
+    def test_full_switch_wins_with_or_without_worker_suffix(self):
+        for suffix in ("-worker-current", ""):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base", SWITCH_FAMILY="sdk-",
+                                SWITCH_KEY="win", SWITCH_PREFIX="win-", SWITCH_WORKER="worker-current"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    name = "toolchain-sdk-win-base" + suffix
+                    request.side_effect = [{"workflow_runs": [make_run()]}] + ([] if suffix else [{"artifacts": []}]) + [
+                        {"artifacts": [make_artifact(name)]}]
+                    main()
+                reindex = "" if suffix else "reindex=true\n"
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{reindex}key=win-base\n")
+                request.assert_called_with("artifacts", name=name, per_page=100)
+
     def test_only_lui_source_revision_is_independent_of_the_switch(self):
         script = Path(__file__).resolve().with_name("desktop-build-key.sh")
         with tempfile.TemporaryDirectory() as tmp:

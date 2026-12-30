@@ -7,6 +7,9 @@ inputs:
   base:
     description: Exact switch key for builds that compile LUI from source
     default: ''
+  worker:
+    description: Exact worker identity within a validated desktop switch
+    default: ''
   prefix:
     description: Optional prefix for compatible switches
     default: ''
@@ -29,6 +32,9 @@ outputs:
   cache-hit:
     description: Exact dependency match
     value: ${{ steps.unpack.outputs.key == inputs.key || (inputs.base != '' && steps.unpack.outputs.key == inputs.base) || steps.cache.outputs.cache-hit == 'true' }}
+  reindex:
+    description: Reuse downloaded archives to add the worker fingerprint
+    value: ${{ steps.unpack.outcome == 'success' && steps.find.outputs.reindex == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
     value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != (inputs.base || inputs.key) }}
@@ -40,6 +46,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SWITCH_WORKER: ${{ inputs.worker }}
         SWITCH_BASE: ${{ inputs.base }}
         SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}

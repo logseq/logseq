@@ -4,13 +4,17 @@ inputs:
   key:
     description: Full dependency key
     required: true
+  reindex:
+    description: Upload the existing exact switch under its new name
+    default: 'false'
   family:
     description: Compiler and SDK compatibility fingerprint
     default: ''
 runs:
   using: composite
   steps:
-    - shell: bash
+    - if: inputs.reindex != 'true'
+      shell: bash
       run: bash .github/scripts/desktop-switch-archive.sh save
     - uses: actions/upload-artifact@v6
       with:
