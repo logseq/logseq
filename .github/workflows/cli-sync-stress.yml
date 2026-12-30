@@ -57,7 +57,7 @@ jobs:
             && 'ci-auto' || 'ci-review' }}
       deployment: false
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout

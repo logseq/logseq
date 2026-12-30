@@ -1048,8 +1048,8 @@ let task_selector =
   vector_vec
     (Vec.of_array
        [| kw "db/id"; kw "block/uuid"; kw "block/name"; kw "block/title";
-          kw "logseq.property/scheduled"; kw "logseq.property/deadline";
-          kw (repeat_key "repeated?") |])
+          kw "block/page"; kw "logseq.property/scheduled";
+          kw "logseq.property/deadline"; kw (repeat_key "repeated?") |])
 
 let result_ids ids =
   Edn_util.map_vec
@@ -2768,9 +2768,13 @@ let execute_task_update mode invoke_config repo id uuid resolved =
   in
   bind pulled (fun entity ->
       match (id_of_entity entity, uuid_of_entity entity) with
-      | Some node_id, Some node_uuid ->
+      | Some node_id, Some node_uuid when Update.ordinary_block_entity entity ->
           with_task_dates mode entity resolved
             (apply_task_plan mode invoke_config repo node_id node_uuid)
+      | Some _, Some _ ->
+          pure
+            (Cli_result.error ~command:Command_id.Upsert_task mode
+               (Error.make Error.Invalid_source "task must be a non-page block"))
       | Some _, None ->
           pure
             (Cli_result.error ~command:Command_id.Upsert_task mode

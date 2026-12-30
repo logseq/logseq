@@ -286,7 +286,13 @@ let build ?registry:_ config _globals (Parsed_update_block opts) =
 let block_selector =
   vector_vec
     (Vec.of_array
-       [| kw "db/id"; kw "block/uuid"; kw "block/name"; kw "block/title" |])
+       [|
+         kw "db/id";
+         kw "block/uuid";
+         kw "block/name";
+         kw "block/title";
+         kw "block/page";
+       |])
 
 let page_selector =
   vector_vec
@@ -305,6 +311,9 @@ let uuid_of_entity value =
   Option.bind (Edn_util.get value "block/uuid") Edn_util.as_string_like
 
 let page_entity value = Option.is_some (Edn_util.get_string value "block/name")
+
+let ordinary_block_entity value =
+  (not (page_entity value)) && Option.is_some (Edn_util.get value "block/page")
 
 let recycled_entity value =
   Option.is_some (Edn_util.get value "logseq.property/deleted-at")
@@ -330,8 +339,9 @@ let source_not_found () =
 let target_not_found () =
   Error.make Error.Target_not_found "target block not found"
 
-let ensure_non_page entity message code =
-  if page_entity entity then Error (Error.make code message) else Ok entity
+let ensure_ordinary_block entity message code =
+  if ordinary_block_entity entity then Ok entity
+  else Error (Error.make code message)
 
 let resolve_source invoke_config repo action =
   let open Cli_effect in
@@ -342,7 +352,7 @@ let resolve_source invoke_config repo action =
           | None -> pure (Error (source_not_found ()))
           | Some _ ->
               pure
-                (ensure_non_page entity "source must be a non-page block"
+                (ensure_ordinary_block entity "source must be a non-page block"
                    Error.Invalid_source))
   | None, Some uuid ->
       bind (pull_by_uuid invoke_config repo block_selector uuid) (fun entity ->
@@ -350,7 +360,7 @@ let resolve_source invoke_config repo action =
           | None -> pure (Error (source_not_found ()))
           | Some _ ->
               pure
-                (ensure_non_page entity "source must be a non-page block"
+                (ensure_ordinary_block entity "source must be a non-page block"
                    Error.Invalid_source))
   | None, None ->
       pure (Error (Error.make Error.Missing_source "source is required"))
@@ -364,7 +374,7 @@ let resolve_target invoke_config repo action =
           | None -> pure (Error (target_not_found ()))
           | Some _ ->
               pure
-                (ensure_non_page entity "target must be a block"
+                (ensure_ordinary_block entity "target must be a block"
                    Error.Invalid_target))
   | None, Some uuid, _ ->
       bind (pull_by_uuid invoke_config repo block_selector uuid) (fun entity ->
@@ -372,7 +382,7 @@ let resolve_target invoke_config repo action =
           | None -> pure (Error (target_not_found ()))
           | Some _ ->
               pure
-                (ensure_non_page entity "target must be a block"
+                (ensure_ordinary_block entity "target must be a block"
                    Error.Invalid_target))
   | None, None, Some page ->
       bind
