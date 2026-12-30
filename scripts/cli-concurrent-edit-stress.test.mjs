@@ -182,6 +182,25 @@ test("classifies stale block conflicts as race outcomes", () => {
     outcome: "race-conflict",
     expectedRace: true,
   });
+
+  for (const code of ["invalid-target", "invalid-source"]) {
+    assert.equal(
+      classifyCliResult(
+        { code: 1 },
+        { status: "error", error: { code, message: "cached entity id is stale" } },
+        { op: "delete-update-race:update", id: 8327 },
+      ).outcome,
+      "race-conflict",
+    );
+  }
+  assert.equal(
+    classifyCliResult(
+      { code: 1 },
+      { status: "error", error: { code: "invalid-target", message: "bad input" } },
+      { op: "create-root" },
+    ).outcome,
+    "failed",
+  );
 });
 
 test("classifies stale task and recycled page conflicts as race outcomes", () => {

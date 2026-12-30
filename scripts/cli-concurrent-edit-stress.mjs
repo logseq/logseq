@@ -432,8 +432,10 @@ const expectedRaceErrorCodes = new Set([
 ]);
 
 function expectedCliRace(parsed, context = {}, result = {}) {
+  const cachedEntityTarget = staleIdsFromContext(context).length > 0;
   return (
     expectedRaceErrorCodes.has(parsed?.error?.code) ||
+    (cachedEntityTarget && ["invalid-target", "invalid-source"].includes(parsed?.error?.code)) ||
     (["move-child", "move-page", "move-sibling"].includes(context.op) &&
       (parsed?.error?.code === "invalid-source" || String(result.stderr || "").includes("Invalid block position"))) ||
     (context.op === "delete-update-race:update" &&
