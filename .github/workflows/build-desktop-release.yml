@@ -491,9 +491,10 @@ jobs:
         run: |
           mkdir -p builds
           arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
-          if [[ "$RUNNER_OS" == Windows || ( "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == X64 ) ]]; then
-            arguments+=(--parallel)
-          fi
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            macOS-X64) arguments+=(--parallel --workspace-lui) ;;
+            Windows-*) arguments+=(--parallel) ;;
+          esac
           if [[ "$RUNNER_OS" == Windows ]]; then
             for target in ${WINDOWS_TERMINAL_TESTS:?}; do
               arguments+=(--host-target "$target")
@@ -523,7 +524,7 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           app="$DIST/LogseqNative.app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
+          ditto -c -k --zlibCompressionLevel 1 --keepParent "$app" "$RUNNER_TEMP/notary.zip"
           xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --no-wait --output-format json |
             tee "$RUNNER_TEMP/submission.json"
       # Save the build while Apple processes it, even if submission failed.
