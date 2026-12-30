@@ -135,9 +135,10 @@ let build_asset repo graph (opts : block_opts) =
   let action target = Ok (Remove_asset { repo; graph; target }) in
   match (opts.id_raw, opts.uuid) with
   | Some raw, None -> (
-      match Int64.of_string_opt raw with
-      | Some id when Id_parse.valid_id id -> action (Selector.Block_id id)
-      | _ -> Error (Error.invalid_options "asset id must be a positive integer"))
+      match Id_parse.parse_positive_id raw with
+      | Some id -> action (Selector.Block_id id)
+      | None ->
+          Error (Error.invalid_options "asset id must be a positive integer"))
   | None, Some uuid when Cli_primitive.is_uuid_string uuid ->
       action (Selector.Block_uuid (String.trim uuid))
   | None, Some _ ->

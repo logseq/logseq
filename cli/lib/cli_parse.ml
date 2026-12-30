@@ -120,8 +120,8 @@ let parse_csv value =
 let int_option key options =
   Option.bind (option_value key options) int_of_string_opt
 
-let int64_option key options =
-  Option.bind (option_value key options) Int64.of_string_opt
+let id_option key options =
+  Option.bind (option_value key options) Id_parse.parse_positive_id
 
 let time_option key options =
   Option.bind (option_value key options) Time.parse_time
@@ -407,10 +407,18 @@ let validate_integer_option key options =
       Error (invalid_value key value "Expected integer")
   | _ -> Ok ()
 
-let validate_integer_options keys options =
+let validate_id_option key options =
+  match option_value key options with
+  | Some value when Option.is_none (Id_parse.parse_positive_id value) ->
+      Error
+        (invalid_value key value
+           "Expected integer between 1 and 9223372036854775807")
+  | _ -> Ok ()
+
+let validate_id_options keys options =
   Vec.fold_left
     (fun result key ->
-      Error.bind result (fun () -> validate_integer_option key options))
+      Error.bind result (fun () -> validate_id_option key options))
     (Ok ()) keys
 
 let validate_boolean_option_values options =
@@ -568,9 +576,9 @@ let validate_selector_integer_values path options =
     || path2_any path "upsert" (option_names [| "page"; "tag"; "property" |])
     || path3 path "sync" "asset" "download"
     || path2 path "debug" "pull"
-  then validate_integer_option "id" options
+  then validate_id_option "id" options
   else if path2_any path "upsert" (option_names [| "block"; "asset"; "task" |])
-  then validate_integer_options (option_names [| "id"; "target-id" |]) options
+  then validate_id_options (option_names [| "id"; "target-id" |]) options
   else Ok ()
 
 let validate_metadata_options options =
@@ -710,7 +718,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_page
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 page = option_value "page" options;
                 force =
                   Option.value (bool_option_value "force" options)
@@ -721,7 +729,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_tag
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
               }))
   | "property" ->
@@ -729,7 +737,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_property
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
               }))
   | _ -> None
@@ -746,9 +754,9 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Cli_request.Upsert
            (Upsert.Parsed_block
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -772,7 +780,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_page
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 page = option_value "page" options;
                 restore = option_present "restore" options;
                 rename = option_value "rename" options;
@@ -786,10 +794,10 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_asset
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
                 path = option_value "path" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -803,11 +811,11 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_task
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
                 page = option_value "page" options;
                 content = option_value "content" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -838,7 +846,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_tag
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
                 add_properties_edn = option_value "add-properties" options;
                 remove_properties_edn = option_value "remove-properties" options;
@@ -850,7 +858,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_property
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
                 kind =
                   Option.bind
@@ -1217,7 +1225,7 @@ let parse ?stdin argv =
           (Sync
              (Sync.Parsed_asset_download
                 {
-                  id = int64_option "id" options;
+                  id = id_option "id" options;
                   uuid = option_value "uuid" options;
                 }))
     | [| "sync"; "remote-graphs" |] ->
@@ -1291,7 +1299,7 @@ let parse ?stdin argv =
               (Debug
                  (Debug.Parsed_pull
                     {
-                      id = int64_option "id" options;
+                      id = id_option "id" options;
                       uuid = option_value "uuid" options;
                       ident =
                         Option.bind ident (function
