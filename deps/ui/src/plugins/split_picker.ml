@@ -38,7 +38,10 @@ let document ~recent row =
              target = Document (if page then L.Page id else L.Block id) }
   | _ -> None
 
-let search repo query =
+let result_limit = 12
+let candidate_limit = 100
+
+let search ?(limit = result_limit) repo query =
   if query = "" then
     let ids = Page_navigation.recent_ids_of_storage repo |> List.map (fun i -> Wire.Int i) in
     Runtime.invoke "thread-api/get-recent-pages" [Wire.String repo; Wire.List ids]
@@ -46,18 +49,30 @@ let search repo query =
     let config = (Runtime.model ()).Model.graph_config in
     let accents = "feature/enable-search-remove-accents?" in
     let options = Wire.Map [
-      Wire.kw "built-in?", Wire.Bool true; Wire.kw "limit", Wire.Int 12; Wire.kw "search-limit", Wire.Int 100;
+      Wire.kw "built-in?", Wire.Bool true; Wire.kw "limit", Wire.Int limit;
+      Wire.kw "search-limit", Wire.Int candidate_limit;
       Wire.kw "enable-snippet?", Wire.Bool false;
       Wire.kw accents, Wire.Bool (Wire.get config accents <> Some (Wire.Bool false)) ] in
     Runtime.invoke "thread-api/search-blocks" [Wire.String repo; Wire.String query; options]
 
-let documents repo query =
+let excluded_page page row payload =
+  Wire.map_get_uuid row "block/page" = Some page ||
+  match payload with
+  | L.Page uuid | L.Block uuid -> uuid = page
+  | _ -> false
+
+let documents ?exclude_page repo query =
   let open Promise_ext in
-  let* rows = search repo query in
+  (* Filter the worker’s candidate set before applying the picker row limit. *)
+  let limit = if Option.is_some exclude_page then candidate_limit else result_limit in
+  let* rows = search ~limit repo query in
   Js.Promise.resolve (Wire.elems rows |> List.filter_map (fun row ->
     match document ~recent:(query = "") row with
-    | Some {title; target=Document payload; _} -> Some (title, payload)
-    | _ -> None))
+    | Some {title; target=Document payload; _} ->
+        if Option.fold ~none:false ~some:(fun page -> excluded_page page row payload) exclude_page
+        then None
+        else Some (title, payload)
+    | _ -> None) |> List.take result_limit)
 
 let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
