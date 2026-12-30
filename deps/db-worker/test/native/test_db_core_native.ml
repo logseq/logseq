@@ -6105,6 +6105,72 @@ let test_search_upsert_and_fallback () =
 let edn_wire (s : string) : Wire.t =
   Ds_wire.transit_of_value (Edn_util.value_of_edn (Edn_parser.of_edn_string s))
 
+let test_search_listener_close ~reopen () =
+  let repo = fresh_repo () in
+  let path = Filename.temp_file "search-close" ".sqlite" in
+  let callbacks = Queue.create () in
+  let open_index () =
+    let db = Sqlite.open_db ~path in
+    Search_index.create_tables_and_triggers db;
+    Sqlite.exec db ~bind:[||]
+      ~sql:(Printf.sprintf "PRAGMA user_version = %d" Endpoint_search.search_db_version);
+    Worker_state.set_sqlite_conn_of repo Worker_state.Search db;
+    let conn = create_conn () in
+    Worker_state.set_datascript_conn repo conn;
+    Db_listener.listen_db_changes repo conn ~handler_keys:[ "search" ];
+    (db, conn)
+  in
+  let edit conn title =
+    ignore
+      (transact_maps conn
+         [ [ "db/id", Int64 (-1)
+           ; "block/uuid", Uuid "11111111-1111-4111-8111-000000000099"
+           ; "block/title", Str title ] ])
+  in
+  let close () = ignore (api "close-db" [ Wire.String repo ]) in
+  let titles db = Sqlite.query db ~sql:"SELECT title FROM blocks" ~bind:[||] in
+  let verify_version expected =
+    let db = Sqlite.open_db ~path in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+        Alcotest.(check int) "persisted index version" expected
+          (Search_index.search_index_version db))
+  in
+  Native_test_hooks.install_timers
+    ~set_timeout:(fun _ callback ->
+      Queue.push callback callbacks;
+      { Native_test_hooks.cancelled = false })
+    ~set_interval:(fun _ _ -> failwith "unexpected interval");
+  let cleanup () =
+    Native_test_hooks.restore_timers ();
+    if Option.is_some (Worker_state.sqlite_conn_of repo Worker_state.Search) then close ();
+    List.iter
+      (fun suffix -> try Sys.remove (path ^ suffix) with Sys_error _ -> ())
+      [ ""; "-wal"; "-shm" ]
+  in
+  Fun.protect ~finally:cleanup (fun () ->
+      if reopen then begin
+        let _, conn = open_index () in
+        edit conn "old";
+        close ();
+        verify_version 0
+      end;
+      let db, conn = open_index () in
+      edit conn "first";
+      edit conn "latest 中😀";
+      if reopen then Queue.pop callbacks ();
+      check "only the current graph timer may index edits" (titles db = []);
+      Queue.pop callbacks ();
+      check "same-block edits apply in commit order"
+        (titles db = [ [| Sqlite.Text "latest 中😀" |] ]);
+      close ();
+      verify_version Endpoint_search.search_db_version;
+      let db, conn = open_index () in
+      check "indexed rows survive reopen" (titles db = [ [| Sqlite.Text "latest 中😀" |] ]);
+      ignore (transact_conn_string conn ~tx_meta:[ "from-disk?", Bool true ]
+                "[{:db/id -1 :block/title \"disk import\"}]");
+      close ();
+      verify_version Endpoint_search.search_db_version)
+
 (* Incremental sqlite.build EDN imports must use the same transaction-scoped
    search-index listener path as ordinary edits. The sqlite rows are the
    persisted index backing both live queries and page search across reloads. *)
@@ -6153,11 +6219,24 @@ let test_batch_import_edn_updates_search_index () =
         | Some db -> db
         | None -> Alcotest.fail "search db missing"
       in
-      let titles =
+      let titles () =
         Sqlite.query search_db ~sql:"select title from blocks order by title" ~bind:[||]
         |> List.filter_map (fun row ->
                match row.(0) with Sqlite.Text title -> Some title | _ -> None)
       in
+      let rec wait_titles remaining =
+        let current = titles () in
+        if (List.mem "zzalpha manual sentence" current
+            && List.mem "zzalpha imported sentence" current
+            && List.mem "R22ImportOnly" current)
+           || remaining <= 0
+        then current
+        else begin
+          Unix.sleepf 0.01;
+          wait_titles (remaining - 1)
+        end
+      in
+      let titles = wait_titles 200 in
       check "manual control is indexed"
         (List.mem "zzalpha manual sentence" titles);
       check "imported block is indexed"
@@ -7161,6 +7240,10 @@ let cases =
       test_search_upsert_and_fallback
   ; Alcotest.test_case "batch-import-edn-updates-search-index" `Quick
       test_batch_import_edn_updates_search_index
+  ; Alcotest.test_case "close preserves a drained search index" `Quick
+      (test_search_listener_close ~reopen:false)
+  ; Alcotest.test_case "pending search timers cannot cross graph reopen" `Quick
+      (test_search_listener_close ~reopen:true)
   ; Alcotest.test_case "search-blocks-falls-back-to-query-when-search-index-misses-test" `Quick
       test_search_blocks_falls_back
   ; Alcotest.test_case "db-sync-get-all-block-conflicts-groups-by-block-test" `Quick

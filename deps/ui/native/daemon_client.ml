@@ -401,11 +401,12 @@ external prepare_worker_probe : Unix.file_descr -> unit = "logseq_native_prepare
 (* blocking GET with a short socket timeout; returns (status, body).
    Used only to probe /healthz — stale server-list entries (dead pids,
    reused ports) fail fast instead of hanging the boot chain. *)
-let http_get ~(port : int) ~(path : string) : (int * string) option =
+let http_get ~(port : int) ~(path : string) =
   let addr =
     Unix.ADDR_INET (Unix.inet_addr_of_string "127.0.0.1", port)
   in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  let connected = ref false in
   try
     if Sys.win32 then
       (try prepare_worker_probe fd with Unix.Unix_error (error, _, _) ->
@@ -413,6 +414,7 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO 0.5;
     Unix.connect fd addr;
+    connected := true;
     let oc = Unix.out_channel_of_descr fd in
     Printf.fprintf oc "GET %s HTTP/1.0\r\nHost: 127.0.0.1:%d\r\n\r\n"
       path port;
@@ -473,23 +475,26 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
       | None -> failwith "Missing HTTP response length"
     end;
     Unix.close fd;
-    Some (status, Buffer.contents buf)
+    `Response (status, Buffer.contents buf)
   with _ ->
     (try Unix.close fd with _ -> ());
-    None
+    if !connected then `No_response else `Unreachable
 
 (* /healthz identifies the ready worker and its canonical storage. *)
 type daemon_probe =
   | Probe_missing
   | Probe_reusable
   | Probe_embedding_mismatch
+  | Probe_unresponsive
 
 let daemon_health ~pid ~port =
   (* A stopped worker can remain in server-list until the next graph open.
      Its port may already belong to an unrelated process. *)
-  if Platform_native.process_exited pid then None
+  if Platform_native.process_exited pid then `Unreachable
   else match http_get ~port ~path:"/healthz" with
-  | Some (status, body) when status = 200 || status = 503 -> (
+  | `Unreachable -> `Unreachable
+  | `No_response -> `No_response
+  | `Response (status, body) when status = 200 || status = 503 -> (
       try
         let open Yojson.Safe.Util in
         let health = Yojson.Safe.from_string body in
@@ -523,7 +528,7 @@ let daemon_health ~pid ~port =
             | `String generation -> Some generation
             | _ -> None
           in
-          Some
+          `Health
             (( path "root"
              , path "graphsDir"
              , path "lifecycleDir"
@@ -531,13 +536,13 @@ let daemon_health ~pid ~port =
             , if status = 503 then `Unavailable generation
               else `Ready (fingerprint, generation))
         end
-        else None
-      with _ -> None)
-  | _ -> None
+        else `Unreachable
+      with _ -> `Unreachable)
+  | `Response _ -> `Unreachable
 
 let daemon_identity ~pid ~port =
   match daemon_health ~pid ~port with
-  | Some (identity, `Ready _) -> Some identity
+  | `Health (identity, `Ready _) -> Some identity
   | _ -> None
 
 let probe_daemon ~pid ~port ~key =
@@ -554,7 +559,7 @@ let probe_daemon ~pid ~port ~key =
   in
   let rec probe () =
     match daemon_health ~pid ~port with
-    | Some (identity, `Unavailable generation) when identity = key ->
+    | `Health (identity, `Unavailable generation) when identity = key ->
         if not (generation_matches generation) then Probe_missing
         else begin
           if Unix.gettimeofday () >= deadline then
@@ -562,13 +567,33 @@ let probe_daemon ~pid ~port ~key =
           Unix.sleepf 0.05;
           probe ()
         end
-    | Some (identity, `Ready (fingerprint, generation)) when identity = key ->
+    | `Health (identity, `Ready (fingerprint, generation)) when identity = key ->
         if not (generation_matches generation) then Probe_missing
         else if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
         else Probe_embedding_mismatch
-    | _ -> Probe_missing
+    | `Health _ | `Unreachable -> Probe_missing
+    | `No_response ->
+        (* A connected but silent worker may be busy rather than dead. Its
+           graph identity is unknown until health answers, so discovery
+           defers it instead of either spawning a duplicate immediately or
+           blocking unrelated healthy workers behind it. *)
+        if Platform_native.process_exited pid then Probe_missing
+        else Probe_unresponsive
   in
   probe ()
+
+let wait_for_unresponsive_probe ~pid ~port ~key =
+  let deadline = Unix.gettimeofday () +. 15. in
+  let rec wait () =
+    match probe_daemon ~pid ~port ~key with
+    | Probe_unresponsive ->
+        if Unix.gettimeofday () >= deadline then
+          failwith "Timed out waiting for the graph worker to become ready or stop";
+        Unix.sleepf 0.05;
+        wait ()
+    | result -> result
+  in
+  wait ()
 
 let request_daemon_shutdown ~(port : int) : unit =
   try
@@ -606,27 +631,65 @@ let find_live_daemon key : (int * int * string) option =
   boot_mark ("probe server-list entries="
     ^ string_of_int (List.length entries));
   let mismatched = ref None in
+  let unresponsive = ref [] in
+  let base_of port = "http://127.0.0.1:" ^ string_of_int port in
+  let note_probe = function
+    | Probe_reusable -> "probe ok"
+    | Probe_embedding_mismatch -> "probe embedding mismatch"
+    | Probe_missing -> "probe fail"
+    | Probe_unresponsive -> "probe unresponsive"
+  in
+  let probe_entry (pid, port) =
+    let result = probe_daemon ~pid ~port ~key in
+    boot_mark
+      (note_probe result ^ " pid=" ^ string_of_int pid ^ " port="
+       ^ string_of_int port);
+    match result with
+    | Probe_reusable -> Some (pid, port, base_of port)
+    | Probe_embedding_mismatch ->
+        if Option.is_none !mismatched then mismatched := Some (pid, port);
+        None
+    | Probe_unresponsive ->
+        unresponsive := (pid, port) :: !unresponsive;
+        None
+    | Probe_missing -> None
+  in
+  let live = List.find_map probe_entry entries in
+  let wait_for_unresponsive () =
+    let deadline = Unix.gettimeofday () +. 15. in
+    let rec wait candidates =
+      if candidates = [] then None
+      else if Unix.gettimeofday () >= deadline then
+        failwith "Timed out waiting for the graph worker to become ready or stop"
+      else begin
+        let ready = ref None in
+        let remaining =
+          List.filter_map
+            (fun (pid, port) ->
+               match probe_daemon ~pid ~port ~key with
+               | Probe_unresponsive -> Some (pid, port)
+               | Probe_missing -> None
+               | Probe_embedding_mismatch ->
+                   if Option.is_none !mismatched then mismatched := Some (pid, port);
+                   None
+               | Probe_reusable ->
+                   ready := Some (pid, port, base_of port);
+                   None)
+            candidates
+        in
+        match !ready with
+        | Some _ as result -> result
+        | None ->
+            Unix.sleepf 0.05;
+            wait remaining
+      end
+    in
+    wait (List.rev !unresponsive)
+  in
   let live =
-    List.find_map
-      (fun (pid, port) ->
-         match probe_daemon ~pid ~port ~key with
-         | Probe_reusable ->
-             boot_mark
-               ("probe ok pid=" ^ string_of_int pid ^ " port="
-                ^ string_of_int port);
-             Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
-         | Probe_embedding_mismatch ->
-             boot_mark
-               ("probe embedding mismatch pid=" ^ string_of_int pid
-                ^ " port=" ^ string_of_int port);
-             if Option.is_none !mismatched then mismatched := Some (pid, port);
-             None
-         | Probe_missing ->
-             boot_mark
-               ("probe fail pid=" ^ string_of_int pid ^ " port="
-                ^ string_of_int port);
-             None)
-      entries
+    match live with
+    | Some _ -> live
+    | None -> wait_for_unresponsive ()
   in
   match live with
   | Some _ -> live
@@ -726,31 +789,47 @@ let ensure_attached ?generation (repo : string) =
         | None, _ -> ()
       in
       assert_requested_generation ();
+      let use_cached base =
+        assert_requested_generation ();
+        base, None
+      in
+      let rediscover () =
+        detach key;
+        let daemon, spawned =
+          match find_live_daemon key with
+          | Some (pid, port, base) ->
+              boot_mark ("reuse daemon " ^ base);
+              { pid; port; base; lifetime = None }, None
+          | None ->
+              let daemon, exited = spawn_daemon ?generation repo in
+              daemon, Some exited
+        in
+        (try assert_requested_generation () with
+         | exn ->
+             Option.iter
+               (fun lifetime ->
+                  try Unix.close lifetime with Unix.Unix_error _ -> ())
+               daemon.lifetime;
+             raise exn);
+        Hashtbl.replace attached key daemon;
+        daemon.base, spawned
+      in
       match Hashtbl.find_opt attached key with
+      | Some { pid; port; base; lifetime = Some _ } -> (
+          match probe_daemon ~pid ~port ~key with
+          | Probe_reusable -> use_cached base
+          | Probe_unresponsive -> (
+              (* Closing the owned lifetime pipe before rediscovery can make
+                 a prewarmed worker shut down while it is merely busy. Keep
+                 ownership pinned while waiting for this exact worker. *)
+              match wait_for_unresponsive_probe ~pid ~port ~key with
+              | Probe_reusable -> use_cached base
+              | _ -> rediscover ())
+          | _ -> rediscover ())
       | Some { pid; port; base; _ }
         when probe_daemon ~pid ~port ~key = Probe_reusable ->
-          assert_requested_generation ();
-          base, None
-      | _ ->
-          detach key;
-          let daemon, spawned =
-            match find_live_daemon key with
-            | Some (pid, port, base) ->
-                boot_mark ("reuse daemon " ^ base);
-                { pid; port; base; lifetime = None }, None
-            | None ->
-                let daemon, exited = spawn_daemon ?generation repo in
-                daemon, Some exited
-          in
-          (try assert_requested_generation () with
-           | exn ->
-               Option.iter
-                 (fun lifetime ->
-                    try Unix.close lifetime with Unix.Unix_error _ -> ())
-                 daemon.lifetime;
-               raise exn);
-          Hashtbl.replace attached key daemon;
-          daemon.base, spawned)
+          use_cached base
+      | _ -> rediscover ())
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to

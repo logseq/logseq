@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Declarative UI tree contract: total validation, closed vocabulary. *)
 
 let pass_count = ref 0
@@ -106,8 +108,8 @@ let () =
           "variant", str "#112233"]) false;
   check_decode "search field requires change action" (obj ["type", str "search-field"]) false;
   check_decode "search field accepts typed text and actions"
-    (obj ["type", str "search-field"; "value", str "中😀x"; "onChange", cb 1.; "onSubmit", cb 2.]) true;
-  let item id = obj ["id", str id; "label", str "A😀é中"; "icon", str "world"] in
+    (obj ["type", str "search-field"; "value", str (U.han_grin ^ "x"); "onChange", cb 1.; "onSubmit", cb 2.]) true;
+  let item id = obj ["id", str id; "label", str ("A" ^ U.grin_nfd ^ "中"); "icon", str "world"] in
   let navigation kind items props =
     obj (["type", str kind; "items", Json.Array items; "onSelect", cb 3.] @ props) in
   let tabs items = navigation "tab-list" items ["onClose", cb 4.; "onReorder", cb 5.] in

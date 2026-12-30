@@ -2,4 +2,4 @@
  (name browser_probe)
  (modules browser_probe)
  (modes native)
- (libraries probe_support lui.store logseq_plugin_api_native core_browser_native))
+ (libraries unicode_samples probe_support lui.store logseq_plugin_api_native core_browser_native))

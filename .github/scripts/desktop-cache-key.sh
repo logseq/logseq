@@ -19,7 +19,7 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
         xcrun --show-sdk-version
         brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp | sort
         cat .release-lui/lui.opam deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
-        sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
+        sed -E 's/^[[:space:]]*(opam pin add -y -n lui )/  \1/; s/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
           deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
       } | shasum -a 256 | awk '{print $1}'
     )
@@ -45,7 +45,7 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
             xcrun --show-sdk-version
             pkg-config --modversion sdl3 libwebp
           fi
-          sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
+          sed -E 's/^[[:space:]]*(opam pin add -y -n lui )/  \1/; s/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
             deps/db-worker/dune-project deps/db-worker/logseq-db-worker.opam deps/ui/dune-project \
             deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
         } | python3 -c 'import hashlib, sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:24])'
@@ -61,5 +61,6 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
     fi
     ;;
 esac
+echo "sdk=${compatibility:-}"
 echo "key=$key"
 echo "root=$root"

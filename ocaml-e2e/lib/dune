@@ -8,3 +8,5 @@
   melange-fest
   melange.js
   melange.node))
+
+(include fixtures/dune.inc)
