@@ -379,7 +379,8 @@ let remove_file_if_present path =
 
 let check_storage ~create repo =
   if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
-  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo ~create
+  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo
+      (if create then Create else Open)
 
 (* A new target may already have an admission log and a verified key. *)
 let graph_storage_occupied repo =
