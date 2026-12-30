@@ -14,6 +14,7 @@ type page_opts = {
   include_built_in : bool option;
   include_journal : bool option;
   journal_only : bool;
+  favorites : bool;
   include_hidden : bool;
   updated_after : Time.date option;
   created_after : Time.date option;

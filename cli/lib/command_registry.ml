@@ -216,10 +216,13 @@ let target_options =
       value "pos" "position" "Insert position" ~choices:position_choices;
     |]
 
+let icon_option = value "icon" "edn" "Icon map with :type (:emoji or :tabler-icon) and :id"
+
 let property_update_options =
   Vec.of_array
     [|
       value "update-tags" "edn" "Tags to add or update";
+      icon_option;
       value "update-properties" "edn" "Properties to add or update";
       value "remove-tags" "edn" "Tags to remove";
       value "remove-properties" "edn" "Properties to remove";
@@ -284,6 +287,7 @@ let options_for_command =
           option_of_array [| "-e"; "--expand" |] Flag "Expand page data";
           optional_value "include-built-in" "bool" "Include built-in pages";
           optional_value "include-journal" "bool" "Include journal pages";
+          flag "favorites" "Only include favorites";
           flag "journal-only" "Only include journal pages";
           flag "include-hidden" "Include hidden pages";
           value "updated-after" "timestamp"
@@ -369,6 +373,8 @@ let options_for_command =
               value "page" "page" "Page name";
               value "rename" "name"
                 "Rename an existing page (requires --id or --page)";
+              flag "favorite" "Add the page to favorites";
+              flag "unfavorite" "Remove the page from favorites";
               flag "restore" "Restore recycled page before updating";
             |];
           property_update_options;
@@ -415,6 +421,7 @@ let options_for_command =
       Vec.of_array
         [|
           value "id" "id" "Tag id";
+          icon_option;
           value "name" "name" "Tag name";
           value "add-properties" "edn" "Tag schema properties to add";
           value "remove-properties" "edn" "Tag schema properties to remove";
@@ -434,6 +441,10 @@ let options_for_command =
             ~choices:Property.ui_position_choices;
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
+          icon_option;
+          optional_value "hide-empty-value" "bool" "Hide empty values";
+          optional_value "enable-history" "bool" "Record property history";
+          value "choices" "edn" "Ordered choices, rename maps or explicit removals";
         |]
   | Search_block | Search_page | Search_property | Search_tag ->
       content_search_options

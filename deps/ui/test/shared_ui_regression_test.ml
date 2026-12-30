@@ -2379,7 +2379,7 @@ let cmdk_editor_restore_target () =
   check "overlay editor restoration reuses the post-trim caret and reopen continuation"
     (!overlay_reopened = Some 1)
 
-let run_views ~registry ~profile ~finish =
+let run_view_cases ~registry ~profile ~finish =
   export_request_contract ();
   cmdk_editor_restore_target ();
   button_style_overrides ~registry ~profile;
@@ -2408,11 +2408,10 @@ let run_views ~registry ~profile ~finish =
   show_brackets_rendering ~registry ~profile;
   index_progress_visibility ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
-    cross_window_routing_config_refresh ~finish:(fun () ->
+  let finish () = cross_window_routing_config_refresh ~finish:(fun () ->
     preview_block_editing ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)))) in
+      ~finish:(fun () -> configured_continuations finish))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -9366,6 +9365,12 @@ let run_views ~registry ~profile ~finish =
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
         linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_row_visibility_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
+
+let run_views ~registry ~profile ~finish =
+  (* The dialog cases queue a debounced refresh of every mounted area.
+     Check the exact history request sequence before those timers exist. *)
+  task_history_refetch_on_enable ~registry ~profile
+    ~finish:(fun () -> run_view_cases ~registry ~profile ~finish)
 
 let popup_press (ev : Ui_services.ev) =
   let state_before = Editor_state.read () in

@@ -53,6 +53,7 @@ let split_equals_option token =
 let boolean_option = function
   | "stdin" | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
+  | "favorites" | "favorite" | "unfavorite" | "hide-empty-value" | "enable-history"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
   | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat"
@@ -215,6 +216,7 @@ let allowed_options_for_path path =
            "include-built-in";
            "include-journal";
            "journal-only";
+           "favorites";
            "include-hidden";
            "updated-after";
            "created-after";
@@ -253,6 +255,7 @@ let allowed_options_for_path path =
         "content";
         "blocks";
         "blocks-file";
+        "icon";
         "dry-run";
         "update-tags";
         "update-properties";
@@ -266,6 +269,7 @@ let allowed_options_for_path path =
         "page";
         "rename";
         "restore";
+        "icon"; "favorite"; "unfavorite";
         "update-tags";
         "update-properties";
         "remove-tags";
@@ -318,11 +322,14 @@ let allowed_options_for_path path =
         "id";
         "name";
         "add-properties";
+        "icon";
         "remove-properties";
         "extends";
         "remove-extends";
       |]
   else if path2 path "upsert" "property" then
+    let settings = option_names [| "hide-empty-value"; "enable-history"; "icon"; "choices" |] in
+    Vec.append settings @@
     option_names
       [|
         "id";
@@ -608,7 +615,11 @@ let validate_task_options options =
 
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
-      if path2 path "remove" "asset" then
+      if option_present "favorite" options && option_present "unfavorite" options then
+        Error (Error.invalid_options "Choose either --favorite or --unfavorite")
+      else if List.exists (fun key -> option_present key options && option_value key options = None)
+          ["icon"; "choices"] then Error (Error.invalid_options "Missing --icon or --choices value")
+      else if path2 path "remove" "asset" then
         match
           Vec.filter (fun (key, _) -> key = "id" || key = "uuid") options
           |> Vec.to_list
@@ -717,7 +728,7 @@ let content_option_or_args options args =
   | None when not (Vec.is_empty args) -> Some (Vec.string_concat " " args)
   | None -> None
 
-let parsed_upsert_command ?(args = Vec.empty) options = function
+let base_upsert_command ~args options = function
   | "block" ->
       Some
         (Cli_request.Upsert
@@ -846,6 +857,22 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
               }))
   | _ -> None
 
+let parsed_upsert_command ?(args = Vec.empty) options kind =
+  match base_upsert_command ~args options kind with
+  | Some (Cli_request.Upsert parsed) ->
+      let flag key = bool_option_value key options in
+      let favorite = match flag "unfavorite" with
+        | Some active -> Some (not active)
+        | None -> flag "favorite" in
+      let settings = Upsert.{ icon = option_value "icon" options; favorite;
+        hide_empty = flag "hide-empty-value"; history = flag "enable-history";
+        choices = option_value "choices" options } in
+      if List.exists (fun key -> option_present key options)
+           ["icon"; "favorite"; "unfavorite"; "hide-empty-value"; "enable-history"; "choices"]
+      then Some (Cli_request.Upsert (Parsed_settings (parsed, settings)))
+      else Some (Cli_request.Upsert parsed)
+  | result -> result
+
 let parsed_list_command options = function
   | "page" ->
       Some
@@ -856,6 +883,7 @@ let parsed_list_command options = function
                 expand = option_present "expand" options;
                 include_built_in = optional_flag "include-built-in" options;
                 include_journal = optional_flag "include-journal" options;
+                favorites = bool_option_value "favorites" options = Some true;
                 journal_only = option_present "journal-only" options;
                 include_hidden = option_present "include-hidden" options;
                 updated_after = time_option "updated-after" options;
