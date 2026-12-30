@@ -316,6 +316,24 @@
                                      (:db/ident existing))))
        tx-data])))
 
+(defn- existing-ref-page
+  [db page-name]
+  (let [page (ldb/get-page db page-name)]
+    ;; Edited titles store inner refs as UUIDs. Try that indexed name before
+    ;; creating a duplicate or linking to a recycled literal title.
+    (if (and (string/includes? page-name page-ref/left-brackets)
+             (or (nil? page) (ldb/recycled? page)))
+      (let [stored-name (string/replace page-name page-ref/page-ref-without-nested-re
+                                        (fn [[match title]]
+                                          (if-let [id (:block/uuid (ldb/get-page db title))]
+                                            (page-ref/->page-ref id)
+                                            match)))]
+        (or (when (not= stored-name page-name)
+              (let [candidate (ldb/get-page db stored-name)]
+                (when-not (ldb/recycled? candidate) candidate)))
+            page))
+      page)))
+
 (defn- resolve-page-ref
   [db ref tag-names]
   (let [existing-page (when (map? ref)
@@ -330,7 +348,7 @@
       [(journal-identity-ref journal ref) nil]
       (if (new-page-ref? ref)
         (if-let [page (and (not class?)
-                           (when-let [e (ldb/get-page db (:block/name ref))]
+                           (when-let [e (existing-ref-page db (:block/name ref))]
                              ;; Live journals already matched via existing-journal-page;
                              ;; one found here is recycled, so create must restore it.
                              (when-not (ldb/journal? e) e)))]

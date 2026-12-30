@@ -12,7 +12,8 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.uuid :as common-uuid]
-            [logseq.graph-parser.block :as gp-block]))
+            [logseq.graph-parser.block :as gp-block]
+            [logseq.graph-parser.db-input :as db-input]))
 
 (deftest insert-blocks-does-not-trust-stale-right-order
   (let [conn (db-test/create-conn-with-blocks
@@ -114,6 +115,31 @@
          [?e :block/tags :logseq.class/Page]]
        db
        (common-util/page-name-sanity-lc title)))
+
+(deftest pasted-nested-ref-reuses-renamed-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Title"} :blocks []}
+               {:page {:block/title "Page With"} :blocks [{:block/title "real content"}]}
+               {:page {:block/title "Other"} :blocks [{:block/title "host"}]}])
+        original (:block/uuid (ldb/get-page @conn "Page With"))
+        host (db-test/find-block-by-content @conn "host")
+        inner (ldb/get-page @conn "Title")
+        pasted (db-input/parse-block-input
+                {:block/uuid (random-uuid) :block/title "[[Page With [[Title]]]]"}
+                {:repo "logseq_db_test" :user-config {}
+                 :date-formatter date-time-util/default-journal-title-formatter
+                 :resolve-refs (fn [refs _ _] refs)})
+        title (str "Page With [[" (:block/uuid inner) "]]")]
+    (d/transact! conn [{:block/uuid original
+                        :block/title title
+                        :block/name (common-util/page-name-sanity-lc title)
+                        :block/refs [(:db/id inner)]}])
+    (doseq [recycled-duplicate? [false true]]
+      (when recycled-duplicate?
+        (let [[_ duplicate] (outliner-page/create! conn "Page With [[Title]]" {})]
+          (outliner-page/delete! conn duplicate)))
+      (let [{:keys [blocks]} (outliner-core/insert-blocks @conn [pasted] host {:sibling? true})]
+        (is (= (str "[[" original "]]") (:block/title (first blocks))))))))
 
 (deftest insert-blocks-reuses-page-created-after-reference-parsing
   (let [conn (db-test/create-conn-with-blocks
