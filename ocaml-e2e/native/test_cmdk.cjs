@@ -1576,6 +1576,48 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('remove-0')));
   }));
 
+test('chat references omit saved conversations and keep multiline notes selectable',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const click = async identifier => {
+      await waitFor(identifier, 5000, async () => (await nodes()).some(n => n.identifier === identifier));
+      await send('click', { target: { identifier } });
+    };
+    const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const create = { kw: 'create-page' };
+    await send('invoke', { name: 'thread-api/apply-outliner-ops', args: [
+      repo, [[create, ['Chats', { map: [] }]]], { map: [[{ kw: 'outliner-op' }, create]] },
+    ] });
+    const { wire } = await send('invoke', { name: 'thread-api/get-case-page', args: [repo, 'Chats'] });
+    const chats = wire.map.find(([k]) => k.kw === 'block/uuid')[1];
+    const thread = { uuid: randomUUID() };
+    await insert(chats, [block(thread, 'ChatGPT · Orbit questions')]);
+    await insert(thread, [block({ uuid: randomUUID() }, '**You**\nOrbit questions'),
+      block({ uuid: randomUUID() }, '**ChatGPT**\nOrbit overview\nDetails')]);
+    await insert({ uuid: journal.uuid }, [block({ uuid: randomUUID() }, 'Orbit\nFriday'),
+      block({ uuid: randomUUID() }, 'Orbit research')]);
+    await fixture.restart();
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const chat = name => 'chats-' + id + '-' + name;
+    await click(chat('signin'));
+    await click(chat('draft'));
+    await send('type', { text: '[[Orbit' });
+    const choices = await waitFor('reference results', 5000, async () => {
+      const rows = (await nodes()).filter(n => n.identifier?.startsWith(chat('pick-')));
+      return rows.some(n => n.label === 'Orbit research') && rows;
+    });
+    assert.equal(choices.length, 2);
+    await click(choices.find(n => n.label === 'Orbit research').identifier);
+    await waitFor('selected note', 5000, async () => (await nodes()).some(n => n.text === '[[Orbit research]]'));
+  }));
+
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
