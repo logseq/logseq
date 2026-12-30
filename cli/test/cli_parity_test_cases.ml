@@ -1799,6 +1799,34 @@ let () =
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
 
+  test "CLI parity parse rejects missing entity selector values" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let reject args =
+        expect_parse_error_code args ":invalid-options" (argv args)
+      in
+      reject "upsert block --id --content X --dry-run";
+      reject "upsert task --id --content X --status todo";
+      reject "upsert block --target-id --target-page Home --content X";
+      reject
+        "upsert task --target-uuid --target-page Home --content X --status todo";
+      reject "upsert block --target-page --content X --dry-run";
+      reject "upsert task --page --content X --status todo";
+      reject "upsert tag --name --id 1";
+      reject "upsert asset --uuid --path /tmp/a";
+      reject "remove page --id --page Home";
+      reject "remove block --uuid --id 1");
+
+  test "CLI parity parse preserves selector controls" (fun () ->
+      let argv text = Array.of_list (String.split_on_char ' ' text) in
+      let preserve args = ignore (expect_parse_ok args (argv args)) in
+      preserve "upsert block --content X --dry-run";
+      preserve "upsert block --id 1 --content X";
+      preserve "upsert block --target-page= --content X --dry-run";
+      preserve "upsert block --id 1 --id 2 --content X";
+      preserve "remove page --id 1 -f";
+      preserve "remove asset --id 42";
+      ignore (expect_parse_ok "show id stdin" [| "show"; "--id" |]));
+
   test "CLI parity parse supports list tag property task node and asset options"
     (fun () ->
       let tag =
