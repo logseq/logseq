@@ -1,25 +1,25 @@
 open Test_check
 open Plugin_test
 
-let test_sidebar_favorite_order () =
-  let original = ["a"; "b"; "c"] in
+let test_sidebar_favorite_order a b c =
+  let original = [a; b; c] in
   check "favorite moves preserve every identity at the target's original index"
     (List.for_all (fun (source, target, expected) ->
        Sidebar_state.favorite_order ~source ~target original = expected)
-      [ ("a", "c", ["b"; "c"; "a"])
-      ; ("c", "a", ["c"; "a"; "b"])
-      ; ("a", "b", ["b"; "a"; "c"])
-      ; ("b", "a", ["b"; "a"; "c"])
-      ; ("b", "b", original)
-      ; ("gone", "b", original)
-      ; ("a", "gone", original) ]
-     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = []);
+      [ (a, c, [b; c; a])
+      ; (c, a, [c; a; b])
+      ; (a, b, [b; a; c])
+      ; (b, a, [b; a; c])
+      ; (b, b, original)
+      ; ("gone", b, original)
+      ; (a, "gone", original) ]
+     && Sidebar_state.favorite_order ~source:a ~target:b [] = []);
   check "favorite downward outside drop moves the source to the end"
-    (Sidebar_state.favorite_order_end ~source:"a" original = ["b"; "c"; "a"]
-     && Sidebar_state.favorite_order_end ~source:"c" original = original
+    (Sidebar_state.favorite_order_end ~source:a original = [b; c; a]
+     && Sidebar_state.favorite_order_end ~source:c original = original
      && Sidebar_state.favorite_order_end ~source:"gone" original = original)
 
-let test_sidebar_recents () =
+let test_sidebar_recents first second =
   let previous = Ui_services.storage_get "recent-pages" in
   Fun.protect
     ~finally:(fun () ->
@@ -28,15 +28,15 @@ let test_sidebar_recents () =
       | None -> Ui_services.storage_remove "recent-pages")
     (fun () ->
       Ui_services.storage_set "recent-pages" "{}";
-      List.iter (Sidebar_state.push_recent "first") (List.init 16 (fun i -> i + 1));
-      Sidebar_state.push_recent "second" 99;
-      Sidebar_state.push_recent "first" 5;
+      List.iter (Sidebar_state.push_recent first) (List.init 16 (fun i -> i + 1));
+      Sidebar_state.push_recent second 99;
+      Sidebar_state.push_recent first 5;
       check "recent navigation keeps insertion order, limit and graph isolation"
-        (Sidebar_state.recent_ids_of_storage "first" = List.init 15 (fun i -> 16 - i)
-         && Sidebar_state.recent_ids_of_storage "second" = [99]))
+        (Sidebar_state.recent_ids_of_storage first = List.init 15 (fun i -> 16 - i)
+         && Sidebar_state.recent_ids_of_storage second = [99]))
 
-let test_sidebar_state () =
-  let p = page [ block "b" "B" ] in
+let test_sidebar_state title =
+  let p = page [ block "b" title ] in
   eqs "page_key uuid" "u:p" (Sidebar_state.page_key p);
   eqs "page_key dbid" "d:5"
     (Sidebar_state.page_key
@@ -45,8 +45,7 @@ let test_sidebar_state () =
 (* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
    favorite writes go through the worker's atomic set-page-favorite command,
    not renderer-side transaction reconstruction. *)
-let test_favorite_atomic_mutations ~finish =
-  let repo = "favorite-atomic-fixture" in
+let test_favorite_atomic_mutations repo ~finish =
   let scheduler = Signal.scheduler () in
   let ms =
     Signal.value
@@ -136,7 +135,12 @@ let test_favorite_atomic_mutations ~finish =
         finish ())))
 
 let () = run (fun ~finish ->
-  test_sidebar_recents ();
-  test_sidebar_favorite_order ();
-  test_sidebar_state ();
-  test_favorite_atomic_mutations ~finish)
+  let mixed = {js|é-é-漢字-한글-العربية-עברית-नमस्ते-👩🏽‍💻-🇯🇵-✈️-𠮷|js} in
+  test_sidebar_recents "first" "second";
+  test_sidebar_recents (mixed ^ {js|é|js}) (mixed ^ {js|é|js});
+  test_sidebar_favorite_order "a" "b" "c";
+  test_sidebar_favorite_order {js|é|js} {js|é|js} mixed;
+  test_sidebar_state "B";
+  test_sidebar_state mixed;
+  test_favorite_atomic_mutations "favorite-atomic-fixture" ~finish:(fun () ->
+    test_favorite_atomic_mutations mixed ~finish))

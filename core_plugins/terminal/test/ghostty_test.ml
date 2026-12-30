@@ -39,6 +39,11 @@ let () =
     let image = frame () in
     let cells = image.viewport_rows.(0).cells in
     assert (cells.(4).text = "👩‍💻" && cells.(6).text = "🇨🇳" && image.cursor.x = 8);
+    write "e";
+    write "́한𠮷";
+    Ghostty.select term (Ghostty.Range ((8, 0), (12, 0)));
+    assert (Ghostty.selection_text term = Some "é한𠮷");
+    Ghostty.select term Ghostty.Clear;
     write "\027[?2004h";
     assert (Ghostty.mode term 2004);
     Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;
