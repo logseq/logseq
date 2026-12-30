@@ -138,4 +138,4 @@ let color_of s =
       String_tbl.replace color_cache s color;
     color
 
-let count_of_mode m = Hashtbl.length (vars_of_mode m)
+let count_of_mode m = if !(dirty_of_mode m) then 0 else Hashtbl.length (raw_vars_of_mode m)
