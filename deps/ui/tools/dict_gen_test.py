@@ -11,9 +11,9 @@ with tempfile.TemporaryDirectory() as directory:
     command = [Path(sys.argv[1]).resolve(), directory, output]
     source.write_text(r'{:label "\u4e2d\ud83d\ude00x"}', encoding="utf-8")
     subprocess.run(command, check=True)
-    assert "中😀x" in output.read_text(encoding="utf-8")
-
     samples = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    assert samples["han_grin"] + "x" in output.read_text(encoding="utf-8")
+
     for label in (samples["rare_nfd_emoji"], samples["mixed"]):
         source.write_text('{:label "' + label + '"}', encoding="utf-8")
         subprocess.run(command, check=True)

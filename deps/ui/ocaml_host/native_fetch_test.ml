@@ -25,7 +25,7 @@ let test_native_graph_downloads () =
     let root = Sys.getenv "LOGSEQ_UI_STATE_DIR" in
     Unix.putenv "LOGSEQ_GRAPHS_DIR" (Filename.concat root "graphs");
     let graph = "logseq_db_Demo" and data = "SQLite fixture\000\255" in
-    let asset = "nested/中😀.bin" and payload = String.make 300_000 '\255' ^ "\000" in
+    let asset = "nested/" ^ U.han_grin ^ ".bin" and payload = String.make 300_000 '\255' ^ "\000" in
     Daemon_client.mkdir_p (Asset_store.graph_dir graph);
     let source = Filename.concat (Asset_store.graph_dir graph) "db.sqlite" in
     Out_channel.with_open_bin source
@@ -1505,7 +1505,7 @@ let () =
        | _ -> false);
     check "Native Fetch preserves created responses"
       (match response with Ok response -> response.Fetch.Response.status=201 && Fetch.Response.ok response | _ -> false) in
-  List.iter exercise ["café 中文 😀"; (U.rare_nfd ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.jamo); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.devanagari)];
+  List.iter exercise [U.cafe_chinese_grin; (U.rare_nfd ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.jamo); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.devanagari)];
   let response,_=with_server ~requests:2 (fun request _ _ ->
     if request="GET /redirect HTTP/1.1" then 302,"Location: /final\r\n",""
     else 200,"","redirected") (fun base -> await (Fetch.fetch (base ^ "/redirect"))) in

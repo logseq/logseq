@@ -577,7 +577,7 @@ let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
   and missing_uuid = "00000000-0000-0000-0000-0000000000a4"
   and other_uuid = "00000000-0000-0000-0000-0000000000a5"
   and plain_uuid = "00000000-0000-0000-0000-0000000000a6" in
-  let prefix = {js|中😀 |js} in
+  let prefix = U.han_grin ^ " " in
   let title refs literal =
     prefix ^ refs ^ " [[" ^ missing_uuid ^ "]]\n```md\nliteral [[" ^ literal ^ "]]\n```"
   in

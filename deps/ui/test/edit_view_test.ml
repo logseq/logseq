@@ -488,7 +488,7 @@ let test_u16 () =
   eqi "u16 emoji next" 3 (M.next_off M.U16 s2 1);
   eqi "u16 emoji prev" 1 (M.prev_off M.U16 s2 3);
   eqi "u16 emoji clamp" 1 (M.clamp_caret M.U16 s2 2);
-  let m = M.create ~units:M.U16 (js "😀가x") in
+  let m = M.create ~units:M.U16 (js "😀" ^ U.jamo ^ "x") in
   let m = M.select m ~anchor:2 ~focus:2 in
   let selected = M.move m M.Right ~extend:true in
   check "shift-right selects a decomposed Hangul syllable after an emoji"

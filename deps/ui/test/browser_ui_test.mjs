@@ -480,7 +480,7 @@ test('Page name filters retain rapid input, persist Unicode and normalize operat
   browser('wait','--fn',"document.querySelector('[id^=vchip-input-]') !== null");
   browser('type','[id^=vchip-input-]','x'.repeat(200));
   assert.equal(evaluate("document.querySelector('[id^=vchip-input-]').value"),'x'.repeat(200));
-  for (const query of ['café 中文 😀', `${u.rare_nfd} ${u.arabic} ${u.jamo} ${u.woman_technologist_medium}${u.un_flag}`]) {
+  for (const query of [u.cafe_chinese_grin, `${u.rare_nfd} ${u.arabic} ${u.jamo} ${u.woman_technologist_medium}${u.un_flag}`]) {
     browser('fill','[id^=vchip-input-]',query);
     browser('wait','--fn',"[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='All')");
     browser('reload');
@@ -1591,9 +1591,9 @@ test('editing a page reference searches, moving the caret does not', () => {
   assertExited();
 });
 
-test('Escape exits editing even with text selected', () => {
+for (const value of ['Selected text', u.mixed]) test('Escape exits editing even with text selected: ' + value, () => {
   open();
-  appendBlock('Selected text');
+  appendBlock(value);
   browser('press', 'Control+a');
   browser('press', 'Escape');
   assertExited();
@@ -1609,25 +1609,29 @@ const history = redo => {
   browser('wait', '300');
 };
 
-for (const redo of [false, true]) {
-  test(`${redo ? 'redo' : 'undo'} restores the caret after typing`, () => {
+for (const redo of [false, true]) for (const [variant, left, right, inserted, second] of [
+  ['', 'ab', 'cd', 'X', 'second'],
+  [' Unicode', u.rare_nfd, u.jamo + u.un_flag, u.woman_technologist_medium, u.rtl_spaced],
+]) {
+  const operation = (redo ? 'redo' : 'undo') + variant;
+  test(`${operation} restores the caret after typing`, () => {
     open();
-    const uuid = appendBlock('abcd');
+    const uuid = appendBlock(left + right);
     browser('press', 'Escape');
     assertExited();
     editBlock(uuid);
     browser('press', 'ArrowLeft');
     browser('press', 'ArrowLeft');
-    browser('keyboard', 'type', 'X');
-    assert.equal(editedText(), 'abXcd');
+    browser('keyboard', 'type', inserted);
+    assert.equal(editedText(), left + inserted + right);
     history(false);
     if (redo) history(true);
     browser('keyboard', 'type', '!');
-    assert.equal(editedText(), redo ? 'abX!cd' : 'ab!cd');
+    assert.equal(editedText(), redo ? left + inserted + '!' + right : left + '!' + right);
   });
-  test(`${redo ? 'redo' : 'undo'} restores the block and caret after Enter`, () => {
+  test(`${operation} restores the block and caret after Enter`, () => {
     open();
-    const uuid = appendBlock('abcd');
+    const uuid = appendBlock(left + right);
     browser('press', 'Escape');
     assertExited();
     editBlock(uuid);
@@ -1638,14 +1642,14 @@ for (const redo of [false, true]) {
     history(false);
     if (redo) history(true);
     browser('keyboard', 'type', '!');
-    assert.equal(editedText(), redo ? '!cd' : 'ab!cd');
+    assert.equal(editedText(), redo ? '!' + right : left + '!' + right);
   });
-  test(`${redo ? 'redo' : 'undo'} restores the block and caret after Backspace merge`, () => {
+  test(`${operation} restores the block and caret after Backspace merge`, () => {
     open();
-    appendBlock('ab');
+    appendBlock(left);
     browser('press', 'Enter');
     browser('wait', '300');
-    browser('keyboard', 'type', 'cd');
+    browser('keyboard', 'type', right);
     browser('wait', '500');
     browser('press', 'ArrowLeft');
     browser('press', 'ArrowLeft');
@@ -1654,14 +1658,14 @@ for (const redo of [false, true]) {
     history(false);
     if (redo) history(true);
     browser('keyboard', 'type', '!');
-    assert.equal(editedText(), redo ? 'ab!cd' : '!cd');
+    assert.equal(editedText(), redo ? left + '!' + right : '!' + right);
   });
-  test(`${redo ? 'redo' : 'undo'} restores the caret after indentation`, () => {
+  test(`${operation} restores the caret after indentation`, () => {
     open();
     appendBlock('Indent parent');
     browser('press', 'Enter');
     browser('wait', '300');
-    browser('keyboard', 'type', 'abcd');
+    browser('keyboard', 'type', left + right);
     const uuid = evaluate("document.querySelector('.ed-input').getAttribute('data-block-id')");
     browser('press', 'Escape');
     assertExited();
@@ -1674,23 +1678,24 @@ for (const redo of [false, true]) {
     if (redo) history(true);
     assert.equal(evaluate("document.querySelector('.ed-input')?.getAttribute('data-block-id')"), uuid);
     browser('keyboard', 'type', '!');
-    assert.equal(editedText(), 'ab!cd');
+    assert.equal(editedText(), left + '!' + right);
   });
-  test(`${redo ? 'redo' : 'undo'} restores the editing target after a block paste`, () => {
+  test(`${operation} restores the editing target after a block paste`, () => {
     open();
-    const uuid = appendBlock('abcd');
+    const uuid = appendBlock(left + right);
     browser('press', 'Escape');
     assertExited();
     editBlock(uuid);
     browser('press', 'ArrowLeft');
     browser('press', 'ArrowLeft');
-    evaluate("(() => {const data=new DataTransfer();data.setData('text/plain','- first\\n- second');document.querySelector('.ed-input').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return true;})()");
+    const outline = '- first\n- ' + second;
+    evaluate(`(() => {const data=new DataTransfer();data.setData('text/plain',${JSON.stringify(outline)});document.querySelector('.ed-input').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return true;})()`);
     browser('wait', '500');
-    assert.equal(editedText(), 'second');
+    assert.equal(editedText(), second);
     history(false);
     if (redo) history(true);
     browser('keyboard', 'type', '!');
-    assert.equal(editedText(), redo ? 'second!' : 'ab!cd');
+    assert.equal(editedText(), redo ? second + '!' : left + '!' + right);
   });
 }
 

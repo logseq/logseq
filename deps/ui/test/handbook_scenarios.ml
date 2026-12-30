@@ -95,7 +95,7 @@ let run ~check =
   List.iter (fun query ->
     check ("Handbook finds prose, features and shortcuts: " ^ query)
       (match keys (Handbook_data.search catalog query) with "1.start/_1.first_topic"::_ -> true | _ -> false))
-    ["one bold";"introduction";"#card";"flashcards";
+    [U.chinese; U.cafe_nfd; "one bold";"introduction";"#card";"flashcards";
      "Mod+Shift+P";"cmd-shift-p";"Ctrl+Shift+P";"Shift+Ctrl+P";{js|⇧⌘P|js};{js|⌘ ⇧ P|js}];
   check "Handbook excludes markup and respects a category filter"
     (Handbook_data.search catalog "<strong>"=[] &&

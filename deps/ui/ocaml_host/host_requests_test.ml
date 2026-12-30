@@ -2106,7 +2106,7 @@ let () =
       expect ("Native paste must not mislabel plain text as " ^ mime)
         (event.Ui_services.clipboard_get mime=""))
       ["text/html";"text/rtf";"application/x-logseq-blocks"])
-    ["";"plain text";"<b>café 中文 😀</b>";(U.jamo ^ " " ^ U.e_nfd ^ " " ^ U.yosh ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag);(U.hebrew ^ "\n" ^ U.arabic ^ " " ^ U.devanagari)];
+    ["";"plain text";"<b>" ^ U.cafe_chinese_grin ^ "</b>";(U.jamo ^ " " ^ U.e_nfd ^ " " ^ U.yosh ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag);(U.hebrew ^ "\n" ^ U.arabic ^ " " ^ U.devanagari)];
   let no_clipboard=Ui_dom_native.ev_of (Js.Json.JObject []) in
   expect "Non-clipboard events must not expose clipboard text"
     (no_clipboard.Ui_services.clipboard_get "text/plain"="");
@@ -2115,7 +2115,7 @@ let () =
   print_endline "native clipboard MIME isolation and Unicode preservation: OK"
 
 let () =
-  let value="<b>café 中文 😀</b>" in
+  let value="<b>" ^ U.cafe_chinese_grin ^ "</b>" in
   let event=Ui_dom_native.ev_of (Js.Json.JObject ["clipboardData",Js.Json.JObject
     ["text",Js.Json.JString value;
      "types",Js.Json.JArray [|Js.Json.JString "text/plain"|];
