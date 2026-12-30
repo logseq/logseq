@@ -1109,7 +1109,8 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
   (* History restores the committed effects of commands and tag templates. *)
   let replay = flag tx_meta "undo?" || flag tx_meta "redo?" || rtc_tx_or_download_graph tx_meta in
   let commands_tx =
-    if replay || outliner_op tx_meta = Some "rebase"
+    if replay || flag tx_meta "db-sync/replayed-tx-data?"
+       || outliner_op tx_meta = Some "rebase"
     then []
     else Commands.run_commands report.db_after report.tx_data
   in

@@ -2033,6 +2033,49 @@ let test_repeated_task_with_deadline_and_missing_temporal_property () =
      | Some (Keyword "logseq.property/status.todo") -> true
      | _ -> false)
 
+let test_replayed_repeated_task_does_not_rerun_commands () =
+  let conn = Sqlite_export.create_conn () in
+  let deadline = civil_ms 2030 1 10 9 0 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000011\"
+             :block/title \"Regression Sandbox\" :block/name \"regression sandbox\"}
+            {:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000012\"
+             :block/title \"Replayed recurring item\"
+             :block/parent [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000011\"]
+             :block/page [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000011\"]
+             :logseq.property.repeat/repeated? true
+             :logseq.property.repeat/recur-frequency 1
+             :logseq.property.repeat/recur-unit :logseq.property.repeat/recur-unit.hour
+             :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.double-plus
+             :logseq.property/deadline %Ld
+             :logseq.property/status :logseq.property/status.todo}]"
+          deadline));
+  let db = db_of conn in
+  let block =
+    Option.get (Db_test_util.find_block_by_content db "Replayed recurring item")
+  in
+  let report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[[:db/add %d :logseq.property/status :logseq.property/status.done]]"
+         block.id)
+  in
+  check "non-replayed pipeline runs repeat commands"
+    (tx_add_value
+       (Worker_pipeline.compute_extra_tx_data report)
+       block.id "logseq.property/deadline"
+     <> None);
+  let replayed_report =
+    { report with tx_meta = [ "db-sync/replayed-tx-data?", Bool true ] }
+  in
+  let extra = Worker_pipeline.compute_extra_tx_data replayed_report in
+  check "replayed pipeline does not reschedule deadline"
+    (tx_add_value extra block.id "logseq.property/deadline" = None);
+  check "replayed pipeline does not reset status"
+    (tx_add_value extra block.id "logseq.property/status" = None)
+
 let test_repeated_task_uses_default_day_unit () =
   with_now fixed_now_ms (fun () ->
       let conn = Sqlite_export.create_conn () in
@@ -2526,6 +2569,8 @@ let commands_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "repeated-task-with-deadline-and-missing-temporal-property-test"
       `Quick test_repeated_task_with_deadline_and_missing_temporal_property
+  ; Alcotest.test_case "replayed-repeated-task-does-not-rerun-commands-test"
+      `Quick test_replayed_repeated_task_does_not_rerun_commands
   ; Alcotest.test_case "repeated-task-uses-default-day-unit-test" `Quick
       test_repeated_task_uses_default_day_unit
   ; Alcotest.test_case "non-repeating-done-generates-no-reschedule-test"
