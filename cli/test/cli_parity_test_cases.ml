@@ -7241,6 +7241,39 @@ let () =
         expect_valid_json "flag output json" flag_stdout;
         expect_named_contains "flag output code" flag_stdout
           "\"code\":\"unknown-command\"";
+        let invalid_long =
+          run
+            ~env:[| ("LOGSEQ_CLI_OUTPUT", "edn") |]
+            [| "--output"; "yaml"; "wat" |]
+        in
+        expect_int "invalid long exit" 1 invalid_long.exit_code;
+        expect_string_vec "invalid long stderr" [||] invalid_long.stderr;
+        let invalid_long_stdout =
+          stdout_text "invalid long output" invalid_long
+        in
+        expect_valid_edn "invalid long edn" invalid_long_stdout;
+        expect_named_contains "invalid long code" invalid_long_stdout
+          ":code :unknown-command";
+        let invalid_short = run [| "-o"; "yaml"; "wat" |] in
+        expect_int "invalid short exit" 1 invalid_short.exit_code;
+        expect_string_vec "invalid short stderr" [||] invalid_short.stderr;
+        let invalid_short_stdout =
+          stdout_text "invalid short output" invalid_short
+        in
+        expect_valid_json "invalid short json" invalid_short_stdout;
+        expect_named_contains "invalid short code" invalid_short_stdout
+          "\"code\":\"unknown-command\"";
+        let invalid_empty =
+          run [| "--output"; ""; "list"; "page"; "--limit"; "nope" |]
+        in
+        expect_int "invalid empty exit" 1 invalid_empty.exit_code;
+        expect_string_vec "invalid empty stderr" [||] invalid_empty.stderr;
+        let invalid_empty_stdout =
+          stdout_text "invalid empty output" invalid_empty
+        in
+        expect_valid_json "invalid empty json" invalid_empty_stdout;
+        expect_named_contains "invalid empty code" invalid_empty_stdout
+          "\"code\":\"invalid-options\"";
         write_file cfg "{:output-format :json";
         expect_human "malformed config" (run [| "wat" |]);
         expect_human "missing config"
