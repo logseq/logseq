@@ -248,9 +248,9 @@
 (library
  (name logseq_native_entry)
  (wrapped false)
- (modules native_embed bridge native_window)
+ (modules native_embed bridge native_window scroll_raster)
  (library_flags (:include host_link_flags.sexp))
- (libraries logseq_ui_native logseq_native_interaction yojson threads.posix unix lui.store lui.scene lui.host lui.window lui.input lui.ime sdl3 lui.sdl3 lui.ax lui.ax_windows)
+ (libraries logseq_ui_native logseq_native_interaction yojson threads.posix unix lui.raster lui.retained lui.store lui.scene lui.host lui.window lui.input lui.ime sdl3 lui.sdl3 lui.ax lui.ax_windows)
  (foreign_stubs
   (language c)
   (names ocaml_host_stubs host_pdf_stubs host_pdf_export_stubs host_media_windows_stubs)

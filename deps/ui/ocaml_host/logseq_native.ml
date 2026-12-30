@@ -1390,7 +1390,8 @@ let () =
   (* Synchronous page mounts allocate short-lived layout and paint data.
      Give them room to die before the next minor collection. *)
   let gc = Gc.get () in
-  Gc.set { gc with space_overhead = 20;
+  let normal_overhead = 20 in
+  Gc.set { gc with space_overhead = normal_overhead;
                    minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
   let allocation_profile = ref None in
   let allocation_done = ref false in
@@ -1947,7 +1948,9 @@ let () =
   let raster_background_domains () = match cocoa_tiles with
     | Some tiles -> Lui_raster.Tile_renderer.background_domains tiles
     | None -> 0 in
+  let cocoa_scroll = ref 0 in
   let cocoa_renderer tiles =
+    let bands = Native_window.scroll_bands () and previous = Scroll_raster.create () in
     let id = Sdl.get_window_id !win in
     { Lui_host.name = "lui_raster+iosurface";
       Lui_host.render = (fun scene ->
@@ -1955,11 +1958,16 @@ let () =
         let upload_seconds = ref 0. in
         Native_window.software_begin id (scene.Lui_scene.width,scene.height,
           Lui_raster.Tile_renderer.band_height);
-        Lui_raster.Tile_renderer.render ~workers:raster_workers tiles scene ~emit:(fun area image ->
+        let upload = Native_window.scroll_tiles bands id ~width:scene.width ~height:scene.height
+          ~rows:Lui_raster.Tile_renderer.band_height ~dy:!cocoa_scroll in
+        let dy = !cocoa_scroll in
+        cocoa_scroll := 0;
+        let emit y h image =
           let before_upload = perf_s () in
-          Native_window.software_tile id (area.Lui_scene.y0,area.y1-area.y0,
-            image.Lui_raster.Image.stride,image.pix);
-          upload_seconds := !upload_seconds +. (perf_s () -. before_upload));
+          upload (y, h, image.Lui_raster.Image.stride, image.pix);
+          upload_seconds := !upload_seconds +. (perf_s () -. before_upload) in
+        Scroll_raster.render ~workers:raster_workers tiles previous ~dy
+          ~phase:(Native_window.scroll_phase bands) scene ~emit;
         let raster_done = perf_s () in
         Native_window.software_present id;
         let presented = perf_s () in
@@ -3624,29 +3632,33 @@ let () =
     fitting_visibility_changed := Host_interaction.Node_ids.empty;
     changed
   in
-  let translate_scrolled_rects deltas =
+  let translate_scrolled_rects ?moved deltas =
     let refresh_exact root =
       Lui_store.iter_preorder ~root store (fun id ->
         Hashtbl.replace rects id (shifted_rect id))
     in
     List.iter (fun (scroll_id, dx, dy) ->
-      if Lui_store.mem store scroll_id then
-        Lui_store.iter_preorder ~root:scroll_id
-          ~descend:(fun id ->
-            id = scroll_id
-            || not (Lui_store.string_prop_equal store id "position" "fixed"
-                    || Lui_store.string_prop_equal store id "position" "sticky"))
-          store (fun id ->
-            if id = scroll_id then ()
-            else if Lui_store.string_prop_equal store id "position" "fixed" then ()
-            else if Lui_store.string_prop_equal store id "position" "sticky" then
-              refresh_exact id
-            else
-              match Hashtbl.find rects id with
-              | r ->
-                  Hashtbl.replace rects id { r with Lui_scene.x = r.x -. dx; y = r.y -. dy }
-              | exception Not_found ->
-                  Hashtbl.replace rects id (shifted_rect id)))
+      (* The preorder visitor runs before the descent predicate. Read
+         position once, including for leaves that never need descent. *)
+      let descend = ref true in
+      Lui_store.iter_preorder ~root:scroll_id ~descend:(fun _ -> !descend)
+        store (fun id ->
+          descend := true;
+          if id <> scroll_id then
+            match Lui_store.string_prop store id "position" with
+            | Some "fixed" -> descend := false
+            | Some "sticky" -> descend := false; refresh_exact id
+            | _ ->
+                (* New and reflowed nodes receive final layout coordinates below. *)
+                let changed = match moved with
+                  | None -> false
+                  | Some changes -> Hashtbl.mem changes id || Hashtbl.mem rect_edits id in
+                if not changed then
+                  match Hashtbl.find rects id with
+                  | r ->
+                      Hashtbl.replace rects id { r with Lui_scene.x = r.x -. dx; y = r.y -. dy }
+                  | exception Not_found ->
+                      Hashtbl.replace rects id (shifted_rect id)))
       deltas
   in
   let exact_shift_entry = (true, 0., 0.) in
@@ -3722,7 +3734,7 @@ let () =
        | Some moved when not rebuilt && old_scroll <> scroll
                          && deltas_epoch = scroll && Hashtbl.length rects > 0
                          && (match deltas with [_] -> true | _ -> false) ->
-           translate_scrolled_rects deltas;
+           translate_scrolled_rects ~moved deltas;
            let base = fast_shifted_rect_fn () in
            Host_interaction.refresh_changed_rects ~moved ~touched:rect_edits
              ~store ~base ~shift:(fun _ -> 0.,0.) rects
@@ -6601,10 +6613,34 @@ let () =
     | _ -> None
   in
   let vertical_wheel = ref false in
-  let fast_journals = ref false in
+  let fast_scroll = ref false in
+  let last_page_wheel = ref Float.neg_infinity in
+  (* Rapid window turnover promotes rows just before they leave the tree.
+     Allow more headroom for those short-lived rows during a wheel burst,
+     then return to the normal heap target on input or scroll idle. *)
+  let set_fast_scroll fast =
+    if fast <> !fast_scroll then begin
+      fast_scroll := fast;
+      Gc.set { (Gc.get ()) with space_overhead = if fast then 80 else normal_overhead }
+    end in
+  let paint_before_press = ref None in
+  let promote_at x y =
+    let path = lazy (dom_hit_path ~x ~y ()) in
+    let patches = Native_embed.with_entry_lock (fun () ->
+      if Lazy_children.promote_preview ~hit:(fun id -> List.mem id (Lazy.force path))
+      then begin
+        Native_embed.flush ();
+        Native_embed.take_patches_dbg "preview press"
+      end else []) in
+    if patches <> [] then begin
+      apply_patches patches;
+      (* Hit the real link, bullet or editor on the original button down. *)
+      (Option.get !paint_before_press) ()
+    end in
   let swallow_option_text = ref false in
   let handle_input ?key_name input =
     (match input with
+     | Input.Button_down (x, y, _, _, _) -> promote_at x y
      | Input.Key_down (key, mods, _) ->
          swallow_option_text :=
            Host_platform.is_macos
@@ -6628,7 +6664,10 @@ let () =
     (match input with
      | Input.Wheel (_,dy) | Input.Wheel_mods (_,dy,_) when dy <> 0. ->
          vertical_wheel := true
-     | Input.Key_down _ | Input.Button_down _ -> vertical_wheel := false; fast_journals := false
+     | Input.Key_down _ | Input.Button_down _ ->
+         vertical_wheel := false;
+         last_page_wheel := Float.neg_infinity;
+         set_fast_scroll false
      | _ -> ());
     (match input with
      | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
@@ -8706,6 +8745,7 @@ let () =
      geometry-only marks, preserving the retained painter's translation
      fast path. *)
   let note_scroll_geometry_moves () =
+    cocoa_scroll := 0;
     let reached_end = ref false in
     let deltas = ref [] in
     Host_interaction.Node_ids.iter
@@ -8729,11 +8769,19 @@ let () =
             let height = (engine_rect id).h in
             if distance > height *. 0.25 then resume_media := Some (perf_s () +. 0.080);
             if !vertical_wheel && id = main_scroller_id () then begin
+              cocoa_scroll := int_of_float (Float.round dy);
               (* A wheel step clipped by the end of a journal batch can
                  be very short even when the gesture is still fast. *)
               let clipped = snd current >= Ui.scroll_cap ui id in
               if clipped && snd current > snd previous then reached_end := true;
-              fast_journals := Outline_motion.fast_step ~distance ~height ~clipped ~previous:!fast_journals
+              (* Small consecutive wheel steps also consume the preload band.
+                 Keep an isolated step fully interactive. *)
+              let now = perf_s () in
+              let fast = Outline_motion.fast_step ~distance ~height ~clipped ~previous:!fast_scroll in
+              let burst = dy <> 0. && now -. !last_page_wheel < 0.080 in
+              if dy <> 0. then last_page_wheel := now;
+              set_fast_scroll (fast || (burst && Native_embed.with_entry_lock (fun () ->
+                match Runtime.route () with Model.Page _ -> true | _ -> false)))
             end;
             Lui_host.note_paint host id;
             if abs_float dx >= 1. || abs_float dy >= 1. then begin
@@ -8787,6 +8835,46 @@ let () =
         true
       end
   in
+  let update_outline_windows ~before_paint ~at_end ~pinned =
+    let reveal_actions = ref [] in
+    let patches = Native_embed.with_entry_lock (fun () ->
+      let scroll = Lui_store.find_identifier store "main-content-container" in
+      let top = match scroll with
+        | Some id -> (engine_rect id).Lui_scene.y /. !scale_cell
+        | None -> 0. in
+      let fast = !fast_scroll && (match Runtime.route () with
+        | Model.Home | Model.Journals -> true
+        | Model.Page _ -> !input_buttons = 0 && not (Ui.drag_active ui) && !read_selection = None
+        | _ -> false) in
+      let in_scroll node = Option.exists (fun id -> vertical_scroll_ancestor node = id) scroll in
+      let height = float !win_h in
+      let rect_of id = Option.map (fun (r : Lui_scene.rect) ->
+        r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
+        (shifted_layout_rect id) in
+      let uncovered (view : Lazy_children.window_view) =
+        let node = view.root () in
+        in_scroll node && Option.exists (fun (y, _, _) -> view.uncovered ~top ~height ~y)
+          (rect_of node) in
+      if not before_paint || (fast && List.exists uncovered !Lazy_children.windows) then begin
+        Lazy_children.update_windows ~at_end ~fast ~in_scroll ~height ~top ~pinned
+          ~anchor:(fun target -> Option.iter (fun id ->
+            let node, anchor = match target with
+              | `Row row -> row, `Row (engine_rect row).Lui_scene.y
+              | `End list -> list, `End (Ui.scroll_offset ui id) in
+            (* A background pane also measures rows during this pass. *)
+            if vertical_scroll_ancestor node = id then
+              outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
+          ~rect_of
+          ~reveal:(fun target ->
+            let actions = Host_requests.scroll_into_view ~rect_of:shifted_rect ui store target in
+            reveal_actions := List.rev_append actions !reveal_actions) ();
+        if before_paint then begin
+          Native_embed.flush ();
+          Native_embed.take_patches_dbg "page jump"
+        end else []
+      end else []) in
+    if patches <> [] then apply_patches patches;
+    apply_actions (List.rev !reveal_actions) in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -8820,6 +8908,10 @@ let () =
         outline_scroll_anchor := Some (scroll, scroll, !scale_cell, `End (Ui.scroll_offset ui scroll))
       end;
       apply_patches patches in
+    (* A wheel burst can cross the entire preload band. Bring the
+       destination into the scene before submitting the translated frame. *)
+    if !fast_scroll && !cocoa_scroll <> 0 then
+      update_outline_windows ~before_paint:true ~at_end ~pinned:(Hashtbl.mem (viewport_pins ()));
     if Virt_list.has_view_rows () then sync_view_rows ();
     vertical_wheel := false;
     incr webview_overlay_epoch;
@@ -8891,31 +8983,11 @@ let () =
     if !resume_media = None then Host_images.sync_visible images store;
     let pinned = Hashtbl.mem (viewport_pins ()) in
     fire_viewport_events ~pinned;
-    let reveal_actions = ref [] in
-    Native_embed.with_entry_lock (fun () ->
-      let scroll = Lui_store.find_identifier store "main-content-container" in
-      let top = match scroll with
-        | Some id -> (engine_rect id).Lui_scene.y /. !scale_cell
-        | None -> 0. in
-      let fast = !fast_journals && (match Runtime.route () with
-        | Model.Home | Model.Journals -> true
-        | _ -> false) in
-      Lazy_children.update_windows ~at_end ~fast ~height:(float !win_h) ~top ~pinned
-        ~anchor:(fun target -> Option.iter (fun id ->
-          let node, anchor = match target with
-            | `Row row -> row, `Row (engine_rect row).Lui_scene.y
-            | `End list -> list, `End (Ui.scroll_offset ui id) in
-          (* A background pane also measures rows during this pass. *)
-          if vertical_scroll_ancestor node = id then
-            outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
-        ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
-          r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
-          (shifted_layout_rect id))
-        ~reveal:(fun target ->
-          let actions = Host_requests.scroll_into_view ~rect_of:shifted_rect ui store target in
-          reveal_actions := List.rev_append actions !reveal_actions) ());
-    apply_actions (List.rev !reveal_actions);
-    refresh_cursor ();
+    update_outline_windows ~before_paint:false ~at_end ~pinned;
+    (* Keep physical pointer events live. Replaying a stationary pointer
+       against each passing row builds hover overlays that immediately expire.
+       The scroll idle repaint refreshes the final target. *)
+    if not (!fast_scroll && hover_rehit_idle ()) then refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
@@ -9011,6 +9083,7 @@ let () =
           !frame (model.phase = Model.Ready) journals blocks
           (List.length (Lui_host.scene host).Lui_scene.ops)))
   in
+  paint_before_press := Some paint_frame;
   let repaint_exposed () =
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
@@ -9582,8 +9655,8 @@ let () =
       | Some _ ->
           resume_embeds := None;
           if Virt_list.has_view_rows () then host_req_repaint := true;
-          if !fast_journals then begin
-            fast_journals := false;
+          if !fast_scroll then begin
+            set_fast_scroll false;
             host_req_repaint := true
           end;
           if Host_webviews.count webviews > 0 then host_req_repaint := true;
@@ -9768,7 +9841,7 @@ let () =
     (* Pre-link the code editor plugin once during the first quiet window
        after boot so scrolling past the first code block never stalls. *)
     if not !code_editor_warmed && not (dirty || present_interaction || pane_motion)
-       && not !fast_journals && !frame >= 2 && now -. !last_busy >= 0.08 then begin
+       && not !fast_scroll && !frame >= 2 && now -. !last_busy >= 0.08 then begin
       let ready = Native_embed.with_entry_lock (fun () ->
         Option.exists (fun app ->
           let model : Model.t = Lui_app.model app in
@@ -9870,7 +9943,10 @@ let () =
           (* A rendered input frame may have missed a busy Metal submission.
              Retry it promptly once the backend can accept the scene. *)
           let timeout =
-            if can_present && pending_input_presentation () then 1
+            (* Cocoa scroll work arrives from both SDL and the app mailbox.
+               Bound the wait during a wheel burst while preserving the
+               deadline for unsolicited paints and the normal idle sleep. *)
+            if (use_cocoa && !fast_scroll) || (can_present && pending_input_presentation ()) then 1
             else max 1 (int_of_float (ceil (remaining *. 1000.))) in
           ignore (wait_event_timeout timeout)
         end

@@ -482,10 +482,16 @@ let () =
     [ CreateExtension (1, "logseq-span", "")
     ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
     ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "short")
-    ; InsertChild (1, 2, 0); CreateNode (3, Text) ];
+    ; InsertChild (1, 2, 0); CreateNode (3, Text)
+    ; CreateNode (6, Column); InsertChild (6, 1, 0) ];
   let first = measure engine in
-  apply 2 [ SetProp (3, TextValue, StringValue "unrelated") ];
+  (* Evict shared shapes as a long scroll can. A retained row should
+     still have its measured geometry when a sibling enters the window. *)
+  Host_platform.Text.Cache.clear engine.layouts;
+  apply 2 [ SetProp (3, TextValue, StringValue "unrelated"); InsertChild (6, 3, 1) ];
   check "An unrelated patch reuses the cached text flow" (first == measure engine);
+  check "Mounting a sibling must not reshape a measured row"
+    (Host_platform.Text.Cache.length engine.layouts = 0);
   apply 3 [ SetProp (2, TextValue, StringValue "a long label that wraps across multiple lines") ];
   let wrapped = measure engine in
   check "Child text changes refresh wrapped geometry"
@@ -504,7 +510,21 @@ let () =
     (Option.is_some (Text_engine.text_flow engine 4 160.));
   apply 6 [RemoveProp (4, DataAttrs)];
   check "Removing formatting retires the shared row layout"
-    (Option.is_none (Text_engine.text_flow engine 4 160.))
+    (Option.is_none (Text_engine.text_flow engine 4 160.));
+  apply 7 [SetProp (6, LineHeight, StringValue "48px")];
+  let taller = measure engine in
+  check "An inherited line height changes the retained row and matches a fresh layout"
+    (taller.flow_height > resized.flow_height && taller = measure (create ()));
+  apply 8 [RemoveProp (6, LineHeight)];
+  check "Removing an inherited line height restores natural geometry"
+    (measure engine = resized);
+  apply 9 [CreateExtension (7, "logseq-span", "");
+           SetExtensionProp (7, "style-class", StringValue "property-value-title");
+           CreateNode (8, Text); SetProp (8, TextValue, StringValue "Next row");
+           InsertChild (7, 8, 0); InsertChild (6, 7, 1)];
+  let next = Text_engine.text_flow engine 7 160. in
+  check "A new styled sibling participates in flow layout on its first frame"
+    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.)
 
 let () =
   let verify label patch =
@@ -557,12 +577,21 @@ let () =
     ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (3, 4, 0) ];
   let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
     ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let intrinsic = Option.get (Text_engine.text_flow engine 1 Float.nan) in
+  let placed = Option.get (Text_engine.text_flow engine 1 0.) in
+  check "An intrinsic title probe measures unwrapped text without populating hit targets"
+    (intrinsic.flow_width = placed.flow_width && intrinsic.flow_height = placed.flow_height
+     && intrinsic.flow_rects = [] && List.mem_assoc 3 placed.flow_rects);
+  check "An unbounded placement keeps its link geometry after another intrinsic probe"
+    (Option.get (Text_engine.text_flow engine 1 Float.nan) == intrinsic
+     && Option.get (Text_engine.text_flow engine 1 0.) == placed);
   let _, layout = Option.get (Text_engine.shaped_flow engine 1 205.) in
   let editor = Lui_text.layout ~line_height:24. layout.lay_base prefix in
   Array.iter (fun (line : Lui_text.line_layout) ->
     check "Wrapped reference titles and their editor share the same baseline within each line"
       (abs_float (line.ll_baseline -. line.ll_top -. editor.lay_lines.(0).ll_baseline) < 0.01))
     layout.lay_lines;
+  Lui_text.Cache.clear engine.layouts;
   check "Reusing a title layout avoids rebuilding line geometry during paint"
     (snd (Option.get (Text_engine.shaped_flow engine 1 205.)) == layout);
   check "Changing the available width recomputes wrapped title geometry"
@@ -7645,6 +7674,7 @@ let () = with_test_entry (fun () ->
   let key id = Option.value (P.key_for_uuid projection ~scope:"main" ~uuid:(uuid id))
     ~default:(uuid id) in
   let estimates = ref 0 and first_row_estimates = ref 0 in
+  let row_updates = ref 0 in
   let source = ref None and request = ref None and page_requests = ref 0 in
   let registrations = List.length !Lazy_children.windows in
   let module Props = Properties_state in
@@ -7670,7 +7700,12 @@ let () = with_test_entry (fun () ->
         ~on_window_target:(fun _ reveal -> request := Some reveal)
         ~on_end:(fun () -> incr page_requests)
         ~mount:(fun ~measured:_ row ->
-          Lui_elements.column ~key:(P.key (Signal.get row)) ~height:40 [])
+          Lui_elements.scoped (fun ctx ->
+            let id = P.key (Signal.get row) in
+            if id = key 2 then
+              ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false row
+                (fun _ -> incr row_updates)));
+            Lui_elements.column ~key:id ~height:40 []))
         (Signal.value items)) in
   let previous_flush = !Runtime.app_flush in
   let previous_schedule = !Runtime.schedule_flush in
@@ -7708,6 +7743,7 @@ let () = with_test_entry (fun () ->
       estimates := 0;
       keep := row 2;
       let pinned = Option.get !keep in
+      row_updates := 0;
       let reveal = Option.get !request in
       check "The outline must reject a reveal for a missing key" (not (reveal (key 6000)));
       check "A cold row must accept a reveal before it has a native node" (reveal (key 500));
@@ -7716,6 +7752,8 @@ let () = with_test_entry (fun () ->
       update (); update ();
       check "A cold reveal must complete once and retain any physically pinned row"
         (!reveals = 1 && !offset > 10000. && row 500 <> None && row 2 = Some pinned);
+      check "Moving the window does not republish an unchanged pinned row"
+        (!row_updates = 0);
       check "A cold jump in an outline with over 64 chunks must reuse distant estimates"
         (!estimates < 1000);
       first_row_estimates := 0;
@@ -7850,6 +7888,99 @@ let () = with_test_entry (fun () ->
   check "Disposing the outline must release its viewport registration"
     (List.length !Lazy_children.windows = registrations);
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
+
+let () = with_test_entry (fun () ->
+  let module P = Outliner_projection in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let summary = Option.get (Decode.page_of_summary
+    (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "page";
+               Wire.Keyword "block/title", Wire.String "Page"])) in
+  let page = {summary with Model.page_blocks = List.init 200 (fun i ->
+    Model.empty_block ~uuid:(string_of_int i) ~title:(string_of_int i) ~is_page:false)} in
+  let project ?previous page = P.create ?previous ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:Editor_state.children_of
+      [{P.section_key="page"; repository=Some "test"; scope="main"; page; is_last=true}] in
+  let projection = project page in
+  let source = ref None in
+  let label prefix = function
+    | P.Block {block; _} -> Lui_elements.text ~value:(prefix ^ block.block_title) []
+    | _ -> Lui_elements.text ~value:"Boundary" [] in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let rows = Signal.state ctx.ui_scheduler projection in
+      source := Some rows;
+      Lazy_children.window_rows
+        ~can_preview_page:(function P.Block {block; _} -> block.block_title <> "101" && block.block_title <> "125" | _ -> false)
+        ~preview_row:(fun item _ -> label "Preview " item)
+        ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
+        ~active_key:(Signal.constant ctx.ui_scheduler None)
+        ~on_window_target:(fun _ _ -> ()) ~on_end:ignore
+        ~mount:(fun ~measured:_ row -> label "Row " (Signal.get row))
+        (Signal.value rows)) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let root = List.hd (Lui_store.root_ids store) in
+    let find text = List.find_opt (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+    let position = ref (-3200.) in
+    let update fast =
+      Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun _ -> false)
+        ~rect_of:(fun id ->
+          if id = root then Some (!position, 600., 6400.)
+          else if Some id = find "Row 102" then Some (96., 600., 56.)
+          else None)
+        ~reveal:ignore ();
+      flush () in
+    update true;
+    let view = List.find (fun (view : Lazy_children.window_view) -> view.root () = root)
+      !Lazy_children.windows in
+    let uncovered y = view.uncovered ~top:0. ~height:420. ~y in
+    check "A wheel jump beyond either preload edge needs a window update before paint"
+      (not (uncovered (-3200.)) && uncovered (-4100.) && uncovered (-2300.));
+    let target = Option.get (find "Preview 102") in
+    check "Rows requiring controls remain interactive during a page fling"
+      (find "Row 101" <> None && find "Row 102" = None);
+    check "A press outside a preview leaves the window alone"
+      (not (Lazy_children.promote_preview ~hit:((=) root)));
+    check "A press on a preview selects the corresponding row"
+      (Lazy_children.promote_preview ~hit:((=) target));
+    flush ();
+    check "Only the pressed preview becomes interactive before settling"
+      (find "Row 102" <> None && find "Preview 102" = None && find "Preview 103" <> None);
+    let edited = {page with page_blocks = List.map (fun (block : Model.block) ->
+      if block.block_uuid = Some "104" then {block with block_title="Edited"} else block)
+        page.page_blocks} in
+    check "The edit starts on a preview" (find "Preview 104" <> None);
+    Signal.set (Option.get !source) (project ~previous:projection edited);
+    flush ();
+    check "An edit with the same key replaces only the stale preview during a fling"
+      (find "Preview 104" = None && find "Row Edited" <> None && find "Preview 103" <> None);
+    for _ = 1 to 8 do update false done;
+    check "Settling replaces the remaining page previews with live rows"
+      (find "Row 103" <> None && find "Preview 103" = None);
+    check "The prepared tail covers only a contiguous run before the next interactive row"
+      (find "Preview 120" <> None && find "Preview 125" = None && find "Row 125" = None
+       && find "Preview 126" = None && not (uncovered (-3500.)) && uncovered (-3650.));
+    position := -3650.;
+    update true;
+    check "A jump through the end of the prepared tail mounts the required controls"
+      (find "Row 125" <> None && find "Preview 126" <> None);
+    position := -4800.;
+    for _ = 1 to 8 do update false done;
+    check "A uniform window does not extend its preload with previews"
+      (find "Preview 168" = None && find "Row 168" = None);
+    for _ = 1 to 5 do
+      position := !position -. 24.;
+      update true
+    done;
+    check "Small steps into a uniform window keep new rows interactive"
+      (find "Row 168" <> None && find "Preview 168" = None)))
 
 let () = with_test_entry (fun () ->
   let module P = Outliner_projection in

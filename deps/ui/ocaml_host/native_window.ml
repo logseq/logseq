@@ -31,6 +31,58 @@ external set_metal_layer_style : int -> float -> int * int * int * int -> unit
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"
 external software_begin : int -> int * int * int -> unit = "logseq_native_software_begin"
 external software_tile : int -> int * int * int * bytes -> unit = "logseq_native_software_tile"
+external software_shift : int -> int -> int = "logseq_native_software_shift"
+
+type scroll_bands = { mutable phase : int; mutable spare : bytes list }
+let scroll_phase state = state.phase
+let scroll_bands () = { phase = 0; spare = [] }
+
+(* Raster workers deliver borrowed, screen-aligned tiles in arbitrary order.
+   Join fragments only until a document-aligned band is complete. An
+   aligned crop can upload directly from the borrowed staging pixels. *)
+let scroll_tiles state id ~width ~height ~rows ~dy =
+  if dy = 0 && state.phase = 0 then software_tile id
+  else begin
+    let phase = software_shift id dy in
+    state.phase <- phase;
+    if phase = 0 then software_tile id
+    else
+      let last = (height - 1) / rows in
+      let pending = Array.make (last + 1) None in
+      let capacity = width * 4 * rows in
+      let take size =
+        if size > capacity then Bytes.create size
+        else match state.spare with
+          | b :: rest when Bytes.length b = capacity -> state.spare <- rest; b
+          | _ -> state.spare <- []; Bytes.create capacity
+      in
+      fun (y, h, stride, pixels) ->
+        let rec copy start =
+          let index = min last ((start + phase) / rows) in
+          let top = max 0 (index * rows - phase) in
+          let bottom = if index = last then height else (index + 1) * rows - phase in
+          if start = y && y = top && y + h = bottom then
+            software_tile id (y, h, stride, pixels)
+          else begin
+            let stop = min (y + h) bottom in
+            let size = (bottom - top) * stride in
+            let buffer, filled = match pending.(index) with
+              | Some entry -> entry
+              | None -> take size, 0 in
+            let length = (stop - start) * stride in
+            Bytes.blit pixels ((start - y) * stride) buffer ((start - top) * stride) length;
+            if filled + length = size then begin
+              software_tile id (top, bottom - top, stride, buffer);
+              pending.(index) <- None;
+              if Bytes.length buffer = capacity && List.length state.spare < 4 then
+                state.spare <- buffer :: state.spare
+            end else pending.(index) <- Some (buffer, filled + length);
+            if stop < y + h then copy stop
+          end
+        in
+        copy y
+  end
+
 external software_present : int -> unit = "logseq_native_software_present"
 external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
