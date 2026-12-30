@@ -2504,10 +2504,9 @@ let markdown_image s i =
   if Str_util.starts_at s i "![" then
     match find_sub s (i + 2) "](" with
     | j when j >= i + 2 -> (
-        match find_sub s (j + 2) ")" with
-        | k when k > j + 2 ->
+        match Str_util.markdown_destination s (j + 2) with
+        | Some (src, k) when src <> "" ->
             let alt = sub s (i + 2) (j - i - 2) in
-            let src = sub s (j + 2) (k - j - 2) in
             (* mldoc image metadata suffix {:height h :width w} — consumed
                (never literal) and used to reserve the box before load *)
             let meta, after =
@@ -2692,13 +2691,13 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
      | _ -> None)
   else
     match find (i + 1) "](" with
-    | j when j > i + 1 -> (
-        match find (j + 2) ")" with
-        | k when k > j + 2 ->
+    | j when j > i + 1 && find (j + 2) ")" >= 0 -> (
+        match Str_util.markdown_destination s (j + 2) with
+        | Some (url, k) when url <> "" ->
             let label = sub s (i + 1) (j - i - 1) in
-            let url = sub s (j + 2) (k - j - 2) in
             let page_ref_target =
-              let target_url = String.trim url in
+              let raw = sub s (j + 2) (k - j - 2) in
+              let target_url = String.trim raw in
               let len = String.length target_url in
               if len > 4 && Str_util.starts_at target_url 0 "[["
                  && Str_util.ends_with target_url "]]"
@@ -2706,7 +2705,7 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
                 let target = String.trim (String.sub target_url 2 (len - 4)) in
                 if target = "" then None
                 else
-                  let target_start = j + 2 + find_sub url 0 target_url - i in
+                  let target_start = j + 2 + find_sub raw 0 target_url - i in
                   Some (target, target_start, target_start + len)
               else None
             in

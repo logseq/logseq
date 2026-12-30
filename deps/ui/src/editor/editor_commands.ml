@@ -982,7 +982,7 @@ let submit_link p =
   let bang = if image then "!" else "" in
   let nv, caret =
     insert_at_trigger p
-      (bang ^ "[" ^ label ^ "](" ^ url ^ ")")
+      (bang ^ Str_util.markdown_link ~label url)
   in
   Ops.schedule_save p.uuid nv;
   close_popup p ~focus_caret:caret
