@@ -183,9 +183,13 @@
 (deftest pasted-nested-ref-keeps-resolved-descendants-without-a-middle-page
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
-        [_ inner] (outliner-page/create! conn "C" {})
-        [_ outer] (outliner-page/create! conn (str "A [[B [[" inner "]]]]") {})]
-    (check-pasted-ref @conn "[[A [[B [[C]]]]]]" outer)))
+        [_ inner] (outliner-page/create! conn "First/C" {:split-namespace? true})
+        [_ outer] (outliner-page/create! conn (str "A [[B [[" inner "]]]]") {})
+        text "[[A [[B [[C]]]]]]"]
+    (check-pasted-ref @conn text outer)
+    (outliner-page/create! conn "Second/C" {:split-namespace? true})
+    (let [after (check-pasted-ref @conn text outer)]
+      (is (empty? (page-uuids-named after "A [[B [[C]]]]"))))))
 
 (deftest insert-blocks-reuses-page-created-after-reference-parsing
   (let [conn (db-test/create-conn-with-blocks

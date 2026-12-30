@@ -329,37 +329,51 @@
   (let [datom (first (d/seek-datoms db :avet :block/name prefix))]
     (and (= :block/name (:a datom)) (string/starts-with? (:v datom) prefix))))
 
+(defn- open-nested-ref
+  "A nested title can start a standalone page or be stored inline in any ancestor."
+  [db {:keys [names starts]}]
+  (let [inline (for [start starts
+                     name' names
+                     :let [prefix (str start name' page-ref/left-brackets)]
+                     :when (stored-name-prefix? db prefix)]
+                 prefix)]
+    {:literal "" :names [""] :starts (into [""] inline)}))
+
 (defn- append-nested-ref
-  [db [text prefixes] [literal names]]
+  [db parent {:keys [literal names]}]
   (let [titles (distinct (cons literal names))
         pages (mapcat #(nested-page-matches db %) titles)
-        ids (map :block/uuid (or (seq (remove ldb/recycled? pages)) pages))
-        children (or (seq ids) titles)
-        ;; Prune ambiguous siblings before multiplying the next set of names.
-        candidates (for [prefix prefixes
+        children (concat (map :block/uuid (remove ldb/recycled? pages))
+                         (map :block/uuid (filter ldb/recycled? pages))
+                         titles)
+        candidates (for [prefix (:names parent)
                          child children
                          :let [name' (str prefix (page-ref/->page-ref child))]
-                         :when (or (not (next children)) (stored-name-prefix? db name'))]
+                         :when (some #(stored-name-prefix? db (str % name')) (:starts parent))]
                      name')]
-    [(str text (page-ref/->page-ref literal)) (vec candidates)]))
+    (-> parent
+        (update :literal str (page-ref/->page-ref literal))
+        (assoc :names (vec (distinct candidates))))))
 
 (defn- nested-ref-names
   "Keep the literal title and possible stored names until the enclosing page matches."
   [db page-name]
-  (let [empty-frame ["" [""]]
-        step (fn [stack part]
+  (let [step (fn [stack part]
                (cond
-                 (= part page-ref/left-brackets) (conj stack empty-frame)
+                 (= part page-ref/left-brackets) (conj stack (open-nested-ref db (peek stack)))
                  (= part page-ref/right-brackets)
                  (if (= 1 (count stack))
                    (reduced nil)
                    (let [parent (pop stack)]
                      (conj (pop parent) (append-nested-ref db (peek parent) (peek stack)))))
                  :else
-                 (let [[text names] (peek stack)]
-                   (conj (pop stack) [(str text part) (mapv #(str % part) names)]))))
-        stack (reduce step [empty-frame] (string/split page-name #"(\[\[|\]\])"))]
-    (when (= 1 (count stack)) (second (peek stack)))))
+                 (let [frame (-> (peek stack)
+                                 (update :literal str part)
+                                 (update :names #(mapv (fn [s] (str s part)) %)))]
+                   (conj (pop stack) frame))))
+        stack (reduce step [{:literal "" :names [""] :starts [""]}]
+                      (string/split page-name #"(\[\[|\]\])"))]
+    (when (= 1 (count stack)) (:names (peek stack)))))
 
 (defn- existing-ref-page
   [db page-name]
