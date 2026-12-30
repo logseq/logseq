@@ -955,6 +955,46 @@ let pending_activation context ctx ident value_uuid activate =
        && take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid
     then activate ()
 
+let table_reference_label context title =
+  let ranges text =
+    let protected = Title_refs.source_ranges text in
+    let rec code start acc =
+      match String.index_from_opt text start '`' with
+      | None -> acc
+      | Some i when Title_refs.in_source protected i -> code (i + 1) acc
+      | Some i ->
+          match String.index_from_opt text (i + 1) '`' with
+          | None -> acc
+          | Some j -> code (j + 1) ((i, j + 1) :: acc) in
+    code 0 protected in
+  let references text =
+    let refs, _, _ = Title_refs.scan_title ~ranges text in
+    List.filter W.is_uuid_string refs in
+  match references title with
+  | [] -> None
+  | ids ->
+      let label = Signal.state context.Lui_ui.ui_scheduler title in
+      let seen = Hashtbl.create 4 and entries = ref [] in
+      (* Reuse the inline renderer's batched metadata pulls. Bound fan-out and
+         follow each target once, even when blocks refer back to one another. *)
+      let rec visit uuid =
+        if Hashtbl.length seen < 128 && not (Hashtbl.mem seen uuid) then begin
+          Hashtbl.add seen uuid ();
+          let meta = Render_inline.uuid_meta_state context uuid
+              ~fallback:(Render_inline.plain_ref_meta "" false false) () in
+          let update (target : Render_inline.ref_meta) =
+            if target.title <> "" && not (Str_util.contains_ci target.title "{{cloze") then begin
+              let name = Render_inline.first_line target.title in
+              entries := (W.Uuid uuid, W.String name) :: !entries;
+              Signal.set label (Title_refs.breadcrumb_display ~ranges ~refs:(Some (W.Map !entries)) title);
+              if String.contains name '[' then List.iter visit (references name)
+            end in
+          ignore (Signal.own context.ui_scope
+            (Signal.subscribe ~emit_initial:true (Signal.value meta) update))
+        end in
+      List.iter visit ids;
+      Some (Signal.value label)
+
 let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
@@ -1036,11 +1076,15 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                | Some block -> !block.Model.block_title
                | None -> initial in
              let content =
-               if title <> "" then
+               if title <> "" then scoped (fun preview ->
                    (* Cloze answers are hidden visually; never expose the raw
                       answer as the button's accessible label. *)
-                   let label =
-                     if contains_substring title "{{cloze" then None else Some title in
+                   let label, label_signal =
+                     if Str_util.contains_ci title "{{cloze" then None, None
+                     else match if compact && String.contains title '[' then
+                         table_reference_label preview title else None with
+                       | Some _ as resolved -> None, resolved
+                       | None -> Some title, None in
                    let content =
                      match Render_inline.plain_text ~allow_newlines:true title with
                      | Some value when compact ->
@@ -1061,7 +1105,8 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                       Ui_components.Prop.hover_background "transparent";
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
-                     (Ui_components.button ?label ?tooltip:(if compact then label else None)
+                     (Ui_components.button ?label ?label_signal ?tooltip_signal:label_signal
+                        ?tooltip:(if compact then label else None)
                         ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
@@ -1069,7 +1114,7 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
                         ((if D.row_type row = "url" then url_warning title else [])
-                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ]))
+                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ])))
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -1834,6 +1879,11 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
+        else if table_view && not (D.row_many row) then
+          let display = (if class_p then "#" else "") ^ title in
+          Ui_components.button ~variant:`secondary ~size:`sm ~text:"" ~label:display
+            ~min_width:0 ~tooltip:display ~on_press_detail:note_press ~on_press:navigate
+            ~data_attrs:menu_attrs [text ~value:display ~min_width:0 ~truncate:true []]
         else if table_view then
           link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
             ~text:((if class_p then "#" else "") ^ title)
@@ -1853,7 +1903,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     | chip :: rest ->
         chip :: box ~opacity:0.5 ~margin_left:(-4) [text ~value:"," []] :: separated rest
   in
-  if table_view then table_ref_values chips
+  if table_view && D.row_many row then table_ref_values chips
   else if D.row_many row && D.row_type row <> "asset" then separated chips
   else chips
 
@@ -2498,7 +2548,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () = open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row in
   let positioned_node = positioned && D.row_type row = "node" in
-  let chips = ref_chips ~asset_panel ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
+  let chips = ref_chips ~asset_panel ~table_view ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill || positioned_node then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
   let picker_button =
@@ -2539,6 +2589,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
         ?style_class:(if many || chips = [] then Some "pdf-export-exclude" else None)
         ~label:(I18n.t "property/select-property-placeholder")
         ~main:`start ~min_height:24 ~min_width:24
+        ?padding_horizontal:(if table_view then Some 0 else None)
         ~on_press:(fun _ -> activate ())
         (if many || chips = [] then [] else chips)
   in
