@@ -271,13 +271,13 @@ let test_unicode_graph_lifecycle () =
       check "save and reopen preserves both page targets"
         (read (repo "refs") = Some ("[[" ^ a ^ "]] [[" ^ b ^ "]]"));
       write spaced "一😀";
-      write escaped "二é";
+      write escaped ("二" ^ (Db_test_util.unicode_sample "e_nfd"));
       check "reopen preserves the original title" (read spaced = Some "一😀");
       ignore (invoke "thread-api/unsafe-unlink-db"
                 [Wire.String spaced; Wire.Map [kw "broadcast?", Wire.Bool true]]);
       check "deleted graph directory is gone" (not (Sys.file_exists (Endpoint_lifecycle.db_dir spaced)));
       check "recreated graph starts empty" (read spaced = None);
-      check "the other graph keeps its exact decomposed text" (read escaped = Some "二é"))
+      check "the other graph keeps its exact decomposed text" (read escaped = Some ("二" ^ (Db_test_util.unicode_sample "e_nfd"))))
 
 let test_delete_graph_directory () =
   with_repo_env (fun () ->

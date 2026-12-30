@@ -25,6 +25,7 @@
   "yosh": "𠮷",
   "han": "中",
   "chinese": "中文",
+  "wen_grin": "文😀",
   "han_grin": "中😀",
   "han_grin_nfd": "中😀é",
   "grin_nfd": "😀é",
@@ -112,5 +113,8 @@
   "face_pair": "😁🌀",
   "roadmap": "路线图😀",
   "han_grin_email": "😀中@é.文",
-  "masked_email": "😀*@*.文"
+  "masked_email": "😀*@*.文",
+  "app_books": "书籍📗",
+  "app_selection": "A😀中文 selection",
+  "app_wireless": "无线😀"
 }

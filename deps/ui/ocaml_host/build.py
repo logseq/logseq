@@ -2,6 +2,7 @@
 """Build the experimental self-drawn OCaml desktop application."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -367,8 +368,10 @@ def windows_webp_dir():
     return sdk
 
 
-def dune_build(project, targets, environment, build_dir):
+def dune_build(project, targets, environment, build_dir, jobs=None):
     arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
+    if jobs is not None:
+        arguments.extend(["-j", str(jobs)])
     if build_dir is not None:
         arguments.extend(["--build-dir", build_dir])
     run(*arguments, *targets, cwd=project, env=environment)
@@ -416,7 +419,34 @@ def generate_build_metadata(environment):
         env=environment)
 
 
-def build(output, lui_source=None, build_root=None, identity=None, extra_host_targets=()):
+def build_targets(build_root, environment, host_target, extra_host_targets, parallel):
+    worker_environment = environment.copy()
+
+    def worker():
+        # Leave capacity for the host while the SQLite amalgamation compiles.
+        return dune_build(ROOT / "deps/db-worker", ["bin/main.exe"], worker_environment,
+                          build_root / "db" if build_root is not None else None,
+                          jobs=2 if parallel else None)
+
+    def host():
+        if sys.platform == "darwin":
+            environment["LOGSEQ_MACOS_FONTS"] = "resources"
+        originals = materialize_windows_symlink_placeholders()
+        try:
+            return dune_build(HERE.parent, [host_target, *extra_host_targets], environment,
+                              build_root / "ui" if build_root is not None else None)
+        finally:
+            restore_windows_symlink_placeholders(originals)
+
+    if not parallel:
+        return worker(), host()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(worker)
+        host_build = host()
+        return pending.result(), host_build
+
+
+def build(output, lui_source=None, build_root=None, identity=None, extra_host_targets=(), parallel=False):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
     if identity and sys.platform != "darwin":
@@ -443,18 +473,13 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
         libraries = lui_build / "install/default/lib"
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
-    run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
-    worker_build = dune_build(ROOT / "deps/db-worker", ["bin/main.exe"], build_environment,
-                              build_root / "db" if build_root is not None else None)
+    host_library = run("opam", "exec", "--", "ocamlfind", "query", "lui.host",
+                       env=build_environment, stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(host_library)
+    if lui_source is not None and not (libraries / "lui/host").samefile(host_library):
+        raise RuntimeError(f"Expected lui.host from {libraries}, found {host_library}")
     host_target = "ocaml_host/logseq_native.so" if sys.platform == "darwin" else "ocaml_host/logseq_native.exe"
-    if sys.platform == "darwin":
-        build_environment["LOGSEQ_MACOS_FONTS"] = "resources"
-    symlink_originals = materialize_windows_symlink_placeholders()
-    try:
-        host_build = dune_build(HERE.parent, [host_target, *extra_host_targets], build_environment,
-                                build_root / "ui" if build_root is not None else None)
-    finally:
-        restore_windows_symlink_placeholders(symlink_originals)
+    worker_build, host_build = build_targets(build_root, build_environment, host_target, extra_host_targets, parallel)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / ("LogseqNative.app" if sys.platform == "darwin" else "logseq-native")
@@ -629,6 +654,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
     parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
+    parser.add_argument("--parallel", action="store_true", help="Build the database worker and host concurrently")
     parser.add_argument("--host-target", action="append", default=[],
                         help="Build an additional UI target in the native host invocation")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
@@ -641,7 +667,7 @@ def main():
         print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
         return
     build(options.output, options.lui_source, options.build_root, identity=options.identity,
-          extra_host_targets=options.host_target)
+          extra_host_targets=options.host_target, parallel=options.parallel)
 
 
 if __name__ == "__main__":

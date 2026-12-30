@@ -31,6 +31,7 @@ val create_repo : string -> repo
 val string_of_graph : graph -> string
 val string_of_repo : repo -> string
 val non_empty : string -> string option
+val parse_nonnegative_int64 : min:int64 -> max:int64 -> string -> int64 option
 val is_uuid_string : string -> bool
 val shell_of_string : string -> shell option
 val string_of_owner_source : owner_source -> string

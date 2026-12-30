@@ -2464,7 +2464,7 @@ let () =
               CreateNode (3, Button);
               InsertChild (1, 2, 0);
               InsertChild (1, 3, 1);
-              SetProp (2, TextValue, StringValue "A中😀B");
+              SetProp (2, TextValue, StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
               SetProp (2, FontSize, StringValue "14px");
               SetProp (2, LineHeight, StringValue "20px");
               SetProp (2, PaddingHorizontal, IntValue 12);
@@ -15831,7 +15831,7 @@ let () = with_test_entry (fun () ->
   let first x k = List.hd (Wire.elems (Option.get (Wire.get x k))) in
   let block = first (first data "pages-and-blocks") "blocks" in
   check "Native Roam JSON preserves escaped Unicode and the next character"
-    (Wire.map_get_string block "block/title" = Some "中😀x"))
+    (Wire.map_get_string block "block/title" = Some (U.han_grin ^ "x")))
 
 let () =
   let parse = Workflowy_opml.parse ~filename:"Notes.opml" in
@@ -15841,7 +15841,7 @@ let () =
   check "Native OPML uses the file stem for a missing head"
     (Wire.map_get_string (Option.get (Wire.get page "page")) "block/title" = Some "Notes");
   check "Native OPML decodes entities and Unicode"
-    (Wire.map_get_string (first page "blocks") "block/title" = Some "中😀\nA & B");
+    (Wire.map_get_string (first page "blocks") "block/title" = Some (U.han_grin ^ "\nA & B"));
   List.iter (fun xml ->
       check "Invalid OPML must fail before graph creation"
         (try ignore (parse xml); false with Invalid_argument _ -> true))
@@ -16680,7 +16680,7 @@ let () =
      "test@example.com","t***@*******.**m";
      {js|é@ab.c|js},{js|é@**.c|js};
      {js|中文@例子.测试|js},{js|中*@**.*试|js};
-     {js|😀中@é.文|js},{js|😀*@*.文|js};
+     U.han_grin_email,U.masked_email;
      (U.e_nfd ^ "x@aa." ^ U.z_acute),(U.e_nfd ^ "*@**." ^ U.z_acute);
      (U.woman_technologist ^ "x@a.z"),(U.woman_technologist ^ "*@*.z");
      (U.cn_flag ^ "x@a.z"),(U.cn_flag ^ "*@*.z")];
@@ -17677,7 +17677,7 @@ let () =
           let store = Lui_store.create () in
           List.iter (Lui_store.apply_op store)
             [CreateNode (1,Root);CreateNode (2,TextField);InsertChild (1,2,0);
-             SetProp (2,TextValue,StringValue "A中😀B");
+             SetProp (2,TextValue,StringValue ("A" ^ Unicode_samples.han_grin ^ "B"));
              SetProp (2,FontSize,StringValue "14px");SetProp (2,LineHeight,StringValue "20px")];
           let ui = U.create () in
           let scene = Lui_scene.create
@@ -17696,7 +17696,7 @@ let () =
           ignore (U.handle ui store rects (I.Key_down (I.Arrow_right,{I.mods_none with shift=true},false)));
           let painted = try
             let ops = Text_engine.control_text_ops engine ~ui ~color_of:Theme_vars.color_of
-              2 region (Option.get (Theme_vars.color_of "foreground")) "A中😀B" in
+              2 region (Option.get (Theme_vars.color_of "foreground")) ("A" ^ Unicode_samples.han_grin ^ "B") in
             List.exists (function Lui_scene.Fill fill -> Some fill.fcolor=selection | _ -> false) ops
             with Invalid_argument _ -> false in
           expect ("Focused input selection must paint without missing-color exceptions: "^label) painted

@@ -34,17 +34,27 @@ let () =
     theme true 0xeeeeee 0x171717;
     write "\027[6n";
     assert (Ghostty.take_replies term = "\027[1;5R");
-    write "👩‍";
-    write "💻🇨🇳";
+    let write_split text offset tail =
+      write (String.sub text 0 offset);
+      write (String.sub text offset (String.length text - offset) ^ tail) in
+    (* Split immediately after the zero-width joiner. *)
+    write_split Unicode_samples.woman_technologist 7 Unicode_samples.cn_flag;
     let image = frame () in
     let cells = image.viewport_rows.(0).cells in
-    assert (cells.(4).text = "👩‍💻" && cells.(6).text = "🇨🇳" && image.cursor.x = 8);
+    assert (cells.(4).text = Unicode_samples.woman_technologist && cells.(6).text = Unicode_samples.cn_flag && image.cursor.x = 8);
+    let selection = Unicode_samples.terminal_selection in
+    write_split selection 1 "";
+    Ghostty.select term (Ghostty.Range ((8, 0), (12, 0)));
+    assert (Ghostty.selection_text term = Some selection);
+    Ghostty.select term Ghostty.Clear;
     write "\027[?2004h";
     assert (Ghostty.mode term 2004);
     Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;
     assert ((frame ()).cols = 40);
-    for _ = 1 to 10 do write "\r\nline" done;
-    Ghostty.scroll_delta term (-2);
-    let scrolled = frame () in
-    Ghostty.scroll_bottom term;
-    assert (scrolled.scroll_offset < (frame ()).scroll_offset))
+    List.iter (fun line ->
+      for _ = 1 to 10 do write ("\r\n" ^ line) done;
+      Ghostty.scroll_delta term (-2);
+      let scrolled = frame () in
+      Ghostty.scroll_bottom term;
+      assert (scrolled.scroll_offset < (frame ()).scroll_offset))
+      ["line"; Unicode_samples.terminal_scroll])

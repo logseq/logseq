@@ -31,10 +31,15 @@ let regressions () =
           Wire.get state "logseq/last-rating" = Some (Keyword key)) "FSRS state";
         review expected patch expected.due rest in
   review (F.new_card ~now) empty now F.[Again; Hard; Good; Easy; Again; Good; Hard];
-  let large = Wire.Map [Wire.kw "block/title", String (String.make 1_000_000 'x');
+  let large title = Wire.Map [Wire.kw "block/title", String title;
                         Wire.kw "block/children", Array (List.init 10000 (fun n -> Wire.Int n))] in
-  check (P.input pane ~now large = P.input pane ~now empty) "block content escaped the projection";
-  check (grade large "good" = grade empty "good") "content changed the schedule"
+  let check_title title =
+    let block = large title in
+    check (P.input pane ~now block = P.input pane ~now empty) "block content escaped the projection";
+    check (grade block "good" = grade empty "good") "content changed the schedule" in
+  let title = String.make 1_000_000 'x' in
+  check_title title;
+  check_title (Unicode_samples.plugin_mixed ^ title)
 
 let benchmarks () =
   let card = grade empty "good" in

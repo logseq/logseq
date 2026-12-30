@@ -1918,7 +1918,7 @@ let test_rename_updates_linking_page_mirror_test () =
                 { page = { default_page with pg_title = Some "Source" }
                 ; blocks = [ blk "See [[TargetOld]]" ()
                            ; blk "😀" ()
-                           ; blk "😀 [[TargetOld]] é [[TargetOld]] 中" () ] } ]
+                           ; blk ("😀 [[TargetOld]] " ^ (Db_test_util.unicode_sample "e_nfd") ^ " [[TargetOld]] 中") () ] } ]
           ()
       in
       let db = db_of conn in
@@ -1928,7 +1928,7 @@ let test_rename_updates_linking_page_mirror_test () =
       ignore (mirror_page db source ());
       check_file "source mirror before rename"
         (page_path "pages/Source.md")
-        (Some (page_marker (uuid_of source) ^ "\n\n- See [[TargetOld]]\n- 😀\n- 😀 [[TargetOld]] é [[TargetOld]] 中"));
+        (Some (page_marker (uuid_of source) ^ "\n\n- See [[TargetOld]]\n- 😀\n- 😀 [[TargetOld]] " ^ (Db_test_util.unicode_sample "e_nfd") ^ " [[TargetOld]] 中"));
       let report =
         Datascript.with_tx_string db
           (Printf.sprintf
@@ -1942,7 +1942,7 @@ let test_rename_updates_linking_page_mirror_test () =
       in
       check "linking page mirror updated"
         (content
-         = page_marker (uuid_of source) ^ "\n\n- See [[TargetNew]]\n- 😀\n- 😀 [[TargetNew]] é [[TargetNew]] 中");
+         = page_marker (uuid_of source) ^ "\n\n- See [[TargetNew]]\n- 😀\n- 😀 [[TargetNew]] " ^ (Db_test_util.unicode_sample "e_nfd") ^ " [[TargetNew]] 中");
       check "old title no longer linked"
         (not (contains_sub content "[[TargetOld]]")))
 

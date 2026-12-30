@@ -2034,12 +2034,10 @@ let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
   run_structure ~restore:(Some editing) (discard_library_entry editing.uuid)
     (fun () -> enter_edit ~scope:editing.scope neighbor caret)
 
-let merge_source left right =
+let merge_source ~markup left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
-  let separator =
-    left <> "" && right <> ""
-    && not (whitespace left.[String.length left - 1] || whitespace right.[0])
-    && match List.find_opt
+  let ends_in_link () =
+    match List.find_opt
       (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
       (List.rev (Edit_runs.runs left)) with
       | Some { Edit_runs.cls; _ } ->
@@ -2047,6 +2045,12 @@ let merge_source left right =
             (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
             (String.split_on_char ' ' cls)
       | _ -> false
+  in
+  let separator =
+    markup && left <> "" && right <> ""
+    && not (whitespace left.[String.length left - 1] || whitespace right.[0])
+    (* Some bare tags render as plain text or span multiple runs. *)
+    && (ends_in_link () || (String.contains left '#' && Title_refs.ends_in_bare_tag left))
   in
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
@@ -2188,20 +2192,21 @@ let merge_prev uuid =
                in flight — the debounced save's delta only lands with
                this op, and the model title would drop typed text *)
             let ptitle = S.title_for prev_uuid prev.Model.block_title in
+            let merge = merge_source ~markup:(not (Ops.is_source_block prev)) in
             (* the merged-away row repaints before the delete lands — pin
                its live buffer so it doesn't flash the stale title *)
             S.override_title uuid (Ops.normalized_title uuid buf);
             let context = Runtime.repo (), Runtime.route () in
             let p = (let* sop =
                  Ops.save_block_parsed ~retract_attributes:(not (preserve_empty_title prev))
-                   prev_uuid (fst (merge_source ptitle buf))
+                   prev_uuid (fst (merge ptitle buf))
                in
                let ops =
                  move_children_ops b prev_uuid
                  @ [ Ops.delete_blocks [ uuid ]; sop ]
                in
                let* pbuf = Ops.title_for_edit (String.trim ptitle) in
-               let merged, caret = merge_source pbuf buf in
+               let merged, caret = merge pbuf buf in
               if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->
@@ -2299,7 +2304,7 @@ let merge_next_now uuid =
                    (String.trim
                       (S.title_for next_uuid next.Model.block_title))
                in
-               let merged, caret = merge_source buf nbuf in
+               let merged, caret = merge_source ~markup:(not (Ops.is_source_block b)) buf nbuf in
               if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->

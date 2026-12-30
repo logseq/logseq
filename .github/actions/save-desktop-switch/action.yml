@@ -4,17 +4,24 @@ inputs:
   key:
     description: Full dependency key
     required: true
+  reindex:
+    description: Upload the existing exact switch under its new name
+    default: 'false'
+  worker:
+    description: Verified worker fingerprint for partial reuse
+    default: ''
   family:
     description: Compiler and SDK compatibility fingerprint
     default: ''
 runs:
   using: composite
   steps:
-    - shell: bash
+    - if: inputs.reindex != 'true'
+      shell: bash
       run: bash .github/scripts/desktop-switch-archive.sh save
     - uses: actions/upload-artifact@v6
       with:
-        name: toolchain-${{ inputs.family }}${{ inputs.key }}
+        name: toolchain-${{ inputs.family }}${{ inputs.key }}${{ inputs.worker && format('-{0}', inputs.worker) || '' }}
         path: ${{ runner.temp }}/desktop-switch/*.tar.zst
         compression-level: 0
         retention-days: 14
