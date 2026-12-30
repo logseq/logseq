@@ -205,6 +205,17 @@ test("classifies stale block conflicts as race outcomes", () => {
     ).outcome,
     "failed",
   );
+  assert.equal(
+    classifyCliResult(
+      {
+        code: 1,
+        stderr: "Failure(Outliner_op.Invalid_outliner_op/1(insert-blocks-input target does not exist))",
+      },
+      null,
+      { op: "create-child", parentId: 2374, parentUuid: "9fed487f-b4a2-4682-a751-cb8ae263c845" },
+    ).outcome,
+    "race-conflict",
+  );
 });
 
 test("classifies stale task and recycled page conflicts as race outcomes", () => {
@@ -397,17 +408,19 @@ test("reports bounded volatile property readback candidates without claiming cau
 });
 
 test("classifies concurrent volatile tag delete as a race outcome", () => {
-  assert.equal(
-    classifyCliResult(
-      { code: 1 },
-      {
-        status: "error",
-        error: { code: "tag-not-found", message: "tag not found" },
-      },
-      { op: "tag-delete-recreate", phase: "delete" },
-    ).outcome,
-    "race-conflict",
-  );
+  for (const code of ["tag-not-found", "ambiguous-tag-name"]) {
+    assert.equal(
+      classifyCliResult(
+        { code: 1 },
+        {
+          status: "error",
+          error: { code, message: "concurrent volatile tag conflict" },
+        },
+        { op: "tag-delete-recreate", phase: "delete" },
+      ).outcome,
+      "race-conflict",
+    );
+  }
 });
 
 test("classifies stale raw outliner block property failures as race outcomes", () => {

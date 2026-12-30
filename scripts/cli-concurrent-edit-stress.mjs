@@ -435,7 +435,10 @@ function expectedCliRace(parsed, context = {}, result = {}) {
   const cachedEntityTarget = staleIdsFromContext(context).length > 0;
   return (
     expectedRaceErrorCodes.has(parsed?.error?.code) ||
-    (cachedEntityTarget && ["invalid-target", "invalid-source"].includes(parsed?.error?.code)) ||
+    (cachedEntityTarget &&
+      (["invalid-target", "invalid-source"].includes(parsed?.error?.code) ||
+        String(result.stderr || "").includes("insert-blocks-input target does not exist") ||
+        String(result.stderr || "").includes("save-block-input source does not exist"))) ||
     (["move-child", "move-page", "move-sibling"].includes(context.op) &&
       (parsed?.error?.code === "invalid-source" || String(result.stderr || "").includes("Invalid block position"))) ||
     (context.op === "delete-update-race:update" &&
@@ -443,7 +446,9 @@ function expectedCliRace(parsed, context = {}, result = {}) {
     (context.op === "property-delete-recreate" &&
       context.phase === "delete" &&
       (parsed?.error?.code === "property-not-found" || parsed?.error?.code === "ambiguous-property-name")) ||
-    (context.op === "tag-delete-recreate" && context.phase === "delete" && parsed?.error?.code === "tag-not-found")
+    (context.op === "tag-delete-recreate" &&
+      context.phase === "delete" &&
+      (parsed?.error?.code === "tag-not-found" || parsed?.error?.code === "ambiguous-tag-name"))
   );
 }
 
