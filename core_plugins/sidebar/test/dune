@@ -3,5 +3,5 @@
  (modules sidebar_test)
  (wrapped false)
  (modes melange)
- (libraries logseq_plugin_api_web melange.js plugin_test_support core_sidebar_web)
+ (libraries unicode_samples logseq_plugin_api_web melange.js plugin_test_support core_sidebar_web)
  (preprocess (pps melange.ppx)))
