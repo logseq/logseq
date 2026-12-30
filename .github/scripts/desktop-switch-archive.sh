@@ -27,7 +27,11 @@ case "${1:?Missing archive operation}" in
     staged_switch=$(mktemp -d _opam.XXXXXX)
     (zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -) &
     root_pid=$!
-    (zstd -dc "$archive/switch.tar.zst" | tar -C "$staged_switch" -xf -) &
+    switch_args=(-C "$staged_switch" -xf -)
+    if [[ "${OMIT_OPAM_SOURCES:-}" == true ]]; then
+      switch_args+=(--exclude=./.opam-switch/sources)
+    fi
+    (zstd -dc "$archive/switch.tar.zst" | tar "${switch_args[@]}") &
     switch_pid=$!
     # Wait for both extractions before cleanup or publication.
     status=0

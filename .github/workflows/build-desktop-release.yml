@@ -200,10 +200,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15-intel') && 'pnpm' || '' }}
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            ${{ matrix.os == 'macos-15-intel' && 'deps/ui/pnpm-lock.yaml' || '' }}
+          cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
+          cache-dependency-path: pnpm-lock.yaml
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -380,16 +378,8 @@ jobs:
         if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
         run: opam option --switch=. 'depext-bypass+="libffi"'
       - name: Install native theme, core plugin and UI JavaScript dependencies
-        # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
-        run: |
-          pnpm install --ignore-scripts --frozen-lockfile &
-          root_install=$!
-          pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile &
-          ui_install=$!
-          status=0
-          wait "$root_install" || status=$?
-          wait "$ui_install" || status=$?
-          exit "$status"
+        if: steps.deps.outputs.js-installed != 'true'
+        run: bash .github/scripts/desktop-js.sh
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
