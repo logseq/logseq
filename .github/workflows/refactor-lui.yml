@@ -2,7 +2,9 @@ name: refactor/lui CI
 
 on:
   push:
-    branches: ['refactor/lui', 'refactor/lui-parity']
+    # The workflow is not on the default branch, so dispatch alone is
+    # insufficient. Push a revision to ci/lui-platforms/<name> to opt in.
+    branches: ['refactor/lui', 'refactor/lui-parity', 'ci/lui-platforms/**']
   pull_request:
     branches: ['refactor/lui', 'refactor/lui-parity', 'refactor/remove-right-sidebar']
   workflow_dispatch:
@@ -588,7 +590,7 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    if: (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/ci/lui-platforms/'))
     name: ${{ matrix.check }}
     needs: ci-approval
     strategy:
