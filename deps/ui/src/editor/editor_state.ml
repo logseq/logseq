@@ -1339,7 +1339,7 @@ let title_too_long uuid (block : Model.block) =
   let title = title_for uuid block.block_title in
   let limit, _ = title_settings (Runtime.model ()) in
   block.block_display_type <> Some "code"
-  && String.length title > limit && Ui_text.utf16_length title > limit
+  && String.length title > limit && Ui_unicode.utf16_length title > limit
 
 let title_signal (ctx : Lui_ui.ui_context) uuid title =
   match uuid with

@@ -379,7 +379,8 @@ let remove_file_if_present path =
 
 let check_storage ~create repo =
   if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
-  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo ~create
+  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo
+      (if create then Create else Open)
 
 (* A new target may already have an admission log and a verified key. *)
 let graph_storage_occupied repo =
@@ -734,6 +735,9 @@ let close_db_aux repo =
          | None -> None)
       [ Worker_state.Db; Worker_state.Search; Worker_state.Client_ops ]
   in
+  attempt (fun () -> Endpoint_search.clear_search_index_builds repo);
+  attempt (fun () -> Endpoint_search.discard_search_listener_work repo);
+  attempt (fun () -> Endpoint_search.invalidate_inflight_vector_index_work repo);
   List.iter
     (fun (_, db) ->
        attempt (fun () ->
@@ -766,7 +770,6 @@ let close_db_aux repo =
   attempt (fun () -> Worker_state.drop_datascript_conn repo);
   attempt (fun () -> Sync_state.drop_server_conn repo);
   Worker_state.drop_pending_local_tx_count repo;
-  Endpoint_search.clear_search_index_builds repo;
   List.iter
     (fun (_, db) ->
        attempt (fun () ->

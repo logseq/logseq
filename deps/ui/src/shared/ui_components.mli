@@ -697,7 +697,7 @@ val toolbar_icon_button :
   ?shortcut_hint:string ->
   ?shortcut_hint_signal:string Signal.signal ->
   ?transition:string -> Lui_elements.t list -> Lui_elements.toolbar_el
-val chrome_button : Lui_elements.t -> Lui_elements.t
+val chrome_button : ?hover_foreground:string -> Lui_elements.t -> Lui_elements.t
 val tag_link_foreground : string
 val tag_link_appearance : ?in_block:bool -> Lui_elements.t -> Lui_elements.t
 val leading_toolbar :

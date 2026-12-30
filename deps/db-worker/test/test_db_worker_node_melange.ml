@@ -26,6 +26,12 @@
    - Wire.Binary is a byte string; cljs js/Uint8Array checks map to
      string length / substring checks. *)
 
+let unicode_sample =
+  let dir = Option.get [%mel.node __dirname] in
+  let path = Node.Path.resolve dir "../../../../../../../test/fixtures/unicode.json" in
+  let samples = Json.parse (Node.Fs.readFileAsUtf8Sync path) in
+  fun key -> Wire.get_exn key samples |> Wire.as_string |> Option.get
+
 external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]
 
 external mkdtemp : string -> string = "mkdtempSync" [@@mel.module "fs"]
@@ -552,6 +558,18 @@ let with_db_exists v thunk =
 (* ============================== tests ============================== *)
 
 let () =
+  let refused ~root_dir ~repo =
+    start_daemon ~root_dir ~repo ~create_empty_db:true ()
+    |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun e ->
+        let blocked = match exn_of_rejection e with
+          | Failure message -> contains message "Ambiguous graph storage"
+          | Js.Exn.Error err ->
+              Option.fold ~none:false ~some:(fun m -> contains m "Invalid worker registration")
+                (Js.Exn.message err)
+          | _ -> false in
+        Js.Promise.resolve blocked)
+  in
   Fest.Promise.test "Unicode daemon refuses ambiguous or displaced legacy databases" (fun () ->
       let probe repo key =
         let root_dir = create_tmp_dir "unicode-ownership-" in
@@ -559,26 +577,65 @@ let () =
         mkdir_recursive dir;
         let db = Filename.concat dir "db.sqlite" in
         write_file_sync db "untouched";
-        let* blocked =
-          start_daemon ~root_dir ~repo ~create_empty_db:true ()
-          |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
-          |> Js.Promise.catch (fun e ->
-              let blocked = match exn_of_rejection e with
-                | Failure message -> contains message "Ambiguous graph storage"
-                | _ -> false in
-              Js.Promise.resolve blocked)
-        in
+        let* blocked = refused ~root_dir ~repo in
         Fest.equal blocked true Fest.expect;
         Fest.equal (read_file_utf8 db) "untouched" Fest.expect;
         Fest.equal (exists_sync (db ^ "-wal")) false Fest.expect;
         promise_of_task (File_sys.remove root_dir)
       in
+      let* () = probe "logseq_db_EXPERIMENTAL Demo en" "EXPERIMENTAL Demo en" in
+      let* () = probe {js|logseq_db_EXPERIMENTALȍemo en|js} "EXPERIMENTAL Demo en" in
       let* () = probe {js|logseq_db_é|js} "~C3~A9" in
       let* () = probe {js|logseq_db_Ã©|js} "~C3~A9" in
       probe {js|logseq_db_中|js} "~4E2D");
+  Fest.Promise.test "Unicode daemon reopens a pre-marker graph after a clean shutdown" (fun () ->
+      let root_dir = create_tmp_dir "unicode-upgrade-" in
+      let repo = "logseq_db_EXPERIMENTAL Demo en" in
+      let graph_dir =
+        Filename.concat (Filename.concat root_dir "graphs") "EXPERIMENTAL Demo en"
+      in
+      let marker = Filename.concat graph_dir ".logseq-utf8-key" in
+      let uuid = Uuid_gen.uuid () in
+      let* d = start_daemon ~root_dir ~repo () in
+      let* _ =
+        invoke d.host d.port "thread-api/create-or-open-db"
+          [ str repo; Wire.Map [] ]
+      in
+      let* _ =
+        invoke d.host d.port "thread-api/transact"
+          (transact_args repo
+             [ page_entity ~title:"Demo" ~name:"demo" ~uuid ~now:(now_ms ()) ])
+      in
+      (* Simulate the last clean shutdown before the marker was introduced. *)
+      let* () = promise_of_task (File_sys.remove marker) in
+      let* () = stop_daemon d in
+      let storage = Graph_lifecycle.resolve_storage ~root:root_dir
+          ~graphs_dir:(Filename.concat root_dir "graphs") in
+      let state = Filename.concat storage.lifecycle_dir "EXPERIMENTAL Demo en/state.json" in
+      let original = read_file_utf8 state in
+      let other = Graph_dir.str_replace_all original "EXPERIMENTAL Demo en" "Another graph" in
+      write_file_sync state other;
+      let* blocked = refused ~root_dir ~repo in
+      Fest.equal blocked true Fest.expect;
+      Fest.equal (exists_sync marker) false Fest.expect;
+      write_file_sync state original;
+      let reopen () =
+        let* d = start_daemon ~root_dir ~repo () in
+        let* rows =
+          invoke d.host d.port "thread-api/q"
+            (q_args repo uuid_query [ Wire.Uuid uuid ])
+        in
+        let* () = stop_daemon d in
+        Fest.equal (seq_nonempty rows) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = reopen () in
+      Fest.equal (read_file_utf8 marker) "EXPERIMENTAL Demo en" Fest.expect;
+      let* () = reopen () in
+      promise_of_task (File_sys.remove root_dir));
   Fest.Promise.test "Unicode daemon writes and reopens the UTF-8 graph directory" (fun () ->
       let root_dir = create_tmp_dir "unicode-daemon-" in
-      let repo = {js|logseq_db_中😀|js} in
+      let repo = "logseq_db_" ^ unicode_sample "han_grin" in
       let open_and_stop () =
         let* d = start_daemon ~root_dir ~repo ~create_empty_db:true () in
         stop_daemon d in
@@ -1878,8 +1935,8 @@ let () =
     let config = file "logseq/config.edn" "{}" in
     let files = Wire.Array
       [ config; file "pages/Target.md" "- target block"
-      ; file "pages/Home.md" {js|- 中😀 {{embed [[Target]]}} 尾巴|js}
-      ; file "pages/Notes.org" {js|* 文😀 {{embed [[Target]]}} 后文|js} ]
+      ; file "pages/Home.md" ("- " ^ unicode_sample "han_grin" ^ {js| {{embed [[Target]]}} 尾巴|js})
+      ; file "pages/Notes.org" ("* " ^ unicode_sample "wen_grin" ^ {js| {{embed [[Target]]}} 后文|js}) ]
     in
     let* d = start_daemon ~root_dir ~repo () in
     (let* _ = invoke d.host d.port "thread-api/create-or-open-db" [ str repo; Wire.Map [] ] in
@@ -1890,7 +1947,7 @@ let () =
           {|[:find ?title :where [?child :block/link ?target] [?target :block/name "target"]
              [?child :block/parent ?parent] [?parent :block/title ?title]]|} []) in
      let titles = wire_list rows |> List.concat_map Wire.as_seq |> List.sort compare in
-     Fest.deep_equal titles [ str {js|中😀 尾巴|js}; str {js|文😀 后文|js} ] Fest.expect;
+     Fest.deep_equal titles [ str (unicode_sample "han_grin" ^ {js| 尾巴|js}); str (unicode_sample "wen_grin" ^ {js| 后文|js}) ] Fest.expect;
      stop_daemon d)
     |> Js.Promise.catch (fun e ->
            let* () = stop_daemon d in

@@ -313,7 +313,7 @@ let invoke ?(valid=fun () -> true) session =
 
 let mcp_server ~call operations =
   let make tool =
-    Mcp_kit.Tool.make ~title:tool.name ~description:tool.description
+    Mcp_kit.Tool.make ~title:tool.name ~description:(tool_description tool)
       ~input_schema:(schema tool.input) ~output_schema:(schema tool.output) tool.name (fun args ->
         let value = call tool.name args in
         let text = J.to_string value in
@@ -357,6 +357,6 @@ let chat_tools session =
   let view = grant_view session.access state in
   let definition tool =
     `Assoc ["type",`String "function"; "name",`String tool.name;
-      "description",`String tool.description; "strict",`Bool true;
+      "description",`String (tool_description tool); "strict",`Bool true;
       "parameters",schema tool.input] in
   available ~implemented view state |> List.map definition

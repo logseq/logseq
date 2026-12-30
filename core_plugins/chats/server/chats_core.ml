@@ -27,8 +27,7 @@ let utf16_length text =
   Moji.Utf8.of_string_lossy text |> Moji.measure Moji.Units |> Moji.length_to_int
 
 let js_trimmed_nonempty text =
-  let trimmed = Moji.Utf8.of_string_lossy text |> Moji.Space.trim Moji.Space.Ecmascript |> Moji.Utf8.to_string in
-  trimmed <> ""
+  not (Moji.Space.is_blank Ecmascript (Moji.Utf8.of_string_lossy text))
 
 let window value =
   match value with

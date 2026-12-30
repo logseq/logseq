@@ -28,6 +28,68 @@ let starts_with ~prefix value =
   let prefix_len = String.length prefix in
   String.length value >= prefix_len && String.sub value 0 prefix_len = prefix
 
+let digit_value c =
+  if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+  else if c >= 'a' && c <= 'f' then Char.code c - Char.code 'a' + 10
+  else if c >= 'A' && c <= 'F' then Char.code c - Char.code 'A' + 10
+  else -1
+
+let parse_nonnegative_int64 ~min ~max value =
+  if Int64.compare min 0L < 0 || Int64.compare max min < 0 then None
+  else
+    let len = String.length value in
+    let sign, start =
+      if len > 0 && value.[0] = '+' then (1, 1)
+      else if len > 0 && value.[0] = '-' then (-1, 1)
+      else (1, 0)
+    in
+    if start >= len then None
+    else if sign < 0 && Int64.compare min 0L > 0 then None
+    else
+      let base, digit_start =
+        if start + 1 < len && value.[start] = '0' then
+          match value.[start + 1] with
+          | 'x' | 'X' -> (16, start + 2)
+          | 'o' | 'O' -> (8, start + 2)
+          | 'b' | 'B' -> (2, start + 2)
+          | 'u' | 'U' -> (10, start + 2)
+          | _ -> (10, start)
+        else (10, start)
+      in
+      let limit = if sign < 0 then 0L else max in
+      let base64 = Int64.of_int base in
+      let cutoff = Int64.div limit base64 in
+      let cutlim = Int64.to_int (Int64.rem limit base64) in
+      let first =
+        if digit_start < len then digit_value value.[digit_start] else -1
+      in
+      if first < 0 || first >= base then None
+      else if Int64.compare (Int64.of_int first) limit > 0 then None
+      else
+        let rec loop index acc =
+          if index >= len then Some acc
+          else
+            let c = value.[index] in
+            if c = '_' then loop (index + 1) acc
+            else
+              let digit = digit_value c in
+              if digit < 0 || digit >= base then None
+              else if
+                Int64.compare acc cutoff > 0
+                || (Int64.compare acc cutoff = 0 && digit > cutlim)
+              then None
+              else
+                loop (index + 1)
+                  (Int64.add (Int64.mul acc base64) (Int64.of_int digit))
+        in
+        match loop (digit_start + 1) (Int64.of_int first) with
+        | None -> None
+        | Some magnitude ->
+            let parsed = if sign < 0 then Int64.neg magnitude else magnitude in
+            if Int64.compare parsed min >= 0 && Int64.compare parsed max <= 0
+            then Some parsed
+            else None
+
 let create_graph value = Js.String.trim value
 
 let create_repo value =

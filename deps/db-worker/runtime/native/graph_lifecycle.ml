@@ -1613,6 +1613,44 @@ let release_ownership (rt : runtime) : unit =
 
 (* ---- admit ---- *)
 
+(* The old Node encoder could turn U+020D into " D". Only recover
+   plain names while we still hold the validated registration and lock. *)
+let ambiguous_space = Regexp.compile " [0-9A-F]"
+
+let verify_plain_graph (ctx : ctx) current =
+  let key = Filename.basename ctx.graph_dir in
+  if key = ctx.repo && Regexp.test ambiguous_space key then begin
+    let marker = Filename.concat ctx.graph_dir ".logseq-utf8-key" in
+    let db = Filename.concat ctx.graph_dir "db.sqlite" in
+    let refuse () = failwith ("Ambiguous graph storage at " ^ ctx.graph_dir
+        ^ ". Verify the original graph and restore from a verified copy.") in
+    if not (file_exists marker) && file_exists db then
+      match state_workers current with
+      | [record] ->
+          let ticket = Option.get (jstr record "ticket") in
+          let runtime = runtime_file ctx ticket in
+          let closed = match Unix.lstat runtime with
+            | st -> st
+            | exception Unix.Unix_error (Unix.ENOENT, _, _) -> refuse ()
+          in
+          let unchanged kind path =
+            let st = Unix.lstat path in
+            st.st_kind = kind && st.st_mtime <= closed.st_mtime
+            && st.st_ctime <= closed.st_mtime
+          in
+          (match read_runtime ctx record with
+           | Some previous
+             when jstr previous "phase" = Some "closed"
+               && Option.fold ~none:false ~some:(fun port -> port > 0) (jint previous "port")
+               && closed.st_kind = Unix.S_REG
+               && (Unix.lstat ctx.dir).st_kind = Unix.S_DIR
+               && (Unix.lstat ctx.state_file).st_kind = Unix.S_REG
+               && unchanged Unix.S_DIR ctx.graph_dir && unchanged Unix.S_REG db ->
+               sync (File_sys.write_file_exclusive marker key)
+           | _ -> refuse ())
+      | _ -> refuse ()
+  end
+
 let admit ~storage ~repo ~owner ?ticket ?generation () : runtime E.t =
   try
     let ctx = context ~storage ~repo in
@@ -1694,6 +1732,7 @@ let admit ~storage ~repo ~owner ?ticket ?generation () : runtime E.t =
                       (Option.value (jstr current "generation") ~default:"")
                     ~pid:(Node_process.pid ()) ~owner
                 in
+                verify_plain_graph ctx current;
                 cleanup ctx current previous;
                 let next = set_workers current [ record ] in
                 write_json ctx.state_file next;

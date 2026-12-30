@@ -14,6 +14,14 @@ let test_cards_state () =
      = "x [[A]] #[[B C]] and #u3");
   check "refs_to_names untouched"
     (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
+  let title = Unicode_samples.plugin_mixed in
+  let tag = title ^ " B" in
+  check "Unicode prose and titles survive reference expansion"
+    (Cards_state.refs_to_names (title ^ " [[u1]] #[[u2]] and #u3")
+       [("u1", title); ("u2", tag); ("u3", title)]
+     = title ^ " [[" ^ title ^ "]] #[[" ^ tag ^ "]] and #u3");
+  check "Unicode without references stays unchanged"
+    (Cards_state.refs_to_names title [("u", tag)] = title);
   let saved = !model_stub in
   let previous_cards = !Cards_state.st_ref in
   let source = Signal.(value (state (scheduler ()) Model.initial)) in
@@ -46,10 +54,11 @@ let test_cards_state () =
           && Runtime.signal_get pane_cards.Cards_state.phase = "init"
           && Runtime.signal_get pane_cards.Cards_state.sel = -1))
 
-let test_shared_card_grade ~finish =
+let test_shared_card_grade suffix ~finish =
+  let with_suffix text = text ^ suffix in
   let saved = !model_stub and previous_worker = !Runtime.worker in
-  model_stub := {Model.initial with repo=Some "shared-review"};
-  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String "Question";
+  model_stub := {Model.initial with repo=Some (with_suffix "shared-review")};
+  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String (with_suffix "Question");
                     "block/uuid", Wire.Uuid "34284146-ab13-418f-95f2-ab3628b05131";
                     "block/created-at", Wire.Int 1000] in
   let writes = ref 0 in
@@ -81,18 +90,19 @@ let test_shared_card_grade ~finish =
       model_stub := saved;
       finish ()))
 
-let test_cards_retry ~finish =
+let test_cards_retry suffix ~finish =
+  let with_suffix text = text ^ suffix in
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
   and previous_worker = !Runtime.worker in
   Cards_state.st_ref := None;
-  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
+  model_stub := {Model.initial with repo=Some (with_suffix "flashcards-retry-fixture")};
   let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
   let fail_decks = ref true in
   let worker = Fake_worker.install (fun name _ ->
     if name = "thread-api/get-fsrs-card-block-ids" then Wire.Int 0 else Wire.Array []) in
   Runtime.worker := Some {worker with invoke_fn=(fun name args ->
       if name = "thread-api/q" && !fail_decks then
-        Js.Promise.reject (Failure "deck fixture unavailable")
+        Js.Promise.reject (Failure (with_suffix "deck fixture unavailable"))
       else worker.invoke_fn name args)};
   Cards_state.open_cards None;
   check "Flashcards waits for the first result before showing the modal"
@@ -108,7 +118,7 @@ let test_cards_retry ~finish =
          && not (Runtime.signal_get cards.Cards_state.has_cards));
       Cards_state.close cards;
       Cards_state.open_cards None;
-      model_stub := {Model.initial with repo=Some "another-graph"};
+      model_stub := {Model.initial with repo=Some (with_suffix "another-graph")};
       ignore (Js.Global.setTimeout ~f:(fun () ->
         check "A pending flashcard session closes when the graph changes"
           (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
@@ -136,4 +146,6 @@ let test_fsrs_timestamp_roundtrip ~check =
 let () = run (fun ~finish ->
   test_fsrs_timestamp_roundtrip ~check;
   test_cards_state ();
-  test_cards_retry ~finish:(fun () -> test_shared_card_grade ~finish))
+  let exercise suffix ~finish =
+    test_cards_retry suffix ~finish:(fun () -> test_shared_card_grade suffix ~finish) in
+  exercise "" ~finish:(fun () -> exercise Unicode_samples.plugin_mixed ~finish))

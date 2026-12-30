@@ -4,6 +4,12 @@ inputs:
   key:
     description: Full dependency key
     required: true
+  base:
+    description: Exact switch key for builds that compile LUI from source
+    default: ''
+  worker:
+    description: Exact worker identity within a validated desktop switch
+    default: ''
   prefix:
     description: Optional prefix for compatible switches
     default: ''
@@ -22,13 +28,19 @@ inputs:
 outputs:
   cache-matched-key:
     description: Key of the restored switch
-    value: ${{ steps.unpack.outputs.key || steps.cache.outputs.cache-matched-key }}
+    value: ${{ steps.unpack.outputs.key || steps.shared.outputs.cache-matched-key || steps.cache.outputs.cache-matched-key }}
   cache-hit:
     description: Exact dependency match
-    value: ${{ steps.unpack.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
+    value: ${{ steps.unpack.outputs.key == inputs.key || (inputs.base != '' && steps.unpack.outputs.key == inputs.base) || steps.shared.outputs.cache-hit == 'true' || steps.cache.outputs.cache-hit == 'true' }}
+  reindex:
+    description: Reuse downloaded archives with a verified worker fingerprint
+    value: ${{ steps.unpack.outcome == 'success' && steps.find.outputs.reindex == 'true' }}
+  copy:
+    description: Keep the exact unannotated archive if its producer is at risk
+    value: ${{ steps.unpack.outcome == 'success' && steps.find.outputs.copy == 'true' }}
   persist:
     description: Archive the prepared switch for the next dispatch
-    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != inputs.key }}
+    value: ${{ inputs.compiler-source == '' && steps.unpack.outputs.key != (inputs.base || inputs.key) }}
 runs:
   using: composite
   steps:
@@ -37,6 +49,8 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SWITCH_WORKER: ${{ inputs.worker }}
+        SWITCH_BASE: ${{ inputs.base }}
         SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}
@@ -48,8 +62,17 @@ runs:
           '') python3 .github/scripts/desktop_toolchain.py ;;
           *) exit 1 ;;
         esac
+    # Shared CI runners use an exact cache key and no fallback prefixes.
+    - id: shared
+      if: inputs.worker != '' && inputs.prefix == '' && steps.find.outputs.key == inputs.worker
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ${{ inputs.root }}
+          _opam
+        key: ${{ inputs.key }}
     - id: download
-      if: steps.find.outcome == 'success' && steps.find.outputs.artifact
+      if: steps.find.outcome == 'success' && steps.find.outputs.artifact && !steps.shared.outputs.cache-matched-key
       continue-on-error: true
       uses: actions/download-artifact@v7
       with:
@@ -71,7 +94,7 @@ runs:
         bash .github/scripts/desktop-switch-archive.sh restore
         echo "key=$SWITCH_KEY" >> "$GITHUB_OUTPUT"
     - id: cache
-      if: inputs.compiler-source == '' && steps.unpack.outcome != 'success'
+      if: inputs.compiler-source == '' && steps.unpack.outcome != 'success' && steps.shared.outcome != 'success'
       uses: actions/cache/restore@v5
       with:
         path: |

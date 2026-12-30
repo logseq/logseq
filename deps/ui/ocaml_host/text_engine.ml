@@ -2623,12 +2623,15 @@ let tick_input t ui ~now =
 
 let input_deadline t = t.input_next
 
-let utf8_cursor text count =
+let cursor_bytes text count =
   let cursor = Result.get_ok (Moji.offset_of_int Scalars (max 0 count)) in
-  match Moji.convert ~src:Scalars ~dst:Bytes (Result.get_ok (Moji.Utf8.of_string text)) cursor with
+  match Moji.convert ~src:Scalars ~dst:Bytes text cursor with
   | Ok offset -> Moji.offset_to_int offset
-  | Error Out_of_bounds -> String.length text
+  | Error Out_of_bounds -> Moji.length_to_int (Moji.measure Bytes text)
   | Error _ -> assert false
+
+let utf8_cursor text count =
+  cursor_bytes (Result.get_ok (Moji.Utf8.of_string text)) count
 
 type composition = {
   source : string;
@@ -2650,8 +2653,9 @@ let input_display ui id =
       ^ String.sub text last (String.length text - last)
     in
     let ime = Lui_window.Ui.ime ui in
-    let offset = first + utf8_cursor marked ime.Lui_ime.cursor in
-    let stop = first + utf8_cursor marked (ime.cursor + ime.sel_len) in
+    let marked_text = Result.get_ok (Moji.Utf8.of_string marked) in
+    let offset = first + cursor_bytes marked_text ime.Lui_ime.cursor in
+    let stop = first + cursor_bytes marked_text (ime.cursor + ime.sel_len) in
     let inserted = String.length marked in
     let folding = Option.bind folding (fun folded ->
       Native_code_folding.compose folded display ~first ~last ~inserted) in

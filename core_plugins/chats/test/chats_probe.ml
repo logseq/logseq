@@ -1,17 +1,18 @@
 open Probe_support
 open Fixture
 
-let chat_context_probe () =
+let chat_context_probe suffix =
+  let sample text = text ^ suffix in
   let id = "040c13cc-2240-425b-8c71-f204940812ff" in
   let page = "[[" ^ id ^ "]]" in
-  let prefix = String.make 8192 'x' ^ " `" ^ page ^ "` " in
-  let lookup key = if key = id then Some "Tasks" else None in
+  let prefix = String.make 8192 'x' ^ suffix ^ " `" ^ page ^ "` " in
+  let lookup key = if key = id then Some (sample "Tasks") else None in
   check "native Chats resolves late references outside inline code"
-    (Chats_graph.display ~lookup (prefix ^ page) = prefix ^ "[[Tasks]]");
+    (Chats_graph.display ~lookup (prefix ^ page) = prefix ^ "[[" ^ sample "Tasks" ^ "]]");
   let module C = Chats_client in
   let module G = Chats_graph in
   let module P = Chats_context in
-  let model : C.model = {provider=Anthropic; slug="tiny"; name="Tiny"; window=4096; vision=false; pdf=false} in
+  let model : C.model = {provider=Anthropic; slug="tiny"; name=sample "Tiny"; window=4096; vision=false; pdf=false} in
   let contains s part = List.exists (String.starts_with ~prefix:part) (String.split_on_char '\n' s) in
   let calls = ref [] and events = ref [] in
   let worker : C.worker = {provider=Anthropic; pending=None; write=Option.iter (fun cmd ->
@@ -27,13 +28,14 @@ let chat_context_probe () =
   let complete text = reply (request ()).id text in
   let t = P.create () in
   P.bind t model;
+  let padded n c = String.make (n - String.length suffix) c ^ suffix in
   let pair i =
-    let body prefix = prefix ^ string_of_int i ^ " " ^ String.make 312 'x' in
+    let body prefix = prefix ^ string_of_int i ^ " " ^ padded 312 'x' in
     [{G.role=User; text=body "question"}; {G.role=Assistant; text=body "answer"}] in
   let history = List.init 10 pair |> List.concat in
   let send history =
     let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
-      [{G.role=User; text="Live instructions"}]) in
+      [{G.role=User; text=sample "Live instructions"}]) in
     run (fun event -> events := event :: !events) in
   P.prefetch t model history;
   let first = request () in
@@ -44,11 +46,11 @@ let chat_context_probe () =
   check "a foreground request preempts background work"
     ((request ()).id <> first.id && C.str "type" (List.nth !calls 1) = "cancel" &&
      List.length (input ()) = 21);
-  reply first.id "Stale";
+  reply first.id (sample "Stale");
   check "late summary cannot replace a live request" (t.covered = 0 && !events = []);
   cancel ();
   P.prefetch t model history;
-  complete "Original decisions";
+  complete (sample "Original decisions");
   let covered = t.covered in
   check "summary replaces complete old pairs only" (covered > 0 && covered mod 2 = 0 &&
     List.drop 1 (P.project t history) = List.drop covered history && List.length history = 20);
@@ -56,13 +58,13 @@ let chat_context_probe () =
   let cancel = send more in
   let prompt = List.hd (input ()) in
   check "incremental summary uses the previous summary and excludes live input"
-    (contains prompt "Original decisions" && not (contains prompt "question0 ") &&
-     not (contains prompt "Live instructions") && !events = []);
-  complete "Updated decisions";
-  if t.covered = covered then complete "Updated decisions";
+    (contains prompt (sample "Original decisions") && not (contains prompt "question0 ") &&
+     not (contains prompt (sample "Live instructions")) && !events = []);
+  complete (sample "Updated decisions");
+  if t.covered = covered then complete (sample "Updated decisions");
   check "only the actual request sees the summary, recent messages and current prompt"
-    (t.covered > covered && List.hd (List.rev (input ())) = "Live instructions" &&
-     contains (List.hd (input ())) "Updated decisions" &&
+    (t.covered > covered && List.hd (List.rev (input ())) = (sample "Live instructions") &&
+     contains (List.hd (input ())) (sample "Updated decisions") &&
      List.nth (List.rev (input ())) 1 = (List.hd (List.rev more)).text && !events = []);
   cancel ();
   P.bind t {model with slug="other"};
@@ -77,13 +79,13 @@ let chat_context_probe () =
   cancel ();
   events := [];
   let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
-    [{G.role=User; text="New prompt"}]) in
+    [{G.role=User; text=sample "New prompt"}]) in
   let cancel = run (fun event -> events := event :: !events) in
   check "large cloud turns request a token count before inference"
     (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
   reject "context-overflow";
   check "token overflow triggers compaction before retrying" (contains (List.hd (input ())) "User: question0");
-  complete "Summary";
+  complete (sample "Summary");
   check "the retry is counted even if the estimate has fallen below the threshold"
     (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
   reject "context-overflow";
@@ -92,24 +94,24 @@ let chat_context_probe () =
   cancel ();
   P.reset t;
   P.bind t model;
-  let long_pair = [{G.role=User; text="Old"}; {role=Assistant; text=String.make 6400 'a'}] in
+  let long_pair = [{G.role=User; text=sample "Old"}; {role=Assistant; text=padded 6400 'a'}] in
   P.prefetch t model long_pair;
-  complete (String.make 750 's');
+  complete (padded 750 's');
   let covered = t.covered in
-  let follow_up = String.make 8184 'x' in
+  let follow_up = padded 8184 'x' in
   let prepared = P.prepare t ~model ~history:long_pair ~grant:None ~files:[]
     [{G.role=User; text=follow_up}] in
   check "a fully summarized thread can shrink its cached summary" (covered = 2 && Result.is_ok prepared);
   let cancel = Result.get_ok prepared (fun event -> events := event :: !events) in
   check "a shorter summary uses only the previous summary"
-    (contains (List.hd (input ())) (String.make 750 's') &&
+    (contains (List.hd (input ())) (padded 750 's') &&
      not (contains (List.hd (input ())) "User: Old"));
-  complete "Shorter";
+  complete (sample "Shorter");
   check "shortening preserves coverage and sends the current question"
-    (t.covered = covered && contains (List.hd (input ())) "Shorter" && List.nth (input ()) 1 = follow_up);
+    (t.covered = covered && contains (List.hd (input ())) (sample "Shorter") && List.nth (input ()) 1 = follow_up);
   cancel ();
   P.reset t;
-  let draft = String.make 9200 'x' in
+  let draft = padded 9200 'x' in
   let run = Result.get_ok (P.prepare t ~model ~history:[] ~grant:None ~files:[]
     [{G.role=User; text=draft}]) in
   let cancel = run (fun event -> events := event :: !events) in
@@ -121,13 +123,14 @@ let chat_context_probe () =
   P.reset t;
   Hashtbl.remove C.workers Anthropic
 
-let chat_save_probe () =
+let chat_save_probe suffix =
+  let sample text = text ^ suffix in
   let open Lui_protocol in
-  let turn = Chats_graph.turn None "Follow up" "Saved reply" in
+  let turn = Chats_graph.turn None (sample "Follow up") (sample "Saved reply") in
   let saved : Chats_pane.conversation_state =
     { (Chats_pane.empty_conversation ()) with
       outgoing=Some {Chats_draft.empty with text=turn.question};
-      save=Some (turn, Js.Promise.reject (Failure "write failed")) } in
+      save=Some (turn, Js.Promise.reject (Failure (sample "write failed"))) } in
   let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
   let flush = !Runtime.app_flush and source = !Runtime.model_source in
   let gate, release, _ = Ui_task.pending () and committed = ref false in
@@ -145,7 +148,7 @@ let chat_save_probe () =
     ignore (Lui_app.start app);
     Runtime.flush_now ();
     app, store in
-  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true; window=128000} in
+  let fixture = {Chats_client.slug="fixture"; name=sample "Fixture"; provider=ChatGPT; vision=true; pdf=true; window=128000} in
   saved.model <- Some fixture;
   Chats_client.models := [fixture];
   Hashtbl.add Chats_pane.conversations (repo,42) saved;
@@ -184,10 +187,10 @@ let chat_save_probe () =
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());
   C.models := [fixture];
   saved.model <- Some fixture;
-  saved.editor <- {Chats_draft.empty with text="Next question"};
+  saved.editor <- {Chats_draft.empty with text=sample "Next question"};
   let app, store = mount () in
-  let press suffix =
-    let button = Option.get (Lui_store.find_identifier store ("chats-42-" ^ suffix)) in
+  let press action =
+    let button = Option.get (Lui_store.find_identifier store ("chats-42-" ^ action)) in
     ignore (Lui_app.dispatch_event app (Press button));
     Runtime.flush_now () in
   let draft = Option.get (Lui_store.find_identifier store "chats-42-draft") in
@@ -209,61 +212,61 @@ let chat_save_probe () =
     (Option.get worker.pending).receive event;
     Runtime.flush_now () in
   press "send";
-  emit (C.Delta "Streaming");
+  emit (C.Delta (sample "Streaming"));
   let visible = ref false in
   Lui_store.iter_preorder store (fun id ->
-    if Lui_store.string_prop store id "text" = Some "Streaming" then visible := true);
+    if Lui_store.string_prop store id "text" = Some (sample "Streaming") then visible := true);
   check "the first delta renders before completion" !visible;
   check "preview does not write message blocks" (read () = previous && !writes = 0);
   press "stop";
   check "cancel discards streamed output" (read () = previous && !writes = 0);
-  check "stopping returns the interrupted question" (value () = Some "Next question");
+  check "stopping returns the interrupted question" (value () = Some (sample "Next question"));
   enter ();
-  emit (C.Delta "First ");
-  emit (C.Delta "second");
+  emit (C.Delta (sample "First "));
+  emit (C.Delta (sample "second"));
   check "multiple deltas stay in memory" (read () = previous && !writes = 0);
   let original = C.field "id" (List.hd !sent) in
-  type_text "Follow up";
+  type_text (sample "Follow up");
   enter ();
   let prompt () =
     let input = C.field "input" (List.hd !sent) |> Js.Json.decodeArray |> Option.get in
     C.str "content" input.(Array.length input - 1) in
   check "Enter cancels and immediately resends the combined question"
     (List.hd !cancelled = original && List.length !sent = 3 &&
-     prompt () = "Next question\n\nFollow up" && value () = Some "" && !writes = 0);
+     prompt () = sample "Next question" ^ "\n\n" ^ sample "Follow up" && value () = Some "" && !writes = 0);
   C.handle worker (Some (C.obj ["id",original; "type",Js.Json.string "complete";
-                                "text",Js.Json.string "Late reply"]));
+                                "text",Js.Json.string (sample "Late reply")]));
   check "completion from a cancelled request is ignored"
     (worker.pending <> None && read () = previous && !writes = 0);
-  type_text "One more detail";
+  type_text (sample "One more detail");
   press "steer";
-  let question = "Next question\n\nFollow up\n\nOne more detail" in
+  let question = String.concat "\n\n" (List.map sample ["Next question"; "Follow up"; "One more detail"]) in
   check "Steer immediately replaces the active request again"
     (List.length !sent = 4 && List.length !cancelled = 3 && prompt () = question);
-  type_text "Another draft";
+  type_text (sample "Another draft");
   let write_gate, release_write, _ = Ui_task.pending () in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; write_gate);
-  complete "Final answer";
+  complete (sample "Final answer");
   spin (fun () -> !writes > 0);
   check "only the combined question and final answer are committed once"
     (read () = previous @ [{Chats_graph.role=User; text=question};
-                           {Chats_graph.role=Assistant; text="Final answer"}] && !writes = 1);
+                           {Chats_graph.role=Assistant; text=sample "Final answer"}] && !writes = 1);
   enter ();
   check "saving cannot interrupt the graph write or schedule a follow-up"
-    (worker.pending = None && value () = Some "Another draft" && List.length !sent = 4);
+    (worker.pending = None && value () = Some (sample "Another draft") && List.length !sent = 4);
   release_write ();
   spin (fun () -> Option.is_some (Lui_store.find_identifier store "chats-42-send"));
   Runtime.flush_now ();
   check "saving preserves the new draft without sending it"
-    (value () = Some "Another draft" && worker.pending = None && List.length !sent = 4);
+    (value () = Some (sample "Another draft") && worker.pending = None && List.length !sent = 4);
   enter ();
-  type_text "Keep this draft";
+  type_text (sample "Keep this draft");
   press "stop";
   check "stopping preserves both drafts"
-    (value () = Some "Keep this draft" && worker.pending = None &&
+    (value () = Some (sample "Keep this draft") && worker.pending = None &&
      Option.is_some (Lui_store.find_identifier store "chats-42-edit-held-0"));
   press "edit-held-0";
-  check "the interrupted question can be restored" (value () = Some "Another draft");
+  check "the interrupted question can be restored" (value () = Some (sample "Another draft"));
   ignore (Lui_app.dispose app);
   Hashtbl.remove C.workers ChatGPT;
   C.models := [];
@@ -279,8 +282,8 @@ let chat_save_probe () =
   Runtime.flush_now ();
   check "a second pane can use an existing connection without a second login"
     (!commands = [] && Option.is_some (Lui_store.find_identifier store "chats-42-draft"));
-  let file = Filename.temp_file ~temp_dir:(Sys.getenv "HOME") "clipboard" ".md" in
-  Out_channel.with_open_bin file (fun out -> output_string out "Trip notes");
+  let file = Filename.temp_file ~temp_dir:(Sys.getenv "HOME") (sample "clipboard") ".md" in
+  Out_channel.with_open_bin file (fun out -> output_string out (sample "Trip notes"));
   let opened = ref false in
   let open_file path = opened := true; Some (open_in_bin path) in
   Chats_host.confirm_paths 42 ~open_file [file];
@@ -305,28 +308,30 @@ let chat_save_probe () =
   Runtime.model_source := source;
   Chats_client.models := models
 
-let chat_preview_probe () =
+let chat_preview_probe suffix =
+  let sample text = text ^ suffix in
   let module D = Chats_draft in
-  let prefix = String.make (32 * 1024 - 7) 'x' in
+  let prefix = String.make (32 * 1024 - 7 - Chats_client.size suffix) 'x' ^ suffix in
   check "short text pastes inline and 32 KiB becomes a UTF-8 attachment"
     (D.pasted (prefix ^ "123456") = None &&
      Option.map (fun (f:Ui_services.file) -> f.file_size)
-       (D.pasted (prefix ^ {js|中😀|js})) = Some 32768.);
+       (D.pasted (prefix ^ Unicode_samples.han_grin)) = Some 32768.);
+  let left = sample {js|中|js} and right = sample {js|😀|js} in
   check "native chat brackets preserve Unicode on both sides"
-    (Chats_picker.mention ~before:{js|中[😀|js} Closed {js|中[[page😀|js}
-     = Some (Mention {prefix={js|中|js}; suffix={js|😀|js}}, "page"));
+    (Chats_picker.mention ~before:(left ^ "[" ^ right) Closed (left ^ "[[" ^ sample "page" ^ right)
+     = Some (Mention {prefix=left; suffix=right}, sample "page"));
   check "Chat history preserves Unicode text and provider separators"
-    (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
+    (Chats_graph.strip (Chats_graph.prefix "Claude") (sample ({js|Claude · |js} ^ Unicode_samples.han_grin)) = Some (sample Unicode_samples.han_grin));
   check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+    (Ui_unicode.trim_js_whitespace ({js|　|js} ^ sample Unicode_samples.woman_technologist ^ {js| |js}) = sample Unicode_samples.woman_technologist);
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (sample Unicode_samples.chat_truncate) (Ui_unicode.utf16_budget 3) = "a");
   let module S = Chats_stream in
   let stream = S.create () in
-  check "publish the first text delta immediately" (S.append stream "Hello");
+  check "publish the first text delta immediately" (S.append stream (sample "Hello"));
   ignore (S.snapshot stream);
-  check "coalesce a burst of short deltas" (not (S.append stream " world"));
-  check "the next preview includes every delta" (S.snapshot stream = ["Hello world"]);
+  check "coalesce a burst of short deltas" (not (S.append stream (sample " world")));
+  check "the next preview includes every delta" (S.snapshot stream = [sample "Hello" ^ sample " world"]);
   S.reset stream;
   let previous = ref [] and parsed = ref 0 in
   let publish () =
@@ -334,19 +339,19 @@ let chat_preview_probe () =
     List.iteri (fun i text ->
       if List.nth_opt !previous i <> Some text then parsed := !parsed + String.length text) chunks;
     previous := chunks in
-  let delta = String.make 62 'a' ^ "\n\n" in
+  let delta = String.make 62 'a' ^ suffix ^ "\n\n" in
   for _ = 1 to 2048 do if S.append stream delta then publish () done;
   publish ();
   let answer = String.concat "" (List.init 2048 (fun _ -> delta)) in
   check "stream preserves all Markdown" (String.concat "" !previous = answer);
   check "stable paragraphs are not reparsed" (!parsed < 24 * String.length answer);
   S.reset stream;
-  let fence = "```ocaml\n" ^ String.make 3000 'x' ^ "\n\nlet x = 1" in
+  let fence = "```ocaml\n" ^ String.make 3000 'x' ^ suffix ^ "\n\nlet x = 1" in
   ignore (S.append stream fence);
   check "unfinished code fence stays together" (S.snapshot stream = [fence]);
   S.reset stream;
   check "stream reset removes all preview chunks" (S.snapshot stream = []);
-  let turn = Chats_graph.turn None "Question" "Completed **answer**" in
+  let turn = Chats_graph.turn None (sample "Question") (sample "Completed **answer**") in
   let interrupted =
     try promise (Chats_graph.save repo ~current:(fun () -> false) turn); false
     with Failure message -> message = "Chat pane closed" in
@@ -356,14 +361,16 @@ let chat_preview_probe () =
     (promise (Chats_graph.messages repo turn.thread) =
        [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}]);
   List.iter (fun question ->
-    let item = Chats_graph.turn None question "Reply" in
-    promise (Chats_graph.save repo ~current:(fun () -> true) item)) ["second"; "third"; "fourth"];
+    let item = Chats_graph.turn None question (sample "Reply") in
+    promise (Chats_graph.save repo ~current:(fun () -> true) item)) [sample "second"; sample "third"; sample "fourth"];
   check "new chat threads precede older threads"
     (promise (Chats_graph.history repo) |> List.take 3
-     |> List.map (fun (t : Chats_graph.thread) -> t.title) = ["fourth"; "third"; "second"])
+     |> List.map (fun (t : Chats_graph.thread) -> t.title) = [sample "fourth"; sample "third"; sample "second"])
 
 let () =
   ignore (start_graph ());
-  chat_preview_probe ();
-  chat_context_probe ();
-  chat_save_probe ()
+  List.iter (fun suffix ->
+    chat_preview_probe suffix;
+    chat_context_probe suffix;
+    chat_save_probe suffix)
+    [""; Unicode_samples.plugin_mixed]

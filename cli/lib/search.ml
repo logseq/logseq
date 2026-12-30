@@ -79,7 +79,9 @@ let compare_search_item a b =
   let id item =
     Edn_util.get_int64 item "db/id" |> Option.value ~default:Int64.max_int
   in
-  let title_cmp = String.compare (title a) (title b) in
+  let title_cmp =
+    String.compare (Moji.Utf16.to_js_string (title a)) (Moji.Utf16.to_js_string (title b))
+  in
   if title_cmp <> 0 then title_cmp else Int64.compare (id a) (id b)
 
 let normalize_uuid_refs invoke_config repo items =

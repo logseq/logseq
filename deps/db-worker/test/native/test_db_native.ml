@@ -2072,6 +2072,41 @@ let test_create_property_text_block_2 () =
          ~block_id:(Some (Wire.Int block.id)) "user.property/num"
          (Wire.String "Not a number") ())
 
+let test_set_block_property_rejects_invalid_number_string () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~properties:
+        [ "num", Db_test_util.{ default_property with p_type = "number" } ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "b1" } ] } ]
+      ()
+  in
+  let block =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> b
+    | None -> failwith "b1 missing"
+  in
+  Outliner_property.set_block_property conn (Wire.Int block.id)
+    "user.property/num" (Wire.Int 99);
+  throws_with "invalid number string is rejected"
+    "Can't convert"
+    (fun () ->
+       Outliner_property.set_block_property conn (Wire.Int block.id)
+         "user.property/num" (Wire.String "abc"));
+  let block =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> b
+    | None -> failwith "b1 missing after invalid write"
+  in
+  match prop_value_ents block "user.property/num" with
+  | [ value ] ->
+      check "invalid number write preserves the existing value"
+        (prop_value_content value = "99")
+  | _ -> check "invalid number write preserves the existing value" false
+
 (* (deftest create-property-text-block! "Create new :many :number property
    values" ...) *)
 let test_number_default_value_accepts_text_input () =
@@ -4373,6 +4408,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "create-property-text-block" `Quick test_create_property_text_block;
     Alcotest.test_case "create-property-text-block-2" `Quick test_create_property_text_block_2;
     Alcotest.test_case "number-default-value-accepts-text-input" `Quick test_number_default_value_accepts_text_input;
+    Alcotest.test_case "set-block-property-rejects-invalid-number-string" `Quick test_set_block_property_rejects_invalid_number_string;
     Alcotest.test_case "create-property-text-block-3" `Quick test_create_property_text_block_3;
     Alcotest.test_case "set-block-property-basic-cases" `Quick test_set_block_property_basic_cases;
     Alcotest.test_case "set-block-property-basic-cases-2" `Quick test_set_block_property_basic_cases_2;

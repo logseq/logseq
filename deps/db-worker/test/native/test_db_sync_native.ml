@@ -18113,8 +18113,8 @@ let test_unicode_checksum_matches_cljs_replay () =
     Datascript.empty_db ~schema ()
     |> Datascript.db_with
          [ Add (e, "block/uuid", uuid)
-         ; Add (e, "block/name", String "𐐷-café")
-         ; Add (e, "block/title", String "中文🙂 café e\u{0301}") ]
+         ; Add (e, "block/name", String (Db_test_util.unicode_sample "sync_page"))
+         ; Add (e, "block/title", String (Db_test_util.unicode_sample "sync_title")) ]
   in
   let check_checksum label expected actual =
     Alcotest.(check string) label expected actual

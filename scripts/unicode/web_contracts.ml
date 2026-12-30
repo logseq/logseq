@@ -1,7 +1,7 @@
 (* Local sorting follows Moji. Persisted lookups must follow the Node worker. *)
 let () =
   let title = {js|École|js} in
-  assert (Cli_text.title_sort_key title = {js|école|js});
+  assert (Moji.Utf16.to_js_string (Cli_text.title_sort_key title) = {js|école|js});
   assert (Cli_text.lookup_name (" " ^ title ^ " ") = {js|école|js});
   let recent = Js.String.fromCharCode 0x1c89 in
   assert (Cli_text.lookup_name recent = Js.String.toLowerCase recent);
