@@ -65,6 +65,8 @@ let test_reopened_index directory ~fail_before_close =
     let db = Sqlite.open_db ~path:":memory:" in
     Search_index.create_tables_and_triggers db;
     Worker_state.set_sqlite_conn_of repo Worker_state.Search db;
+    E.on_any (Endpoint_search.persist_vector_index_metadata index) ignore raise;
+    check (Sys.file_exists metadata) "opened index should have metadata";
     db
   in
   let response, resolve = E.wait () in
@@ -79,18 +81,23 @@ let test_reopened_index directory ~fail_before_close =
       E.on_any (Endpoint_search.upsert_search_items repo db [ item ]) ignore raise;
       check !requested "embedding request should be in flight";
       Endpoint_lifecycle.close_db_aux repo;
-      ignore (open_graph ());
-      E.on_any (Endpoint_search.persist_vector_index_metadata repo) ignore raise;
-      check (Sys.file_exists metadata) "reopened index should have metadata";
+      check (not (Sys.file_exists metadata)) "pending job must invalidate its own index";
+      let reopened = open_graph () in
       let fail_request () =
         E.wakeup resolve { Native_test_hooks.status = 500; headers = []; body = "" }
       in
       if fail_before_close then fail_request ();
       check (Sys.file_exists metadata) "stale embedding failure removed current metadata";
+      if fail_before_close then begin
+        E.on_any (Endpoint_search.upsert_search_items repo reopened [ item ]) ignore raise;
+        check (not (Sys.file_exists metadata)) "current failure must invalidate its own index"
+      end;
       Endpoint_lifecycle.close_db_aux repo;
-      check (Sys.file_exists metadata) "old job invalidated the reopened index on close";
-      if not fail_before_close then fail_request ();
-      check (Sys.file_exists metadata) "late failure invalidated the closed index")
+      if not fail_before_close then begin
+        check (Sys.file_exists metadata) "old job invalidated the reopened index on close";
+        fail_request ();
+        check (Sys.file_exists metadata) "late failure invalidated the closed index"
+      end)
 
 let () =
   Unix.putenv "LOGSEQ_EMBEDDINGS_URL" "http://127.0.0.1:1/v1/embeddings";

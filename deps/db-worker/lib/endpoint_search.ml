@@ -138,36 +138,35 @@ let vector_state_of repo states =
 let vector_index_epoch repo =
   (vector_state_of repo (Atomic.get vector_index_states)).vector_epoch
 
-let vector_index_jobs_pending repo =
-  (vector_state_of repo (Atomic.get vector_index_states)).vector_pending_jobs > 0
-
 let update_vector_index_state repo f =
-  let rec loop () =
-    let current = Atomic.get vector_index_states in
-    let updated = f (vector_state_of repo current) in
-    if not (Atomic.compare_and_set vector_index_states current
-              (Vector_state_map.add repo updated current))
-    then loop ()
-  in
-  loop ()
+  update_atomic vector_index_states (fun current ->
+      let state, result = f (vector_state_of repo current) in
+      `Update (Vector_state_map.add repo state current, result))
 
 let bump_vector_index_epoch repo =
   update_vector_index_state repo (fun state ->
-      { state with vector_epoch = state.vector_epoch + 1 })
+      { state with vector_epoch = state.vector_epoch + 1 }, ())
 
-let begin_vector_index_job repo =
+let begin_vector_index_job repo epoch =
   update_vector_index_state repo (fun state ->
-      { state with vector_pending_jobs = state.vector_pending_jobs + 1 })
+      if state.vector_epoch <> epoch then state, false
+      else { state with vector_pending_jobs = state.vector_pending_jobs + 1 }, true)
 
-let end_vector_index_job repo =
+let end_vector_index_job repo epoch =
   update_vector_index_state repo (fun state ->
-      { state with vector_pending_jobs = max 0 (state.vector_pending_jobs - 1) })
+      if state.vector_epoch <> epoch then state, ()
+      else { state with vector_pending_jobs = state.vector_pending_jobs - 1 }, ())
 
 let invalidate_inflight_vector_index_work repo =
-  if vector_index_jobs_pending repo then begin
-    bump_vector_index_epoch repo;
-    Search_index.truncate_vector_index (Worker_state.vector_index repo)
-  end
+  let had_jobs =
+    update_atomic vector_index_states (fun current ->
+        match Vector_state_map.find_opt repo current with
+        | Some state when state.vector_pending_jobs > 0 ->
+            let next = { vector_epoch = state.vector_epoch + 1; vector_pending_jobs = 0 } in
+            `Update (Vector_state_map.add repo next current, true)
+        | _ -> `No_update false)
+  in
+  if had_jobs then Search_index.truncate_vector_index (Worker_state.vector_index repo)
 
 let current_vector_index_for_epoch repo epoch expected =
   match Worker_state.vector_index repo with
@@ -365,10 +364,8 @@ let expected_vector_index_metadata () : (string * Wire.t) list =
     ("embedding-dimension", Wire.Int (Embedding.dimension ()));
     ("context-version", Wire.Int Search_index.vector_context_version) ]
 
-let persist_vector_index_metadata repo : unit E.t =
-  match Worker_state.vector_index repo with
-  | Some index -> Vector_index.set_metadata index (expected_vector_index_metadata ())
-  | None -> E.pure ()
+let persist_vector_index_metadata index =
+  Vector_index.set_metadata index (expected_vector_index_metadata ())
 
 let vector_index_path repo =
   if Sqlite.pooled_runtime () then "search/vector"
@@ -625,77 +622,67 @@ let lt_embed_index_blocks repo (blocks : Search_index.index_item list) :
     lt_embed_index_batches (vector_embedding_batches blocks)
   else E.pure []
 
+let run_vector_index_job repo epoch vi run =
+  if Option.is_some (current_vector_index_for_epoch repo epoch vi)
+     && begin_vector_index_job repo epoch then
+    E.async (fun () ->
+        let task =
+          try run () with exn ->
+            end_vector_index_job repo epoch;
+            raise exn
+        in
+        E.finally task (fun () ->
+            end_vector_index_job repo epoch;
+            E.pure ()))
+
 (* schedule-vector-index-upsert! *)
 let schedule_vector_index_upsert repo vector_index (blocks : Search_index.index_item list)
     : unit =
   match blocks, vector_index with
   | _ :: _, Some vi ->
       let epoch = vector_index_epoch repo in
-      begin_vector_index_job repo;
-      (try
-         E.async (fun () ->
-             E.finally
-               (E.catch
-                  (E.bind (lt_embed_index_blocks repo blocks)
-                     (fun vector_blocks ->
-                        (match vector_blocks, current_vector_index_for_epoch repo epoch vi with
-                         | _ :: _, Some current ->
-                             Search_index.upsert_vector_blocks current vector_blocks
-                         | _ -> ());
-                        E.pure ()))
-                  (fun exn ->
-                     Worker_log.error "search/vector-index-upsert-failed"
-                       [ ("repo", repo); ("error", Printexc.to_string exn) ];
-                     clear_vector_index_metadata ~path:(vector_index_path repo)))
-               (fun () ->
-                  end_vector_index_job repo;
-                  E.pure ()))
-       with exn ->
-         end_vector_index_job repo;
-         raise exn)
+      run_vector_index_job repo epoch vi (fun () ->
+          E.catch
+            (E.map (fun vector_blocks ->
+                 match vector_blocks, current_vector_index_for_epoch repo epoch vi with
+                 | _ :: _, Some current -> Search_index.upsert_vector_blocks current vector_blocks
+                 | _ -> ())
+               (lt_embed_index_blocks repo blocks))
+            (fun exn ->
+               match current_vector_index_for_epoch repo epoch vi with
+               | None -> E.pure ()
+               | Some _ ->
+                   Worker_log.error "search/vector-index-upsert-failed"
+                     [ ("repo", repo); ("error", Printexc.to_string exn) ];
+                   clear_vector_index_metadata ~path:(vector_index_path repo)))
   | _ -> ()
 
 (* schedule-vector-index-rebuild! *)
-let schedule_vector_index_rebuild repo build_id ~vector_epoch
+let schedule_vector_index_rebuild repo build_id ~vector_epoch vector_index
     (indexed_blocks : Search_index.index_item list) : unit =
-  match Worker_state.vector_index repo with
+  match vector_index with
   | None -> ()
   | Some vi ->
-      start_vector_index_rebuild repo build_id;
-      let completed = ref false in
-      begin_vector_index_job repo;
-      (try
-         E.async (fun () ->
+      run_vector_index_job repo vector_epoch vi (fun () ->
+          start_vector_index_rebuild repo build_id;
+          let active () =
+            active_vector_index_rebuild repo build_id
+            && Option.is_some (current_vector_index_for_epoch repo vector_epoch vi)
+          in
           E.finally
             (E.catch
-               (E.bind
-                  (if indexed_blocks = [] then E.pure []
-                   else
-                     lt_embed_index_batches
-                       (vector_embedding_batches indexed_blocks))
+               (E.bind (lt_embed_index_batches (vector_embedding_batches indexed_blocks))
                   (fun vector_blocks ->
-                     if active_vector_index_rebuild repo build_id then
-                       match current_vector_index_for_epoch repo vector_epoch vi with
-                       | Some current ->
-                           Search_index.upsert_vector_blocks current vector_blocks;
-                           completed := true;
-                           E.pure ()
-                       | None -> E.pure ()
-                     else E.pure ()))
+                     if active () then Search_index.upsert_vector_blocks vi vector_blocks;
+                     if active () then persist_vector_index_metadata vi else E.pure ()))
                (fun exn ->
-                  if active_vector_index_rebuild repo build_id then
+                  if active () then
                     Worker_log.error "search/vector-index-rebuild-failed"
                       [ ("repo", repo); ("error", Printexc.to_string exn) ];
                   E.pure ()))
             (fun () ->
-               end_vector_index_job repo;
-               if active_vector_index_rebuild repo build_id && !completed then
-                 E.map (fun _ -> ()) (persist_vector_index_metadata repo)
-               else E.pure ())
-          |> E.map (fun _ -> clear_vector_index_rebuild repo build_id))
-       with exn ->
-         end_vector_index_job repo;
-         raise exn)
+               clear_vector_index_rebuild repo build_id;
+               E.pure ()))
 
 (* fts-rowid-migration-pause-ratio — the move waits this many times as
    long as its last batch took before the next one, so it takes at most
@@ -843,7 +830,7 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
             end
           else []
         in
-        schedule_vector_index_rebuild repo build_id ~vector_epoch vector_blocks;
+        schedule_vector_index_rebuild repo build_id ~vector_epoch vector_index vector_blocks;
         (* close-db-aux cancels active builds before invalidating a partially
            indexed search db. Keep the active-build check and the completion
            stamp in one sqlite transaction so a close cannot be overwritten
