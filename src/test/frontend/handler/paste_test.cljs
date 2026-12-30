@@ -310,6 +310,17 @@
              (is (= (string/replace title "[[changelog]]" (str "[[" id "]]"))
                     (:block/title child))))))))))
 
+(deftest-async paste-highlighted-code-keeps-literal-page-brackets
+  (p/with-redefs [state/get-current-repo (constantly "logseq_db_test")
+                  state/get-edit-block (constantly {:db/id 10})
+                  state/get-date-formatter (constantly "yyyy-MM-dd")
+                  db-async/<get-block-page-info (fn [& _] (p/resolved {:db/id 1 :block/name "target"}))
+                  html-parser/convert (constantly "```\n- [[**Example**]]\n```")
+                  editor-handler/paste-blocks (fn [blocks _] blocks)]
+    (p/let [[block] (#'paste-handler/paste-copied-text nil "- [[Example]]" "<pre>- [[<b>Example</b>]]</pre>")]
+      (is (= :code (:logseq.property.node/display-type block)))
+      (is (empty? (:block/refs block))))))
+
 (deftest-async paste-text-parseable-preserves-standalone-display-blocks
   (let [actual-blocks (atom [])
         code-clipboard "```sql\nSELECT value\nFROM records\n```"

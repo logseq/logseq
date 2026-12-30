@@ -151,7 +151,11 @@
 (defn- html-changes-outline-refs?
   [text html-text]
   ;; Rich clipboard spans can split a reference and put emphasis inside its brackets.
-  (when (and html-text (string/includes? text page-ref/left-brackets) (markdown-blocks? text))
+  (when (and html-text
+             (string/includes? text page-ref/left-brackets)
+             (markdown-blocks? text)
+             ;; A copied code example may look like an outline only in plain text.
+             (not (re-find #"(?m)^\s*```" html-text)))
     (when-let [refs (re-seq page-ref/page-ref-without-nested-re text)]
       (not= refs (re-seq page-ref/page-ref-without-nested-re html-text)))))
 
