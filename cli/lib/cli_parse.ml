@@ -672,12 +672,22 @@ let validate_option_values path options =
           (Vec.of_array [| "zsh"; "bash" |])
           options
       else if path2 path "upsert" "property" then
-        (match Vec.assoc_opt "ui-position" options with
-        | Some None ->
-            Error (Error.invalid_options "--ui-position requires a value")
+        let ( let* ) = Error.bind in
+        let* () =
+          match Vec.assoc_opt "ui-position" options with
+          | Some None ->
+              Error (Error.invalid_options "--ui-position requires a value")
+          | _ ->
+              validate_member_option "ui-position" Property.ui_position_choices
+                options
+        in
+        match option_value "cardinality" options with
+        | None when option_present "cardinality" options ->
+            Error (Error.invalid_options "--cardinality requires a value")
         | _ ->
-            validate_member_option "ui-position" Property.ui_position_choices
-              options)
+            validate_member_option "cardinality"
+              (Vec.of_array [| "one"; "many" |])
+              options
       else if path2 path "upsert" "task" then
         validate_task_options options
       else if path2 path "upsert" "block" || path2 path "upsert" "asset" then

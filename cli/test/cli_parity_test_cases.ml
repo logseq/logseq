@@ -3736,6 +3736,12 @@ let () =
       expect_parse_error_code "missing position" "invalid-options"
         [| "upsert"; "property"; "--id"; "42"; "--ui-position" |]);
 
+  test "upsert property rejects invalid or missing cardinality" (fun () ->
+      expect_parse_error_code "unknown cardinality" "invalid-options"
+        [| "upsert"; "property"; "--name"; "Score"; "--cardinality"; "weird" |];
+      expect_parse_error_code "missing cardinality" "invalid-options"
+        [| "upsert"; "property"; "--id"; "42"; "--cardinality" |]);
+
   test "CLI parity upsert tag parses schema property and extends vectors"
     (fun () ->
       let action =
