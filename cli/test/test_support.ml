@@ -102,6 +102,21 @@ external spawn_sync : string -> string array -> spawn_options -> spawn_result
   = "spawnSync"
 [@@mel.module "child_process"]
 
+let unicode_suffix = {js|中한éعאक्‍ष👩🏽‍💻🇺🇳|js}
+
+(* CJK and Hangul take two columns each, the four following clusters
+   one each, the joined emoji and the flag two each. *)
+let unicode_columns = 12
+
+let with_unicode register name run =
+  register name (fun () -> run "");
+  register (name ^ " [Unicode]") (fun () -> run unicode_suffix)
+
+let graph_arguments suffix =
+  Array.map (function
+    | ("a" | "b" | "-g=a" | "--graph=a" | "--graph=b") as arg -> arg ^ suffix
+    | arg -> arg)
+
 let test = Fest.test
 let test_promise = Fest.Promise.test
 let ( let* ) = Fest.Promise.( let* )
@@ -214,6 +229,8 @@ let expect_valid_edn name text =
 let edn_any value = Melange_edn_melange.any value
 let edn_keyword value = edn_any (Melange_edn_melange.keyword value)
 let edn_string value = edn_any (Melange_edn_melange.string value)
+
+let quoted_edn text = Melange_edn_melange.to_edn_string (edn_string text)
 
 let edn_map fields =
   Melange_edn_melange.map fields |> edn_any |> Melange_edn_melange.to_edn_string
@@ -472,7 +489,7 @@ let char_width code =
   then 2
   else 1
 
-let display_width text =
+let scalar_width text =
   chars_of_string text
   |> Array.fold_left
        (fun width ch ->
@@ -480,6 +497,11 @@ let display_width text =
          | Some code -> width + char_width code
          | None -> width)
        0
+
+let display_width text =
+  let parts = string_split text unicode_suffix in
+  Array.fold_left (fun width part -> width + scalar_width part) 0 parts
+  + ((Array.length parts - 1) * unicode_columns)
 
 let assert_created_at_column_aligned stdout =
   let lines = string_split (string_trim_end stdout) "\n" in

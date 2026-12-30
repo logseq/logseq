@@ -406,14 +406,14 @@ let () =
       expect_bool "json structured" true (Output.Mode.structured Json);
       expect_bool "edn structured" true (Output.Mode.structured Edn));
 
-  test "CLI parity primitive parsers keep graph repo shell and uuid contracts"
-    (fun () ->
-      let graph = Cli_primitive.create_graph "demo" in
+  with_unicode test "CLI parity primitive parsers keep graph repo shell and uuid contracts"
+    (fun suffix ->
+      let graph = Cli_primitive.create_graph ("demo" ^ suffix) in
       let repo = Cli_config.graph_to_repo graph in
-      expect_equal "graph text" "demo" (Cli_primitive.string_of_graph graph);
-      expect_equal "repo text" "logseq_db_demo"
+      expect_equal "graph text" ("demo" ^ suffix) (Cli_primitive.string_of_graph graph);
+      expect_equal "repo text" ("logseq_db_demo" ^ suffix)
         (Cli_primitive.string_of_repo repo);
-      expect_equal "repo to graph" "demo"
+      expect_equal "repo to graph" ("demo" ^ suffix)
         (Cli_primitive.string_of_graph (Cli_config.repo_to_graph repo));
       expect_bool "uuid valid" true
         (Cli_primitive.is_uuid_string "00000000-0000-4000-8000-000000000001");
@@ -466,6 +466,7 @@ let () =
         (Vec.of_array
            [|
              ("space name", "space name");
+             (unicode_suffix, "~E4~B8~AD~ED~95~9Ce~CC~81~D8~B9~D7~90~E0~A4~95~E0~A5~8D~E2~80~8D~E0~A4~B7~F0~9F~91~A9~F0~9F~8F~BD~E2~80~8D~F0~9F~92~BB~F0~9F~87~BA~F0~9F~87~B3");
              ("old/name", "old~2Fname");
              ("colon:name", "colon~3Aname");
              ("plus+name", "plus~2Bname");
@@ -499,21 +500,21 @@ let () =
              "invalid~FF";
            |]));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity unlink graph moves canonical encoded dir to unlinked dir"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-unlink-graph-" in
       let graphs_dir = Node.Path.join [| root; "graphs" |] in
-      let graph = Cli_primitive.create_graph "foo/bar" in
+      let graph = Cli_primitive.create_graph ("foo/bar" ^ suffix) in
       let repo = Cli_config.graph_to_repo graph in
-      let encoded_dir = Graph_dir.encode_graph_dir_name "foo/bar" in
+      let encoded_dir = Graph_dir.encode_graph_dir_name ("foo/bar" ^ suffix) in
       let graph_path = Node.Path.join [| graphs_dir; encoded_dir |] in
       let unlinked_path =
         Node.Path.join [| graphs_dir; "Unlinked graphs"; encoded_dir |]
       in
       try
         mkdir_p graph_path;
-        write_file (Node.Path.join [| graph_path; "db.sqlite" |]) "test-data";
+        write_file (Node.Path.join [| graph_path; "db.sqlite" |]) ("test-data" ^ suffix);
         let* result =
           effect_to_promise
             (execute_with_output Graph.execute
@@ -525,7 +526,7 @@ let () =
         expect_bool "source removed" false (Cli_unix.file_exists graph_path);
         expect_bool "destination exists" true
           (Cli_unix.file_exists unlinked_path);
-        expect_equal "contents preserved" "test-data"
+        expect_equal "contents preserved" ("test-data" ^ suffix)
           (read_file (Node.Path.join [| unlinked_path; "db.sqlite" |]));
         remove_tree root;
         Js.Promise.resolve pass
@@ -533,20 +534,21 @@ let () =
         remove_tree root;
         fail_promise (Printexc.to_string exn));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity unlink graph moves space-preserving canonical dir to unlinked \
-     dir" (fun () ->
+     dir" (fun suffix ->
       let root = temp_dir "logseq-cli-parity-unlink-space-" in
       let graphs_dir = Node.Path.join [| root; "graphs" |] in
-      let graph = Cli_primitive.create_graph "space name" in
+      let graph = Cli_primitive.create_graph ("space name" ^ suffix) in
+      let encoded_dir = Graph_dir.encode_graph_dir_name ("space name" ^ suffix) in
       let repo = Cli_config.graph_to_repo graph in
-      let graph_path = Node.Path.join [| graphs_dir; "space name" |] in
+      let graph_path = Node.Path.join [| graphs_dir; encoded_dir |] in
       let unlinked_path =
-        Node.Path.join [| graphs_dir; "Unlinked graphs"; "space name" |]
+        Node.Path.join [| graphs_dir; "Unlinked graphs"; encoded_dir |]
       in
       try
         mkdir_p graph_path;
-        write_file (Node.Path.join [| graph_path; "db.sqlite" |]) "test-data";
+        write_file (Node.Path.join [| graph_path; "db.sqlite" |]) ("test-data" ^ suffix);
         let* result =
           effect_to_promise
             (execute_with_output Graph.execute
@@ -559,7 +561,7 @@ let () =
           (Cli_unix.file_exists graph_path);
         expect_bool "space destination exists" true
           (Cli_unix.file_exists unlinked_path);
-        expect_equal "space contents preserved" "test-data"
+        expect_equal "space contents preserved" ("test-data" ^ suffix)
           (read_file (Node.Path.join [| unlinked_path; "db.sqlite" |]));
         remove_tree root;
         Js.Promise.resolve pass
@@ -567,11 +569,11 @@ let () =
         remove_tree root;
         fail_promise (Printexc.to_string exn));
 
-  test "CLI parity root-dir helpers create directories and reject files"
-    (fun () ->
+  with_unicode test "CLI parity root-dir helpers create directories and reject files"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-root-" in
       let nested = Node.Path.join [| root; "a"; "b" |] in
-      let file_path = Node.Path.join [| root; "file" |] in
+      let file_path = Node.Path.join [| root; ("file" ^ suffix) |] in
       try
         let ensured =
           expect_ok "ensure nested"
@@ -586,22 +588,22 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity root-dir defaults and normalization stay stable" (fun () ->
+  with_unicode test "CLI parity root-dir defaults and normalization stay stable" (fun suffix ->
       let home = Sys.getenv_opt "HOME" |> Option.value ~default:"." in
       let default_root = Node.Path.join [| home; "logseq" |] in
       expect_equal "default root" default_root
         (Root_dir_types.normalize_root_dir None);
       expect_equal "relative root"
-        (Node.Path.join [| Sys.getcwd (); "relative-logseq" |])
-        (Root_dir_types.normalize_root_dir (Some "relative-logseq"));
+        (Node.Path.join [| Sys.getcwd (); ("relative-logseq" ^ suffix) |])
+        (Root_dir_types.normalize_root_dir (Some ("relative-logseq" ^ suffix)));
       expect_equal "home root"
-        (Node.Path.join [| home; "custom-logseq" |])
-        (Root_dir_types.normalize_root_dir (Some "~/custom-logseq")));
+        (Node.Path.join [| home; ("custom-logseq" ^ suffix) |])
+        (Root_dir_types.normalize_root_dir (Some ("~/custom-logseq" ^ suffix))));
 
-  test "CLI parity root-dir rejects read-only directories" (fun () ->
+  with_unicode test "CLI parity root-dir rejects read-only directories" (fun suffix ->
       if Node.Process.process##platform = "win32" then pass
       else
-        let root = temp_dir "logseq-cli-parity-root-readonly-" in
+        let root = temp_dir ("logseq-cli-parity-root-readonly-" ^ suffix) in
         try
           chmod_sync root 0o555;
           expect_error_code "read-only root" ":root-dir-permission"
@@ -619,11 +621,11 @@ let () =
       expect_equal "default auth path" expected
         (Auth_state.default_auth_path ()));
 
-  test "CLI parity auth file write read and delete round-trips token data"
-    (fun () ->
+  with_unicode test "CLI parity auth file write read and delete round-trips token data"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-auth-" in
       let auth_path =
-        Node.Path.join [| root; "nested"; "tokens"; "auth.json" |]
+        Node.Path.join [| root; ("nested" ^ suffix); "tokens"; "auth.json" |]
       in
       let config = config ~root_dir:root ~auth_path () in
       let auth = sample_auth () in
@@ -665,11 +667,11 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test
+  with_unicode test
     "CLI parity auth read returns none when missing and errors on invalid json"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-auth-read-" in
-      let missing_path = Node.Path.join [| root; "missing"; "auth.json" |] in
+      let missing_path = Node.Path.join [| root; ("missing" ^ suffix); "auth.json" |] in
       let invalid_path = Node.Path.join [| root; "auth.json" |] in
       try
         let missing =
@@ -698,9 +700,9 @@ let () =
       expect_bool "future expires-at is not expired" false
         (Auth_state.expired_auth (sample_auth ~expires_at:Time.max_time ())));
 
-  test "CLI parity auth read supports old underscore fields and config tokens"
-    (fun () ->
-      let root = temp_dir "logseq-cli-parity-auth-compat-" in
+  with_unicode test "CLI parity auth read supports old underscore fields and config tokens"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-auth-compat-" ^ suffix) in
       let auth_path = Node.Path.join [| root; "auth.json" |] in
       try
         write_file auth_path
@@ -874,10 +876,10 @@ let () =
             (Error.code_to_string err.Error.code);
           Js.Promise.resolve pass);
 
-  test_promise
+  with_unicode test_promise
     "CLI parity resolve auth refreshes expired file auth and stores it"
-    (fun () ->
-      let root = temp_dir "logseq-cli-parity-auth-resolve-refresh-" in
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-auth-resolve-refresh-" ^ suffix) in
       let auth_path = Node.Path.join [| root; "auth.json" |] in
       let refreshed_id_token =
         id_token ~sub:"resolved-user" ~email:"resolved@example.com" ()
@@ -987,9 +989,9 @@ let () =
         stop_open_url_capture ();
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity auth logout command deletes file and reports absent file"
-    (fun () ->
-      let root = temp_dir "logseq-cli-parity-auth-logout-" in
+  with_unicode test "CLI parity auth logout command deletes file and reports absent file"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-auth-logout-" ^ suffix) in
       let auth_path = Node.Path.join [| root; "auth.json" |] in
       let raw_config =
         Edn_util.map
@@ -1034,7 +1036,7 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config resolves argv over env over file" (fun () ->
+  with_unicode test "CLI parity config resolves argv over env over file" (fun suffix ->
       let root = temp_dir "logseq-cli-parity-config-" in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
@@ -1047,23 +1049,23 @@ let () =
           resolve_config
             ~env:
               [|
-                ("LOGSEQ_CLI_GRAPH", "env-graph");
-                ("LOGSEQ_CLI_ROOT_DIR", "env-root");
+                ("LOGSEQ_CLI_GRAPH", ("env-graph" ^ suffix));
+                ("LOGSEQ_CLI_ROOT_DIR", ("env-root" ^ suffix));
                 ("LOGSEQ_CLI_TIMEOUT_MS", "222");
                 ("LOGSEQ_CLI_LOGIN_TIMEOUT_MS", "666");
                 ("LOGSEQ_CLI_LOGOUT_TIMEOUT_MS", "777");
                 ("LOGSEQ_CLI_OUTPUT", "json");
               |]
             (Global_opts.create
-               ~graph:(Cli_primitive.create_graph "argv-graph")
-               ~root_dir:"argv-root" ~config_path:cfg_path
+               ~graph:(Cli_primitive.create_graph ("argv-graph" ^ suffix))
+               ~root_dir:("argv-root" ^ suffix) ~config_path:cfg_path
                ~timeout_span:(Time.span_of_ms 333L)
                ~output_format:(Output.Mode.Packed Output.Mode.Human) ())
         in
         expect_equal "config path" cfg_path config.config_path;
-        expect_equal "graph" "argv-graph"
+        expect_equal "graph" ("argv-graph" ^ suffix)
           (Cli_primitive.string_of_graph (expect_some "graph" config.graph));
-        expect_equal "root-dir" "argv-root" config.root_dir;
+        expect_equal "root-dir" ("argv-root" ^ suffix) config.root_dir;
         expect_int64 "timeout" 333L (Time.span_to_ms config.timeout_span);
         expect_int64 "login timeout" 666L
           (Time.span_to_ms config.login_timeout_span);
@@ -1083,8 +1085,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config env output overrides file output" (fun () ->
-      let root = temp_dir "logseq-cli-parity-config-output-" in
+  with_unicode test "CLI parity config env output overrides file output" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-config-output-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file cfg_path "{:output-format :edn}\n";
@@ -1100,8 +1102,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config output-format key overrides old output key" (fun () ->
-      let root = temp_dir "logseq-cli-parity-config-output-key-" in
+  with_unicode test "CLI parity config output-format key overrides old output key" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-config-output-key-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file cfg_path "{:output :json :output-format :edn}\n";
@@ -1121,9 +1123,9 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config defaults use standard root URLs and timeouts"
-    (fun () ->
-      let root = temp_dir "logseq-cli-parity-config-default-" in
+  with_unicode test "CLI parity config defaults use standard root URLs and timeouts"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-config-default-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "missing-cli.edn" |] in
       try
         let config =
@@ -1149,8 +1151,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity empty config file uses defaults" (fun () ->
-      let root = temp_dir "logseq-cli-parity-config-empty-" in
+  with_unicode test "CLI parity empty config file uses defaults" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-config-empty-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file cfg_path " \n\t";
@@ -1177,12 +1179,12 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config path follows root-dir unless explicitly set"
-    (fun () ->
+  with_unicode test "CLI parity config path follows root-dir unless explicitly set"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-config-path-" in
-      let custom_root = Node.Path.join [| root; "custom-logseq" |] in
+      let custom_root = Node.Path.join [| root; ("custom-logseq" ^ suffix) |] in
       let explicit_cfg =
-        Node.Path.join [| root; "nested"; "custom-cli.edn" |]
+        Node.Path.join [| root; ("nested" ^ suffix); "custom-cli.edn" |]
       in
       try
         let derived =
@@ -1204,18 +1206,18 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity server runtime dirs are derived from resolved root"
-    (fun () ->
-      let config = config ~root_dir:"/tmp/logseq-root" () in
-      expect_equal "resolved root" "/tmp/logseq-root"
+  with_unicode test "CLI parity server runtime dirs are derived from resolved root"
+    (fun suffix ->
+      let config = config ~root_dir:("/tmp/logseq-root" ^ suffix) () in
+      expect_equal "resolved root" ("/tmp/logseq-root" ^ suffix)
         (Server_runtime.resolve_root_dir config);
-      expect_equal "graphs dir" "/tmp/logseq-root/graphs"
+      expect_equal "graphs dir" ("/tmp/logseq-root" ^ suffix ^ "/graphs")
         (Server_runtime.graphs_dir config));
 
-  test
+  with_unicode test
     "CLI parity config list title max width reads positive and defaults \
-     non-positive" (fun () ->
-      let root = temp_dir "logseq-cli-parity-title-width-" in
+     non-positive" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-title-width-" ^ suffix) in
       try
         let cfg_path = Node.Path.join [| root; "cli.edn" |] in
         write_file cfg_path "{:list-title-max-display-width 72}\n";
@@ -1239,8 +1241,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config invalid list title width fails fast" (fun () ->
-      let root = temp_dir "logseq-cli-parity-title-width-invalid-" in
+  with_unicode test "CLI parity config invalid list title width fails fast" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-title-width-invalid-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file cfg_path "{:list-title-max-display-width \"abc\"}\n";
@@ -1262,8 +1264,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity config invalid output fails fast" (fun () ->
-      let root = temp_dir "logseq-cli-parity-invalid-output-" in
+  with_unicode test "CLI parity config invalid output fails fast" (fun suffix ->
+      let root = temp_dir ("logseq-cli-parity-invalid-output-" ^ suffix) in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file cfg_path "{:output-format :edn}\n";
@@ -1285,9 +1287,9 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test
+  with_unicode test
     "CLI parity uuid ref helpers extract unique lowercase refs and replace \
-     labels" (fun () ->
+     labels" (fun suffix ->
       let first = "11111111-1111-4111-8111-111111111111" in
       let upper = "22222222-2222-4222-8222-222222222222" in
       let text =
@@ -1301,19 +1303,19 @@ let () =
       expect_equal "second uuid" upper (Vec.nth refs 1);
       let replaced =
         Uuid_refs_types.replace_uuid_refs text
-          (Vec.of_array [| (first, "First"); (upper, "Second") |])
+          (Vec.of_array [| (first, ("First" ^ suffix)); (upper, ("Second" ^ suffix)) |])
       in
-      expect_named_contains "replace first" replaced "[[First]]";
-      expect_named_contains "replace second" replaced "[[Second]]";
+      expect_named_contains "replace first" replaced ("[[First" ^ suffix ^ "]]");
+      expect_named_contains "replace second" replaced ("[[Second" ^ suffix ^ "]]");
       expect_named_contains "keep invalid" replaced "[[not-a-uuid]]");
 
-  test "CLI parity uuid refs are collected from entity string fields" (fun () ->
+  with_unicode test "CLI parity uuid refs are collected from entity string fields" (fun suffix ->
       let uuid = "33333333-3333-4333-8333-333333333333" in
       let items =
         Vec.of_array
           [|
-            entity ~title:("Title [[" ^ uuid ^ "]]") ();
-            entity ~name:("Name [[" ^ uuid ^ "]]") ();
+            entity ~title:(("Title" ^ suffix ^ " [[") ^ uuid ^ "]]") ();
+            entity ~name:(("Name" ^ suffix ^ " [[") ^ uuid ^ "]]") ();
           |]
       in
       let refs =
@@ -1347,6 +1349,7 @@ let () =
       let repeat count value =
         Vec.string_concat "" (Vec.init count (fun _ -> value))
       in
+      expect_equal "mixed text fits" unicode_suffix (truncate unicode_suffix 64);
       expect_int "ascii width" 5 (Cli_text.display_width "Hello");
       expect_int "cjk width" 2 (Cli_text.display_width cjk);
       expect_equal "keep joined emoji in two columns"
@@ -1377,13 +1380,13 @@ let () =
         ^ Cli_platform.Symbols.ellipsis)
         (truncate accented_title 40));
 
-  test "CLI parity profile sessions aggregate repeated stages" (fun () ->
+  with_unicode test "CLI parity profile sessions aggregate repeated stages" (fun suffix ->
       expect_none "disabled profile" (Profile_types.create_session false);
       let session =
         expect_some "enabled profile" (Profile_types.create_session true)
       in
-      Profile_types.record_span session (span "cli.parse-argv" 1 0 2);
-      Profile_types.record_span session (span "cli.parse-argv" 2 3 5);
+      Profile_types.record_span session (span ("cli.parse-argv" ^ suffix) 1 0 2);
+      Profile_types.record_span session (span ("cli.parse-argv" ^ suffix) 2 3 5);
       Profile_types.record_span session (span "cli.build-action" 3 6 8);
       let report =
         Profile_types.report session ~command:"graph-list"
@@ -1392,14 +1395,14 @@ let () =
       expect_equal "profile command" "graph-list" report.command;
       expect_equal "profile status" "ok" (keyword_text report.status);
       expect_int "parse count" 2
-        (expect_some "parse count" (stage_count "cli.parse-argv" report.stages));
+        (expect_some "parse count" (stage_count ("cli.parse-argv" ^ suffix) report.stages));
       expect_int "build count" 1
         (expect_some "build count"
            (stage_count "cli.build-action" report.stages));
       expect_int "total count" 1
         (expect_some "total count" (stage_count "cli.total" report.stages)));
 
-  test "CLI parity profile render lines use containment tree" (fun () ->
+  with_unicode test "CLI parity profile render lines use containment tree" (fun suffix ->
       let report : Profile_types.report =
         {
           command = "graph-list";
@@ -1410,7 +1413,7 @@ let () =
             Vec.of_array
               [|
                 span "cli.total" 0 0 42;
-                span "cli.parse-argv" 1 1 3;
+                span ("cli.parse-argv" ^ suffix) 1 1 3;
                 span "cli.execute-action" 2 5 35;
                 span "transport.invoke:thread-api/q" 3 12 20;
               |];
@@ -1435,8 +1438,8 @@ let () =
            (fun line -> Js.String.includes ~search:"count=" line)
            lines));
 
-  test "CLI parity profile render keeps repeated stage calls separate"
-    (fun () ->
+  with_unicode test "CLI parity profile render keeps repeated stage calls separate"
+    (fun suffix ->
       let report : Profile_types.report =
         {
           command = "query";
@@ -1446,7 +1449,7 @@ let () =
           spans =
             Vec.of_array
               [|
-                span "outer" 0 0 30;
+                span ("outer" ^ suffix) 0 0 30;
                 span "transport.invoke:thread-api/q" 1 5 10;
                 span "transport.invoke:thread-api/q" 2 15 20;
               |];
@@ -1461,13 +1464,13 @@ let () =
       in
       expect_int "repeated stage lines" 2 (Vec.length q_lines));
 
-  test "CLI parity human table formats blanks and appends footer" (fun () ->
+  with_unicode test "CLI parity human table formats blanks and appends footer" (fun suffix ->
       let output =
         Output.Human_output.create
           ~headers:(Vec.of_array [| "ID"; "TITLE" |])
           ~rows:
             (Vec.of_array
-               [| Vec.of_array [| "1"; "Alpha" |]; Vec.of_array [| "2"; "" |] |])
+               [| Vec.of_array [| "1"; ("Alpha" ^ suffix) |]; Vec.of_array [| "2"; "" |] |])
           ~footer:"Count: 2" ()
         |> Output.Human_output.to_string
       in
@@ -1475,8 +1478,8 @@ let () =
       expect_named_contains "blank value" output "2   -";
       expect_named_contains "footer" output "Count: 2");
 
-  test "CLI parity human table renders keyword headers without namespaces"
-    (fun () ->
+  with_unicode test "CLI parity human table renders keyword headers without namespaces"
+    (fun suffix ->
       let output =
         Output.Human_output.create
           ~headers:
@@ -1491,12 +1494,15 @@ let () =
             (Vec.of_array
                [|
                  Vec.of_array
-                   [| "1"; "Ship"; "logseq.property/status.todo"; "Ready" |];
+                   [| "1"; ("Ship" ^ suffix); "logseq.property/status.todo"; ("Ready" ^ suffix) |];
                |])
           ()
         |> Output.Human_output.to_string
       in
-      expect_named_contains "keyword headers" output "id  title  status";
+      let title_width = max 5 (4 + display_width suffix) in
+      expect_named_contains "keyword headers" output
+        ("id  title" ^ String.make (title_width - 5 + 2) ' ' ^ "status");
+      expect_named_contains "table title" output ("Ship" ^ suffix);
       expect_named_contains "plain slash header" output "Input/Output";
       expect_named_not_contains "db namespace" output "db/id";
       expect_named_not_contains "block namespace" output "block/title";
@@ -1516,6 +1522,9 @@ let () =
 
   test "CLI parity log truncate preview keeps string length without EDN quotes"
     (fun () ->
+      let joined = Log_types.truncate_preview ~max_len:3
+          (Edn_util.string ({js|A👩🏽‍💻|js} ^ unicode_suffix)) in
+      expect_equal "preview stops before a joined emoji" "A" joined.preview;
       let long_value = String.make 50 'a' |> Edn_util.string in
       let long_preview = Log_types.truncate_preview ~max_len:10 long_value in
       expect_int "long string length" 50 long_preview.length;
@@ -1539,14 +1548,14 @@ let () =
       expect_equal "vector preview" "[1 2 3]" vector_preview.preview;
       expect_bool "vector not truncated" false vector_preview.truncated);
 
-  test "CLI parity pretty edn matches jet command formatting" (fun () ->
+  with_unicode test "CLI parity pretty edn matches jet command formatting" (fun suffix ->
       expect_equal "flat pretty edn" "{:a 1, :bb 22, :ccc 333, :dddd 4444}\n"
         (Pretty_print.pprint_edn
            (edn_of_string "{:a 1 :bb 22 :ccc 333 :dddd 4444}"));
       expect_equal "escaped string pretty edn"
-        "{:text \"a { b [ c ] } \\\" q\", :empty [], :m {}}\n"
+        ("{:text \"a { b" ^ suffix ^ " [ c ] } \\\" q\", :empty [], :m {}}\n")
         (Pretty_print.pprint_edn
-           (edn_of_string "{:text \"a { b [ c ] } \\\" q\" :empty [] :m {}}"));
+           (edn_of_string ("{:text \"a { b" ^ suffix ^ " [ c ] } \\\" q\" :empty [] :m {}}")));
       expect_equal "nested pretty edn"
         "{:classes {:user.class/DUOL {:block/title \"DUOL\",\n\
         \                             :block/created-at 1773581891284,\n\
@@ -1565,12 +1574,12 @@ let () =
                1773583745410}} :pages [{:block/title \"A\" :block/tags [:x \
                :y]} {:block/title \"B\" :block/properties {:k \"v\"}}]}")));
 
-  test "CLI parity json output preserves namespaced keys and keyword values"
-    (fun () ->
+  with_unicode test "CLI parity json output preserves namespaced keys and keyword values"
+    (fun suffix ->
       let value =
         Edn_util.map
           [
-            (Edn_util.keyword "block/title", Edn_util.string "Block title");
+            (Edn_util.keyword "block/title", Edn_util.string ("Block title" ^ suffix));
             (Edn_util.keyword "db/id", Edn_util.int64 42L);
             (Edn_util.keyword "db/ident", Edn_util.keyword "logseq.class/Tag");
           ]
@@ -1580,24 +1589,24 @@ let () =
           (Cli_result.ok Output.Mode.Json (Cli_result.Raw value))
       in
       expect_named_contains "json title" output
-        "\"block/title\":\"Block title\"";
+        ("\"block/title\":\"Block title" ^ suffix ^ "\"");
       expect_named_contains "json id" output "\"db/id\":42";
       expect_named_contains "json ident" output
         "\"db/ident\":\"logseq.class/Tag\"");
 
-  test "CLI parity cli result exit codes follow status" (fun () ->
+  with_unicode test "CLI parity cli result exit codes follow status" (fun suffix ->
       let ok = Cli_result.ok Output.Mode.Human (Cli_result.Message "ok") in
       expect_bool "ok is not error" false (Cli_result.is_error ok);
       expect_int "ok exit" 0 (Cli_result.exit_code ok);
-      let err = Error.make Error.Missing_auth "missing auth" in
+      let err = Error.make Error.Missing_auth ("missing auth" ^ suffix) in
       let error = Cli_result.error Output.Mode.Human err in
       expect_bool "error is error" true (Cli_result.is_error error);
       expect_int "error exit" 1 (Cli_result.exit_code error));
 
-  test "CLI parity edn includes hint and human error stays concise" (fun () ->
+  with_unicode test "CLI parity edn includes hint and human error stays concise" (fun suffix ->
       let err =
-        Error.make ~hint:"Run `logseq login` first." Error.Missing_auth
-          "missing auth"
+        Error.make ~hint:("Run `logseq login` first." ^ suffix) Error.Missing_auth
+          ("missing auth" ^ suffix)
       in
       let edn = Format_types.to_edn (Cli_result.error Output.Mode.Edn err) in
       let human =
@@ -1606,8 +1615,8 @@ let () =
           (config ())
       in
       expect_named_contains "edn code" edn ":missing-auth";
-      expect_named_contains "edn hint" edn "Run `logseq login` first.";
-      expect_equal "human error" "Error (missing-auth): missing auth" human);
+      expect_named_contains "edn hint" edn ("Run `logseq login` first." ^ suffix);
+      expect_equal "human error" ("Error (missing-auth): missing auth" ^ suffix) human);
 
   test
     "CLI parity parse rejects unknown command and retired qmd qsearch commands"
@@ -1617,14 +1626,14 @@ let () =
       expect_parse_error_code "qsearch retired" ":unknown-command"
         [| "qsearch" |]);
 
-  test
+  with_unicode test
     "CLI parity parse reads global graph output timeout verbose and profile \
-     flags" (fun () ->
+     flags" (fun suffix ->
       let request =
         expect_parse_ok "global parse"
           [|
             "--graph";
-            "demo";
+            ("demo" ^ suffix);
             "--output";
             "json";
             "--timeout-ms";
@@ -1636,7 +1645,7 @@ let () =
           |]
       in
       expect_equal "path" "graph/list" (Vec.string_concat "/" request.path);
-      expect_equal "graph" "demo"
+      expect_equal "graph" ("demo" ^ suffix)
         (Cli_primitive.string_of_graph
            (expect_some "graph" request.globals.Global_opts.graph));
       expect_bool "verbose" true request.globals.verbose;
@@ -1657,8 +1666,9 @@ let () =
 
   Array.iter
     (fun (name, argv) ->
-      test ("CLI parity parse rejects repeated graph options: " ^ name)
-        (fun () -> expect_parse_error_code name ":invalid-options" argv))
+      with_unicode test ("CLI parity parse rejects repeated graph options: " ^ name)
+        (fun suffix ->
+          expect_parse_error_code name ":invalid-options" (graph_arguments suffix argv)))
     [|
       ("short", [| "-g"; "a"; "graph"; "remove"; "-g"; "b" |]);
       ("long", [| "--graph"; "a"; "graph"; "list"; "--graph"; "b" |]);
@@ -1673,13 +1683,13 @@ let () =
       ("version", [| "-g=a"; "--graph=a"; "--version" |]);
     |];
 
-  test "CLI parity parse does not count graph arguments after the terminator"
-    (fun () ->
+  with_unicode test "CLI parity parse does not count graph arguments after the terminator"
+    (fun suffix ->
       let request =
         expect_parse_ok "graph after terminator"
-          [| "-g"; "demo"; "upsert"; "block"; "--"; "--graph=content" |]
+          [| "-g"; ("demo" ^ suffix); "upsert"; "block"; "--"; "--graph=content" |]
       in
-      expect_equal "single graph" "demo"
+      expect_equal "single graph" ("demo" ^ suffix)
         (graph_text (expect_some "graph" request.globals.graph)));
 
   test "CLI parity parse supports list page filters and validation" (fun () ->
@@ -1717,14 +1727,14 @@ let () =
           expect_parse_error_code "bad limit" ":invalid-options"
             [| "list"; "page"; "--limit"; "nope" |]);
 
-  test "CLI parity parse rejects malformed boolean and selector values"
-    (fun () ->
+  with_unicode test "CLI parity parse rejects malformed boolean and selector values"
+    (fun suffix ->
       expect_parse_error_code "bad boolean equals" ":invalid-options"
         [| "list"; "page"; "--include-built-in=maybe" |];
       expect_parse_error_code "bad boolean value" ":invalid-options"
         [| "show"; "--id"; "1"; "--linked-references=maybe" |];
       expect_parse_error_code "bad remove page id" ":invalid-options"
-        [| "remove"; "page"; "--id"; "abc"; "--page"; "Home" |];
+        [| "remove"; "page"; "--id"; "abc"; "--page"; ("Home" ^ suffix) |];
       expect_parse_error_code "bad sync asset id" ":invalid-options"
         [| "sync"; "asset"; "download"; "--id"; "abc"; "--uuid"; "id" |];
       expect_parse_error_code "bad debug id" ":invalid-options"
@@ -1774,8 +1784,8 @@ let () =
         [| "sync"; "download"; "--progress=false" |]
         (Some false));
 
-  test "CLI parity parse supports list tag property task node and asset options"
-    (fun () ->
+  with_unicode test "CLI parity parse supports list tag property task node and asset options"
+    (fun suffix ->
       let tag =
         expect_parse_ok "list tag parse"
           [|
@@ -1867,7 +1877,7 @@ let () =
             "list";
             "node";
             "--tags";
-            "project,work";
+            ("project" ^ suffix ^ ",work" ^ suffix);
             "--properties";
             "status,priority";
             "--fields";
@@ -1939,8 +1949,8 @@ let () =
       expect_int64 "first window id" 2L
         (expect_some "id" (Vec.peek_front result).Entity.id));
 
-  test "CLI parity list build action validates repo and option contracts"
-    (fun () ->
+  with_unicode test "CLI parity list build action validates repo and option contracts"
+    (fun suffix ->
       let page_opts =
         List_command.Parsed_page
           {
@@ -1963,16 +1973,16 @@ let () =
       in
       let action =
         expect_ok "list page build"
-          (List_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (List_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              page_opts)
       in
       expect_bool "list page kind" true
         (action.List_command.kind = List_command.Page);
       expect_equal "list page command" "list-page"
         (Command_id.to_string action.command);
-      expect_equal "list page repo" "logseq_db_demo"
+      expect_equal "list page repo" ("logseq_db_demo" ^ suffix)
         (Cli_primitive.string_of_repo action.repo);
-      expect_equal "list page graph" "demo"
+      expect_equal "list page graph" ("demo" ^ suffix)
         (Cli_primitive.string_of_graph action.graph);
       expect_int "list page limit" 20
         (expect_some "limit" (Edn_util.get_int action.options "limit"));
@@ -1994,7 +2004,7 @@ let () =
           }
       in
       expect_error_code "journal conflict" "invalid-options"
-        (List_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (List_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            conflict);
       let task =
         List_command.Parsed_task
@@ -2009,7 +2019,7 @@ let () =
           }
       in
       expect_error_code "task bad priority" "invalid-options"
-        (List_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (List_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            task);
       let node =
         List_command.Parsed_node
@@ -2020,12 +2030,12 @@ let () =
           }
       in
       expect_error_code "node requires filters" "invalid-options"
-        (List_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (List_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            node));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity list execute default sort limit and explicit order contracts"
-    (fun () ->
+    (fun suffix ->
       let call_count = ref 0 in
       let server =
         invoke_server (fun method_ _body ->
@@ -2052,16 +2062,16 @@ let () =
                    \",\"^0\",6,\"^1\",\"Page 6\",\"^2\",6],[\"^ \
                    \",\"^0\",7,\"^1\",\"Page 7\",\"^2\",7]]"
               | _ ->
-                  "[[\"^ \
-                   \",\"~:db/id\",3,\"~:block/title\",\"Beta\",\"~:block/updated-at\",20],[\"^ \
+                  ("[[\"^ \
+                   \",\"~:db/id\",3,\"~:block/title\",\"Beta" ^ suffix ^ "\",\"~:block/updated-at\",20],[\"^ \
                    \",\"^0\",2,\"^1\",\"Gamma\",\"^2\",5],[\"^ \
-                   \",\"^0\",1,\"^1\",\"Alpha\",\"^2\",10]]")
+                   \",\"^0\",1,\"^1\",\"Alpha\",\"^2\",10]]"))
             else "null")
       in
       with_server server (fun base_url ->
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2120,23 +2130,23 @@ let () =
           expect_equal "explicit title sort desc" "2,3,1" (ids explicit_sort);
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity list property execute supports cardinality sort and fields"
-    (fun () ->
+    (fun suffix ->
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/cli-list-properties"
             then
-              "[[\"^ \
-               \",\"~:db/id\",30,\"~:block/title\",\"Gamma\",\"~:db/cardinality\",\"~:db.cardinality/one\"],[\"^ \
+              ("[[\"^ \
+               \",\"~:db/id\",30,\"~:block/title\",\"Gamma" ^ suffix ^ "\",\"~:db/cardinality\",\"~:db.cardinality/one\"],[\"^ \
                \",\"^0\",10,\"^1\",\"Alpha\",\"^2\",\"~:db.cardinality/many\"],[\"^ \
-               \",\"^0\",20,\"^1\",\"Beta\",\"^2\",\"~:db.cardinality/many\"]]"
+               \",\"^0\",20,\"^1\",\"Beta\",\"^2\",\"~:db.cardinality/many\"]]")
             else "null")
       in
       with_server server (fun base_url ->
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2194,8 +2204,8 @@ let () =
             items;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity list asset execute filters by asset tag id"
-    (fun () ->
+  with_unicode test_promise "CLI parity list asset execute filters by asset tag id"
+    (fun suffix ->
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
@@ -2206,15 +2216,15 @@ let () =
             else if method_ = "thread-api/cli-list-nodes"
             then (
               expect_named_contains "asset tag id option" body "900";
-              "[[\"^ \
-               \",\"~:db/id\",2,\"~:block/title\",\"asset-b\",\"~:node/type\",\"block\",\"~:block/updated-at\",30],[\"^ \
-               \",\"^0\",1,\"^1\",\"asset-a\",\"^2\",\"block\",\"^3\",10]]")
+              ("[[\"^ \
+               \",\"~:db/id\",2,\"~:block/title\",\"asset-b" ^ suffix ^ "\",\"~:node/type\",\"block\",\"~:block/updated-at\",30],[\"^ \
+               \",\"^0\",1,\"^1\",\"asset-a\",\"^2\",\"block\",\"^3\",10]]"))
             else "null")
       in
       with_server server (fun base_url ->
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2243,86 +2253,86 @@ let () =
           expect_int "pull plus list calls" 2 (Vec.length !calls);
           Js.Promise.resolve pass));
 
-  test "CLI parity parse supports search scopes and rejects unknown option"
-    (fun () ->
+  with_unicode test "CLI parity parse supports search scopes and rejects unknown option"
+    (fun suffix ->
       let request =
-        expect_parse_ok "search tag" [| "search"; "tag"; "--content"; "quote" |]
+        expect_parse_ok "search tag" [| "search"; "tag"; "--content"; ("quote" ^ suffix) |]
       in
       match request.command with
       | Cli_request.Search (Search.Parsed_tag opts) ->
-          expect_equal "query" "quote" opts.content
+          expect_equal "query" ("quote" ^ suffix) opts.content
       | _ ->
           fail_test "expected search tag";
           expect_parse_error_code "unknown search option" ":invalid-options"
-            [| "search"; "tag"; "--unknown"; "x"; "quote" |]);
+            [| "search"; "tag"; "--unknown"; "x"; ("quote" ^ suffix) |]);
 
-  test
+  with_unicode test
     "CLI parity search parser keeps content alias globals and strict \
-     positionals" (fun () ->
+     positionals" (fun suffix ->
       let alias =
         expect_parse_ok "search block alias"
-          [| "search"; "block"; "-c"; "1111"; "--output"; "json" |]
+          [| "search"; "block"; "-c"; ("1111" ^ suffix); "--output"; "json" |]
       in
       (match alias.command with
       | Cli_request.Search (Search.Parsed_block opts) ->
-          expect_equal "alias content" "1111" opts.content
+          expect_equal "alias content" ("1111" ^ suffix) opts.content
       | _ -> fail_test "expected search block");
       (match alias.globals.output_format with
       | Some (Output.Mode.Packed Output.Mode.Json) -> pass
       | _ -> fail_test "expected search json output");
       let page =
         expect_parse_ok "search page multi-word"
-          [| "search"; "page"; "--content"; "project notes" |]
+          [| "search"; "page"; "--content"; ("project notes" ^ suffix) |]
       in
       (match page.command with
       | Cli_request.Search (Search.Parsed_page opts) ->
-          expect_equal "page query" "project notes" opts.content
+          expect_equal "page query" ("project notes" ^ suffix) opts.content
       | _ -> fail_test "expected search page");
       expect_parse_error_code "search positional command" ":unknown-command"
         [| "search"; "block"; "alpha" |]);
 
-  test "CLI parity search build action validates repo and query text" (fun () ->
+  with_unicode test "CLI parity search build action validates repo and query text" (fun suffix ->
       let action =
         expect_ok "search block action"
-          (Search.build (config ~repo:"demo" ()) (Global_opts.create ())
-             (Search.Parsed_block { content = "  Alpha Beta  "; include_hidden = false }))
+          (Search.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
+             (Search.Parsed_block { content = ("  Alpha Beta" ^ suffix ^ "  "); include_hidden = false }))
       in
       expect_bool "search block scope" true (action.Search.scope = Search.Block);
       expect_equal "search block command" "search-block"
         (Command_id.to_string action.command);
-      expect_equal "search repo" "logseq_db_demo"
+      expect_equal "search repo" ("logseq_db_demo" ^ suffix)
         (Cli_primitive.string_of_repo action.repo);
-      expect_equal "search graph" "demo"
+      expect_equal "search graph" ("demo" ^ suffix)
         (Cli_primitive.string_of_graph action.graph);
-      expect_equal "search query trim" "Alpha Beta" action.query;
+      expect_equal "search query trim" ("Alpha Beta" ^ suffix) action.query;
       expect_error_code "search requires repo" "missing-repo"
         (Search.build (config ()) (Global_opts.create ())
-           (Search.Parsed_page { content = "Home"; include_hidden = false }));
+           (Search.Parsed_page { content = ("Home" ^ suffix); include_hidden = false }));
       expect_error_code "search rejects blank content" "missing-query-text"
-        (Search.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Search.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Search.Parsed_tag { content = "   "; include_hidden = false })));
 
-  test_promise "CLI parity search execute sorts scopes and strips raw fields"
-    (fun () ->
+  with_unicode test_promise "CLI parity search execute sorts scopes and strips raw fields"
+    (fun suffix ->
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/cli-search" then (
               calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
-              "[[\"^ \
-               \",\"~:db/id\",9,\"~:block/title\",\"beta\",\"~:unused\",true],[\"^ \
-               \",\"^0\",7,\"^1\",\"Alpha\"]]")
+              ("[[\"^ \
+               \",\"~:db/id\",9,\"~:block/title\",\"beta" ^ suffix ^ "\",\"~:unused\",true],[\"^ \
+               \",\"^0\",7,\"^1\",\"Alpha" ^ suffix ^ "\"]]"))
             else "null")
       in
       with_server server (fun base_url ->
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let run scope command query =
             execute_with_output Search.execute
               {
@@ -2360,19 +2370,19 @@ let () =
               (run Search.Property Command_id.Search_property "owner")
           in
           let* tag =
-            effect_to_promise (run Search.Tag Command_id.Search_tag "quote")
+            effect_to_promise (run Search.Tag Command_id.Search_tag ("quote" ^ suffix))
           in
           Vec.iter
             (fun result ->
               expect_bool "search ok" false (Cli_result.is_error result);
-              expect_equal "sorted titles" "Alpha,beta"
+              expect_equal "sorted titles" ("Alpha" ^ suffix ^ ",beta" ^ suffix)
                 (Vec.string_concat "," (item_titles result)))
             (Vec.of_array [| block; page; property; tag |]);
           expect_int "search calls" 4 (Vec.length !calls);
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity search execute replaces uuid refs in block titles"
-    (fun () ->
+  with_unicode test_promise "CLI parity search execute replaces uuid refs in block titles"
+    (fun suffix ->
       let ref_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
       let calls = ref Vec.empty in
       let server =
@@ -2380,18 +2390,18 @@ let () =
             calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
             if method_ = "thread-api/cli-search" then
-              "[[\"^ \",\"~:db/id\",7,\"~:block/title\",\"foo \
-               [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]\"]]"
+              ("[[\"^ \",\"~:db/id\",7,\"~:block/title\",\"foo" ^ suffix ^ " \
+               [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]\"]]")
             else if method_ = "thread-api/pull" then
-              "[\"^ \
-               \",\"~:db/id\",99,\"~:block/uuid\",\"~uaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"~:block/title\",\"bar\"]"
+              ("[\"^ \
+               \",\"~:db/id\",99,\"~:block/uuid\",\"~uaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"~:block/title\",\"bar" ^ suffix ^ "\"]")
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2403,7 +2413,7 @@ let () =
                    command = Command_id.Search_block;
                    repo;
                    graph = Cli_config.repo_to_graph repo;
-                   query = "foo";
+                   query = ("foo" ^ suffix);
                    include_hidden = false;
                  }
                  cfg Output.Mode.Human)
@@ -2417,36 +2427,36 @@ let () =
             expect_some "title"
               (Edn_util.get_string (Vec.peek_front items) "block/title")
           in
-          expect_equal "replaced uuid ref" "foo [[bar]]" title;
+          expect_equal "replaced uuid ref" ("foo" ^ suffix ^ " [[bar" ^ suffix ^ "]]") title;
           expect_int "q and pull calls" 2 (Vec.length !calls);
           expect_named_contains "pull lookup uuid" (Vec.peek_front !calls)
             ref_uuid;
           Js.Promise.resolve pass));
 
-  test "CLI parity remove validation rejects ambiguous and blank targets"
-    (fun () ->
+  with_unicode test "CLI parity remove validation rejects ambiguous and blank targets"
+    (fun suffix ->
       expect_equal "remove page ambiguous"
         "only one of --id or --page is allowed"
         (expect_some "invalid"
            (Remove.invalid_options
               (Remove.Parsed_page
-                 { id = Some 1L; page = Some "Home"; force = false })));
+                 { id = Some 1L; page = Some ("Home" ^ suffix); force = false })));
       expect_equal "remove tag blank" "name must be non-empty"
         (expect_some "invalid"
            (Remove.invalid_options
               (Remove.Parsed_tag { id = None; name = Some " " }))));
 
-  test "CLI parity remove build action resolves targets and repo" (fun () ->
+  with_unicode test "CLI parity remove build action resolves targets and repo" (fun suffix ->
       let block =
         expect_ok "remove block ids"
-          (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Remove.Parsed_block { id_raw = Some "[1,2]"; uuid = None }))
       in
       (match block with
       | Remove.Remove_block { repo; graph; id; ids; multi_id; uuid } ->
-          expect_equal "remove repo" "logseq_db_demo"
+          expect_equal "remove repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "remove graph" "demo"
+          expect_equal "remove graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph);
           expect_none "remove block single id" id;
           expect_int "remove block ids" 2 (Vec.length ids);
@@ -2455,7 +2465,7 @@ let () =
       | _ -> fail_test "expected remove block");
       let block_uuid =
         expect_ok "remove block uuid"
-          (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Remove.Parsed_block
                 {
                   id_raw = None;
@@ -2471,19 +2481,19 @@ let () =
       | _ -> fail_test "expected uuid remove block");
       let page =
         expect_ok "remove page by title"
-          (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Remove.Parsed_page
-                { id = None; page = Some " Home "; force = false }))
+                { id = None; page = Some (" Home" ^ suffix ^ " "); force = false }))
       in
       (match page with
       | Remove.Remove_page { page = Some page; id = None; _ } ->
-          expect_equal "remove page trims" "Home" page
+          expect_equal "remove page trims" ("Home" ^ suffix) page
       | _ -> fail_test "expected remove page by title");
       let forced_page =
         expect_ok "remove page with force"
-          (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Remove.Parsed_page
-                { id = None; page = Some "Home"; force = true }))
+                { id = None; page = Some ("Home" ^ suffix); force = true }))
       in
       (match forced_page with
       | Remove.Remove_page { force; _ } ->
@@ -2491,7 +2501,7 @@ let () =
       | _ -> fail_test "expected remove page with force");
       let tag =
         expect_ok "remove tag by id"
-          (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Remove.Parsed_tag { id = Some 42L; name = None }))
       in
       (match tag with
@@ -2501,38 +2511,38 @@ let () =
         (Remove.build (config ()) (Global_opts.create ())
            (Remove.Parsed_block { id_raw = Some "1"; uuid = None }));
       expect_error_code "remove block missing target" "missing-target"
-        (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Remove.Parsed_block { id_raw = None; uuid = None }));
       expect_error_code "remove page missing" "missing-page-name"
-        (Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Remove.Parsed_page { id = None; page = None; force = false })));
 
-  test_promise "CLI parity remove page unwraps apply result map" (fun () ->
+  with_unicode test_promise "CLI parity remove page unwraps apply result map" (fun suffix ->
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/cli-list-pages" then
-              "[[\"^ \
-               \",\"~:db/id\",190,\"~:block/title\",\"Home\",\"~:block/name\",\"home\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]"
+              ("[[\"^ \
+               \",\"~:db/id\",190,\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then "[\"^ \",\"~:result\",true]"
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Remove.Remove_page
               {
                 repo;
                 graph = Cli_config.repo_to_graph repo;
                 id = None;
-                page = Some "Home";
+                page = Some ("Home" ^ suffix);
                 force = false;
               }
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2552,36 +2562,36 @@ let () =
                (Edn_util.get_bool data "permanently-deleted?"));
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity remove page --force permanently deletes the page"
-    (fun () ->
+  with_unicode test_promise "CLI parity remove page --force permanently deletes the page"
+    (fun suffix ->
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
             calls := Vec.push_front !calls (method_ ^ "
 " ^ body);
             if method_ = "thread-api/cli-list-pages" then
-              "[[\"^ \
-               \",\"~:db/id\",190,\"~:block/title\",\"Home\",\"~:block/name\",\"home\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]"
+              ("[[\"^ \
+               \",\"~:db/id\",190,\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then "[\"^ \",\"~:result\",true]"
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Remove.Remove_page
               {
                 repo;
                 graph = Cli_config.repo_to_graph repo;
                 id = None;
-                page = Some "Home";
+                page = Some ("Home" ^ suffix);
                 force = true;
               }
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2612,8 +2622,8 @@ let () =
             ops_call "recycle-delete-permanently";
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity remove page rejects non-page id before delete"
-    (fun () ->
+  with_unicode test_promise "CLI parity remove page rejects non-page id before delete"
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
@@ -2628,7 +2638,7 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Remove.Remove_page
               {
@@ -2641,7 +2651,7 @@ let () =
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2659,8 +2669,8 @@ let () =
           expect_bool "delete not called" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity remove block rejects page entities before delete"
-    (fun () ->
+  with_unicode test_promise "CLI parity remove block rejects page entities before delete"
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
@@ -2675,7 +2685,7 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Remove.Remove_block
               {
@@ -2689,7 +2699,7 @@ let () =
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2707,8 +2717,8 @@ let () =
           expect_bool "delete not called" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity remove block by id deletes resolved block uuid"
-    (fun () ->
+  with_unicode test_promise "CLI parity remove block by id deletes resolved block uuid"
+    (fun suffix ->
       let captured_apply_body = ref None in
       let server =
         invoke_server (fun method_ body ->
@@ -2723,7 +2733,7 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Remove.Remove_block
               {
@@ -2737,7 +2747,7 @@ let () =
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2752,9 +2762,9 @@ let () =
             "00000000-0000-4000-8000-000000000190";
           Js.Promise.resolve pass));
 
-  test "remove asset requires a single positive id or UUID" (fun () ->
+  with_unicode test "remove asset requires a single positive id or UUID" (fun suffix ->
       let build id_raw uuid =
-        Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+        Remove.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
           (Remove.Parsed_asset { id_raw; uuid })
       in
       expect_error_code "no selector" "missing-asset-selector" (build None None);
@@ -2770,7 +2780,7 @@ let () =
       expect_parse_error_code "duplicate ids" "invalid-options"
         [| "remove"; "asset"; "--id"; "42"; "--id"; "43" |]);
 
-  test_promise "remove asset deletes only resolved asset blocks" (fun () ->
+  with_unicode test_promise "remove asset deletes only resolved asset blocks" (fun suffix ->
       let uuid = "00000000-0000-4000-8000-000000000042" in
       let block = "\"~:db/id\",42,\"~:block/uuid\",\"~u" ^ uuid ^ "\"" in
       let asset =
@@ -2794,7 +2804,7 @@ let () =
         in
         with_server server (fun base_url ->
             let cfg =
-              { (config ~repo:"demo" ()) with base_url = Some base_url }
+              { (config ~repo:("demo" ^ suffix) ()) with base_url = Some base_url }
             in
             let request =
               expect_parse_ok "remove asset" [| "remove"; "asset"; flag; value |]
@@ -2893,8 +2903,8 @@ let () =
                 stdin_id = None;
               })));
 
-  test "CLI parity show build threads hierarchy references footer and level"
-    (fun () ->
+  with_unicode test "CLI parity show build threads hierarchy references footer and level"
+    (fun suffix ->
       let base_opts =
         {
           Show.id_raw = Some "42";
@@ -2909,12 +2919,12 @@ let () =
       in
       let default_action =
         expect_ok "show defaults"
-          (Show.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Show.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Show.Parsed_show base_opts))
       in
-      expect_equal "show repo" "logseq_db_demo"
+      expect_equal "show repo" ("logseq_db_demo" ^ suffix)
         (repo_text default_action.Show.repo);
-      expect_equal "show graph" "demo" (graph_text default_action.Show.graph);
+      expect_equal "show graph" ("demo" ^ suffix) (graph_text default_action.Show.graph);
       (match default_action.Show.target with
       | Show.By_id 42L -> pass
       | _ -> fail_test "expected By_id target");
@@ -2928,7 +2938,7 @@ let () =
         (expect_some "level" default_action.Show.level);
       let custom_action =
         expect_ok "show custom flags"
-          (Show.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Show.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Show.Parsed_show
                 {
                   base_opts with
@@ -2958,23 +2968,23 @@ let () =
         (Show.build (config ()) (Global_opts.create ())
            (Show.Parsed_show base_opts));
       expect_error_code "show invalid level" "invalid-options"
-        (Show.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Show.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Show.Parsed_show { base_opts with level = Some 0 })));
 
-  test_promise "CLI parity show rejects recycled pages" (fun () ->
+  with_unicode test_promise "CLI parity show rejects recycled pages" (fun suffix ->
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/pull" then
-              "[\"^ \
-               \",\"~:db/id\",42,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000042\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
+              ("[\"^ \
+               \",\"~:db/id\",42,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000042\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]")
             else if method_ = "thread-api/q" then "[]"
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -2982,7 +2992,7 @@ let () =
             {
               Show.repo;
               graph = Cli_config.repo_to_graph repo;
-              target = Show.By_page "home";
+              target = Show.By_page ("home" ^ suffix);
               multi_id = false;
               linked_references = false;
               ref_id_footer = false;
@@ -3003,9 +3013,9 @@ let () =
           | None -> fail_test "expected show error");
           Js.Promise.resolve pass));
 
-  test
+  with_unicode test
     "CLI parity upsert validation rejects ambiguous and mode-specific options"
-    (fun () ->
+    (fun suffix ->
       expect_equal "upsert page ambiguous"
         "only one of --id or --page is allowed"
         (expect_some "invalid"
@@ -3013,7 +3023,7 @@ let () =
               (Upsert.Parsed_page
                  {
                    id = Some 1L;
-                   page = Some "Home";
+                   page = Some ("Home" ^ suffix);
                    rename = None;
                    restore = false;
                    update_tags_edn = None;
@@ -3043,7 +3053,7 @@ let () =
                  {
                    id = None;
                    uuid = None;
-                   page = Some "Home";
+                   page = Some ("Home" ^ suffix);
                    content = None;
                    target_id = None;
                    target_uuid = None;
@@ -3068,14 +3078,14 @@ let () =
                    remove_properties_edn = None;
                  }))));
 
-  test "CLI parity upsert page parses restore option" (fun () ->
+  with_unicode test "CLI parity upsert page parses restore option" (fun suffix ->
       let request =
         expect_parse_ok "upsert page restore"
           [|
             "upsert";
             "page";
             "--page";
-            "Home";
+            ("Home" ^ suffix);
             "--restore";
             "--update-properties";
             "{\"status\" \"done\"}";
@@ -3083,18 +3093,18 @@ let () =
       in
       match request.command with
       | Cli_request.Upsert (Upsert.Parsed_page opts) ->
-          expect_equal "page" "Home" (expect_some "page" opts.page);
+          expect_equal "page" ("Home" ^ suffix) (expect_some "page" opts.page);
           expect_bool "restore" true opts.restore
       | _ -> fail_test "expected upsert page");
 
-  test_promise "CLI parity upsert page rejects recycled page by default"
-    (fun () ->
+  with_unicode test_promise "CLI parity upsert page rejects recycled page by default"
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/lookup-named" then
-              "[[\"^ \
-               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+              ("[[\"^ \
+               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3103,10 +3113,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3117,7 +3127,7 @@ let () =
                 graph = Cli_config.repo_to_graph repo;
                 mode = Upsert.Create;
                 id = None;
-                page = Some "Home";
+                page = Some ("Home" ^ suffix);
                 rename = None;
                 restore = false;
                 plan = Property.empty_update_plan;
@@ -3137,14 +3147,14 @@ let () =
           expect_bool "no ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity upsert page update rejects recycled page by default"
-    (fun () ->
+  with_unicode test_promise "CLI parity upsert page update rejects recycled page by default"
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/pull" then
-              "[\"^ \
-               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
+              ("[\"^ \
+               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3153,10 +3163,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3187,14 +3197,14 @@ let () =
           expect_bool "no update ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity upsert page restores recycled page when requested"
-    (fun () ->
+  with_unicode test_promise "CLI parity upsert page restores recycled page when requested"
+    (fun suffix ->
       let apply_calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/lookup-named" then
-              "[[\"^ \
-               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+              ("[[\"^ \
+               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]]")
             else if method_ = "thread-api/pull" then
               {|["^ ","~:db/id",75,"~:db/ident","~:user.property/status","~:logseq.property/type","~:default"]|}
             else if
@@ -3206,10 +3216,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3235,7 +3245,7 @@ let () =
                 graph = Cli_config.repo_to_graph repo;
                 mode = Upsert.Create;
                 id = None;
-                page = Some "Home";
+                page = Some ("Home" ^ suffix);
                 rename = None;
                 restore = true;
                 plan;
@@ -3253,15 +3263,15 @@ let () =
             (Vec.nth !apply_calls 0) "batch-set-property";
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity upsert page restore rejects recycled page without uuid"
-    (fun () ->
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/lookup-named" then
-              "[[\"^ \
-               \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+              ("[[\"^ \
+               \",\"~:db/id\",50,\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3270,10 +3280,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3284,7 +3294,7 @@ let () =
                 graph = Cli_config.repo_to_graph repo;
                 mode = Upsert.Create;
                 id = None;
-                page = Some "Home";
+                page = Some ("Home" ^ suffix);
                 rename = None;
                 restore = true;
                 plan = Property.empty_update_plan;
@@ -3305,15 +3315,15 @@ let () =
           expect_bool "no restore ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity upsert page update restore rejects recycled page without uuid"
-    (fun () ->
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/pull" then
-              "[\"^ \
-               \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
+              ("[\"^ \
+               \",\"~:db/id\",50,\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3322,10 +3332,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3357,14 +3367,14 @@ let () =
           expect_bool "no update restore ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity upsert block create rejects recycled target page"
-    (fun () ->
+  with_unicode test_promise "CLI parity upsert block create rejects recycled target page"
+    (fun suffix ->
       let apply_called = ref false in
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/lookup-named" then
-              "[[\"^ \
-               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+              ("[[\"^ \
+               \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]]")
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3373,10 +3383,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3386,12 +3396,12 @@ let () =
                  {
                    repo;
                    graph = Cli_config.repo_to_graph repo;
-                   target = Upsert.Target_page "Home";
+                   target = Upsert.Target_page ("Home" ^ suffix);
                    pos = Block.Last_child;
                    status = None;
                    tags = Vec.empty;
                    properties = Vec.empty;
-                   blocks = Vec.singleton (Block.make ~title:"Child" ());
+                   blocks = Vec.singleton (Block.make ~title:("Child" ^ suffix) ());
                    markdown_blocks = None;
                    update_plan = Property.empty_update_plan;
                    dry_run = false;
@@ -3411,8 +3421,8 @@ let () =
           expect_bool "no create ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity upsert block update rejects recycled target page"
-    (fun () ->
+  with_unicode test_promise "CLI parity upsert block update rejects recycled target page"
+    (fun suffix ->
       let apply_called = ref false in
       let pull_count = ref 0 in
       let server =
@@ -3424,8 +3434,8 @@ let () =
                   "[\"^ \
                    \",\"~:db/id\",207,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000207\",\"~:block/title\",\"Source\"]"
               | 2 ->
-                  "[\"^ \
-                   \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
+                  ("[\"^ \
+                   \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]")
               | _ ->
                   fail_test
                     (Printf.sprintf "unexpected pull %d: %s" !pull_count body);
@@ -3438,10 +3448,10 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -3452,7 +3462,7 @@ let () =
                    repo;
                    graph = Cli_config.repo_to_graph repo;
                    source = Upsert.Source_id 207L;
-                   target = Some (Upsert.Target_page "Home");
+                   target = Some (Upsert.Target_page ("Home" ^ suffix));
                    pos = Some Block.Last_child;
                    update_tags = Vec.empty;
                    update_properties = Vec.empty;
@@ -3460,7 +3470,7 @@ let () =
                    remove_properties = Vec.empty;
                    content = None;
                    source_label = Some "207";
-                   target_label = Some "page:Home";
+                   target_label = Some ("page:Home" ^ suffix);
                  })
           in
           let* result =
@@ -3477,8 +3487,8 @@ let () =
           expect_bool "no update ops applied" false !apply_called;
           Js.Promise.resolve pass));
 
-  test "CLI parity upsert block update property parsing keeps update contracts"
-    (fun () ->
+  with_unicode test "CLI parity upsert block update property parsing keeps update contracts"
+    (fun suffix ->
       let block_update_opts =
         {
           Upsert.id = Some 207L;
@@ -3498,16 +3508,16 @@ let () =
         }
       in
       expect_error_code "update-properties vector" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_block
               { block_update_opts with update_properties_edn = Some "[\"p1\"]" }));
       expect_error_code "update-tags map" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_block
               { block_update_opts with update_tags_edn = Some "{\"t1\" true}" }));
       let action =
         expect_ok "valid update-properties map"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_block
                 {
                   block_update_opts with
@@ -3523,21 +3533,21 @@ let () =
                (Vec.peek_front update.update_properties).Property.key)
       | _ -> fail_test "expected Upsert_block update action");
 
-  test "upsert property rejects invalid or missing display positions" (fun () ->
+  with_unicode test "upsert property rejects invalid or missing display positions" (fun suffix ->
       expect_parse_error_code "unknown position" "invalid-options"
-        [| "upsert"; "property"; "--name"; "Score"; "--ui-position"; "left" |];
+        [| "upsert"; "property"; "--name"; ("Score" ^ suffix); "--ui-position"; "left" |];
       expect_parse_error_code "missing position" "invalid-options"
         [| "upsert"; "property"; "--id"; "42"; "--ui-position" |]);
 
-  test "CLI parity upsert tag parses schema property and extends vectors"
-    (fun () ->
+  with_unicode test "CLI parity upsert tag parses schema property and extends vectors"
+    (fun suffix ->
       let action =
         expect_ok "valid tag schema properties and extends"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_tag
                 {
                   id = None;
-                  name = Some "Project";
+                  name = Some ("Project" ^ suffix);
                   add_properties_edn = Some "[\"status\" :user.property/owner]";
                   remove_properties_edn = Some "[123]";
                   extends_edn = Some "[\"Work\" :user.class/base]";
@@ -3567,22 +3577,22 @@ let () =
             (Vec.peek_front remove_extends = Selector.Tag_name "Legacy")
       | _ -> fail_test "expected Upsert_tag create action");
       expect_error_code "add-properties map" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_tag
               {
                 id = None;
-                name = Some "Project";
+                name = Some ("Project" ^ suffix);
                 add_properties_edn = Some "{\"status\" true}";
                 remove_properties_edn = None;
                 extends_edn = None;
                 remove_extends_edn = None;
               }));
       expect_error_code "extends map" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_tag
               {
                 id = None;
-                name = Some "Project";
+                name = Some ("Project" ^ suffix);
                 add_properties_edn = None;
                 remove_properties_edn = None;
                 extends_edn = Some "{\"parent\" true}";
@@ -3590,11 +3600,11 @@ let () =
               }));
       let property_action =
         expect_ok "valid property classes"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_property
                 {
                   id = None;
-                  name = Some "owner";
+                  name = Some ("owner" ^ suffix);
                   kind = Some Property.Node;
                   cardinality = Some Property.Many;
                   classes_edn = Some "[\"Person\" :user.class/team]";
@@ -3611,11 +3621,11 @@ let () =
             (Vec.peek_front classes = Selector.Tag_name "Person")
       | _ -> fail_test "expected Upsert_property create action with classes");
       expect_error_code "classes map" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_property
               {
                 id = None;
-                name = Some "owner";
+                name = Some ("owner" ^ suffix);
                 kind = Some Property.Node;
                 cardinality = None;
                 classes_edn = Some "{\"Person\" true}";
@@ -3625,7 +3635,7 @@ let () =
               }));
       let implicit_node_property =
         expect_ok "property classes without explicit type"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_property
                 {
                   id = None;
@@ -3645,7 +3655,7 @@ let () =
           ()
       | _ -> fail_test "expected Upsert_property create action with implicit type");
       expect_error_code "classes with explicit number type" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_property
               {
                 id = None;
@@ -3658,7 +3668,7 @@ let () =
                 public = None;
               }));
       expect_error_code "classes with explicit default type" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_property
               {
                 id = None;
@@ -3671,7 +3681,7 @@ let () =
                 public = None;
               }));
       expect_error_code "classes with explicit datetime type" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_property
               {
                 id = None;
@@ -3685,7 +3695,7 @@ let () =
               }));
       expect_error_code "update by id classes with explicit non-node type"
         "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_property
               {
                 id = Some 42L;
@@ -3699,7 +3709,7 @@ let () =
               }));
       let update_classes_action =
         expect_ok "update by id classes without type"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_property
                 {
                   id = Some 42L;
@@ -3718,19 +3728,19 @@ let () =
           ()
       | _ -> fail_test "expected Upsert_property update action with classes");
 
-  test "upsert task requires an argument for every metadata option" (fun () ->
+  with_unicode test "upsert task requires an argument for every metadata option" (fun suffix ->
       Array.iter
         (fun flag ->
           expect_parse_error_code flag "invalid-options"
-            [| "upsert"; "task"; "--content"; "Review"; flag |];
+            [| "upsert"; "task"; "--content"; ("Review" ^ suffix); flag |];
           expect_parse_error_code flag "invalid-options"
             [| "upsert"; "task"; "--id"; "42"; flag; "--status"; "todo" |])
         [| "--update-tags"; "--remove-tags"; "--update-properties";
            "--remove-properties" |]);
 
-  test
+  with_unicode test
     "CLI parity upsert task build preserves create update and clear semantics"
-    (fun () ->
+    (fun suffix ->
       let base_task_opts =
         {
           Upsert.id = None;
@@ -3762,16 +3772,16 @@ let () =
       in
       let build_task name opts =
         expect_ok name
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_task opts))
       in
       expect_error_code "task requires target" "missing-target"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_task base_task_opts));
       expect_error_code "task rejects page and content" "invalid-options"
-        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Upsert.Parsed_task
-              { base_task_opts with page = Some "Home"; content = Some "Task" }));
+              { base_task_opts with page = Some ("Home" ^ suffix); content = Some "Task" }));
       let scheduled =
         expect_some "scheduled date"
           (Time.parse_rfc3339 "2026-02-10T08:00:00.000Z")
@@ -3784,7 +3794,7 @@ let () =
         build_task "create task"
           {
             base_task_opts with
-            content = Some "Task from CLI";
+            content = Some ("Task from CLI" ^ suffix);
             status = Some "todo";
             priority = Some "high";
             scheduled = Some scheduled;
@@ -3794,10 +3804,10 @@ let () =
       (match created with
       | Upsert.Upsert_task task ->
           expect_bool "create mode" true (task.mode = Upsert.Create);
-          expect_equal "create repo" "logseq_db_demo" (repo_text task.repo);
-          expect_equal "create graph" "demo" (graph_text task.graph);
+          expect_equal "create repo" ("logseq_db_demo" ^ suffix) (repo_text task.repo);
+          expect_equal "create graph" ("demo" ^ suffix) (graph_text task.graph);
           let create = expect_some "task creation" task.create_action in
-          expect_equal "create content" "Task from CLI"
+          expect_equal "create content" ("Task from CLI" ^ suffix)
             (expect_some "content" (Vec.nth create.blocks 0).Block.title);
           (match create.target with
           | Upsert.Target_page page when page <> "" -> ()
@@ -3816,7 +3826,7 @@ let () =
           expect_bool "deadline update" true
             (Vec.mem "logseq.property/deadline" property_keys)
       | _ -> fail_test "expected Upsert_task create action");
-      let create_opts = { base_task_opts with content = Some "Child" } in
+      let create_opts = { base_task_opts with content = Some ("Child" ^ suffix) } in
       let check_target opts target pos =
         match build_task "task placement" opts with
         | Upsert.Upsert_task
@@ -3832,18 +3842,18 @@ let () =
         { create_opts with target_uuid = Some uuid; pos = Some Block.Sibling }
         (Upsert.Target_uuid uuid) Block.Sibling;
       check_target
-        { create_opts with target_page = Some "Home"; pos = Some Block.First_child }
-        (Upsert.Target_page "Home") Block.First_child;
+        { create_opts with target_page = Some ("Home" ^ suffix); pos = Some Block.First_child }
+        (Upsert.Target_page ("Home" ^ suffix)) Block.First_child;
       Vec.iter
         (fun opts ->
           expect_error_code "invalid task placement" "invalid-options"
-            (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+            (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
                (Upsert.Parsed_task opts)))
         (Vec.of_array
            [|
              { create_opts with target_id = Some 42L; target_uuid = Some uuid };
              { create_opts with pos = Some Block.First_child };
-             { create_opts with target_page = Some "Home"; pos = Some Block.Sibling };
+             { create_opts with target_page = Some ("Home" ^ suffix); pos = Some Block.Sibling };
              { base_task_opts with id = Some 42L; target_id = Some 43L };
            |]);
       let updated =
@@ -3874,7 +3884,7 @@ let () =
       Vec.iter
         (fun opts ->
           expect_error_code "task set no conflict" "invalid-options"
-            (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+            (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
                (Upsert.Parsed_task opts)))
         (Vec.of_array
            [|
@@ -3907,7 +3917,7 @@ let () =
         build_task "unknown status"
           {
             base_task_opts with
-            content = Some "Task from CLI";
+            content = Some ("Task from CLI" ^ suffix);
             status = Some "wat";
           }
       in
@@ -3919,11 +3929,11 @@ let () =
             (expect_some "unknown status input" task.status_input)
       | _ -> fail_test "expected Upsert_task unknown status action");
       let invalid_priority =
-        Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+        Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
           (Upsert.Parsed_task
              {
                base_task_opts with
-               content = Some "Task from CLI";
+               content = Some ("Task from CLI" ^ suffix);
                priority = Some "wat";
              })
       in
@@ -3937,8 +3947,8 @@ let () =
             "Available values: low, medium, high, urgent"
       | Ok _ -> fail_test "expected invalid priority");
 
-  test "CLI parity upsert asset build derives title and selector modes"
-    (fun () ->
+  with_unicode test "CLI parity upsert asset build derives title and selector modes"
+    (fun suffix ->
       let base_asset_opts =
         {
           Upsert.id = None;
@@ -3946,35 +3956,35 @@ let () =
           path = None;
           target_id = None;
           target_uuid = None;
-          target_page = Some "Home";
+          target_page = Some ("Home" ^ suffix);
           pos = None;
           content = None;
         }
       in
       let created =
         expect_ok "asset create"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_asset
-                { base_asset_opts with path = Some "/tmp/images/team-logo.png" }))
+                { base_asset_opts with path = Some ("/tmp/images/team-logo" ^ suffix ^ ".png") }))
       in
       (match created with
       | Upsert.Upsert_asset asset ->
           expect_bool "asset create mode" true (asset.mode = Upsert.Create);
-          expect_equal "asset create path" "/tmp/images/team-logo.png"
+          expect_equal "asset create path" ("/tmp/images/team-logo" ^ suffix ^ ".png")
             (expect_some "asset path" asset.path);
-          expect_equal "asset default title" "team-logo.png"
+          expect_equal "asset default title" ("team-logo" ^ suffix ^ ".png")
             (expect_some "asset content" asset.content);
           ignore (expect_some "asset create action" asset.create_action)
       | _ -> fail_test "expected Upsert_asset create action");
       let updated =
         expect_ok "asset update"
-          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Upsert.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Upsert.Parsed_asset
                 {
                   base_asset_opts with
                   id = Some 42L;
                   target_page = None;
-                  content = Some "Caption";
+                  content = Some ("Caption" ^ suffix);
                 }))
       in
       match updated with
@@ -3982,12 +3992,12 @@ let () =
           expect_bool "asset update mode" true (asset.mode = Upsert.Update);
           expect_int64 "asset id" 42L (expect_some "asset id" asset.id);
           expect_none "asset update path ignored" asset.path;
-          expect_equal "asset update content" "Caption"
+          expect_equal "asset update content" ("Caption" ^ suffix)
             (expect_some "asset update content" asset.content)
       | _ -> fail_test "expected Upsert_asset update action");
 
-  test "CLI parity property and block option parsers normalize known values"
-    (fun () ->
+  with_unicode test "CLI parity property and block option parsers normalize known values"
+    (fun suffix ->
       expect_bool "position first-child" true
         (Block.position_of_string "first-child" = Some Block.First_child);
       expect_bool "position sibling" true
@@ -4018,39 +4028,39 @@ let () =
       expect_none "property key rejects bool"
         (Property.parse_key (Edn_util.bool true));
       let child =
-        Block.make ~uuid:"00000000-0000-4000-8000-000000000102" ~title:"Child"
+        Block.make ~uuid:"00000000-0000-4000-8000-000000000102" ~title:("Child" ^ suffix)
           ()
       in
       let root =
-        Block.make ~uuid:"00000000-0000-4000-8000-000000000101" ~title:"Root"
+        Block.make ~uuid:"00000000-0000-4000-8000-000000000101" ~title:("Root" ^ suffix)
           ~children:(Vec.singleton child) ()
       in
       let flat = Block.flatten (Vec.singleton root) in
       expect_int "flatten count" 2 (Vec.length flat);
-      expect_equal "flatten root first" "Root"
+      expect_equal "flatten root first" ("Root" ^ suffix)
         (expect_some "root label" (Block.label (Vec.nth flat 0)));
-      expect_equal "flatten child second" "Child"
+      expect_equal "flatten child second" ("Child" ^ suffix)
         (expect_some "child label" (Block.label (Vec.nth flat 1)));
       let serialized = Edn_util.any (Block.to_value root) in
-      expect_equal "serialized block title" "Root"
+      expect_equal "serialized block title" ("Root" ^ suffix)
         (expect_some "serialized title"
            (Edn_util.get_string serialized "block/title"));
       expect_bool "serialized child vector" true
         (Option.is_some (Edn_util.get serialized "block/children")));
 
-  test "CLI parity add collect created block uuids depth-first and unique"
-    (fun () ->
+  with_unicode test "CLI parity add collect created block uuids depth-first and unique"
+    (fun suffix ->
       let child =
-        Block.make ~uuid:"00000000-0000-4000-8000-000000000502" ~title:"Child"
+        Block.make ~uuid:"00000000-0000-4000-8000-000000000502" ~title:("Child" ^ suffix)
           ()
       in
       let root =
-        Block.make ~uuid:"00000000-0000-4000-8000-000000000501" ~title:"Root"
+        Block.make ~uuid:"00000000-0000-4000-8000-000000000501" ~title:("Root" ^ suffix)
           ~children:(Vec.singleton child) ()
       in
       let duplicate =
         Block.make ~uuid:"00000000-0000-4000-8000-000000000502"
-          ~title:"Duplicate" ()
+          ~title:("Duplicate" ^ suffix) ()
       in
       expect_equal "action uuids"
         "00000000-0000-4000-8000-000000000501,00000000-0000-4000-8000-000000000502"
@@ -4059,11 +4069,11 @@ let () =
 
   List.iter
     (fun missing_child ->
-      test_promise
+      with_unicode test_promise
         (if missing_child then
            "CLI parity create rejects an unresolved requested descendant"
          else "CLI parity create returns only action entities in preorder")
-        (fun () ->
+        (fun suffix ->
           let root_uuid = "00000000-0000-4000-8000-000000000801" in
           let child_uuid = "00000000-0000-4000-8000-000000000802" in
           let entity id uuid =
@@ -4087,16 +4097,16 @@ let () =
           with_server server (fun base_url ->
               let cfg =
                 {
-                  (config ~repo:"demo" ()) with
+                  (config ~repo:("demo" ^ suffix) ()) with
                   Cli_config.base_url = Some base_url;
                 }
               in
               let action =
                 {
-                  Add.repo = Cli_primitive.create_repo "demo";
+                  Add.repo = Cli_primitive.create_repo ("demo" ^ suffix);
                   graph =
                     Cli_config.repo_to_graph
-                      (Cli_primitive.create_repo "demo");
+                      (Cli_primitive.create_repo ("demo" ^ suffix));
                   target_id = Some 627L;
                   target_uuid = None;
                   target_page_name = None;
@@ -4141,17 +4151,17 @@ let () =
               Js.Promise.resolve pass)))
     [ false; true ];
 
-  test "CLI parity add action validates targets metadata and status" (fun () ->
+  with_unicode test "CLI parity add action validates targets metadata and status" (fun suffix ->
       let base_opts =
         {
           Add.target_id = None;
           target_uuid = None;
-          target_page_name = Some "Home";
+          target_page_name = Some ("Home" ^ suffix);
           pos = None;
           status = None;
           tags_edn = None;
           properties_edn = None;
-          content = Some "Hello from add";
+          content = Some ("Hello from add" ^ suffix);
           blocks_markdown = None;
           blocks_file = None;
         }
@@ -4160,17 +4170,17 @@ let () =
         (Add.build_add_block_action
            { base_opts with target_id = Some 42L }
            Vec.empty
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "invalid target uuid" "invalid-options"
         (Add.build_add_block_action
            { base_opts with target_page_name = None; target_uuid = Some "bad" }
            Vec.empty
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "sibling requires block target" "invalid-options"
         (Add.build_add_block_action
            { base_opts with pos = Some Block.Sibling }
            Vec.empty
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "blocks cannot combine metadata" "invalid-options"
         (Add.build_add_block_action
            {
@@ -4179,12 +4189,12 @@ let () =
              tags_edn = Some "[\"Project\"]";
            }
            Vec.empty
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "invalid status" "invalid-options"
         (Add.build_add_block_action
            { base_opts with status = Some "wat" }
            Vec.empty
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       let action =
         expect_ok "add action"
           (Add.build_add_block_action
@@ -4198,22 +4208,22 @@ let () =
                properties_edn = Some "{\"Correct Answer\" \"42\" 801 true}";
              }
              Vec.empty
-             (Cli_primitive.create_repo "demo"))
+             (Cli_primitive.create_repo ("demo" ^ suffix)))
       in
-      expect_equal "repo" "logseq_db_demo" (repo_text action.repo);
-      expect_equal "graph" "demo" (graph_text action.graph);
+      expect_equal "repo" ("logseq_db_demo" ^ suffix) (repo_text action.repo);
+      expect_equal "graph" ("demo" ^ suffix) (graph_text action.graph);
       expect_bool "default position" true (action.pos = Block.Last_child);
       expect_equal "normalized status" "logseq.property/status.doing"
         (keyword_text (expect_some "status" action.status));
       expect_int "tag selectors" 4 (Vec.length action.tags);
       expect_int "property assignments" 2 (Vec.length action.properties);
       expect_int "block count" 1 (Vec.length action.blocks);
-      expect_equal "content block" "Hello from add"
+      expect_equal "content block" ("Hello from add" ^ suffix)
         (expect_some "block title" (Vec.peek_front action.blocks).title);
       ignore (expect_some "generated uuid" (Vec.peek_front action.blocks).uuid));
 
-  test "CLI parity add metadata ops apply status tags and properties by uuid"
-    (fun () ->
+  with_unicode test "CLI parity add metadata ops apply status tags and properties by uuid"
+    (fun suffix ->
       let ops =
         Add.metadata_ops
           (Vec.of_array
@@ -4239,7 +4249,7 @@ let () =
                  Property.key =
                    Property.Key_ident
                      (Edn_util.keyword_t "user.property/root-answer");
-                 value = Edn_util.string "root";
+                 value = Edn_util.string ("root" ^ suffix);
                };
              |])
       in
@@ -4250,11 +4260,11 @@ let () =
       expect_named_contains "status op" output ":logseq.property/status.todo";
       expect_named_contains "tag op" output ":block/tags 901";
       expect_named_contains "property op" output
-        ":user.property/root-answer \"root\"");
+        (":user.property/root-answer \"root" ^ suffix ^ "\""));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity add reports target-not-found when concurrent delete removes \
-     insert target" (fun () ->
+     insert target" (fun suffix ->
       let pull_count = ref 0 in
       let server =
         invoke_server (fun method_ _body ->
@@ -4273,7 +4283,7 @@ let () =
       with_server server (fun base_url ->
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -4288,12 +4298,12 @@ let () =
                    status = None;
                    tags_edn = None;
                    properties_edn = None;
-                   content = Some "Child";
+                   content = Some ("Child" ^ suffix);
                    blocks_markdown = None;
                    blocks_file = None;
                  }
                  Vec.empty
-                 (Cli_primitive.create_repo "demo"))
+                 (Cli_primitive.create_repo ("demo" ^ suffix)))
           in
           let* result =
             effect_to_promise
@@ -4311,8 +4321,8 @@ let () =
           expect_int "target was rechecked" 2 !pull_count;
           Js.Promise.resolve pass));
 
-  test "CLI parity update build action validates property and tag edn"
-    (fun () ->
+  with_unicode test "CLI parity update build action validates property and tag edn"
+    (fun suffix ->
       let base_opts =
         {
           Update.id = Some 207L;
@@ -4334,11 +4344,11 @@ let () =
       expect_error_code "update properties vector" "invalid-options"
         (Update.build_action
            { base_opts with update_properties_edn = Some "[\"p1\"]" }
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "update tags map" "invalid-options"
         (Update.build_action
            { base_opts with update_tags_edn = Some "{\"t1\" true}" }
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "missing source" "missing-source"
         (Update.build_action
            {
@@ -4346,26 +4356,26 @@ let () =
              id = None;
              update_properties_edn = Some "{\"p1\" 1}";
            }
-           (Cli_primitive.create_repo "demo"));
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
       let action =
         expect_ok "valid update"
           (Update.build_action
              {
                base_opts with
                status = Some "todo";
-               content = Some "Updated";
+               content = Some ("Updated" ^ suffix);
                target_page = Some "Archive";
                update_tags_edn = Some "[\"Project\"]";
                update_properties_edn = Some "{\"p1\" \"val\"}";
                remove_tags_edn = Some "[701]";
                remove_properties_edn = Some "[\"old-prop\"]";
              }
-             (Cli_primitive.create_repo "demo"))
+             (Cli_primitive.create_repo ("demo" ^ suffix)))
       in
-      expect_equal "repo" "logseq_db_demo" (repo_text action.repo);
-      expect_equal "graph" "demo" (graph_text action.graph);
+      expect_equal "repo" ("logseq_db_demo" ^ suffix) (repo_text action.repo);
+      expect_equal "graph" ("demo" ^ suffix) (graph_text action.graph);
       expect_int64 "source id" 207L (expect_some "id" action.id);
-      expect_equal "content" "Updated" (expect_some "content" action.content);
+      expect_equal "content" ("Updated" ^ suffix) (expect_some "content" action.content);
       expect_equal "target page" "Archive"
         (expect_some "target page" action.target_page);
       expect_bool "default move position" true
@@ -4390,10 +4400,10 @@ let () =
         (Sync.string_of_config_key Sync.Ws_url);
       expect_none "bad sync key" (Sync.config_key_of_string "graph"));
 
-  test "CLI parity sync build validates repo selectors and e2ee options"
-    (fun () ->
+  with_unicode test "CLI parity sync build validates repo selectors and e2ee options"
+    (fun suffix ->
       let globals =
-        Global_opts.create ~graph:(Cli_primitive.create_graph "demo") ()
+        Global_opts.create ~graph:(Cli_primitive.create_graph ("demo" ^ suffix)) ()
       in
       expect_error_code "sync status requires repo" "missing-repo"
         (Sync.build (config ()) (Global_opts.create ()) Sync.Parsed_status);
@@ -4407,8 +4417,8 @@ let () =
       in
       (match default_download with
       | Sync.Sync_download action ->
-          expect_equal "download repo" "logseq_db_demo" (repo_text action.repo);
-          expect_equal "download graph" "demo" (graph_text action.graph);
+          expect_equal "download repo" ("logseq_db_demo" ^ suffix) (repo_text action.repo);
+          expect_equal "download graph" ("demo" ^ suffix) (graph_text action.graph);
           expect_bool "download allow missing" true action.allow_missing_graph;
           expect_bool "download require missing" true
             action.require_missing_graph;
@@ -4431,7 +4441,7 @@ let () =
       | _ -> fail_test "expected explicit Sync_download action");
       let start =
         expect_ok "sync start"
-          (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Sync.Parsed_start { e2ee_password = Some "pw" }))
       in
       (match start with
@@ -4441,7 +4451,7 @@ let () =
       | _ -> fail_test "expected Sync_start action");
       let upload =
         expect_ok "sync upload"
-          (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Sync.Parsed_upload { e2ee_password = Some "pw" }))
       in
       (match upload with
@@ -4462,8 +4472,8 @@ let () =
           expect_bool "ensure keys upload" true action.upload_keys
       | _ -> fail_test "expected Sync_ensure_keys action");
 
-  test "CLI parity sync build validates config and asset download actions"
-    (fun () ->
+  with_unicode test "CLI parity sync build validates config and asset download actions"
+    (fun suffix ->
       expect_error_code "config set missing key" "invalid-options"
         (Sync.build (config ()) (Global_opts.create ())
            (Sync.Parsed_config_set { key = None; value = None }));
@@ -4488,11 +4498,11 @@ let () =
           expect_equal "config set value" "ws://example/%s" value
       | _ -> fail_test "expected Sync_config_set action");
       expect_error_code "grant access missing graph id" "invalid-options"
-        (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Sync.Parsed_grant_access
               { graph_id = None; email = Some "user@example.com" }));
       expect_error_code "grant access missing email" "invalid-options"
-        (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Sync.Parsed_grant_access
               {
                 graph_id = Some "11111111-1111-4111-8111-111111111111";
@@ -4500,20 +4510,20 @@ let () =
               }));
       let by_id =
         expect_ok "asset download id"
-          (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Sync.Parsed_asset_download { id = Some 123L; uuid = None }))
       in
       (match by_id with
       | Sync.Sync_asset_download action ->
-          expect_equal "asset repo" "logseq_db_demo" (repo_text action.repo);
-          expect_equal "asset graph" "demo" (graph_text action.graph);
+          expect_equal "asset repo" ("logseq_db_demo" ^ suffix) (repo_text action.repo);
+          expect_equal "asset graph" ("demo" ^ suffix) (graph_text action.graph);
           expect_int64 "asset id" 123L (expect_some "asset id" action.id);
           expect_none "asset uuid absent" action.uuid
       | _ -> fail_test "expected Sync_asset_download id action");
       let asset_uuid = "11111111-1111-4111-8111-111111111111" in
       let by_uuid =
         expect_ok "asset download uuid"
-          (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Sync.Parsed_asset_download { id = None; uuid = Some asset_uuid }))
       in
       (match by_uuid with
@@ -4526,16 +4536,16 @@ let () =
         (Sync.build (config ()) (Global_opts.create ())
            (Sync.Parsed_asset_download { id = Some 123L; uuid = None }));
       expect_error_code "asset download requires selector" "invalid-options"
-        (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Sync.Parsed_asset_download { id = None; uuid = None }));
       expect_error_code "asset download rejects conflict" "invalid-options"
-        (Sync.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Sync.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Sync.Parsed_asset_download
               { id = Some 123L; uuid = Some asset_uuid })));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity sync asset download requests missing local remote asset"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-asset-" in
       let request_called = ref false in
       let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
@@ -4549,8 +4559,8 @@ let () =
                \"]]")
             else if method_ = "thread-api/db-sync-status"
             then
-              "[\"^ \
-               \",\"~:repo\",\"logseq_db_demo\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:open\"]"
+              ("[\"^ \
+               \",\"~:repo\",\"logseq_db_demo" ^ suffix ^ "\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:open\"]")
             else if
               method_ = "thread-api/db-sync-request-asset-download"
             then (
@@ -4560,7 +4570,7 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Sync.Sync_asset_download
               {
@@ -4572,7 +4582,7 @@ let () =
           in
           let cfg =
             {
-              (config ~repo:"demo" ~root_dir:root ()) with
+              (config ~repo:("demo" ^ suffix) ~root_dir:root ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -4600,9 +4610,9 @@ let () =
           expect_bool "request called" true !request_called;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity sync asset download requires active sync before requesting"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-asset-stopped-" in
       let request_called = ref false in
       let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
@@ -4615,8 +4625,8 @@ let () =
                \"]]"
             else if method_ = "thread-api/db-sync-status"
             then
-              "[\"^ \
-               \",\"~:repo\",\"logseq_db_demo\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:stopped\"]"
+              ("[\"^ \
+               \",\"~:repo\",\"logseq_db_demo" ^ suffix ^ "\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:stopped\"]")
             else if
               method_ = "thread-api/db-sync-request-asset-download"
             then (
@@ -4625,7 +4635,7 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Sync.Sync_asset_download
               {
@@ -4637,7 +4647,7 @@ let () =
           in
           let cfg =
             {
-              (config ~repo:"demo" ~root_dir:root ()) with
+              (config ~repo:("demo" ^ suffix) ~root_dir:root ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -4652,14 +4662,14 @@ let () =
               expect_equal "sync not started code" "sync-not-started"
                 (Error.code_to_string err.Error.code);
               expect_equal "sync start hint"
-                "Run logseq sync start --graph demo first."
+                ("Run logseq sync start --graph demo" ^ suffix ^ " first.")
                 (expect_some "sync hint" err.hint)
           | None -> fail_test "expected sync not started error");
           expect_bool "request not called" false !request_called;
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity sync asset download validates remote asset metadata"
-    (fun () ->
+  with_unicode test_promise "CLI parity sync asset download validates remote asset metadata"
+    (fun suffix ->
       let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
       let valid_tags =
         "\"~:block/tags\",[[\"^ \",\"~:db/ident\",\"~:logseq.class/Asset\"]]"
@@ -4686,7 +4696,7 @@ let () =
               else "null")
         in
         with_server server (fun base_url ->
-            let repo = Cli_primitive.create_repo "demo" in
+            let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
             let action =
               Sync.Sync_asset_download
                 {
@@ -4698,7 +4708,7 @@ let () =
             in
             let cfg =
               {
-                (config ~repo:"demo" ~root_dir:root ()) with
+                (config ~repo:("demo" ^ suffix) ~root_dir:root ()) with
                 Cli_config.base_url = Some base_url;
               }
             in
@@ -4872,9 +4882,9 @@ let () =
          (clojure.string/includes? ?title ?query)]"
         (edn with_list_clause));
 
-  test
+  with_unicode test
     "CLI parity query input normalization fills defaults and validates \
-     required inputs" (fun () ->
+     required inputs" (fun suffix ->
       let entry =
         {
           Query.name = "custom";
@@ -4888,7 +4898,7 @@ let () =
                 ({
                    name = "?optional";
                    optional = true;
-                   default = Some (Edn_util.string "fallback");
+                   default = Some (Edn_util.string ("fallback" ^ suffix));
                  }
                   : Query.input_spec);
               |];
@@ -4900,10 +4910,10 @@ let () =
       let inputs =
         expect_ok "normalize inputs"
           (Query.normalize_inputs (Some entry)
-             (Vec.singleton (Edn_util.string "value")))
+             (Vec.singleton (Edn_util.string ("value" ^ suffix))))
       in
       expect_int "input count" 2 (Vec.length inputs);
-      expect_equal "default input" "fallback"
+      expect_equal "default input" ("fallback" ^ suffix)
         (expect_some "default" (Edn_util.as_string (Vec.nth inputs 1)));
       let padded =
         {
@@ -4922,7 +4932,7 @@ let () =
       let padded_inputs =
         expect_ok "pad optional input"
           (Query.normalize_inputs (Some padded)
-             (Vec.singleton (Edn_util.string "value")))
+             (Vec.singleton (Edn_util.string ("value" ^ suffix))))
       in
       expect_bool "optional input pads nil" true
         (Edn_util.is_null (Vec.nth padded_inputs 1));
@@ -4948,47 +4958,47 @@ let () =
         (expect_some "task now-ms default"
            (Edn_util.as_int64 (Vec.nth task_inputs 3))));
 
-  test "CLI parity query build action parses query inputs and named queries"
-    (fun () ->
+  with_unicode test "CLI parity query build action parses query inputs and named queries"
+    (fun suffix ->
       let run =
         expect_ok "query run"
-          (Query.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Query.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Query.Parsed_run
                 {
                   query_edn =
                     Some
                       "[:find ?e :in $ ?title :where [?e :block/title ?title]]";
                   name = None;
-                  inputs_edn = Some "[\"Hello\"]";
+                  inputs_edn = Some ("[\"Hello" ^ suffix ^ "\"]");
                 }))
       in
       (match run with
       | Query.Run { repo; graph; query; inputs; name } ->
-          expect_equal "query repo" "logseq_db_demo"
+          expect_equal "query repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "query graph" "demo"
+          expect_equal "query graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph);
           ignore (expect_ok "built query valid" (Query.validate_query query));
           expect_int "query inputs length" 1 (Vec.length inputs);
-          expect_equal "query input" "Hello"
+          expect_equal "query input" ("Hello" ^ suffix)
             (expect_some "query input string"
                (Edn_util.as_string (Vec.peek_front inputs)));
           expect_none "query name none" name
       | Query.List -> fail_test "expected query run");
       expect_error_code "query invalid edn" "invalid-options"
-        (Query.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Query.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Query.Parsed_run
               { query_edn = Some "[:find ?e"; name = None; inputs_edn = None }));
       expect_error_code "query invalid inputs edn" "invalid-options"
-        (Query.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Query.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Query.Parsed_run
               {
-                query_edn = Some "[:find ?e :where [?e :block/title \"Hello\"]]";
+                query_edn = Some ("[:find ?e :where [?e :block/title \"Hello" ^ suffix ^ "\"]]");
                 name = None;
-                inputs_edn = Some "[\"Hello";
+                inputs_edn = Some ("[\"Hello" ^ suffix);
               }));
       let non_vector_inputs =
-        Query.build (config ~repo:"demo" ()) (Global_opts.create ())
+        Query.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
           (Query.Parsed_run
              {
                query_edn = None;
@@ -5004,7 +5014,7 @@ let () =
             "inputs must be a vector" err.Error.message
       | Ok _ -> fail_test "query non-vector inputs: expected error");
       expect_error_code "query rejects db/id datom" "invalid-query"
-        (Query.build (config ~repo:"demo" ()) (Global_opts.create ())
+        (Query.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            (Query.Parsed_run
               {
                 query_edn =
@@ -5031,7 +5041,7 @@ let () =
                   ( Edn_util.string "my-query",
                     Edn_util.map
                       [
-                        (Edn_util.keyword "doc", Edn_util.string "Custom query");
+                        (Edn_util.keyword "doc", Edn_util.string ("Custom query" ^ suffix));
                         ( Edn_util.keyword "inputs",
                           Edn_util.vector_vec
                             (Vec.singleton (Edn_util.string "title")) );
@@ -5046,26 +5056,26 @@ let () =
       let named =
         expect_ok "named query"
           (Query.build
-             (config ~repo:"demo" ~raw_file_config:raw_config ())
+             (config ~repo:("demo" ^ suffix) ~raw_file_config:raw_config ())
              (Global_opts.create ())
              (Query.Parsed_run
                 {
                   query_edn = None;
                   name = Some ":my-query";
-                  inputs_edn = Some "[\"Alpha\"]";
+                  inputs_edn = Some ("[\"Alpha" ^ suffix ^ "\"]");
                 }))
       in
       (match named with
       | Query.Run { inputs; name; _ } ->
           expect_equal "named query normalized" "my-query"
             (expect_some "named query name" name);
-          expect_equal "named query input" "Alpha"
+          expect_equal "named query input" ("Alpha" ^ suffix)
             (expect_some "named query input"
                (Edn_util.as_string (Vec.peek_front inputs)))
       | Query.List -> fail_test "expected named query run");
       expect_error_code "unknown named query" "unknown-query"
         (Query.build
-           (config ~repo:"demo"
+           (config ~repo:("demo" ^ suffix)
               ~raw_file_config:(Edn_util.map_vec Vec.empty)
               ())
            (Global_opts.create ())
@@ -5073,7 +5083,7 @@ let () =
               { query_edn = None; name = Some "missing"; inputs_edn = None }));
       expect_error_code "query name conflict" "invalid-options"
         (Query.build
-           (config ~repo:"demo" ~raw_file_config:raw_config ())
+           (config ~repo:("demo" ^ suffix) ~raw_file_config:raw_config ())
            (Global_opts.create ())
            (Query.Parsed_run
               {
@@ -5082,15 +5092,15 @@ let () =
                 inputs_edn = None;
               })));
 
-  test "CLI parity query list merges built-in and custom query metadata"
-    (fun () ->
+  with_unicode test "CLI parity query list merges built-in and custom query metadata"
+    (fun suffix ->
       let raw_config =
         Edn_util.map
           [
             ( Edn_util.keyword "custom-queries",
               Edn_util.map
                 [
-                  (Edn_util.string "custom-q", edn_of_string "[:find ?e]");
+                  (Edn_util.string ("custom-q" ^ suffix), edn_of_string "[:find ?e]");
                   (Edn_util.string "block-search", edn_of_string "[:find ?b]");
                 ] );
           ]
@@ -5107,7 +5117,7 @@ let () =
         (Vec.mem "list-status" names);
       expect_bool "list-priority built-in listed" true
         (Vec.mem "list-priority" names);
-      expect_bool "custom query listed" true (Vec.mem "custom-q" names);
+      expect_bool "custom query listed" true (Vec.mem ("custom-q" ^ suffix) names);
       let block_search =
         expect_some "block-search override"
           (Vec.find_opt
@@ -5157,18 +5167,18 @@ let () =
         (Debug.resolve_selector
            { id = None; uuid = Some "not-a-uuid"; ident = None }));
 
-  test "CLI parity debug build action resolves id uuid ident and repo"
-    (fun () ->
+  with_unicode test "CLI parity debug build action resolves id uuid ident and repo"
+    (fun suffix ->
       let action =
         expect_ok "debug id build"
-          (Debug.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Debug.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Debug.Parsed_pull { id = Some 42L; uuid = None; ident = None }))
       in
       (match action with
       | Debug.Debug_pull { repo; graph; lookup; selector } ->
-          expect_equal "debug repo" "logseq_db_demo"
+          expect_equal "debug repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "debug graph" "demo"
+          expect_equal "debug graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph);
           (match lookup with
           | Debug.By_id 42L -> pass
@@ -5181,7 +5191,7 @@ let () =
       in
       let ident_action =
         expect_ok "debug ident build"
-          (Debug.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Debug.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
              (Debug.Parsed_pull { id = None; uuid = None; ident = Some ident }))
       in
       (match ident_action with
@@ -5195,8 +5205,8 @@ let () =
         (Debug.build (config ()) (Global_opts.create ())
            (Debug.Parsed_pull { id = Some 1L; uuid = None; ident = None })));
 
-  test "CLI parity doctor build and filesystem checks report stable statuses"
-    (fun () ->
+  with_unicode test "CLI parity doctor build and filesystem checks report stable statuses"
+    (fun suffix ->
       let missing_path = "/tmp/logseq-cli-missing-db-worker-node.js" in
       let missing =
         Doctor.check_db_worker_script
@@ -5209,7 +5219,7 @@ let () =
         (Error.code_to_string (expect_some "missing script code" missing.code));
       expect_equal "doctor missing path" missing_path
         (expect_some "missing script path" missing.path);
-      let root = temp_dir "logseq-cli-parity-doctor-" in
+      let root = temp_dir ("logseq-cli-parity-doctor-" ^ suffix) in
       let script_path = Node.Path.join [| root; "db-worker-node.js" |] in
       try
         write_file script_path "console.log('ok');\n";
@@ -5276,8 +5286,8 @@ let () =
         (Vec.peek_front action.examples)
         "logseq graph list");
 
-  test "CLI parity example selector returns matched commands and examples"
-    (fun () ->
+  with_unicode test "CLI parity example selector returns matched commands and examples"
+    (fun suffix ->
       let registry =
         Command_registry.make
           (Vec.of_array
@@ -5285,7 +5295,7 @@ let () =
                {
                  Command_registry.id = Command_id.Graph_list;
                  path = Vec.of_array [| "graph"; "list" |];
-                 doc = "List graphs";
+                 doc = ("List graphs" ^ suffix);
                  long_doc = None;
                  examples = Vec.singleton "logseq graph list";
                  options = Vec.empty;
@@ -5298,9 +5308,9 @@ let () =
                {
                  id = Command_id.Graph_create;
                  path = Vec.of_array [| "graph"; "create" |];
-                 doc = "Create graph";
+                 doc = ("Create graph" ^ suffix);
                  long_doc = None;
-                 examples = Vec.singleton "logseq graph create --graph demo";
+                 examples = Vec.singleton ("logseq graph create --graph demo" ^ suffix);
                  options = Vec.empty;
                  category = Graph_management;
                  requires_graph = true;
@@ -5320,8 +5330,8 @@ let () =
       expect_error_code "unknown selector" ":unknown-command"
         (Example.resolve_selector registry (Vec.singleton "sync")));
 
-  test "CLI parity example selector reports missing and large example counts"
-    (fun () ->
+  with_unicode test "CLI parity example selector reports missing and large example counts"
+    (fun suffix ->
       let registry =
         Command_registry.make
           (Vec.of_array
@@ -5329,10 +5339,10 @@ let () =
                {
                  Command_registry.id = Command_id.Upsert_page;
                  path = Vec.of_array [| "upsert"; "page" |];
-                 doc = "Upsert page";
+                 doc = ("Upsert page" ^ suffix);
                  long_doc = None;
                  examples =
-                   Vec.singleton "logseq upsert page --graph demo --page Home";
+                   Vec.singleton ("logseq upsert page --graph demo" ^ suffix ^ " --page Home");
                  options = Vec.empty;
                  category = Graph_inspect_and_edit;
                  requires_graph = true;
@@ -5343,7 +5353,7 @@ let () =
                {
                  id = Command_id.Upsert_tag;
                  path = Vec.of_array [| "upsert"; "tag" |];
-                 doc = "Upsert tag";
+                 doc = ("Upsert tag" ^ suffix);
                  long_doc = None;
                  examples = Vec.empty;
                  options = Vec.empty;
@@ -5364,11 +5374,11 @@ let () =
                {
                  Command_registry.id = Command_id.Upsert_page;
                  path = Vec.of_array [| "upsert"; "page" |];
-                 doc = "Upsert page";
+                 doc = ("Upsert page" ^ suffix);
                  long_doc = None;
                  examples =
                    Vec.init 1234 (fun index ->
-                       "logseq upsert page --graph demo --page Page-"
+                       ("logseq upsert page --graph demo" ^ suffix ^ " --page Page-")
                        ^ string_of_int index);
                  options = Vec.empty;
                  category = Graph_inspect_and_edit;
@@ -5387,8 +5397,8 @@ let () =
       expect_equal "large example message"
         "Found 1,234 examples for selector upsert page" action.message);
 
-  test "CLI parity task status normalization resolves available statuses"
-    (fun () ->
+  with_unicode test "CLI parity task status normalization resolves available statuses"
+    (fun suffix ->
       let values =
         Vec.of_array
           [|
@@ -5402,7 +5412,7 @@ let () =
               [
                 ( Edn_util.keyword "ident",
                   Edn_util.keyword "logseq.property/status.done" );
-                (Edn_util.keyword "value", Edn_util.string "Done");
+                (Edn_util.keyword "value", Edn_util.string ("Done" ^ suffix));
               ];
           |]
       in
@@ -5414,21 +5424,21 @@ let () =
         (Task_status.invalid_status_message "bad" statuses)
         "Available values");
 
-  test
+  with_unicode test
     "CLI parity config graph repo conversion strips one leading db prefix only"
-    (fun () ->
-      expect_equal "repo to graph" "demo"
+    (fun suffix ->
+      expect_equal "repo to graph" ("demo" ^ suffix)
         (Cli_primitive.string_of_graph
            (Cli_config.repo_to_graph
-              (Cli_primitive.create_repo "logseq_db_demo")));
+              (Cli_primitive.create_repo ("logseq_db_demo" ^ suffix))));
       expect_equal "nested prefix graph" "logseq_db_other"
         (Cli_primitive.string_of_graph
            (Cli_config.repo_to_graph
               (Cli_primitive.create_repo "logseq_db_logseq_db_other"))));
 
-  test
+  with_unicode test
     "CLI parity parse covers graph backup import export and sync requirements"
-    (fun () ->
+    (fun suffix ->
       let backup =
         expect_parse_ok "backup restore"
           [|
@@ -5436,15 +5446,15 @@ let () =
             "backup";
             "restore";
             "--src";
-            "demo-nightly";
+            ("demo-nightly" ^ suffix);
             "--dst";
-            "demo-restored";
+            ("demo-restored" ^ suffix);
           |]
       in
       (match backup.command with
       | Cli_request.Graph (Graph.Parsed_backup_restore opts) ->
-          expect_equal "backup src" "demo-nightly" opts.src;
-          expect_equal "backup dst" "demo-restored"
+          expect_equal "backup src" ("demo-nightly" ^ suffix) opts.src;
+          expect_equal "backup dst" ("demo-restored" ^ suffix)
             (Cli_primitive.string_of_graph opts.dst)
       | _ -> fail_test "expected backup restore");
       let export =
@@ -5455,7 +5465,7 @@ let () =
             "--type";
             "edn";
             "--file";
-            "/tmp/export.edn";
+            ("/tmp/export" ^ suffix ^ ".edn");
             "--edn-options";
             "{:export-type :graph-human :graph-options {:include-timestamps? \
              true}}";
@@ -5465,7 +5475,7 @@ let () =
       (match export.command with
       | Cli_request.Graph (Graph.Parsed_export opts) ->
           expect_bool "export edn" true (opts.export_type = Graph.Edn);
-          expect_equal "export file" "/tmp/export.edn"
+          expect_equal "export file" ("/tmp/export" ^ suffix ^ ".edn")
             (expect_some "file" opts.file);
           expect_bool "pretty" true opts.pretty_print;
           expect_some "edn options" opts.edn_options |> ignore
@@ -5478,7 +5488,7 @@ let () =
             "-t";
             "edn";
             "--file";
-            "/tmp/export.edn";
+            ("/tmp/export" ^ suffix ^ ".edn");
             "-e";
             "{:export-type :graph}";
             "-p";
@@ -5501,7 +5511,7 @@ let () =
               "--type";
               "edn";
               "--file";
-              "/tmp/export.edn";
+              ("/tmp/export" ^ suffix ^ ".edn");
               flag;
             |])
         (Vec.of_array [| "--include-timestamps"; "--exclude-built-in-pages" |]);
@@ -5513,19 +5523,19 @@ let () =
           "--type";
           "edn";
           "--file";
-          "/tmp/export.edn";
+          ("/tmp/export" ^ suffix ^ ".edn");
           "--exclude-namespaces";
           "journal";
         |];
       expect_parse_error_code "missing backup src" ":invalid-options"
-        [| "graph"; "backup"; "restore"; "--dst"; "demo" |];
+        [| "graph"; "backup"; "restore"; "--dst"; ("demo" ^ suffix) |];
       expect_parse_error_code "bad sync config key" ":invalid-options"
         [| "sync"; "config"; "get"; "--key"; "graph" |]);
 
-  test "CLI parity graph build validates graph selection and export contracts"
-    (fun () ->
+  with_unicode test "CLI parity graph build validates graph selection and export contracts"
+    (fun suffix ->
       let globals =
-        Global_opts.create ~graph:(Cli_primitive.create_graph "demo") ()
+        Global_opts.create ~graph:(Cli_primitive.create_graph ("demo" ^ suffix)) ()
       in
       expect_error_code "graph create requires explicit graph" "missing-graph"
         (Graph.build (config ()) (Global_opts.create ())
@@ -5554,14 +5564,14 @@ let () =
       in
       (match create with
       | Graph.Graph_create { graph; repo; opts } ->
-          expect_equal "create graph" "demo" (graph_text graph);
-          expect_equal "create repo" "logseq_db_demo" (repo_text repo);
+          expect_equal "create graph" ("demo" ^ suffix) (graph_text graph);
+          expect_equal "create repo" ("logseq_db_demo" ^ suffix) (repo_text repo);
           expect_bool "create sync" true opts.enable_sync;
           expect_equal "create password" "pw"
             (expect_some "create password" opts.e2ee_password)
       | _ -> fail_test "expected Graph_create action");
       expect_error_code "export edn requires file" "invalid-options"
-        (Graph.build (config ~graph:"demo" ()) (Global_opts.create ())
+        (Graph.build (config ~graph:("demo" ^ suffix) ()) (Global_opts.create ())
            (Graph.Parsed_export
               {
                 export_type = Graph.Edn;
@@ -5573,11 +5583,11 @@ let () =
                 exclude_namespaces = Vec.empty;
               }));
       expect_error_code "sqlite rejects edn options" "invalid-options"
-        (Graph.build (config ~graph:"demo" ()) (Global_opts.create ())
+        (Graph.build (config ~graph:("demo" ^ suffix) ()) (Global_opts.create ())
            (Graph.Parsed_export
               {
                 export_type = Graph.Sqlite;
-                file = Some "/tmp/demo.sqlite";
+                file = Some ("/tmp/demo" ^ suffix ^ ".sqlite");
                 edn_options = Some (Edn_util.map_vec Vec.empty);
                 pretty_print = false;
                 include_timestamps = false;
@@ -5585,11 +5595,11 @@ let () =
                 exclude_namespaces = Vec.empty;
               }));
       expect_error_code "export edn options must be map" "invalid-options"
-        (Graph.build (config ~graph:"demo" ()) (Global_opts.create ())
+        (Graph.build (config ~graph:("demo" ^ suffix) ()) (Global_opts.create ())
            (Graph.Parsed_export
               {
                 export_type = Graph.Edn;
-                file = Some "/tmp/demo.edn";
+                file = Some ("/tmp/demo" ^ suffix ^ ".edn");
                 edn_options = Some (Edn_util.vector_vec Vec.empty);
                 pretty_print = false;
                 include_timestamps = false;
@@ -5598,11 +5608,11 @@ let () =
               }));
       let export =
         expect_ok "export edn build"
-          (Graph.build (config ~graph:"demo" ()) (Global_opts.create ())
+          (Graph.build (config ~graph:("demo" ^ suffix) ()) (Global_opts.create ())
              (Graph.Parsed_export
                 {
                   export_type = Graph.Edn;
-                  file = Some "/tmp/demo.edn";
+                  file = Some ("/tmp/demo" ^ suffix ^ ".edn");
                   edn_options =
                     Some
                       (edn_of_string
@@ -5616,16 +5626,16 @@ let () =
       in
       match export with
       | Graph.Graph_export { graph; repo; opts } ->
-          expect_equal "export graph" "demo" (graph_text graph);
-          expect_equal "export repo" "logseq_db_demo" (repo_text repo);
+          expect_equal "export graph" ("demo" ^ suffix) (graph_text graph);
+          expect_equal "export repo" ("logseq_db_demo" ^ suffix) (repo_text repo);
           expect_bool "export type" true (opts.export_type = Graph.Edn);
-          expect_equal "export file" "/tmp/demo.edn"
+          expect_equal "export file" ("/tmp/demo" ^ suffix ^ ".edn")
             (expect_some "export file" opts.file);
           expect_bool "export pretty" true opts.pretty_print;
           expect_some "export edn options" opts.edn_options |> ignore
       | _ -> fail_test "expected Graph_export action");
 
-  let build_edn_export options =
+  let build_edn_export suffix options =
     let request =
       expect_parse_ok "EDN export request"
         [|
@@ -5634,17 +5644,17 @@ let () =
           "--type";
           "edn";
           "--file";
-          "/tmp/export.edn";
+          "/tmp/export" ^ suffix ^ ".edn";
           "--edn-options";
           options;
         |]
     in
     effect_result "build export"
-      (Cli_action.build (config ~graph:"demo" ()) request)
+      (Cli_action.build (config ~graph:("demo" ^ suffix) ()) request)
   in
   let invalid_edn_export options fragments =
-    test ("CLI parity EDN export rejects " ^ options) (fun () ->
-        match build_edn_export options with
+    with_unicode test ("CLI parity EDN export rejects " ^ options) (fun suffix ->
+        match build_edn_export suffix options with
         | Ok _ -> fail_test "expected invalid-options before worker setup"
         | Error err ->
             expect_equal "error code" "invalid-options"
@@ -5788,8 +5798,8 @@ let () =
     partial_exports;
   List.iter
     (fun options ->
-      test ("CLI parity EDN export accepts " ^ options) (fun () ->
-          ignore (expect_ok "valid export" (build_edn_export options))))
+      with_unicode test ("CLI parity EDN export accepts " ^ options) (fun suffix ->
+          ignore (expect_ok "valid export" (build_edn_export suffix options))))
     ([
        "{}";
        "{:graph-options {}}";
@@ -5820,9 +5830,9 @@ let () =
           "{:export-type " ^ kind ^ " " ^ selectors
           ^ " :graph-options {:catch-validation-errors? false}}")
         partial_exports);
-  test "CLI parity EDN export diagnostics have stable key ordering" (fun () ->
+  with_unicode test "CLI parity EDN export diagnostics have stable key ordering" (fun suffix ->
       let message options =
-        match build_edn_export options with
+        match build_edn_export suffix options with
         | Error err -> err.Error.message
         | Ok _ ->
             fail_test "expected invalid export";
@@ -5839,10 +5849,10 @@ let () =
         (message "{:graph-options {:a true :z true} :a true :z true}"));
   List.iter
     (fun mode ->
-      test ("CLI parity EDN export rejection protects files in " ^ mode)
-        (fun () ->
+      with_unicode test ("CLI parity EDN export rejection protects files in " ^ mode)
+        (fun suffix ->
           let root = temp_dir "logseq-edn-validation-" in
-          let file = Node.Path.join [| root; "export.edn" |] in
+          let file = Node.Path.join [| root; ("export" ^ suffix ^ ".edn") |] in
           let run () =
             run_cli_lifecycle
               [|
@@ -5879,7 +5889,7 @@ let () =
           remove_tree root))
     [ "human"; "json"; "edn" ];
 
-  test_promise "CLI parity EDN export rejects before any worker RPC" (fun () ->
+  with_unicode test_promise "CLI parity EDN export rejects before any worker RPC" (fun suffix ->
       let calls = ref 0 in
       let server =
         invoke_server (fun _method_ _body ->
@@ -5903,7 +5913,7 @@ let () =
                 "--type";
                 "edn";
                 "--file";
-                Node.Path.join [| root; "export.edn" |];
+                Node.Path.join [| root; ("export" ^ suffix ^ ".edn") |];
                 "--edn-options";
                 "{:export-type :graph-human :graph-options \
                  {:catch-validation-errors? true :typo true}}";
@@ -5916,8 +5926,8 @@ let () =
             "invalid-options";
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity graph validate result reports ok and error states"
-    (fun () ->
+  with_unicode test_promise "CLI parity graph validate result reports ok and error states"
+    (fun suffix ->
       let run_validate response_transit assert_result =
         let server =
           invoke_server (fun method_ body ->
@@ -5929,14 +5939,14 @@ let () =
               else "null")
         in
         with_server server (fun base_url ->
-            let repo = Cli_primitive.create_repo "demo" in
+            let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
             let action =
               Graph.Graph_validate
                 { graph = Cli_config.repo_to_graph repo; repo; fix = false }
             in
             let cfg =
               {
-                (config ~repo:"demo" ()) with
+                (config ~repo:("demo" ^ suffix) ()) with
                 Cli_config.base_url = Some base_url;
               }
             in
@@ -5973,9 +5983,9 @@ let () =
       in
       Js.Promise.resolve pass);
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph validate error includes structured errors context"
-    (fun () ->
+    (fun suffix ->
       let server =
         invoke_server (fun method_ _body ->
             if method_ = "thread-api/validate-db" then
@@ -5984,14 +5994,14 @@ let () =
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Graph.Graph_validate
               { graph = Cli_config.repo_to_graph repo; repo; fix = false }
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -6060,27 +6070,27 @@ let () =
                 "edn error should include structured errors, not only message");
           Js.Promise.resolve pass));
 
-  test_promise "CLI parity graph info queries kv rows with thread api q"
-    (fun () ->
+  with_unicode test_promise "CLI parity graph info queries kv rows with thread api q"
+    (fun suffix ->
       let q_called = ref false in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/q" then (
               q_called := true;
-              expect_named_contains "graph info repo" body "logseq_db_demo";
+              expect_named_contains "graph info repo" body ("logseq_db_demo" ^ suffix);
               expect_named_contains "graph info query namespace" body
                 "logseq.kv";
               "[[\"~:logseq.kv/schema-version\",7],[\"~:logseq.kv/graph-created-at\",40000],[\"~:logseq.kv/db-type\",\"~:sqlite\"]]")
             else "null")
       in
       with_server server (fun base_url ->
-          let repo = Cli_primitive.create_repo "demo" in
+          let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
           let action =
             Graph.Graph_info { graph = Cli_config.repo_to_graph repo; repo }
           in
           let cfg =
             {
-              (config ~repo:"demo" ()) with
+              (config ~repo:("demo" ^ suffix) ()) with
               Cli_config.base_url = Some base_url;
             }
           in
@@ -6093,7 +6103,7 @@ let () =
           let data =
             expect_some "graph info data" (Cli_result.data_value result)
           in
-          expect_equal "graph info graph" "demo"
+          expect_equal "graph info graph" ("demo" ^ suffix)
             (expect_some "graph" (Edn_util.get_string data "graph"));
           expect_int "schema version" 7
             (expect_some "schema"
@@ -6102,29 +6112,29 @@ let () =
             (Option.is_some (Edn_util.get data "kv"));
           Js.Promise.resolve pass));
 
-  test "CLI parity graph build normalizes backup and import actions" (fun () ->
+  with_unicode test "CLI parity graph build normalizes backup and import actions" (fun suffix ->
       let selected = config ~graph:"demo" () in
       let backup =
         expect_ok "backup create"
           (Graph.build selected (Global_opts.create ())
-             (Graph.Parsed_backup_create { name = Some " nightly " }))
+             (Graph.Parsed_backup_create { name = Some (" nightly" ^ suffix ^ " ") }))
       in
       (match backup with
       | Graph.Graph_backup_create { graph; repo; name; backup_name } ->
           expect_equal "backup graph" "demo" (graph_text graph);
           expect_equal "backup repo" "logseq_db_demo" (repo_text repo);
-          expect_equal "backup label" "nightly" (expect_some "name" name);
+          expect_equal "backup label" ("nightly" ^ suffix) (expect_some "name" name);
           expect_named_contains "backup generated name"
             (expect_some "backup name" backup_name)
-            "demo-nightly-"
+            ("demo-nightly" ^ suffix ^ "-")
       | _ -> fail_test "expected Graph_backup_create action");
       let restore =
         expect_ok "backup restore"
           (Graph.build selected (Global_opts.create ())
              (Graph.Parsed_backup_restore
                 {
-                  src = " nightly ";
-                  dst = Cli_primitive.create_graph " restored ";
+                  src = (" nightly" ^ suffix ^ " ");
+                  dst = Cli_primitive.create_graph (" restored" ^ suffix ^ " ");
                 }))
       in
       (match restore with
@@ -6133,23 +6143,23 @@ let () =
           expect_equal "restore source repo" "logseq_db_demo"
             (repo_text source_repo);
           expect_equal "restore source graph" "demo" (graph_text source_graph);
-          expect_equal "restore dst repo" "logseq_db_restored"
+          expect_equal "restore dst repo" ("logseq_db_restored" ^ suffix)
             (repo_text dst_repo);
-          expect_equal "restore dst graph" "restored" (graph_text dst_graph);
-          expect_equal "restore src trim" "nightly" src;
-          expect_equal "restore dst trim" "restored" dst
+          expect_equal "restore dst graph" ("restored" ^ suffix) (graph_text dst_graph);
+          expect_equal "restore src trim" ("nightly" ^ suffix) src;
+          expect_equal "restore dst trim" ("restored" ^ suffix) dst
       | _ -> fail_test "expected Graph_backup_restore action");
       expect_error_code "backup restore blank dst" "missing-dst"
         (Graph.build selected (Global_opts.create ())
            (Graph.Parsed_backup_restore
-              { src = "nightly"; dst = Cli_primitive.create_graph "   " }));
+              { src = ("nightly" ^ suffix); dst = Cli_primitive.create_graph "   " }));
       let sqlite_import =
         expect_ok "sqlite import"
           (Graph.build selected (Global_opts.create ())
              (Graph.Parsed_import
                 {
                   import_type = Graph.Import_sqlite;
-                  input = "/tmp/demo.sqlite";
+                  input = ("/tmp/demo" ^ suffix ^ ".sqlite");
                 }))
       in
       (match sqlite_import with
@@ -6164,7 +6174,7 @@ let () =
         expect_ok "edn import"
           (Graph.build selected (Global_opts.create ())
              (Graph.Parsed_import
-                { import_type = Graph.Import_edn; input = "/tmp/demo.edn" }))
+                { import_type = Graph.Import_edn; input = ("/tmp/demo" ^ suffix ^ ".edn") }))
       in
       match edn_import with
       | Graph.Graph_import { opts; require_missing_graph; _ } ->
@@ -6173,9 +6183,9 @@ let () =
           expect_bool "edn does not require missing" false require_missing_graph
       | _ -> fail_test "expected Graph_import edn action");
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph backup create invokes worker and writes metadata"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-backup-create-" in
       let invoke_calls = ref Vec.empty in
       let server =
@@ -6192,13 +6202,13 @@ let () =
       with_server server (fun base_url ->
           let graph = Cli_primitive.create_graph "demo" in
           let repo = Cli_primitive.create_repo "demo" in
-          let backup_name = "demo-nightly-20260101T000000Z" in
+          let backup_name = ("demo-nightly" ^ suffix ^ "-20260101T000000Z") in
           let action =
             Graph.Graph_backup_create
               {
                 graph;
                 repo;
-                name = Some "nightly";
+                name = Some ("nightly" ^ suffix);
                 backup_name = Some backup_name;
               }
           in
@@ -6246,11 +6256,11 @@ let () =
           remove_tree root;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph backup create cleans reserved target after worker failure"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-backup-create-cleanup-" in
-      let backup_name = "demo-failure" in
+      let backup_name = ("demo-failure" ^ suffix) in
       let backup_dir =
         Node.Path.join [| root; "graphs"; "demo"; "backup"; backup_name |]
       in
@@ -6313,17 +6323,17 @@ let () =
                     remove_tree root;
                     reject_after_close (Printexc.to_string exn))))));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph backup list restore and remove use scoped backup dirs"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-backup-flow-" in
       let demo_backup =
         Node.Path.join
-          [| root; "graphs"; "demo"; "backup"; "demo-nightly"; "db.sqlite" |]
+          [| root; "graphs"; "demo"; "backup"; ("demo-nightly" ^ suffix); "db.sqlite" |]
       in
       let other_backup =
         Node.Path.join
-          [| root; "graphs"; "other"; "backup"; "other-nightly"; "db.sqlite" |]
+          [| root; "graphs"; "other"; "backup"; ("other-nightly" ^ suffix); "db.sqlite" |]
       in
       mkdir_p (Filename.dirname demo_backup);
       mkdir_p (Filename.dirname other_backup);
@@ -6360,7 +6370,7 @@ let () =
                  Edn_util.as_seq)
           in
           expect_int "only current graph backups" 1 (Vec.length backups);
-          expect_equal "backup name" "demo-nightly"
+          expect_equal "backup name" ("demo-nightly" ^ suffix)
             (expect_some "backup name"
                (Edn_util.get_string (Vec.peek_front backups) "name"));
           let* missing_restore =
@@ -6393,7 +6403,7 @@ let () =
                       source_graph = graph;
                       dst_repo = Cli_primitive.create_repo "restored";
                       dst_graph = Cli_primitive.create_graph "restored";
-                      src = "demo-nightly";
+                      src = ("demo-nightly" ^ suffix);
                       dst = "restored";
                     })
                  cfg Output.Mode.Edn)
@@ -6416,7 +6426,7 @@ let () =
             effect_to_promise
               (execute_with_output Graph.execute
                  (Graph.Graph_backup_remove
-                    { graph; repo; src = "demo-nightly" })
+                    { graph; repo; src = ("demo-nightly" ^ suffix) })
                  cfg Output.Mode.Human)
           in
           expect_bool "remove ok" false (Cli_result.is_error remove_result);
@@ -6425,7 +6435,7 @@ let () =
           remove_tree root;
           Js.Promise.resolve pass));
 
-  test "CLI parity backup names keep the cli shape and sanitize labels" (fun () ->
+  with_unicode test "CLI parity backup names keep the cli shape and sanitize labels" (fun suffix ->
       (* Covers master graph_backup_test.cljs build-backup-name-preserves-cli-shape.
          LUI sanitizes path-hostile label characters into the generated backup name
          instead of directory-encoding the backup name at the path layer. *)
@@ -6450,13 +6460,13 @@ let () =
       expect_equal "timestamp shape suffix" "Z" (String.sub timestamp 15 1);
       expect_equal "unlabeled backup has no label segment" "demo-"
         (String.sub plain 0 5);
-      let labeled = build_name (Some " nightly ") in
-      expect_named_contains "labeled backup shape" labeled "demo-nightly-";
+      let labeled = build_name (Some (" nightly" ^ suffix ^ " ")) in
+      expect_named_contains "labeled backup shape" labeled ("demo-nightly" ^ suffix ^ "-");
       let sanitized = build_name (Some "a/b\\c:d") in
       expect_named_contains "label path separators sanitized" sanitized
         "demo-a-b-c-d-");
 
-  test "CLI parity backup restore and remove reject traversal names" (fun () ->
+  with_unicode test "CLI parity backup restore and remove reject traversal names" (fun suffix ->
       (* Covers master graph_backup_test.cljs backup-paths-reject-directory-traversal-names.
          Backup names are direct children of the graph backup directory, never paths. *)
       let selected = config ~graph:"demo" () in
@@ -6470,21 +6480,21 @@ let () =
           expect_bool ("restore rejects " ^ src) true
             (rejects
                (Graph.Parsed_backup_restore
-                  { src; dst = Cli_primitive.create_graph "restored" }));
+                  { src; dst = Cli_primitive.create_graph ("restored" ^ suffix) }));
           expect_bool ("remove rejects " ^ src) true
             (rejects (Graph.Parsed_backup_remove { src })))
         [ "../outside"; "nested/backup"; "nested\\backup"; "."; ".."; "/tmp/backup" ]);
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph backup create suffixes collisions and ignores recent \
      automatic backups"
-    (fun () ->
+    (fun suffix ->
       (* Covers master graph_backup_test.cljs next-backup-target-appends-numeric-suffix
          and cli-backups-do-not-use-desktop-automatic-throttling. LUI CLI backups
          never throttle; throttling only exists in the native desktop automatic
          backup. *)
       let root = temp_dir "logseq-cli-backup-suffix-" in
-      let base_name = "demo-nightly-20260101T000000Z" in
+      let base_name = ("demo-nightly" ^ suffix ^ "-20260101T000000Z") in
       let backup_root = Node.Path.join [| root; "graphs"; "demo"; "backup" |] in
       let existing_dir = Node.Path.join [| backup_root; base_name |] in
       mkdir_p existing_dir;
@@ -6539,10 +6549,10 @@ let () =
           remove_tree root;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph backup list filters incomplete entries and reads \
      metadata source"
-    (fun () ->
+    (fun suffix ->
       (* Covers master graph_backup_test.cljs list-backups-only-returns-directories-with-sqlite-files
          and list-backups-includes-source-when-metadata-exists. *)
       let root = temp_dir "logseq-cli-backup-list-filter-" in
@@ -6562,9 +6572,9 @@ let () =
                  name source db_path)
         | None -> ()
       in
-      write_backup "demo-auto" (Some "native-auto");
-      write_backup "demo-cli" (Some "cli");
-      write_backup "demo-legacy" None;
+      write_backup ("demo-auto" ^ suffix) (Some "native-auto");
+      write_backup ("demo-cli" ^ suffix) (Some "cli");
+      write_backup ("demo-legacy" ^ suffix) None;
       mkdir_p (Node.Path.join [| backup_root; "demo-incomplete" |]);
       write_file
         (Node.Path.join [| backup_root; "not-a-directory" |])
@@ -6591,28 +6601,28 @@ let () =
       expect_int "only complete backup directories listed" 3
         (Vec.length backups);
       let entry index = Vec.nth backups index in
-      expect_equal "first backup name" "demo-auto"
+      expect_equal "first backup name" ("demo-auto" ^ suffix)
         (expect_some "name" (Edn_util.get_string (entry 0) "name"));
       expect_equal "automatic backup source" "native-auto"
         (expect_some "source" (Edn_util.get_string (entry 0) "source"));
-      expect_equal "second backup name" "demo-cli"
+      expect_equal "second backup name" ("demo-cli" ^ suffix)
         (expect_some "name" (Edn_util.get_string (entry 1) "name"));
       expect_equal "cli backup source" "cli"
         (expect_some "source" (Edn_util.get_string (entry 1) "source"));
-      expect_equal "legacy backup name" "demo-legacy"
+      expect_equal "legacy backup name" ("demo-legacy" ^ suffix)
         (expect_some "name" (Edn_util.get_string (entry 2) "name"));
       expect_none "legacy backup has no source"
         (Edn_util.get (entry 2) "source");
       remove_tree root;
       Js.Promise.resolve pass);
 
-  test_promise
+  with_unicode test_promise
     "CLI parity graph export and import execute through transport and files"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-graph-io-" in
-      let edn_export = Node.Path.join [| root; "export.edn" |] in
-      let import_edn = Node.Path.join [| root; "import.edn" |] in
-      let import_sqlite = Node.Path.join [| root; "import.sqlite" |] in
+      let edn_export = Node.Path.join [| root; ("export" ^ suffix ^ ".edn") |] in
+      let import_edn = Node.Path.join [| root; ("import" ^ suffix ^ ".edn") |] in
+      let import_sqlite = Node.Path.join [| root; ("import" ^ suffix ^ ".sqlite") |] in
       write_file import_edn "{:page \"Import Page\"}";
       write_file import_sqlite "sqlite";
       let calls = ref Vec.empty in
@@ -6839,11 +6849,11 @@ let () =
           remove_tree root;
           Js.Promise.resolve pass));
 
-  test "CLI parity top-level graph constraints reject existing sqlite imports"
-    (fun () ->
+  with_unicode test "CLI parity top-level graph constraints reject existing sqlite imports"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-graph-constraints-" in
       let graph_dir = Node.Path.join [| root; "graphs"; "demo" |] in
-      let sqlite_path = Node.Path.join [| root; "input.sqlite" |] in
+      let sqlite_path = Node.Path.join [| root; ("input" ^ suffix ^ ".sqlite") |] in
       mkdir_p graph_dir;
       write_file sqlite_path "sqlite";
       let check_existing graph =
@@ -7008,7 +7018,7 @@ let () =
       expect_named_contains "matched command" result##stdout "upsert block";
       expect_named_contains "message" result##stdout "Found");
 
-  test "CLI parity show validation rejects ambiguous targets" (fun () ->
+  with_unicode test "CLI parity show validation rejects ambiguous targets" (fun suffix ->
       expect_error_code "show id uuid" "invalid-options"
         (Show.validate_parsed
            (Show.Parsed_show
@@ -7023,7 +7033,7 @@ let () =
                 stdin_id = None;
               }));
       let result =
-        spawn_cli [| "--graph"; "demo"; "show"; "--id"; "1"; "--page"; "Home" |]
+        spawn_cli [| "--graph"; "demo"; "show"; "--id"; "1"; "--page"; ("Home" ^ suffix) |]
       in
       ignore (expect_exit_non_zero "show ambiguous cli" result);
       expect_named_contains "show ambiguous message" result##stdout
@@ -7053,9 +7063,9 @@ let () =
       expect_parse_error_code "completion unsupported shell" ":invalid-options"
         [| "completion"; "fish" |]);
 
-  test
+  with_unicode test
     "CLI parity path-specific short aliases resolve to command specific \
-     meanings" (fun () ->
+     meanings" (fun suffix ->
       let validate =
         expect_parse_ok "graph validate -f" [| "graph"; "validate"; "-f" |]
       in
@@ -7065,20 +7075,20 @@ let () =
       | _ -> fail_test "expected graph validate");
       let export =
         expect_parse_ok "graph export -f"
-          [| "graph"; "export"; "-t"; "edn"; "-f"; "/tmp/export.edn" |]
+          [| "graph"; "export"; "-t"; "edn"; "-f"; ("/tmp/export" ^ suffix ^ ".edn") |]
       in
       (match export.command with
       | Cli_request.Graph (Graph.Parsed_export opts) ->
-          expect_equal "export -f is file" "/tmp/export.edn"
+          expect_equal "export -f is file" ("/tmp/export" ^ suffix ^ ".edn")
             (expect_some "export file" opts.file)
       | _ -> fail_test "expected graph export");
       let export_eq =
         expect_parse_ok "graph export -f= form"
-          [| "graph"; "export"; "-t"; "edn"; "-f=/tmp/export.edn" |]
+          [| "graph"; "export"; "-t"; "edn"; ("-f=/tmp/export" ^ suffix ^ ".edn") |]
       in
       (match export_eq.command with
       | Cli_request.Graph (Graph.Parsed_export opts) ->
-          expect_equal "export -f= is file" "/tmp/export.edn"
+          expect_equal "export -f= is file" ("/tmp/export" ^ suffix ^ ".edn")
             (expect_some "export file eq" opts.file)
       | _ -> fail_test "expected graph export");
       let page = expect_parse_ok "list page -e" [| "list"; "page"; "-e" |] in
@@ -7088,7 +7098,7 @@ let () =
       | _ -> fail_test "expected list page");
       let remove_page =
         expect_parse_ok "remove page -f"
-          [| "remove"; "page"; "--page"; "Home"; "-f" |]
+          [| "remove"; "page"; "--page"; ("Home" ^ suffix); "-f" |]
       in
       (match remove_page.command with
       | Cli_request.Remove (Remove.Parsed_page opts) ->
@@ -7096,7 +7106,7 @@ let () =
       | _ -> fail_test "expected remove page");
       let remove_page_force_eq_false =
         expect_parse_ok "remove page --force=false"
-          [| "remove"; "page"; "--page"; "Home"; "--force=false" |]
+          [| "remove"; "page"; "--page"; ("Home" ^ suffix); "--force=false" |]
       in
       (match remove_page_force_eq_false.command with
       | Cli_request.Remove (Remove.Parsed_page opts) ->
@@ -7104,7 +7114,7 @@ let () =
       | _ -> fail_test "expected remove page");
       let remove_page_force_space_false =
         expect_parse_ok "remove page --force false"
-          [| "remove"; "page"; "--page"; "Home"; "--force"; "false" |]
+          [| "remove"; "page"; "--page"; ("Home" ^ suffix); "--force"; "false" |]
       in
       (match remove_page_force_space_false.command with
       | Cli_request.Remove (Remove.Parsed_page opts) ->
@@ -7114,8 +7124,8 @@ let () =
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
 
-  test "CLI parity zsh completion quotes apostrophes in command descriptions"
-    (fun () ->
+  with_unicode test "CLI parity zsh completion quotes apostrophes in command descriptions"
+    (fun suffix ->
       let registry = (Cli.make_app_context ()).Cli.registry in
       let command =
         expect_some "graph list command"
@@ -7124,11 +7134,11 @@ let () =
       in
       let registry =
         Command_registry.make
-          (Vec.singleton { command with doc = "List today's Journal" })
+          (Vec.singleton { command with doc = ("List today's Journal" ^ suffix) })
       in
       let zsh = Completion.generate Cli_primitive.Zsh registry in
       expect_named_contains "zsh subcommand description" zsh
-        "'list:List today'\\''s Journal'");
+        ("'list:List today'\\''s Journal" ^ suffix ^ "'"));
 
   test "CLI parity completion generation includes top nested and value cases"
     (fun () ->
@@ -7488,12 +7498,12 @@ let () =
       expect_named_contains "task status option" upsert_help "--status <status>";
       expect_named_contains "task no status option" upsert_help "--no-status");
 
-  test "CLI parity skill install target resolves local global and missing home"
-    (fun () ->
+  with_unicode test "CLI parity skill install target resolves local global and missing home"
+    (fun suffix ->
       let local =
         expect_ok "local skill target"
           (Skill.resolve_install_target ~global:false ~cwd:"/tmp/work"
-             ~home_dir:(Some "/Users/demo"))
+             ~home_dir:(Some ("/Users/demo" ^ suffix)))
       in
       expect_equal "local scope" "local" (keyword_text local.scope);
       expect_equal "local path" "/tmp/work/.agents/skills/logseq-cli/SKILL.md"
@@ -7503,26 +7513,26 @@ let () =
       let global =
         expect_ok "global skill target"
           (Skill.resolve_install_target ~global:true ~cwd:"/tmp/work"
-             ~home_dir:(Some "/Users/demo"))
+             ~home_dir:(Some ("/Users/demo" ^ suffix)))
       in
       expect_equal "global scope" "global" (keyword_text global.scope);
       expect_equal "global path"
-        "/Users/demo/.agents/skills/logseq-cli/SKILL.md" global.path;
+        ("/Users/demo" ^ suffix ^ "/.agents/skills/logseq-cli/SKILL.md") global.path;
       expect_error_code "missing home" ":skill-home-dir-unavailable"
         (Skill.resolve_install_target ~global:true ~cwd:"/tmp/work"
            ~home_dir:None));
 
-  test "CLI parity installed skill targets omit unavailable global target"
-    (fun () ->
+  with_unicode test "CLI parity installed skill targets omit unavailable global target"
+    (fun suffix ->
       let targets =
         Skill.installed_skill_targets ~cwd:"/tmp/work"
-          ~home_dir:(Some "/Users/demo")
+          ~home_dir:(Some ("/Users/demo" ^ suffix))
       in
       expect_int "two targets" 2 (Vec.length targets);
       expect_equal "local target" "/tmp/work/.agents/skills/logseq-cli/SKILL.md"
         (Vec.nth targets 0).Skill.path;
       expect_equal "global target"
-        "/Users/demo/.agents/skills/logseq-cli/SKILL.md"
+        ("/Users/demo" ^ suffix ^ "/.agents/skills/logseq-cli/SKILL.md")
         (Vec.nth targets 1).path;
       let local_only =
         Skill.installed_skill_targets ~cwd:"/tmp/work" ~home_dir:None
@@ -7531,8 +7541,8 @@ let () =
       expect_equal "local only scope" "local"
         (keyword_text (Vec.peek_front local_only).scope));
 
-  test "CLI parity skill show and install read source and preserve neighbors"
-    (fun () ->
+  with_unicode test "CLI parity skill show and install read source and preserve neighbors"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-skill-" in
       let source = Node.Path.join [| root; "source"; "SKILL.md" |] in
       let destination_dir =
@@ -7547,7 +7557,7 @@ let () =
         mkdir_p (Node.Path.dirname source);
         mkdir_p (Node.Path.dirname neighbor);
         write_file source "# skill\nfrom source";
-        write_file neighbor "keep me";
+        write_file neighbor ("keep me" ^ suffix);
         let show =
           effect_result "skill show"
             (execute_with_output Skill.execute
@@ -7576,14 +7586,14 @@ let () =
         expect_named_contains "installed path" output destination_file;
         expect_equal "installed content" "# skill\nfrom source"
           (read_file destination_file);
-        expect_equal "neighbor preserved" "keep me" (read_file neighbor);
+        expect_equal "neighbor preserved" ("keep me" ^ suffix) (read_file neighbor);
         remove_tree root
       with exn ->
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity example selector uses registry examples before defaults"
-    (fun () ->
+  with_unicode test "CLI parity example selector uses registry examples before defaults"
+    (fun suffix ->
       let registry =
         Command_registry.make
           (Vec.of_array
@@ -7591,7 +7601,7 @@ let () =
                {
                  Command_registry.id = Command_id.Graph_list;
                  path = Vec.of_array [| "graph"; "list" |];
-                 doc = "List graphs";
+                 doc = ("List graphs" ^ suffix);
                  long_doc = None;
                  examples = Vec.singleton "custom graph list example";
                  options = Vec.empty;
@@ -7619,8 +7629,8 @@ let () =
         (Vec.peek_front defaults.examples)
         "logseq graph list");
 
-  test "CLI parity config update writes sanitized patch and removes null fields"
-    (fun () ->
+  with_unicode test "CLI parity config update writes sanitized patch and removes null fields"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-config-update-" in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
       try
@@ -7636,11 +7646,11 @@ let () =
                 (Cli_config.update_config resolved
                    (Edn_util.map
                       [
-                        (Edn_util.keyword "graph", Edn_util.string "new");
+                        (Edn_util.keyword "graph", Edn_util.string ("new" ^ suffix));
                         (Edn_util.keyword "ws-url", Edn_util.nil);
                       ]))));
         let parsed = edn_of_string (read_file cfg_path) in
-        expect_equal "updated graph" "new"
+        expect_equal "updated graph" ("new" ^ suffix)
           (expect_some "graph" (Edn_util.get_string parsed "graph"));
         expect_none "removed ws-url" (Edn_util.get parsed "ws-url");
         expect_none "sanitized auth-token" (Edn_util.get parsed "auth-token");
@@ -7652,14 +7662,14 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity parse covers additional command option surfaces" (fun () ->
+  with_unicode test "CLI parity parse covers additional command option surfaces" (fun suffix ->
       let list_node =
         expect_parse_ok "list node"
           [|
             "list";
             "node";
             "--tags";
-            "project,work";
+            ("project" ^ suffix ^ ",work" ^ suffix);
             "--properties";
             "owner,status";
             "--sort";
@@ -7680,7 +7690,7 @@ let () =
             "--query";
             "[:find ?e :in $ ?title :where [?e :block/title ?title]]";
             "--inputs";
-            "[\"Hello\"]";
+            ("[\"Hello" ^ suffix ^ "\"]");
             "--graph";
             "demo";
             "--output";
@@ -7694,7 +7704,7 @@ let () =
         -> (
           expect_equal "query parse text"
             "[:find ?e :in $ ?title :where [?e :block/title ?title]]" query;
-          expect_equal "query parse inputs" "[\"Hello\"]" inputs;
+          expect_equal "query parse inputs" ("[\"Hello" ^ suffix ^ "\"]") inputs;
           match query_run.globals.output_format with
           | Some (Output.Mode.Packed Output.Mode.Json) -> pass
           | _ -> fail_test "expected json output mode")
@@ -7709,9 +7719,9 @@ let () =
             "upsert";
             "task";
             "--page";
-            "Inbox";
+            ("Inbox" ^ suffix);
             "--content";
-            "Ship release";
+            ("Ship release" ^ suffix);
             "--status";
             "todo";
             "--priority";
@@ -7721,8 +7731,8 @@ let () =
       in
       (match task.command with
       | Cli_request.Upsert (Upsert.Parsed_task opts) ->
-          expect_equal "task page" "Inbox" (expect_some "page" opts.page);
-          expect_equal "task content" "Ship release"
+          expect_equal "task page" ("Inbox" ^ suffix) (expect_some "page" opts.page);
+          expect_equal "task content" ("Ship release" ^ suffix)
             (expect_some "content" opts.content);
           expect_equal "task status" "todo" (expect_some "status" opts.status);
           expect_bool "task no deadline" true opts.no_deadline
@@ -7739,7 +7749,7 @@ let () =
             "--cardinality";
             "many";
             "--classes";
-            "[\"Person\"]";
+            ("[\"Person" ^ suffix ^ "\"]");
             "--hide";
             "false";
             "--public";
@@ -7752,7 +7762,7 @@ let () =
           expect_bool "property kind" true (opts.kind = Some Property.Node);
           expect_bool "property cardinality" true
             (opts.cardinality = Some Property.Many);
-          expect_equal "property classes" "[\"Person\"]"
+          expect_equal "property classes" ("[\"Person" ^ suffix ^ "\"]")
             (expect_some "classes" opts.classes_edn);
           expect_bool "hide false" false (expect_some "hide" opts.hide);
           expect_bool "public true" true (expect_some "public" opts.public)
@@ -7763,37 +7773,37 @@ let () =
             "upsert";
             "tag";
             "--name";
-            "project";
+            ("project" ^ suffix);
             "--add-properties";
             "[\"status\"]";
             "--remove-properties";
             "[:user.property/owner]";
             "--extends";
-            "[\"Parent\"]";
+            ("[\"Parent" ^ suffix ^ "\"]");
             "--remove-extends";
-            "[\"OldParent\"]";
+            ("[\"OldParent" ^ suffix ^ "\"]");
           |]
       in
       (match tag.command with
       | Cli_request.Upsert (Upsert.Parsed_tag opts) ->
-          expect_equal "tag name" "project" (expect_some "name" opts.name);
+          expect_equal "tag name" ("project" ^ suffix) (expect_some "name" opts.name);
           expect_equal "add properties" "[\"status\"]"
             (expect_some "add-properties" opts.add_properties_edn);
           expect_equal "remove properties" "[:user.property/owner]"
             (expect_some "remove-properties" opts.remove_properties_edn);
-          expect_equal "extends" "[\"Parent\"]"
+          expect_equal "extends" ("[\"Parent" ^ suffix ^ "\"]")
             (expect_some "extends" opts.extends_edn);
-          expect_equal "remove extends" "[\"OldParent\"]"
+          expect_equal "remove extends" ("[\"OldParent" ^ suffix ^ "\"]")
             (expect_some "remove-extends" opts.remove_extends_edn)
       | _ -> fail_test "expected upsert tag");
       let sync_download =
         expect_parse_ok "sync download"
-          [| "sync"; "download"; "--progress"; "--e2ee-password"; "secret" |]
+          [| "sync"; "download"; "--progress"; "--e2ee-password"; ("secret" ^ suffix) |]
       in
       (match sync_download.command with
       | Cli_request.Sync (Sync.Parsed_download opts) ->
           expect_bool "progress" true (expect_some "progress" opts.progress);
-          expect_equal "download password" "secret"
+          expect_equal "download password" ("secret" ^ suffix)
             (expect_some "password" opts.e2ee_password)
       | _ -> fail_test "expected sync download");
       let sync_asset =
@@ -7831,12 +7841,12 @@ let () =
       | _ -> fail_test "expected sync grant access");
       let graph_create =
         expect_parse_ok "graph create sync"
-          [| "graph"; "create"; "--enable-sync"; "--e2ee-password"; "secret" |]
+          [| "graph"; "create"; "--enable-sync"; "--e2ee-password"; ("secret" ^ suffix) |]
       in
       (match graph_create.command with
       | Cli_request.Graph (Graph.Parsed_create opts) ->
           expect_bool "enable sync" true opts.enable_sync;
-          expect_equal "graph password" "secret"
+          expect_equal "graph password" ("secret" ^ suffix)
             (expect_some "graph password" opts.e2ee_password)
       | _ -> fail_test "expected graph create");
       expect_parse_error_code "unknown bot subcommand" ":unknown-command"
@@ -7844,16 +7854,16 @@ let () =
       expect_parse_error_code "unknown option" ":invalid-options"
         [| "server"; "cleanup"; "--graph"; "demo"; "--unknown"; "x" |]);
 
-  test "CLI parity transport reads and writes edn sqlite and db files"
-    (fun () ->
+  with_unicode test "CLI parity transport reads and writes edn sqlite and db files"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-parity-transport-io-" in
       let edn_path = Node.Path.join [| root; "data.edn" |] in
       let edn_utf8_path = Node.Path.join [| root; "utf8.edn" |] in
       let edn_bytes_path = Node.Path.join [| root; "bytes.edn" |] in
       let sqlite_path = Node.Path.join [| root; "graph.sqlite" |] in
       let db_path = Node.Path.join [| root; "graph.db" |] in
-      let title = {js|Â£中|js} in
-      let imported_title = {js|Â£中é😀x|js} in
+      let title = ({js|Â£中|js} ^ suffix) in
+      let imported_title = ({js|Â£中|js} ^ suffix ^ {js|é😀x|js}) in
       try
         ignore
           (expect_ok "write edn"
@@ -7877,7 +7887,7 @@ let () =
         expect_equal "edn title" title
           (expect_some "title" (Edn_util.get_string edn_value "title"));
         write_file edn_utf8_path
-          ("{:title \"" ^ {js|Â£中|js} ^ {|\u00e9\ud83d\ude00x"}|});
+          ("{:title \"" ^ ({js|Â£中|js} ^ suffix) ^ {|\u00e9\ud83d\ude00x"}|});
         let edn_utf8_value =
           expect_ok "read utf8 edn"
             (effect_result "read utf8 edn"
@@ -7954,16 +7964,16 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity transport thread-api invoke sends transit args and decodes \
-     bare transit result" (fun () ->
+     bare transit result" (fun suffix ->
       let request_count = ref 0 in
       let large_int = 1_773_666_723_828L in
       let server =
         invoke_server (fun method_ body ->
             incr request_count;
             assert_true "invoke method" (method_ = "thread-api/q") method_;
-            expect_named_contains "invoke repo" body "logseq_db_alpha";
+            expect_named_contains "invoke repo" body ("logseq_db_alpha" ^ suffix);
             let args =
               expect_some "invoke args" (Edn_util.as_seq (invoke_args body))
             in
@@ -7994,7 +8004,7 @@ let () =
           let* result =
             effect_to_promise
               (Transport.thread_api_q invoke_config
-                 ~repo:(Cli_primitive.create_repo "logseq_db_alpha")
+                 ~repo:(Cli_primitive.create_repo ("logseq_db_alpha" ^ suffix))
                  ~query:
                    (Edn_util.vector_t
                       [
@@ -8020,9 +8030,9 @@ let () =
           expect_int "one invoke request" 1 !request_count;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity transport keeps prefixed symbol-looking strings as strings"
-    (fun () ->
+    (fun suffix ->
       let server =
         invoke_server (fun _method_ body ->
             let args =
@@ -8031,7 +8041,7 @@ let () =
             let query =
               expect_some "invoke query" (Edn_util.as_seq (Vec.nth args 1))
             in
-            expect_equal "string stays string" "~$?title"
+            expect_equal "string stays string" ("~$?title" ^ suffix)
               (expect_some "string value"
                  (Edn_util.as_string (Vec.nth query 1)));
             "\"ok\"")
@@ -8050,15 +8060,15 @@ let () =
                  ~repo:(Cli_primitive.create_repo "logseq_db_alpha")
                  ~query:
                    (Edn_util.vector_t
-                      [ Edn_util.keyword "find"; Edn_util.string "~$?title" ]))
+                      [ Edn_util.keyword "find"; Edn_util.string ("~$?title" ^ suffix) ]))
           in
           expect_equal "decoded invoke result" "ok"
             (expect_some "invoke result string" (Edn_util.as_string result));
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity transport thread-api invoke decodes cached keyword vectors"
-    (fun () ->
+    (fun suffix ->
       let server =
         invoke_server (fun method_ _body ->
             expect_equal "invoke method" "thread-api/q" method_;
@@ -8075,7 +8085,7 @@ let () =
           let* result =
             effect_to_promise
               (Transport.thread_api_q invoke_config
-                 ~repo:(Cli_primitive.create_repo "logseq_db_alpha")
+                 ~repo:(Cli_primitive.create_repo ("logseq_db_alpha" ^ suffix))
                  ~query:
                    (Edn_util.vector_t_vec
                       (Vec.singleton (Edn_util.keyword "find"))))
@@ -8099,9 +8109,9 @@ let () =
               | _ -> fail_promise "expected nested vector")
           | _ -> fail_promise "expected decoded vector"));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity transport connect-events decodes rtc-log and closes \
-     subscription" (fun () ->
+     subscription" (fun suffix ->
       let received = ref Vec.empty in
       let closed = ref false in
       let server =
@@ -8115,9 +8125,9 @@ let () =
                      ("Connection", "keep-alive");
                    |]);
               res_write res
-                "data: {\"payload\":\"[\\\"~:rtc-log\\\",[\\\"^ \
-                 \\\",\\\"~:type\\\",\\\"~:rtc.log/download\\\",\\\"~:graph-uuid\\\",\\\"~u00000000-0000-4000-8000-000000000001\\\",\\\"~:message\\\",\\\"downloaded \
-                 1 block\\\"]]\"}\n\n";
+                ("data: {\"payload\":\"[\\\"~:rtc-log\\\",[\\\"^ \
+                 \\\",\\\"~:type\\\",\\\"~:rtc.log/download\\\",\\\"~:graph-uuid\\\",\\\"~u00000000-0000-4000-8000-000000000001\\\",\\\"~:message\\\",\\\"downloaded" ^ suffix ^ " \
+                 1 block\\\"]]\"}\n\n");
               req_on_end req "close" (fun[@u] () -> closed := true))
             else write_json res 404 (error_response "not found"))
       in
@@ -8149,14 +8159,14 @@ let () =
           in
           expect_equal "event type" "rtc-log"
             (Edn_util.keyword_to_string event_type);
-          expect_named_contains "event payload" payload "downloaded 1 block";
+          expect_named_contains "event payload" payload ("downloaded" ^ suffix ^ " 1 block");
           expect_bool "subscription closed" true !closed;
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "CLI parity server start rejects a spawn without process identity"
-    (fun () ->
-      let root = temp_dir "logseq-cli-server-orphan-command-" in
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-server-orphan-command-" ^ suffix) in
       let worker_script = Node.Path.join [| root; "db-worker-node.js" |] in
       let graphs_dir = Node.Path.join [| root; "graphs" |] in
       let graph_dir = Node.Path.join [| graphs_dir; "demo" |] in
@@ -8190,8 +8200,8 @@ let () =
         remove_tree root;
         fail_promise (Printexc.to_string exn));
 
-  test "CLI parity server command build keeps cleanup repo-free contract"
-    (fun () ->
+  with_unicode test "CLI parity server command build keeps cleanup repo-free contract"
+    (fun suffix ->
       (match
          Server_command.build (config ()) (Global_opts.create ())
            Server_command.Parsed_list
@@ -8216,43 +8226,43 @@ let () =
         (Server_command.build (config ()) (Global_opts.create ())
            Server_command.Parsed_restart);
       (match
-         Server_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+         Server_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            Server_command.Parsed_start
        with
       | Ok (Server_command.Server_start { repo; graph }) ->
-          expect_equal "server start repo" "logseq_db_demo"
+          expect_equal "server start repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "server start graph" "demo"
+          expect_equal "server start graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph)
       | Ok _ -> fail_test "server start: expected start action"
       | Error err -> fail_test ("server start: " ^ err.Error.message));
       (match
-         Server_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+         Server_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            Server_command.Parsed_stop
        with
       | Ok (Server_command.Server_stop { repo; graph }) ->
-          expect_equal "server stop repo" "logseq_db_demo"
+          expect_equal "server stop repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "server stop graph" "demo"
+          expect_equal "server stop graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph)
       | Ok _ -> fail_test "server stop: expected stop action"
       | Error err -> fail_test ("server stop: " ^ err.Error.message));
       (match
-         Server_command.build (config ~repo:"demo" ()) (Global_opts.create ())
+         Server_command.build (config ~repo:("demo" ^ suffix) ()) (Global_opts.create ())
            Server_command.Parsed_restart
        with
       | Ok (Server_command.Server_restart { repo; graph }) ->
-          expect_equal "server restart repo" "logseq_db_demo"
+          expect_equal "server restart repo" ("logseq_db_demo" ^ suffix)
             (Cli_primitive.string_of_repo repo);
-          expect_equal "server restart graph" "demo"
+          expect_equal "server restart graph" ("demo" ^ suffix)
             (Cli_primitive.string_of_graph graph)
       | Ok _ -> fail_test "server restart: expected restart action"
       | Error err -> fail_test ("server restart: " ^ err.Error.message));
       pass);
 
-  test "CLI parity graph list discovers directories through the command path"
-    (fun () ->
-      let root = temp_dir "logseq-cli-graph-list-discovery-" in
+  with_unicode test "CLI parity graph list discovers directories through the command path"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-graph-list-discovery-" ^ suffix) in
       let graphs = Node.Path.join [| root; "graphs" |] in
       try
         Vec.iter
@@ -8309,9 +8319,9 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity padded graph arguments use the canonical directory"
-    (fun () ->
-      let root = temp_dir "logseq-cli-trim-graph-" in
+  with_unicode test "CLI parity padded graph arguments use the canonical directory"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-trim-graph-" ^ suffix) in
       let graphs = Node.Path.join [| root; "graphs" |] in
       let padded = Node.Path.join [| graphs; " alpha " |] in
       let run args =
@@ -8361,9 +8371,9 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity graph list accepts missing and empty graph directories"
-    (fun () ->
-      let root = temp_dir "logseq-cli-graph-list-empty-" in
+  with_unicode test "CLI parity graph list accepts missing and empty graph directories"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-graph-list-empty-" ^ suffix) in
       try
         let expected = edn_of_string "{:graphs [] :graph-items []}" in
         expect_graph_list_output root expected;
@@ -8374,20 +8384,20 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity format renders basic success outputs by selected mode"
-    (fun () ->
-      let message mode = Cli_result.ok mode (Cli_result.Message "ok") in
-      expect_equal "human message" "ok"
+  with_unicode test "CLI parity format renders basic success outputs by selected mode"
+    (fun suffix ->
+      let message mode = Cli_result.ok mode (Cli_result.Message ("ok" ^ suffix)) in
+      expect_equal "human message" ("ok" ^ suffix)
         (Format_types.format_result (message Output.Mode.Human) (config ()));
       expect_equal "json message"
-        "{\"status\":\"ok\",\"data\":{\"message\":\"ok\"}}"
+        ("{\"status\":\"ok\",\"data\":{\"message\":\"ok" ^ suffix ^ "\"}}")
         (Format_types.format_result (message Output.Mode.Json)
            (config ~output_format:(Output.Mode.Packed Output.Mode.Json) ()));
-      expect_equal "edn message" "{:status :ok :data {:message \"ok\"}}"
+      expect_equal "edn message" ("{:status :ok :data {:message \"ok" ^ suffix ^ "\"}}")
         (Format_types.format_result (message Output.Mode.Edn)
            (config ~output_format:(Output.Mode.Packed Output.Mode.Edn) ())));
 
-  test "CLI parity default human tables keep discovered header order" (fun () ->
+  with_unicode test "CLI parity default human tables keep discovered header order" (fun suffix ->
       let value =
         Edn_util.map
           [
@@ -8398,7 +8408,7 @@ let () =
                     [
                       ( Edn_util.keyword "block/updated-at",
                         Edn_util.int64 90000L );
-                      (Edn_util.keyword "block/title", Edn_util.string "Alpha");
+                      (Edn_util.keyword "block/title", Edn_util.string ("Alpha" ^ suffix));
                       ( Edn_util.keyword "block/created-at",
                         Edn_util.int64 40000L );
                     ];
@@ -8413,10 +8423,10 @@ let () =
       expect_equal "default table header order" "updated-at,title,created-at"
         (headers_from output |> Vec.of_array |> Vec.string_concat ","));
 
-  test "CLI parity format graph list marks the current graph and shows count"
-    (fun () ->
+  with_unicode test "CLI parity format graph list marks the current graph and shows count"
+    (fun suffix ->
       let graph_list_data =
-        edn_of_string {|{:graphs ["alpha" "old/name" "mystery"]}|}
+        edn_of_string ({|{:graphs ["alpha" "old/name" "mystery|} ^ suffix ^ {|"]}|})
       in
       let output =
         Format_types.format_result
@@ -8427,8 +8437,8 @@ let () =
       expect_named_contains "current graph marker" output "* old/name";
       expect_named_contains "graph count" output "Count: 3");
 
-  test "CLI parity format list and search table outputs keep count footer"
-    (fun () ->
+  with_unicode test "CLI parity format list and search table outputs keep count footer"
+    (fun suffix ->
       let list_value =
         Edn_util.map
           [
@@ -8438,7 +8448,7 @@ let () =
                   Edn_util.map
                     [
                       (Edn_util.keyword "db/id", Edn_util.int64 1L);
-                      (Edn_util.keyword "block/title", Edn_util.string "Alpha");
+                      (Edn_util.keyword "block/title", Edn_util.string ("Alpha" ^ suffix));
                       ( Edn_util.keyword "block/updated-at",
                         Edn_util.int64 90000L );
                       ( Edn_util.keyword "block/created-at",
@@ -8457,7 +8467,7 @@ let () =
           (config ())
       in
       expect_named_contains "list id header" list_output "id";
-      expect_named_contains "list title" list_output "Alpha";
+      expect_named_contains "list title" list_output ("Alpha" ^ suffix);
       expect_named_contains "list count" list_output "Count: 1";
       let empty_order_output =
         Format_types.format_result ~human_table_headers_order:Vec.empty
@@ -8477,7 +8487,7 @@ let () =
                     [
                       (Edn_util.keyword "db/id", Edn_util.int64 3L);
                       ( Edn_util.keyword "block/title",
-                        Edn_util.string "Alpha block" );
+                        Edn_util.string ("Alpha" ^ suffix ^ " block") );
                     ];
                   Edn_util.map
                     [
@@ -8495,12 +8505,12 @@ let () =
              (Cli_result.Raw search_value))
           (config ())
       in
-      expect_named_contains "search title" search_output "Alpha block";
+      expect_named_contains "search title" search_output ("Alpha" ^ suffix ^ " block");
       expect_named_contains "search multiline" search_output "Indented";
       expect_named_contains "search count" search_output "Count: 2");
 
-  test "CLI parity format list variants use current generic table contracts"
-    (fun () ->
+  with_unicode test "CLI parity format list variants use current generic table contracts"
+    (fun suffix ->
       let row fields = Edn_util.map_vec (Vec.of_array fields) in
       let items values =
         Edn_util.map_vec
@@ -8528,7 +8538,7 @@ let () =
              [|
                row
                  [|
-                   (Edn_util.keyword "block/title", Edn_util.string "Tag");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Tag" ^ suffix));
                    (Edn_util.keyword "db/id", Edn_util.int64 42L);
                    ( Edn_util.keyword "db/ident",
                      Edn_util.keyword "logseq.class/Tag" );
@@ -8544,7 +8554,7 @@ let () =
              [|
                row
                  [|
-                   (Edn_util.keyword "block/title", Edn_util.string "Prop");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Prop" ^ suffix));
                    (Edn_util.keyword "db/id", Edn_util.int64 99L);
                    ( Edn_util.keyword "logseq.property/type",
                      Edn_util.keyword "node" );
@@ -8553,7 +8563,7 @@ let () =
                  |];
                row
                  [|
-                   (Edn_util.keyword "block/title", Edn_util.string "Untyped");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Untyped" ^ suffix));
                    (Edn_util.keyword "db/id", Edn_util.int64 100L);
                  |];
              |])
@@ -8570,7 +8580,7 @@ let () =
                row
                  [|
                    (Edn_util.keyword "db/id", Edn_util.int64 12L);
-                   (Edn_util.keyword "block/title", Edn_util.string "Alpha task");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Alpha task" ^ suffix));
                    ( Edn_util.keyword "logseq.property/status",
                      Edn_util.keyword "logseq.property/status.todo" );
                    ( Edn_util.keyword "logseq.property/priority",
@@ -8602,7 +8612,7 @@ let () =
                        [|
                          ( Edn_util.keyword "logseq.property/priority",
                            Edn_util.keyword "logseq.property/priority.high" );
-                         (Edn_util.keyword "block/title", Edn_util.string "Ship");
+                         (Edn_util.keyword "block/title", Edn_util.string ("Ship" ^ suffix));
                          ( Edn_util.keyword "logseq.property/status",
                            Edn_util.keyword "logseq.property/status.todo" );
                          ( Edn_util.keyword "block/created-at",
@@ -8626,7 +8636,7 @@ let () =
                row
                  [|
                    (Edn_util.keyword "db/id", Edn_util.int64 1L);
-                   (Edn_util.keyword "block/title", Edn_util.string "Node Page");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Node Page" ^ suffix));
                    (Edn_util.keyword "node/type", Edn_util.string "page");
                    ( Edn_util.keyword "block/uuid",
                      Edn_util.uuid "11111111-1111-1111-1111-111111111111" );
@@ -8642,7 +8652,7 @@ let () =
                row
                  [|
                    (Edn_util.keyword "db/id", Edn_util.int64 3L);
-                   (Edn_util.keyword "block/title", Edn_util.string "Asset Node");
+                   (Edn_util.keyword "block/title", Edn_util.string ("Asset Node" ^ suffix));
                    ( Edn_util.keyword "logseq.property.asset/type",
                      Edn_util.string "md" );
                    ( Edn_util.keyword "logseq.property.asset/size",
@@ -8654,8 +8664,8 @@ let () =
       expect_named_contains "asset size column" asset_output "size";
       expect_named_contains "asset raw size" asset_output "2552");
 
-  test "CLI parity format list title truncation keeps current display contracts"
-    (fun () ->
+  with_unicode test "CLI parity format list title truncation keeps current display contracts"
+    (fun suffix ->
       let ellipsis = decode_uri_component "%E2%80%A6" in
       let item title =
         Edn_util.map_vec
@@ -8677,13 +8687,13 @@ let () =
             (Vec.of_array
                [| "id"; "ident"; "title"; "uuid"; "created-at"; "updated-at" |])
           (Cli_result.ok ~command:Command_id.List_page Output.Mode.Human
-             (Cli_result.Raw (value "ABCDEFGH")))
+             (Cli_result.Raw (value ("ABCDEFGH" ^ suffix))))
           (config ~list_title_max_display_width:6 ())
       in
       expect_named_contains "single line display truncation" truncated
         ("ABCDE" ^ ellipsis);
       expect_named_not_contains "single line hides full title" truncated
-        "ABCDEFGH";
+        ("ABCDEFGH" ^ suffix);
       let multiline =
         Format_types.format_result
           ~human_table_headers_order:
@@ -8700,8 +8710,8 @@ let () =
       expect_named_not_contains "multiline line four" multiline "Line 4";
       expect_named_not_contains "multiline line five" multiline "Line 5");
 
-  test "CLI parity list task aligns status after accented latin titles"
-    (fun () ->
+  with_unicode test "CLI parity list task aligns status after accented latin titles"
+    (fun suffix ->
       let accented_title =
         decode_uri_component
           "Diese%20Vorteile%20k%C3%B6nnten%20besonders%20f%C3%BCr%20eine"
@@ -8720,7 +8730,7 @@ let () =
           (Vec.singleton
              ( Edn_util.keyword "items",
                Edn_util.vector_vec
-                 (Vec.of_array [| item 1L "yyy"; item 2L accented_title |]) ))
+                 (Vec.of_array [| item 1L ("yyy" ^ suffix); item 2L accented_title |]) ))
       in
       let output =
         Format_types.format_result
@@ -8775,8 +8785,8 @@ let () =
       in
       expect_equal "upsert page table" "Value\n123\nCount: 1" upsert_page);
 
-  test "CLI parity format remove summaries use current generic tables"
-    (fun () ->
+  with_unicode test "CLI parity format remove summaries use current generic tables"
+    (fun suffix ->
       let success_data =
         Cli_result.Raw
           (Edn_util.map_vec
@@ -8790,20 +8800,20 @@ let () =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Remove_page Output.Mode.Human
              success_data)
-          (config ~repo:"demo-repo" ())
+          (config ~repo:("demo-repo" ^ suffix) ())
       in
       expect_equal "remove page result table" "result  {:ok true}" page_output;
       let block_output =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Remove_block Output.Mode.Human
              success_data)
-          (config ~repo:"demo-repo" ())
+          (config ~repo:("demo-repo" ^ suffix) ())
       in
       expect_equal "remove block result table" "result  {:ok true}" block_output);
 
-  test
+  with_unicode test
     "CLI parity format graph sync and auth summaries use current generic output"
-    (fun () ->
+    (fun suffix ->
       let graph_export =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Graph_export Output.Mode.Human
@@ -8817,14 +8827,14 @@ let () =
              (Cli_result.Raw
                 (Edn_util.map
                    [
-                     (Edn_util.keyword "repo", Edn_util.string "demo-graph");
+                     (Edn_util.keyword "repo", Edn_util.string ("demo-graph" ^ suffix));
                      (Edn_util.keyword "graph-id", Edn_util.string "graph-uuid");
                      (Edn_util.keyword "ws-state", Edn_util.keyword "open");
                      (Edn_util.keyword "pending-local", Edn_util.int64 2345L);
                    ])))
           (config ())
       in
-      expect_named_contains "sync status repo" sync_status "demo-graph";
+      expect_named_contains "sync status repo" sync_status ("demo-graph" ^ suffix);
       expect_named_contains "sync status pending" sync_status "2345";
       let login =
         Format_types.format_result
@@ -8844,9 +8854,9 @@ let () =
       expect_named_contains "login email" login "user@example.com";
       expect_named_contains "login current token field" login "secret-token");
 
-  test "CLI parity format graph info keeps old kv redaction contracts"
-    (fun () ->
-      let token = "secret-token-value" in
+  with_unicode test "CLI parity format graph info keeps old kv redaction contracts"
+    (fun suffix ->
+      let token = ("secret-token-value" ^ suffix) in
       let kv_value =
         Edn_util.map
           [
@@ -8857,7 +8867,7 @@ let () =
       let graph_info_value =
         Edn_util.map
           [
-            (Edn_util.keyword "graph", Edn_util.string "demo-graph");
+            (Edn_util.keyword "graph", Edn_util.string ("demo-graph" ^ suffix));
             (Edn_util.keyword "kv", kv_value);
           ]
       in
@@ -8868,13 +8878,13 @@ let () =
           (config ())
       in
       expect_named_contains "graph info graph row" output "graph";
-      expect_named_contains "graph info graph value" output "demo-graph";
+      expect_named_contains "graph info graph value" output ("demo-graph" ^ suffix);
       expect_named_contains "graph info redacts token" output "[REDACTED]";
       expect_named_not_contains "graph info hides token" output token;
       let json_graph_info_value =
         Edn_util.map
           [
-            (Edn_util.keyword "graph", Edn_util.string "demo-graph");
+            (Edn_util.keyword "graph", Edn_util.string ("demo-graph" ^ suffix));
             ( Edn_util.keyword "kv",
               Edn_util.map
                 [
@@ -8892,18 +8902,18 @@ let () =
         "\"logseq.kv/api-token\":\"[REDACTED]\"";
       expect_named_not_contains "graph info json hides token" json_output token);
 
-  test "CLI parity format server outputs use current owner revision contracts"
-    (fun () ->
+  with_unicode test "CLI parity format server outputs use current owner revision contracts"
+    (fun suffix ->
       let server =
         Edn_util.map
           [
-            (Edn_util.keyword "repo", Edn_util.string "demo-repo");
+            (Edn_util.keyword "repo", Edn_util.string ("demo-repo" ^ suffix));
             (Edn_util.keyword "status", Edn_util.keyword "ready");
             (Edn_util.keyword "host", Edn_util.string "127.0.0.1");
             (Edn_util.keyword "port", Edn_util.int64 1234L);
             (Edn_util.keyword "pid", Edn_util.int64 9876L);
             (Edn_util.keyword "owner-source", Edn_util.keyword "cli");
-            (Edn_util.keyword "revision", Edn_util.string "worker-revision");
+            (Edn_util.keyword "revision", Edn_util.string ("worker-revision" ^ suffix));
           ]
       in
       let list_output =
@@ -8918,7 +8928,7 @@ let () =
       in
       expect_named_contains "server repo header" list_output "repo";
       expect_named_contains "server owner header" list_output "owner-source";
-      expect_named_contains "server revision" list_output "worker-revision";
+      expect_named_contains "server revision" list_output ("worker-revision" ^ suffix);
       let cleanup_output =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Server_cleanup Output.Mode.Human
@@ -8938,14 +8948,14 @@ let () =
       expect_named_contains "cleanup checked row" cleanup_output "checked";
       expect_named_contains "cleanup checked value" cleanup_output "4321");
 
-  test "CLI parity format doctor and validation outputs use current contracts"
-    (fun () ->
+  with_unicode test "CLI parity format doctor and validation outputs use current contracts"
+    (fun suffix ->
       let validation_success =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Graph_validate
              ~context:
                (Edn_util.map
-                  [ (Edn_util.keyword "graph", Edn_util.string "foo") ])
+                  [ (Edn_util.keyword "graph", Edn_util.string ("foo" ^ suffix)) ])
              Output.Mode.Human
              (Cli_result.Raw
                 (Edn_util.map
@@ -9028,8 +9038,8 @@ let () =
       expect_named_contains "revision mismatch error" revision_error
         "Error (server-revision-mismatch-after-restart):");
 
-  test "CLI parity format query and show outputs keep current raw contracts"
-    (fun () ->
+  with_unicode test "CLI parity format query and show outputs keep current raw contracts"
+    (fun suffix ->
       let query_output =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Query Output.Mode.Human
@@ -9050,9 +9060,9 @@ let () =
       let show_output =
         Format_types.format_result
           (Cli_result.ok ~command:Command_id.Show Output.Mode.Human
-             (Cli_result.Message "Line 1\nLine 2"))
+             (Cli_result.Message ("Line 1" ^ suffix ^ "\nLine 2")))
           (config ())
       in
-      expect_equal "show text payload" "Line 1\nLine 2" show_output)
+      expect_equal "show text payload" ("Line 1" ^ suffix ^ "\nLine 2") show_output)
 
 let touch = ()
