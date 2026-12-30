@@ -2000,6 +2000,12 @@ let () =
           [| "show"; "--id"; "--bogus" |];
           [| "show"; "--id"; "--level"; "nope" |];
           [| "show"; "--id"; "--level"; "0" |];
+          [| "show"; "--id"; "--page"; "Home" |];
+          [| "show"; "--page"; "Home"; "--id" |];
+          [| "show"; "--id"; "--uuid"; "00000000-0000-4000-8000-000000000001" |];
+          [| "show"; "--id"; "--page=" |];
+          [| "show"; "--id"; "--uuid"; "not-a-uuid" |];
+          [| "show"; "--id"; "--page"; "Home"; "--level"; "0" |];
           [| "upsert"; "batch"; "--stdin"; "--bogus" |];
           [| "upsert"; "batch"; "--stdin"; "--output"; "yaml" |];
           [| "show"; "--id"; "--graph"; "a"; "--graph"; "b" |];
@@ -2044,7 +2050,29 @@ let () =
           assert false
       | Error err ->
           fail_test ("preloaded show: " ^ err.Error.message);
-          assert false));
+          assert false);
+      let direct_show label argv check =
+        match (expect_parse_ok label argv).command with
+        | Cli_request.Show (Show.Parsed_show opts) ->
+            expect_none (label ^ " stdin id") opts.stdin_id;
+            check opts
+        | _ ->
+            fail_test (label ^ ": expected show request");
+            assert false
+      in
+      direct_show "direct show page" [| "show"; "--id"; "--page"; "Home" |]
+        (fun opts ->
+          expect_equal "direct show page value" "Home"
+            (expect_some "direct show page" opts.page));
+      direct_show "direct show uuid"
+        [| "show"; "--id"; "--uuid"; "00000000-0000-4000-8000-000000000001" |]
+        (fun opts ->
+          expect_equal "direct show uuid value"
+            "00000000-0000-4000-8000-000000000001"
+            (expect_some "direct show uuid" opts.uuid));
+      expect_error_code "direct show level zero" "invalid-options"
+        (Cli_parse.parse
+           (Vec.of_array [| "show"; "--id"; "--page"; "Home"; "--level"; "0" |])));
 
   test "CLI parity parse supports list tag property task node and asset options"
     (fun () ->
