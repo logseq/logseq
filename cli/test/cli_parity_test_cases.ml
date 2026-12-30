@@ -1252,6 +1252,40 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
+  test "CLI parity config rejects non-map roots except nil" (fun () ->
+      let root = temp_dir "logseq-cli-parity-config-root-" in
+      let path = Node.Path.join [| root; "cli.edn" |] in
+      let check text =
+        write_file path text;
+        match Cli_config.read_config_file path with
+        | Error err ->
+            expect_equal "code" "invalid-config"
+              (Error.code_to_string err.Error.code);
+            expect_equal "message"
+              ("invalid config file: " ^ path ^ " (expected EDN map)")
+              err.Error.message;
+            expect_named_not_contains "echo" err.Error.message "sentinel"
+        | Ok _ -> fail_test "expected non-map rejection"
+      in
+      try
+        check "[\"sentinel\" {:keep true}]\n";
+        check "\"sentinel\"\n";
+        List.iter
+          (fun text ->
+            write_file path text;
+            ignore
+              (expect_ok "accepted root" (Cli_config.read_config_file path)))
+          [
+            "{:graph \"synthetic\" :keep \"value\"}\n";
+            " \n\t";
+            "nil\n";
+            "; only a comment\n";
+          ];
+        remove_tree root
+      with exn ->
+        remove_tree root;
+        fail_test (Printexc.to_string exn));
+
   test "CLI parity empty config file uses defaults" (fun () ->
       let root = temp_dir "logseq-cli-parity-config-empty-" in
       let cfg_path = Node.Path.join [| root; "cli.edn" |] in
