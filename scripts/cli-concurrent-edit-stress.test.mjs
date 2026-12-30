@@ -29,6 +29,7 @@ import {
   operationNames,
   operationWeights,
   parseArgs,
+  refreshWorkerBaseUrl,
   runCli,
   runSyncStart,
   seedJournalMarkdown,
@@ -1125,4 +1126,35 @@ test("recognizes an existing replica graph as reusable", () => {
     ok: false,
     parsed: { error: { code: "download-failed", message: "network unavailable" } },
   }), false);
+});
+
+test("worker endpoint refresh restarts sync", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "logseq-stress-worker-refresh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "cli.js");
+  writeFileSync(bin, `
+    const fs = require("node:fs");
+    fs.appendFileSync(process.env.LOGSEQ_CLI_CONFIG + ".calls", process.argv.slice(2).join(" ") + "\\n");
+    if (process.argv[2] === "server") {
+      console.log(JSON.stringify({ status: "ok", data: { servers: [{ graph: "stress-graph", "base-url": "http://127.0.0.1:9999" }] } }));
+    } else {
+      console.log(JSON.stringify({ status: "ok" }));
+    }
+  `);
+  const opts = {
+    clientIndex: 0,
+    clientClis: [bin],
+    config: join(dir, "cli.edn"),
+    graph: "stress-graph",
+    graphE2ee: false,
+    sync: true,
+    logFile: join(dir, "events.jsonl"),
+    timeoutMs: 5000,
+    runSummary: { unexpectedErrors: 0, workerErrors: 0, operations: {} },
+  };
+  const state = { workerBaseUrl: "http://127.0.0.1:9998", invokeProtocol: "json-envelope-v1" };
+  assert.equal(await refreshWorkerBaseUrl(opts, state, { op: "probe" }), true);
+  assert.equal(state.workerBaseUrl, "http://127.0.0.1:9999");
+  const calls = readFileSync(`${opts.config}.calls`, "utf8").trim().split("\n");
+  assert.deepEqual(calls, ["server list", "sync start --graph stress-graph"]);
 });

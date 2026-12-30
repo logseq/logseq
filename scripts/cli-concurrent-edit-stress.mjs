@@ -1010,7 +1010,7 @@ async function invokeThreadApi(opts, state, method, args, context = {}) {
   return { ...classification, parsed, text, error };
 }
 
-async function refreshWorkerBaseUrl(opts, state, context = {}) {
+export async function refreshWorkerBaseUrl(opts, state, context = {}) {
   const serverList = await runCli(opts, ["server", "list"], {
     ...context,
     op: "refresh-worker-base-url",
@@ -1038,6 +1038,16 @@ async function refreshWorkerBaseUrl(opts, state, context = {}) {
   state.workerBaseUrl = baseUrl;
   state.repo = graphServerRepo(opts, graphServer);
   state.invokeProtocol = graphServer["invoke-protocol"] || state.invokeProtocol || "json-envelope-v1";
+  if (opts.sync) {
+    const start = await runSyncStart(opts, {
+      ...context,
+      op: "sync-restart-after-worker-refresh",
+      client: opts.clientName,
+    });
+    if (!start.ok) {
+      return false;
+    }
+  }
   return true;
 }
 
