@@ -699,6 +699,57 @@ let () =
                 kwm [ ("reason", Wire.Keyword "decrypt-user-rsa-private-key") ] ) ];
           reset_hooks ()));
 
+  Fest.Promise.test "prepare-user-rsa-keys-rejects-invalid-ui-password-test" (fun () ->
+      let ensure_calls = ref [] in
+      let ui_calls = ref [] in
+      let save_calls = ref [] in
+      stub_state ~refresh_token:(Some "current-refresh-token") ~id_token:None
+        ~access_token:None ();
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      resolve_user_uuid_fn := (fun () -> pure (Some "user-1"));
+      ensure_user_rsa_keys_fn :=
+        (fun opts ->
+          ensure_calls := !ensure_calls @ [ opts ];
+          pure
+            (kwm
+               [ ("public-key", Wire.String "public-key");
+                 ("encrypted-private-key", Wire.String "encrypted-private-key") ]));
+      get_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          pure
+            (kwm
+               [ ("public-key", Wire.String "public-key");
+                 ("encrypted-private-key", Wire.String "encrypted-private-key") ]));
+      clear_user_rsa_key_pair_cache_fn := (fun _base _user_id -> pure ());
+      import_public_key_fn := (fun _public_key -> pure (Wire.Keyword "public-key"));
+      save_e2ee_password_fn :=
+        (fun password ->
+          save_calls := !save_calls @ [ password ];
+          pure ());
+      platform_env_fn := (fun () -> env "node" "electron");
+      secret_read_fn := (fun ~key:_ -> pure (Some "stored-password"));
+      transit_read_fn := (fun v -> Wire.String v);
+      decrypt_text_by_text_password_fn :=
+        (fun _refresh_token _data ->
+          error (ex_info "decrypt-text-by-text-password" []));
+      decrypt_private_key_crypt_fn :=
+        (fun _password _encrypted_private_key ->
+          error
+            (ex_info "decrypt-private-key"
+               [ (Wire.Keyword "invalid-password?", Wire.Bool true) ]));
+      Sync_ui_request.ui_request_fn :=
+        (fun action payload ?hint:_ ?timeout_ms:_ () ->
+          ui_calls := !ui_calls @ [ (action, payload) ];
+          pure (kwm [ ("password", Wire.String "wrong-password") ]));
+      expect_rejection (!prepare_user_rsa_keys_fn ()) (fun e ->
+          eq (exn_code e) (Some "db-sync/invalid-e2ee-password");
+          eq !ensure_calls [ kwm [ ("ensure-server?", Wire.Bool true) ] ];
+          eq !ui_calls
+            [ ( Wire.Keyword "request-e2ee-password",
+                kwm [ ("reason", Wire.Keyword "decrypt-user-rsa-private-key") ] ) ];
+          eq !save_calls [];
+          reset_hooks ()));
+
   Fest.Promise.test "preflight-upload-reuses-ui-password-with-refreshed-rsa-key-test"
     (fun () ->
       let get_pair_calls = ref 0 in

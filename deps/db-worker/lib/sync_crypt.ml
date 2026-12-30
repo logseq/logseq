@@ -1330,6 +1330,26 @@ let preflight_upload_e2ee_impl repo encrypted_graph : unit t =
 let preflight_upload_e2ee_fn : (string -> bool -> unit t) ref =
   ref preflight_upload_e2ee_impl
 
+let prepare_user_rsa_keys_impl () : bool t =
+  run (fun () ->
+      let base = e2ee_base () in
+      bind (!resolve_user_uuid_fn ()) (fun resolved_user ->
+          match base, resolved_user with
+          | Some base_url, Some user_id ->
+              bind
+                (!ensure_user_rsa_keys_fn
+                   (Wire.kw_map [ ("ensure-server?", Wire.Bool true) ]))
+                (fun pair ->
+                  match Wire.get "public-key" pair, Wire.get "encrypted-private-key" pair with
+                  | Some (Wire.String _), Some (Wire.String _) ->
+                      map
+                        (fun _ -> true)
+                        (!load_user_rsa_key_material_fn base_url user_id None)
+                  | _ -> pure false)
+          | _ -> pure false))
+
+let prepare_user_rsa_keys_fn : (unit -> bool t) ref = ref prepare_user_rsa_keys_impl
+
 (* ---------- graph aes key ---------- *)
 
 let ensure_graph_aes_key_impl repo (graph_id : string option) :
@@ -1992,6 +2012,7 @@ let reset_hooks () =
   upsert_graph_encrypted_aes_key_fn := upsert_graph_encrypted_aes_key_impl;
   load_user_rsa_key_material_fn := load_user_rsa_key_material_impl;
   preflight_upload_e2ee_fn := preflight_upload_e2ee_impl;
+  prepare_user_rsa_keys_fn := prepare_user_rsa_keys_impl;
   ensure_graph_aes_key_fn := ensure_graph_aes_key_impl;
   fetch_graph_aes_key_for_download_fn := fetch_graph_aes_key_for_download_impl;
   grant_graph_access_fn := grant_graph_access_impl;
