@@ -2036,16 +2036,28 @@ let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
 
 let merge_source left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
+  (* Inline rendering leaves non-ASCII bare tags as plain text. Consult the
+     title scanner at merge time only, without changing existing tag links. *)
+  let ends_in_unicode_tag () =
+    match String.rindex_opt left '#' with
+    | Some i when i = 0 || whitespace left.[i - 1] ->
+        (match Block_parse.scan_tok left i with
+         | Some (`Tag, name, stop) ->
+             stop = String.length left && String.exists (fun c -> Char.code c >= 0x80) name
+         | _ -> false)
+    | _ -> false
+  in
   let separator =
     left <> "" && right <> ""
     && not (whitespace left.[String.length left - 1] || whitespace right.[0])
     && match List.find_opt
       (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
       (List.rev (Edit_runs.runs left)) with
-      | Some { Edit_runs.cls; _ } ->
+      | Some { Edit_runs.cls; kind; end_off; _ } ->
           List.exists
             (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
             (String.split_on_char ' ' cls)
+          || (kind = Edit_runs.Plain && end_off = String.length left && ends_in_unicode_tag ())
       | _ -> false
   in
   let prefix = left ^ (if separator then " " else "") in

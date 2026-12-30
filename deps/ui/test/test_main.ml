@@ -430,11 +430,16 @@ let test_merge_source () =
     check ("merge token separator " ^ left)
       (merged = left ^ " suffix" && caret = String.length left + 1)
   ) [ "[[node]]"; "#tag"; "#[[tag name]]"; "https://example.test/path"
+    ; U.e_nfd ^ " #" ^ U.chinese; "prefix #" ^ U.hebrew
     ; "[label](https://example.test)"; "**[[node]]**" ];
   List.iter (fun (left, right, expected) ->
     check ("merge literal boundary " ^ left ^ right)
       (fst (Editor_actions.merge_source left right) = expected)
   ) [ "plain", "suffix", "plainsuffix"
+    ; U.chinese, "suffix", U.chinese ^ "suffix"
+    ; "#" ^ U.hebrew, " suffix", "#" ^ U.hebrew ^ " suffix"
+    ; "C#" ^ U.chinese, "suffix", "C#" ^ U.chinese ^ "suffix"
+    ; "`#" ^ U.chinese ^ "`", "suffix", "`#" ^ U.chinese ^ "`suffix"
     ; "[[node]] ", "suffix", "[[node]] suffix"
     ; "[[node]]", " suffix", "[[node]] suffix"
     ; "[[node]]", "", "[[node]]"
