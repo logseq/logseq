@@ -454,7 +454,7 @@ let sync_by_trigger env p1 p2 tag checkpoints =
   let* tx =
     Env.with_page env p1 (fun () ->
         Rtc.with_wait_tx_updated env (fun () ->
-            new_block_safe env ("sync-trigger-" ^ tag)))
+            new_block_safe env (Const.name ("sync-trigger-" ^ tag))))
   in
   let remote = Option.value ~default:0 tx.Rtc.remote_tx in
   let* () =
@@ -515,7 +515,7 @@ let seed_long_nested_page env p1 p2 (seed : int) =
         let* () = Util.exit_edit env in
         let rec loop i depth titles =
           if i < seed_blocks then
-            let title = Printf.sprintf "seed-r%d-%03d" seed i in
+            let title = Const.name (Printf.sprintf "seed-r%d-%03d" seed i) in
             let target_depth = rng_int rng (stress_max_seed_depth + 1) in
             let* () = new_block_safe env title in
             let* depth' = align_depth env depth target_depth in
@@ -557,7 +557,7 @@ let random_edit_actions =
   [| New; Save; Indent_outdent; Delete_existing; Undo; Redo |]
 
 let random_edit_op env rng known_titles client_prefix round op_idx =
-  let base = Printf.sprintf "%s-r%d-op%d" client_prefix round op_idx in
+  let base = Const.name (Printf.sprintf "%s-r%d-op%d" client_prefix round op_idx) in
   let pick = random_edit_actions.(rng_int rng (Array.length random_edit_actions)) in
   match pick with
   | New ->
@@ -746,7 +746,7 @@ let () =
     in
     let* tx =
       Env.with_page env p1 (fun () ->
-          Rtc.with_wait_tx_updated env (fun () -> B.new_block env "done"))
+          Rtc.with_wait_tx_updated env (fun () -> B.new_block env (Const.text "done")))
     in
     let* () =
       Env.with_page env p2 (fun () ->
@@ -774,11 +774,11 @@ let () =
     let* () = new_rtc_page env p1 p2 in
     let* () =
       Env.with_page env p1 (fun () ->
-          let* () = B.new_blocks env [ "block1"; "block2"; "block3" ] in
+          let* () = B.new_blocks env (List.map Const.text [ "block1"; "block2"; "block3" ]) in
           let* () = Util.exit_edit env in
           let* () = B.select_blocks env 2 in
           let* () = B.copy env in
-          let* () = B.jump_to_block env "block3" in
+          let* () = B.jump_to_block env (Const.text "block3") in
           Util.repeat_keyboard env 1 "Enter")
     in
     let rec paste_n n =
@@ -811,7 +811,7 @@ let () =
     let* tx =
       Env.with_page env p1 (fun () ->
           Rtc.with_wait_tx_updated env (fun () ->
-              B.new_block env "sync-trigger"))
+              B.new_block env (Const.text "sync-trigger")))
     in
     let* () =
       Env.with_page env p2 (fun () ->
@@ -822,10 +822,10 @@ let () =
           Js.Promise.resolve ())
     in
     let expected =
-      let one = [ "block1"; "block2"; "block3" ] in
+      let one = List.map Const.text [ "block1"; "block2"; "block3" ] in
       one
       @ List.concat (List.init 5 (fun _ -> one))
-      @ [ "sync-trigger" ]
+      @ [ Const.text "sync-trigger" ]
     in
     (* let both clients reach full cloud-idle before reading contents —
        remote echo can still be applying tail datoms right after the
@@ -874,14 +874,14 @@ let () =
               ignore
                 (Playwright.file_chooser_set_files fc
                    [| "../assets/icon.png" |]));
-          let* () = B.new_block env "asset block" in
+          let* () = B.new_block env (Const.text "asset block") in
           let* () = Util.input_command env "Upload an asset" in
           Pw.wait_for env ".ls-block img")
     in
     let* tx =
       Env.with_page env p1 (fun () ->
           Rtc.with_wait_tx_updated env (fun () ->
-              B.new_block env "sync done"))
+              B.new_block env (Const.text "sync done")))
     in
     let* () =
       Env.with_page env p2 (fun () ->

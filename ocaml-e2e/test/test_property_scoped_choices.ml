@@ -85,7 +85,7 @@ let open_property_value_select env property_name =
 let () =
   test "tag-scoped-property-choices-test" (fun env ->
     let tag = "Device" in
-    let property_name = "device-type" in
+    let property_name = Const.name "device-type" in
     let scoped_choice = "wired" in
     let global_choice = "wireless" in
     let* () = seed_property env property_name global_choice in
@@ -102,8 +102,8 @@ let () =
     let* () = hide_choice_for_tag env property_name global_choice tag in
     let* () = Util.wait_timeout env 100. in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.new_page env "scoped-choices-test" in
-    let* () = Block.new_block env "Device item" in
+    let* () = Ls_page.new_page env (Const.name "scoped-choices-test") in
+    let* () = Block.new_block env (Const.text "Device item") in
     let* _ = Util.set_tag env tag in
     let* _ = open_property_value_select env property_name in
     let* _ =
@@ -125,9 +125,9 @@ let () =
   test "tag-scoped-property-choices-isolated-test" (fun env ->
     let tag_a = "Device2" in
     let tag_b = "Vehicle" in
-    let property_name = "device2-type" in
-    let choice_a = "wired2" in
-    let choice_b = "gas" in
+    let property_name = Const.name "device2-type" in
+    let choice_a = Const.name "wired2" in
+    let choice_b = Const.name "gas" in
     let* _ = Api.ls_api_call env "editor.upsertProperty"
         [| Api.str property_name; Api.obj ["type", Api.str "default"] |] in
     let* () = create_tag env tag_a in
@@ -140,8 +140,8 @@ let () =
     let* () = add_choice env property_name choice_b in
     let* () = Util.wait_timeout env 100. in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.new_page env "scoped-choices-device2" in
-    let* () = Block.new_block env "Device2 item" in
+    let* () = Ls_page.new_page env (Const.name "scoped-choices-device2") in
+    let* () = Block.new_block env (Const.text "Device2 item") in
     let* _ = Util.set_tag env tag_a in
     let* _ = open_property_value_select env property_name in
     let* _ =
@@ -161,8 +161,8 @@ let () =
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Delete" true) in
     let* () = E2e_assert.have_count_l (Util.get_by_text env "Set as default choice" true) 0 in
     let* () = Util.double_esc env in
-    let* () = Ls_page.new_page env "scoped-choices-vehicle" in
-    let* () = Block.new_block env "Vehicle item" in
+    let* () = Ls_page.new_page env (Const.name "scoped-choices-vehicle") in
+    let* () = Block.new_block env (Const.text "Vehicle item") in
     let* _ = Util.set_tag env tag_b in
     let* _ = open_property_value_select env property_name in
     let* _ =
@@ -180,8 +180,8 @@ let () =
 
 let () =
   test "convert-duplicate-text-to-choices" (fun env ->
-    let property_name = "connection" in
-    let wireless = {js|无线😀|js} in
+    let property_name = Const.name "connection" in
+    let wireless = Unicode_samples.app_wireless in
     let* page = Ls_page.get_page_name env in
     let insert title value =
       Api.ls_api_call env "editor.insertBlock"
@@ -213,16 +213,16 @@ let () =
 
 let () =
   test "share-a-choice-across-tags" (fun env ->
-    let property_name = "connection" in
+    let property_name = Const.name "connection" in
     let* _ = Api.ls_api_call env "editor.upsertProperty"
         [| Api.str property_name; Api.obj ["type", Api.str "default"] |] in
     let* () = create_tag env "Device" in
     let* _ = add_tag_property env property_name in
-    let* () = add_choice env property_name "Local" in
+    let* () = add_choice env property_name (Const.name "Local") in
     let* () = Util.double_esc env in
     let* () = open_choices_pane env property_name in
     let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
-    let* () = Pw.fill env "input[placeholder='title']" "Bluetooth" in
+    let* () = Pw.fill env "input[placeholder='title']" (Const.name "Bluetooth") in
     let* () = Pw.click_l (Util.get_by_text env "Only for #Device" true) in
     let* () = Pw.click env "[role=dialog] button[aria-label='Set Icon']" in
     let* () = Pw.click_l (Util.get_by_text env {js|😀|js} true) in
@@ -236,13 +236,13 @@ let () =
     let* _ = E2e_assert.is_visible env {js|[data-choice-id]:has-text('Bluetooth'):has-text('😀')|js} in
     let* () = E2e_assert.have_count env "[data-choice-id]" 1 in
     let* () = Pw.click_l (Util.get_by_text env "Show hidden choices" true) in
-    let* () = choice_settings env "Local" in
+    let* () = choice_settings env (Const.name "Local") in
     let use = Util.get_by_text env "Use in #Accessory" true in
     let* () = E2e_assert.is_visible_l use in
     let* () = E2e_assert.have_count_l (Util.get_by_text env "Delete" true) 0 in
     let* () = Pw.click_l use in
     let* _ = E2e_assert.is_hidden env "button:has-text('Hide hidden choices')" in
-    let* () = choice_settings env "Local" in
+    let* () = choice_settings env (Const.name "Local") in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Delete" true) in
     let* () = Pw.click_l (Util.get_by_text env "Remove scope for #Accessory" true) in
     let* () = Util.double_esc env in
@@ -253,7 +253,7 @@ let () =
 
 let () =
   test "convert-blank-and-named-text-together" (fun env ->
-    let property_name = "connection" in
+    let property_name = Const.name "connection" in
     let* () = seed_property env property_name "" in
     let* page = Ls_page.get_page_name env in
     let* _ = Api.ls_api_call env "editor.insertBlock"

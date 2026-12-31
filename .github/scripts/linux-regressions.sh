@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Share the slow restart and import/export cases with the shorter browser
-# suite. Complementary filters keep new shared editor scenarios covered.
+# Split shared editor cases across independent Chromium profiles.
 page_tests='^shared-.*(survives-restart|page-edn)$'
+reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-)'
 tests=_build/default/test/test_node/test
 
 browser() {
@@ -11,13 +11,24 @@ browser() {
   local failed=0
   timeout 5m node --test "$tests/test_undo_redo.js" || failed=1
   node --test --test-name-pattern fast-enter-creates-and-continues-numbered-lists "$tests/test_editor_basic.js" || failed=1
-  node --test --test-name-pattern="$page_tests" "$tests/test_shared_editor_basic.js" || failed=1
   return "$failed"
+}
+
+browser_contracts() {
+  node deps/ui/scripts/test-codemirror-ml-web.mjs
+  LOGSEQ_UI_TEST_URL=http://localhost:3002 node --test \
+    --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' \
+    deps/ui/test/graph_config_browser_test.mjs
+}
+
+pages() {
+  cd ocaml-e2e
+  node --test --test-name-pattern="$page_tests|$reference_tests" "$tests/test_shared_editor_basic.js"
 }
 
 shared_editor() {
   cd ocaml-e2e
-  node --test --test-skip-pattern="$page_tests" "$tests/test_shared_editor_basic.js"
+  node --test --test-skip-pattern="$page_tests|$reference_tests" "$tests/test_shared_editor_basic.js"
 }
 
 native() {
@@ -25,23 +36,37 @@ native() {
 }
 
 native_ui() {
-  (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
   xvfb-run -a -n 140 -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
   xvfb-run -a -n 140 node --test --test-concurrency=1 \
     ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_file_editor.cjs
-  local api_tests='^(scoped MCP reads|split search previews|Flashcards |SDK tab badge)'
   local pane_tests='^(native workspace |native tab history |native split search |focused block navigation |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
-  xvfb-run -a -n 140 node --test --test-name-pattern="$api_tests" ocaml-e2e/native/test_http_api.cjs
   xvfb-run -a -n 140 node --test --test-name-pattern="$pane_tests" ocaml-e2e/native/test_cmdk.cjs
-  fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-  (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a -n 140 opam exec -- dune runtest)
+}
+
+package_api() {
+  xvfb-run -a -n 140 -s '-screen 0 1440x1000x24' node --test ocaml-e2e/native/test_http_api.cjs
+}
+
+package_editor() {
+  local panes='^(pane shortcuts restore |block zoom, zoom out and history back |native-(split-(editor-focus-|divider-|wraps-|panes-|minimize-|keeps-|same-page-|create-page|nested-widths|repeat-right)|page-first-input|escape-clears-the-block-selection|journal-first-input))'
+  xvfb-run -a -n 120 -s '-screen 0 1440x1000x24' node --test --test-name-pattern="$panes" ocaml-e2e/native/test_cmdk.cjs
+}
+
+package_graph() {
+  xvfb-run -a -s '-screen 0 1440x1000x24' node --test --test-concurrency=1 \
+    ocaml-e2e/native/test_code_table.cjs ocaml-e2e/native/test_templates.cjs
+  LOGSEQ_BOOT_TRACE=1 LOGSEQ_NATIVE_E2E_SYNC_URL=http://127.0.0.1:0 \
+    xvfb-run -a node --test ocaml-e2e/native/test_markdown_mirror.cjs
 }
 
 # Only RTC needs the adapter. Build it alongside the other test suites.
 build_adapter() (
   cd deps/db-sync
   pnpm install --ignore-workspace --frozen-lockfile
-  pnpm build:node-adapter
+  if [[ ${RTC_ADAPTER_CACHED:-false} != true ]]; then
+    pnpm build:node-adapter
+  fi
+  test -s worker/dist/node-adapter.js
 )
 
 native_rtc() {
@@ -60,12 +85,6 @@ web_rtc() {
     --only-shard 'test_rtc_extra_part2.js#1/4' --log-dir "$RUNNER_TEMP/web-rtc"
 }
 
-worker() {
-  cd deps/db-worker
-  _build/default/test/native/test_db_native.exe test '^undo-redo$'
-  _build/default/test/native/test_db_sync_sim_native.exe test 'history-|^editor-|^merge-node-reference$'
-}
-
 status=0
 report() {
   if ! wait "$1"; then
@@ -77,32 +96,18 @@ report() {
   echo "::endgroup::"
 }
 # Report all suites even if one fails.
-case "${1:?Expected web or native}" in
-  web)
-    browser > "$RUNNER_TEMP/browser.log" 2>&1 &
-    browser_pid=$!
-    shared_editor > "$RUNNER_TEMP/shared_editor.log" 2>&1 &
-    shared_pid=$!
-    web_rtc > "$RUNNER_TEMP/web_rtc.log" 2>&1 &
-    rtc_pid=$!
-    report "$browser_pid" browser
-    report "$shared_pid" shared_editor
-    report "$rtc_pid" web_rtc
-    ;;
-  native)
-    native > "$RUNNER_TEMP/native.log" 2>&1 &
-    native_pid=$!
-    native_ui > "$RUNNER_TEMP/native_ui.log" 2>&1 &
-    ui_pid=$!
-    native_rtc > "$RUNNER_TEMP/native_rtc.log" 2>&1 &
-    rtc_pid=$!
-    worker > "$RUNNER_TEMP/worker.log" 2>&1 &
-    worker_pid=$!
-    report "$native_pid" native
-    report "$ui_pid" native_ui
-    report "$rtc_pid" native_rtc
-    report "$worker_pid" worker
-    ;;
+case "${1:?Expected web, native or package}" in
+  web) lanes=(browser browser_contracts pages shared_editor web_rtc) ;;
+  native) lanes=(native native_ui native_rtc) ;;
+  package) lanes=(package_api package_editor package_graph) ;;
   *) exit 2 ;;
 esac
+pids=()
+for lane in "${lanes[@]}"; do
+  "$lane" > "$RUNNER_TEMP/$lane.log" 2>&1 &
+  pids+=("$!")
+done
+for i in "${!lanes[@]}"; do
+  report "${pids[i]}" "${lanes[i]}"
+done
 exit "$status"

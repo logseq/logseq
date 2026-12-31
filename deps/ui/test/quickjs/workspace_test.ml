@@ -1,26 +1,28 @@
+module U = Unicode_samples
+
 module S = Workspace_sdk
 
 let check ok message = if not ok then failwith message
 
-let contributions () =
+let contributions first second =
   let open Workspace_providers in
   let invoke () = S.Tab.badge ~id:3 ~index:0 ~active:true ~paired:false ~closable:true in
   let badge value _ = Some (Json.Object ["badge", String value]) in
-  let remove_a = Tab.install "first/badge" (badge "A") in
-  let remove_b = Tab.install "second/badge" (badge "B") in
+  let remove_a = Tab.install "first/badge" (badge first) in
+  let remove_b = Tab.install "second/badge" (badge second) in
   let select id = (Option.get (Tab.contribution id)).select () in
-  check (invoke () = Some "B") "latest tab provider";
+  check (invoke () = Some second) "latest tab provider";
   select "first";
-  check (invoke () = Some "A") "explicit provider selection";
+  check (invoke () = Some first) "explicit provider selection";
   select "first";
   check (invoke () = None) "reset tab badge to built-in";
   select "second";
   remove_b ();
-  check (invoke () = Some "A") "provider fallback after unload";
+  check (invoke () = Some first) "provider fallback after unload";
   let attempts = ref 0 in
   let remove_bad = Tab.install "broken/badge" (fun _ ->
     incr attempts; if !attempts = 1 then None else badge "fixed" ()) in
-  check (invoke () = Some "A" && invoke () = Some "A" && !attempts = 1) "failed slot must stay inactive";
+  check (invoke () = Some first && invoke () = Some first && !attempts = 1) "failed slot must stay inactive";
   check ((Option.get (Tab.contribution "broken")).status = Rejected "badge") "missing slot error";
   select "broken";
   check (invoke () = Some "fixed") "slot retry";
@@ -39,4 +41,6 @@ let contributions () =
   invalid (); remove ();
   check (run true = (actions, true)) "restore native controls"
 
-let () = contributions ()
+let () =
+  contributions "A" "B";
+  contributions U.rare_nfd U.woman_technologist_medium

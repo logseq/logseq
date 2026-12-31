@@ -11,12 +11,19 @@ case "${1:?Missing archive operation}" in
     if [[ -d sdl3 ]]; then paths+=(sdl3); fi
     tar -cf - "${paths[@]}" | zstd -T0 -1 -f -o native-tree.tar.zst
     ;;
-  restore)
+  restore|restore-build)
     # Do not let a broken download leave a partial build tree or SDK.
+    test ! -e native-build
+    test ! -e native-candidate
     staging=$(mktemp -d ./native-tree.XXXXXX)
     trap 'rm -rf "$staging"' EXIT
-    zstd -dc native-tree.tar.zst | tar -C "$staging" -xf -
-    test ! -e native-build && test ! -e sdl3 || exit 1
+    if [[ "$1" == restore-build ]]; then
+      test -d sdl3
+      zstd -dc native-tree.tar.zst | tar -C "$staging" -xf - native-build native-build.sdk
+    else
+      test ! -e sdl3
+      zstd -dc native-tree.tar.zst | tar -C "$staging" -xf -
+    fi
     mv "$staging" native-candidate
     if [[ -d native-candidate/sdl3 ]]; then mv native-candidate/sdl3 .; fi
     ;;

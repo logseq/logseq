@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Test_check
 module S = Drive.Session
 module M = Drive.Model
@@ -92,7 +94,7 @@ let run ~finish =
       (!navigation="#/bug-report-tool/clipboard-data-inspector");
     check "The initial clipboard step owns paste input" (Paste_capture.active ());
     let source={js|<b>Diagnostic café 中文 😀</b>|js} in
-    let paste ()=
+    let paste source=
       let event=Ui_dom_web.ev_of (Ui_dom_web_regression_test.clipboard_event ()) in
       let snapshot={Ui_services.clipboard_formats=["text/plain",source;"text/html","<b>rich</b>";
         "application/x-custom","opaque"];clipboard_items=["string","text/plain";"file","image/png"];
@@ -105,7 +107,7 @@ let run ~finish =
       check "The result step releases its paste ownership" (not (Paste_capture.active ()));
       check "The result step offers copying" (List.exists (fun n ->
         M.string_prop n "accessibility-label"=Some (I18n.t "bug-report.inspector/copy")) (nodes ())) in
-    paste ();
+    paste source;
     let result_id ()=List.find_opt (fun node -> M.string_prop node "accessibility-identifier"=
       Some "clipboard-inspection-result") (nodes ()) |> Option.map (fun node -> node.M.id) in
     List.iter (fun (name,update) ->
@@ -113,7 +115,7 @@ let run ~finish =
       ignore (Lui_app.send app.S.app update);S.flush app;
       check ("Diagnostics retain their result across " ^ name)
         (Option.is_some initial_result && result_id ()=initial_result && not (Paste_capture.active ()));
-      if Paste_capture.active () then paste ())
+      if Paste_capture.active () then paste source)
       ["opening the toolbar menu",(fun model -> {model with Model.page_menu=Some (100.,40.,50.,true,None)});
        "closing the toolbar menu",(fun model -> {model with Model.page_menu=None});
        "graph data publication",(fun model -> {model with Model.data_gen=model.data_gen+1});
@@ -123,7 +125,8 @@ let run ~finish =
     ignore (press "bug-report.inspector/back");
     check "Back from the initial step returns to Bug report"
       (!navigation="#/bug-report" && not (Paste_capture.active ()));
-    ignore (press "bug-report.clipboard/action-title");paste ();
+    let source = source ^ (" " ^ U.e_nfd ^ " " ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh) in
+    ignore (press "bug-report.clipboard/action-title");paste source;
     ignore (press "bug-report.inspector/create-issue");
     check "Both issue actions use the same diagnostic URL"
       (match !urls with [a;b] -> a=b | _ -> false);

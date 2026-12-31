@@ -3,7 +3,7 @@
 open Fest.Promise
 
 let page_reference_opens_target (d : E2e_driver.t) =
-  let target_content = "Content on the reference target" in
+  let target_content = Const.text "Content on the reference target" in
   let* () = d.new_page () in
   let* target = d.current_page_name () in
   let* () = d.new_blocks [ target_content ] in
@@ -23,7 +23,7 @@ let page_reference_appears_in_linked_references (d : E2e_driver.t) =
   let* target = d.current_page_name () in
   let* () = d.exit_edit () in
   let* () = d.new_page () in
-  let block_text = "Notes from the referring page" in
+  let block_text = Const.text "Notes from the referring page" in
   let* () = d.new_blocks [ block_text ^ " [[" ^ target ^ "]]" ] in
   let* () = d.exit_edit () in
   let* () = d.search_open target in
@@ -44,7 +44,7 @@ let wait_for_page (d : E2e_driver.t) expected =
 let history_restores_reference_pages (d : E2e_driver.t) =
   let* () = d.new_page () in
   let* target = d.current_page_name () in
-  let* () = d.new_blocks [ "History destination" ] in
+  let* () = d.new_blocks [ Const.text "History destination" ] in
   let* () = d.exit_edit () in
   let* () = d.new_page () in
   let* source = d.current_page_name () in
@@ -57,12 +57,12 @@ let history_restores_reference_pages (d : E2e_driver.t) =
   let* () = Shared_editor.assert_tree_eventually d [ E2e_driver.leaf reference ] in
   let* () = d.history_forward () in
   let* () = wait_for_page d target in
-  Shared_editor.assert_tree_eventually d [ E2e_driver.leaf "History destination" ]
+  Shared_editor.assert_tree_eventually d [ E2e_driver.leaf (Const.text "History destination") ]
 
 let saved_page_survives_restart (d : E2e_driver.t) =
   let* () = d.new_page () in
   let* page = d.current_page_name () in
-  let contents = [ "Saved before restart"; "A second saved block" ] in
+  let contents = [ Const.text "Saved before restart"; Const.text "A second saved block" ] in
   let* () = d.new_blocks contents in
   let* () = d.exit_edit () in
   let expected = List.map E2e_driver.leaf contents in
@@ -72,7 +72,7 @@ let saved_page_survives_restart (d : E2e_driver.t) =
   Shared_editor.assert_tree_eventually d expected
 
 let block_reference_updates_after_source_edit (d : E2e_driver.t) =
-  let source = "Wayfinding" in
+  let source = Const.text "Wayfinding" in
   let suffix = " revised" in
   let* () = d.new_page () in
   let* () = d.new_blocks [ source; "" ] in

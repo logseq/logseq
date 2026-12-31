@@ -107,6 +107,10 @@ let cases = [
     (Error Invalid_request);
   case "cyclic values rejected"
     {|export function run() { const a=[]; a.push(a); return a; }|} (Error Invalid_request);
+  case "Unicode insert preserves combining marks, RTL and emoji"
+    (Printf.sprintf {|export function run() { return [{kind:"insertText",text:%s}]; }|}
+       (Json.stringify (Json.String Unicode_samples.mixed)))
+    (Ok [Insert_text Unicode_samples.mixed]);
   case "invalid Unicode rejected"
     {|export function run() { return [{kind:"insertText",text:"\ud800"}]; }|}
     (Error Invalid_request);

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 const kw = kw => ({ kw });
 
@@ -8,8 +8,8 @@ async function editor(fixture) {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const state = () => send('state');
   const input = async (op, fields) => {
-    await send(op, fields);
-    await send('wait');
+    const { frame } = await send(op, fields);
+    await send('wait', { afterFrame: frame });
   };
   const type = text => input('type', { text });
   const key = key => input('key', { key });
@@ -64,8 +64,8 @@ async function editor(fixture) {
 
 test('native template picker skips recycled pages and edits the best match in place', () => withHost(async fixture => {
   const { send, state, input, type, key, visible, waitText, add, template, op, journal } = await editor(fixture);
-  await template(journal, 'Long planning', 'Partial match');
-  await template(journal, 'Plan', 'Exact match');
+  await template(journal, 'Long planning', fixtureText('Partial match'));
+  await template(journal, 'Plan', fixtureText('Exact match'));
   await add(journal);
   await type('[[Old templates]]');
   await key('Escape');
@@ -73,9 +73,9 @@ test('native template picker skips recycled pages and edits the best match in pl
   await waitText('Old templates');
   await input('click', { target: { kind: 'link', text: 'Old templates' } });
   const page = await waitFor('template page', 5000, async () => (await state()).page);
-  await template(page.uuid, 'Plan archived', 'Obsolete');
+  await template(page.uuid, 'Plan archived', fixtureText('Obsolete'));
   await input('navigate', { path: '/' });
-  await waitText('Exact match');
+  await waitText(fixtureText('Exact match'));
   await op('delete-page', { uuid: page.uuid }, { map: [] });
   await add(journal);
   const target = (await state()).editing.uuid;
@@ -89,14 +89,14 @@ test('native template picker skips recycled pages and edits the best match in pl
   await key('Return');
   await waitFor('the exact match in the original editor', 5000, async () => {
     const { editing } = await state();
-    return editing?.uuid === target && editing.text === 'Exact match';
+    return editing?.uuid === target && editing.text === fixtureText('Exact match');
   });
   await type(' edited');
   await key('Escape');
   await fixture.restart();
   const blocks = (await state()).journals[0].blocks;
-  assert.equal(blocks.find(b => b.uuid === target)?.title, 'Exact match edited');
-  assert.equal(blocks.find(b => b.title === 'Plan').children[0].title, 'Exact match');
+  assert.equal(blocks.find(b => b.uuid === target)?.title, fixtureText('Exact match') + ' edited');
+  assert.equal(blocks.find(b => b.title === 'Plan').children[0].title, fixtureText('Exact match'));
 }));
 
 test('native journal renders date headings immediately after applying a template', () => withHost(async fixture => {
@@ -116,9 +116,12 @@ test('native journal renders date headings immediately after applying a template
   await type('/');
   await type('template');
   await key('Return');
+  // Opening the picker starts a separate worker request for templates.
+  const weekInPicker = async () =>
+    (await send('tree', { visible: true, target: { text: 'Week' } })).nodes.length === 2;
+  await waitFor('the template in the picker', 5000, weekInPicker);
   await type('Week');
-  await waitFor('the template in the picker', 5000, async () =>
-    (await send('tree', { visible: true, target: { text: 'Week' } })).nodes.length === 2);
+  await waitFor('the matching template', 5000, weekInPicker);
   await key('Return');
   const titles = await waitFor('both inserted dates', 5000, async () => {
     const blocks = (await state()).journals[0].blocks;
@@ -164,7 +167,7 @@ async function taskTags(invoke) {
 
 test('native page title shows tag choices immediately after a space and #', () => withHost(async fixture => {
   const { state, input, type, key, visible, waitText, op, invoke } = await editor(fixture);
-  const title = 'Reading notes';
+  const title = fixtureText('Reading notes');
   await op('create-page', title, { map: [] });
   await input('navigate', { path: '/page/' + encodeURIComponent(title) });
   const page = await waitFor('the new page', 5000, async () => (await state()).page);

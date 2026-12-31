@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Daemon_client
 
 let () =
@@ -1037,10 +1039,10 @@ let check_dispose_releases_graph_pin_without_shutdown () =
       let _, _, shutdowns, _, _ = fake_counts daemon in
       if shutdowns <> 0 then failwith "dispose sent an explicit shutdown")
 
-let check_asset_restore () =
+let check_asset_restore file =
   let root = Filename.temp_file "graph-assets" "" in
   Sys.remove root;
-  let file = "中+😀.bin" and payload = "\000\128\255" in
+  let payload = "\000\128\255" in
   let paths = ["a/" ^ file; "b/" ^ file] in
   Fun.protect ~finally:(fun () ->
     List.iter (fun path -> Sys.remove (Filename.concat root path)) paths;
@@ -1142,7 +1144,7 @@ let () =
   check_local_graph_gone_detaches_cached_runtime "";
   check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();
-  check_asset_restore ();
+  List.iter check_asset_restore [(U.han ^ "+😀.bin"); (U.rare_nfd_emoji ^ ".bin"); (U.rtl_spaced ^ " " ^ U.devanagari ^ " " ^ U.un_flag ^ ".bin")];
   check_import_registration_gate ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";

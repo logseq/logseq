@@ -1967,11 +1967,15 @@ let () =
       expect_bool "search tag bare include-hidden" true
         bare.Search.include_hidden);
 
-  test "CLI parity parse rejects missing entity selector values" (fun () ->
+  test "CLI parity parse rejects missing entity selector and block input values"
+    (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
       let reject args =
         expect_parse_error_code args ":invalid-options" (argv args)
       in
+      reject "upsert block --blocks-file";
+      reject "upsert block --blocks";
+      reject "upsert block --content";
       reject "upsert block --id --content X --dry-run";
       reject "upsert task --id --content X --status todo";
       reject "upsert block --target-id --target-page Home --content X";
@@ -4396,9 +4400,15 @@ let () =
         (Add.build_add_block_action
            {
              base_opts with
+             content = None;
              blocks_markdown = Some "[\"Block\"]";
              tags_edn = Some "[\"Project\"]";
            }
+           Vec.empty
+           (Cli_primitive.create_repo ("demo" ^ suffix)));
+      expect_error_code "conflicting block input sources" "invalid-options"
+        (Add.build_add_block_action
+           { base_opts with blocks_file = Some "/nonexistent/blocks.md" }
            Vec.empty
            (Cli_primitive.create_repo ("demo" ^ suffix)));
       expect_error_code "invalid status" "invalid-options"
@@ -5773,6 +5783,12 @@ let () =
         |];
       expect_parse_error_code "missing backup src" ":invalid-options"
         [| "graph"; "backup"; "restore"; "--dst"; ("demo" ^ suffix) |];
+      expect_parse_error_code "backup --name trailing" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--graph"; ("demo" ^ suffix); "--name" |];
+      expect_parse_error_code "backup --name before output" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--name"; "--output"; "json" |];
+      expect_parse_error_code "backup --name after value" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--name"; ("nightly" ^ suffix); "--name" |];
       expect_parse_error_code "bad sync config key" ":invalid-options"
         [| "sync"; "config"; "get"; "--key"; "graph" |]);
 

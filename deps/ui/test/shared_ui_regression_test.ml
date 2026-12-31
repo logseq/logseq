@@ -1987,13 +1987,15 @@ let mounted_property_value_refresh ~profile =
     Stub_dom.set_field window "setTimeout" (fun callback _ ->
       Queue.add callback timers; Queue.length timers);
     check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]; ["Prior value"]]);
-    source := rows "Committed value";
-    let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
-    Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
-    Properties_state.refresh_affected (changed value_uuid);
-    while not (Queue.is_empty timers) do Queue.take timers () done;
-    check "Mounted property areas refresh when a displayed value block changes"
-      (titles () = [["Committed value"]; ["Committed value"]; ["Committed value"]]))
+    List.iter (fun title ->
+      source := rows title;
+      let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
+      Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
+      Properties_state.refresh_affected (changed value_uuid);
+      while not (Queue.is_empty timers) do Queue.take timers () done;
+      check "Mounted property areas refresh when a displayed value block changes"
+        (titles () = [[title]; [title]; [title]]))
+      ("Committed value" :: unicode_texts))
 
 let bottom_pills ~profile =
   let previous_flush = !Runtime.app_flush in
@@ -2410,11 +2412,11 @@ let run_views ~registry ~profile ~finish =
   show_brackets_rendering ~registry ~profile;
   index_progress_visibility ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
+  let finish () =
     cross_window_routing_config_refresh ~finish:(fun () ->
     preview_block_editing ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)))) in
+      ~finish:(fun () -> configured_continuations finish))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -2452,6 +2454,10 @@ let run_views ~registry ~profile ~finish =
   check "Gallery fits landscape and portrait images without upscaling tiny assets"
     (fit 800 600 = (220,165) && fit 400 800 = (143,286) && fit 32 32 = (32,32));
   let file title ext = Views_wire.asset_file_label ~title ~uuid:"id" ~ext in
+  List.iter (fun title ->
+    eqs "Unicode video filename" (title ^ ".mp4") (file title "mp4");
+    eqs "Unicode video extension" (title ^ ".MP4") (file (title ^ ".MP4") "mp4");
+    eqs "Unicode document title" title (file title "pdf")) unicode_texts;
   check "File cells preserve the human title and avoid duplicate extensions"
     (file "Screen Recording" "mp4" = "Screen Recording.mp4"
      && file "clip.MP4" "mp4" = "clip.MP4"

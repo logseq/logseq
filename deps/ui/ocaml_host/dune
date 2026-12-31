@@ -43,7 +43,7 @@
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -ldwmapi -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -Wl,-fixup_chains -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox -cclib -framework -cclib WebKit';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2 gio-2.0) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -ldwmapi -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (target host_video_flags.sexp)
@@ -117,7 +117,7 @@
 (test
  (name host_platform_test)
  (modules host_platform_test)
- (libraries logseq_ocaml_host_platform)
+ (libraries unicode_samples logseq_ocaml_host_platform)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (library
@@ -143,13 +143,26 @@
   (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
    %{dep:capture_listener.c} -o %{target})))
 
+(library
+ (name logseq_cli_install)
+ (wrapped false)
+ (modules cli_install)
+ (libraries unix)
+ (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
+
+(test
+ (name cli_install_test)
+ (modules cli_install_test)
+ (libraries logseq_cli_install unix)
+ (enabled_if (or (= %{system} macosx) (= %{system} linux))))
+
 (executable
  (name logseq_native)
  (modules logseq_native theme_scene settings_window capture_service capture_login
    host_deep_link host_quick_capture pane_driver_host)
  (libraries core_sidebar_native mtime.clock.os tgls.tgl3 ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
    core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
-   logseq_native_code_loader
+   logseq_native_code_loader logseq_cli_install
    lui
    lui.store
    lui.scene
@@ -194,7 +207,7 @@
 (test
  (name host_export_svg_test)
  (modules host_export_svg_test)
- (libraries logseq_ui_native
+ (libraries unicode_samples logseq_ui_native
    logseq_native_host_services logseq_native_entry))
 
 (test
@@ -227,7 +240,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_desktop_server_test.exe}))
- (libraries logseq_ui_native mcp-kit str unix threads.posix yojson))
+ (libraries unicode_samples logseq_ui_native mcp-kit str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)

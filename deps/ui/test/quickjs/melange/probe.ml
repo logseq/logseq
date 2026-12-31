@@ -78,14 +78,16 @@ let run key path exercise =
       Printf.printf "PASS %s\n%!" key)
 
 let () =
-  run "navigation" Sys.argv.(3) (fun expect press ->
-    expect ["Search "; "Shortcut"; "one"; ""];
-    press ~args:(Json.Object ["id", Json.String "two"]) "Shortcut";
-    expect ["Search "; "Shortcut"; "two"; ""];
-    press ~args:(Json.Object ["value", Json.String "中😀"]) "Search ";
-    expect ["Search 中😀"; "Shortcut"; "two"; "中😀"];
-    press ~args:(Json.Object ["id", Json.String "one"; "targetId", Json.String "two"]) "中😀";
-    expect ["Search one to two"; "Shortcut"; "two"; "one to two"]);
+  List.iter (fun query ->
+    run "navigation" Sys.argv.(3) (fun expect press ->
+      expect ["Search "; "Shortcut"; "one"; ""];
+      press ~args:(Json.Object ["id", Json.String "two"]) "Shortcut";
+      expect ["Search "; "Shortcut"; "two"; ""];
+      press ~args:(Json.Object ["value", Json.String query]) "Search ";
+      expect ["Search " ^ query; "Shortcut"; "two"; query];
+      press ~args:(Json.Object ["id", Json.String "one"; "targetId", Json.String "two"]) query;
+      expect ["Search one to two"; "Shortcut"; "two"; "one to two"]))
+    [Unicode_samples.han_grin; Unicode_samples.mixed];
   run "layout" Sys.argv.(1) (fun expect press ->
     let check panes = expect ("Split right" :: "Split down" :: panes) in
     check ["Pane 2"; "Minimize"];

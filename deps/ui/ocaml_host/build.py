@@ -2,6 +2,8 @@
 """Build the experimental self-drawn OCaml desktop application."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -367,8 +369,51 @@ def windows_webp_dir():
     return sdk
 
 
-def dune_build(project, targets, environment, build_dir):
+CLI_RUNTIME_FILES = (
+    "logseq-cli.js",
+    "db-worker-node.js",
+    "db-worker-node-assets.json",
+)
+CLI_SKILL = Path(".agents/skills/logseq-cli/SKILL.md")
+
+
+def cli_runtime_files(source):
+    source = Path(source)
+    if not source.is_dir():
+        raise ValueError(f"CLI runtime directory does not exist: {source}")
+    for relative in CLI_RUNTIME_FILES:
+        path = source / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"CLI runtime is missing required file: {relative}")
+    manifest_path = source / "db-worker-node-assets.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid CLI runtime asset manifest: {error}") from error
+    if manifest != {"assets": []}:
+        raise ValueError('CLI runtime asset manifest must be {"assets": []}')
+    if (ROOT / CLI_SKILL).is_symlink() or not (ROOT / CLI_SKILL).is_file():
+        raise ValueError(f"Missing CLI skill from checkout: {CLI_SKILL.as_posix()}")
+    return (*CLI_RUNTIME_FILES, CLI_SKILL.as_posix())
+
+
+def stage_cli_runtime(source, destination):
+    source = Path(source)
+    destination = Path(destination)
+    cli_runtime_files(source)
+    destination.mkdir(parents=True, exist_ok=False)
+    for relative in CLI_RUNTIME_FILES:
+        shutil.copy2(source / relative, destination / relative)
+    skill = destination / CLI_SKILL
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / CLI_SKILL, skill)
+    return destination
+
+
+def dune_build(project, targets, environment, build_dir, jobs=None):
     arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
+    if jobs is not None:
+        arguments.extend(["-j", str(jobs)])
     if build_dir is not None:
         arguments.extend(["--build-dir", build_dir])
     run(*arguments, *targets, cwd=project, env=environment)
@@ -416,11 +461,72 @@ def generate_build_metadata(environment):
         env=environment)
 
 
-def build(output, lui_source=None, build_root=None, identity=None, extra_host_targets=()):
+def build_targets(build_root, environment, host_target, extra_host_targets, parallel):
+    worker_environment = environment.copy()
+
+    def worker():
+        # Leave capacity for the host while the SQLite amalgamation compiles.
+        return dune_build(ROOT / "deps/db-worker", ["bin/main.exe"], worker_environment,
+                          build_root / "db" if build_root is not None else None,
+                          jobs=2 if parallel else None)
+
+    def host():
+        if sys.platform == "darwin":
+            environment["LOGSEQ_MACOS_FONTS"] = "resources"
+        originals = materialize_windows_symlink_placeholders()
+        try:
+            return dune_build(HERE.parent, [host_target, *extra_host_targets], environment,
+                              build_root / "ui" if build_root is not None else None)
+        finally:
+            restore_windows_symlink_placeholders(originals)
+
+    if not parallel:
+        return worker(), host()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(worker)
+        host_build = host()
+        return pending.result(), host_build
+
+
+@contextmanager
+def lui_sdk(lui_source, environment, build_root, workspace):
+    if workspace:
+        if lui_source is None:
+            raise ValueError("--workspace-lui requires --lui-source")
+        if not (lui_source / "platform/native/lui_host/dune").is_file():
+            raise ValueError(f"Missing native LUI library in {lui_source}")
+        # Dune schedules just the native LUI dependencies alongside the host.
+        link = HERE.parent / "release-lui"
+        link.symlink_to(lui_source, target_is_directory=True)
+        try:
+            yield
+        finally:
+            link.unlink()
+        return
+
+    if lui_source is not None:
+        lui_build = dune_build(lui_source, ["lui.install"], environment,
+                               build_root / "lui" if build_root is not None else None)
+        libraries = lui_build / "install/default/lib"
+        environment["OCAMLPATH"] = str(libraries) + (
+            os.pathsep + environment["OCAMLPATH"] if environment.get("OCAMLPATH") else "")
+    host_library = run("opam", "exec", "--", "ocamlfind", "query", "lui.host",
+                       env=environment, stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(host_library)
+    if lui_source is not None and not (libraries / "lui/host").samefile(host_library):
+        raise RuntimeError(f"Expected lui.host from {libraries}, found {host_library}")
+    yield
+
+
+def build(output, lui_source=None, build_root=None, identity=None, extra_host_targets=(), parallel=False,
+          workspace_lui=False, cli_runtime=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
     if identity and sys.platform != "darwin":
         raise ValueError("A code signing identity is supported only on macOS")
+    if cli_runtime is not None:
+        cli_runtime = Path(cli_runtime)
+        cli_runtime_files(cli_runtime)
     windows = sys.platform == "win32"
     if build_root is not None:
         build_root = build_root.resolve()
@@ -437,28 +543,13 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
         build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
     generate_build_metadata(build_environment)
     if lui_source is not None:
-        lui_source = lui_source.resolve()
-        lui_build = dune_build(lui_source, ["lui.install"], build_environment,
-                               build_root / "lui" if build_root is not None else None)
-        libraries = lui_build / "install/default/lib"
-        build_environment["OCAMLPATH"] = str(libraries) + (
-            os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
-    host_library = run("opam", "exec", "--", "ocamlfind", "query", "lui.host",
-                       env=build_environment, stdout=subprocess.PIPE, text=True).stdout.strip()
-    print(host_library)
-    if lui_source is not None and not (libraries / "lui/host").samefile(host_library):
-        raise RuntimeError(f"Expected lui.host from {libraries}, found {host_library}")
-    worker_build = dune_build(ROOT / "deps/db-worker", ["bin/main.exe"], build_environment,
-                              build_root / "db" if build_root is not None else None)
+        lui_source = lui_source.resolve(strict=True)
     host_target = "ocaml_host/logseq_native.so" if sys.platform == "darwin" else "ocaml_host/logseq_native.exe"
-    if sys.platform == "darwin":
-        build_environment["LOGSEQ_MACOS_FONTS"] = "resources"
-    symlink_originals = materialize_windows_symlink_placeholders()
-    try:
-        host_build = dune_build(HERE.parent, [host_target, *extra_host_targets], build_environment,
-                                build_root / "ui" if build_root is not None else None)
-    finally:
-        restore_windows_symlink_placeholders(symlink_originals)
+    with lui_sdk(lui_source, build_environment, build_root, workspace_lui):
+        worker_build, host_build = build_targets(
+            build_root, build_environment, host_target, extra_host_targets, parallel)
+        if workspace_lui and not (host_build / "default/release-lui/platform/native/lui_host/lui_host.cmxa").is_file():
+            raise RuntimeError("The native host did not build the workspace LUI library")
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / ("LogseqNative.app" if sys.platform == "darwin" else "logseq-native")
@@ -504,6 +595,8 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
         for source, name in [(HERE.parent / "assets/fonts", "fonts"),
                              (ROOT / "resources/img", "img"), (ROOT / "resources/dicts", "dicts")]:
             shutil.copytree(source, resources / name)
+        if cli_runtime is not None:
+            stage_cli_runtime(cli_runtime, resources / "cli")
         info = {"backend": "experimental-ocaml-native", "experimental": True,
                 "database": "native-sqlite",
                 "window_runtime": "SDL3",
@@ -632,9 +725,14 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
+    parser.add_argument("--workspace-lui", action="store_true",
+                        help="Compile the supplied LUI checkout as part of the native host workspace")
     parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
+    parser.add_argument("--parallel", action="store_true", help="Build the database worker and host concurrently")
     parser.add_argument("--host-target", action="append", default=[],
                         help="Build an additional UI target in the native host invocation")
+    parser.add_argument("--cli-runtime", type=Path,
+                        help="Stage the portable CLI runtime directory into Resources/cli")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
     parser.add_argument("--identity", default=os.environ.get("LOGSEQ_MACOS_SIGNING_IDENTITY"),
                         help="macOS signing identity (defaults to LOGSEQ_MACOS_SIGNING_IDENTITY)")
@@ -645,7 +743,8 @@ def main():
         print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
         return
     build(options.output, options.lui_source, options.build_root, identity=options.identity,
-          extra_host_targets=options.host_target)
+          extra_host_targets=options.host_target, parallel=options.parallel, workspace_lui=options.workspace_lui,
+          cli_runtime=options.cli_runtime)
 
 
 if __name__ == "__main__":

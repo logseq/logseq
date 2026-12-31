@@ -16,4 +16,4 @@
  (name probe)
  (modules probe)
  (modes native)
- (libraries logseq_plugin_quickjs logseq_ui_shared logseq_ui_contracts unix))
+ (libraries unicode_samples logseq_plugin_quickjs logseq_ui_shared logseq_ui_contracts unix))

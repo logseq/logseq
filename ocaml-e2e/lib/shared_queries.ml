@@ -2,8 +2,8 @@
 
 open Fest.Promise
 
-let keyword = "orchard"
-let matching_block = "Map the orchard"
+let keyword = Const.name "orchard"
+let matching_block = "Map the " ^ keyword
 
 let create_query (d : E2e_driver.t) blocks =
   let* () = d.new_page () in
@@ -12,7 +12,7 @@ let create_query (d : E2e_driver.t) blocks =
   d.add_query_text_filter keyword
 
 let query_updates_after_block_edit (d : E2e_driver.t) =
-  let candidate = "Sketch the layout" in
+  let candidate = Const.text "Sketch the layout" in
   let* () = create_query d [ matching_block; candidate ] in
   let* () = d.wait_for_query_results ~view:Table [matching_block] in
   let* () = d.open_block ~block_text:candidate in

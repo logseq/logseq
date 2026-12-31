@@ -187,6 +187,11 @@ let invalid_options (opts : opts) =
     nonempty opts.blocks_markdown || Option.is_some opts.blocks_file
   in
   let has_metadata = nonempty opts.tags_edn || nonempty opts.properties_edn in
+  let input_sources =
+    Vec.filter Option.is_some
+      (Vec.of_array [| opts.content; opts.blocks_markdown; opts.blocks_file |])
+  in
+  let multiple_input_sources = Vec.length input_sources > 1 in
   let invalid_target_uuid =
     match opts.target_uuid with
     | Some uuid -> not (Cli_primitive.is_uuid_string uuid)
@@ -206,6 +211,8 @@ let invalid_options (opts : opts) =
   | _, _, _ when has_blocks && has_metadata ->
       Some
         "tags and properties cannot be combined with --blocks or --blocks-file"
+  | _, _, _ when multiple_input_sources ->
+      Some "only one of --content, --blocks, or --blocks-file is allowed"
   | _ -> None
 
 module Node_crypto = struct
@@ -235,7 +242,10 @@ let read_blocks (opts : opts) args =
   | Some text, _, _ -> Ok (Vec.empty, Some text)
   | None, Some path, _ -> (
       try Ok (Vec.empty, Some (read_file path))
-      with exn -> Error (Error.make Error.Invalid_blocks (path ^ ": " ^ Printexc.to_string exn)))
+      with Cli_unix.Cli_unix_error (_, _, detail) ->
+        Error
+          (Error.make Error.Invalid_blocks
+             ("cannot read blocks file \"" ^ path ^ "\": " ^ detail)))
   | None, None, Some content when content <> "" ->
       Ok (Vec.singleton (Block.make ~title:content ()), None)
   | None, None, _ when not (Vec.is_empty args) ->

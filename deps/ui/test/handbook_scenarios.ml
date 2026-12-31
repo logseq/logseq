@@ -40,6 +40,7 @@ let html_scenarios ~check =
     ["&#91;&#91;page&#93;&#93; &#40;block&#41;","[[page]] (block)";
      "&#x4E2D;&#25991; &#X1F600;",{js|中文 😀|js};
      "&#128512; &#x10FFFF;",{js|😀 􏿿|js};
+     "&#x20bb7;e&#x301;&#x1f469;&#x1f3fd;&#x200d;&#x1f4bb;",U.rare_nfd_emoji;
      "&#00000000000000000065;","A";
      "&lt;&gt;&amp;&quot;&apos;&nbsp;",{js|<>&"' |js};
      "&amp;#91; &#91;","&#91; [";
@@ -94,7 +95,7 @@ let run ~check =
   List.iter (fun query ->
     check ("Handbook finds prose, features and shortcuts: " ^ query)
       (match keys (Handbook_data.search catalog query) with "1.start/_1.first_topic"::_ -> true | _ -> false))
-    ["one bold";"introduction";"#card";"flashcards";
+    [U.chinese; U.cafe_nfd; "one bold";"introduction";"#card";"flashcards";
      "Mod+Shift+P";"cmd-shift-p";"Ctrl+Shift+P";"Shift+Ctrl+P";{js|⇧⌘P|js};{js|⌘ ⇧ P|js}];
   check "Handbook excludes markup and respects a category filter"
     (Handbook_data.search catalog "<strong>"=[] &&

@@ -1187,6 +1187,16 @@ type prepared_import =
   | Prepared_edn_data of Melange_edn_melange.any
   | Prepared_sqlite_path of Cli_primitive.path
 
+let prepare_sqlite_input input input_path =
+  try
+    Cli_unix.access input_path (Vec.of_array [| Cli_unix.R_OK |]);
+    if (Cli_unix.stat input_path).Cli_unix.st_size = 0 then
+      Error (Error.invalid_options ("graph import --input is empty: " ^ input))
+    else Ok (Prepared_sqlite_path input_path)
+  with Cli_unix.Cli_unix_error _ ->
+    Error
+      (Error.invalid_options ("graph import --input is not readable: " ^ input))
+
 let execute_graph_import mode graph repo opts config =
   let open Cli_effect in
   let new_graph = not (graph_exists config graph) in
@@ -1205,7 +1215,7 @@ let execute_graph_import mode graph repo opts config =
                (Error.invalid_options
                   ("graph import --input is a directory, not a SQLite file: "
                   ^ opts.input)))
-        else pure (Ok (Prepared_sqlite_path input_path))
+        else pure (prepare_sqlite_input opts.input input_path)
     | Import_edn ->
         Cli_effect.map
           (Result.map (fun data -> Prepared_edn_data data))
