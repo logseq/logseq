@@ -90,15 +90,18 @@ let read_file = Cli_unix.read_text_file
 let read_config_file path =
   if not (Cli_unix.file_exists path) then Ok None
   else
-    let content = read_file path in
-    if String.trim content = "" then Ok None
-    else
-      try Ok (Some (Edn_util.of_edn_string content |> value_of_edn))
-      with exn ->
-        Error
-          (Error.make Error.Invalid_config
-             ("invalid config file: " ^ path ^ " (" ^ Printexc.to_string exn
-            ^ ")"))
+    match read_file path with
+    | exception Cli_unix.Cli_unix_error _ ->
+        Error (Error.make Error.Invalid_config ("invalid config file: " ^ path))
+    | content -> (
+        if String.trim content = "" then Ok None
+        else
+          try Ok (Some (Edn_util.of_edn_string content |> value_of_edn))
+          with exn ->
+            Error
+              (Error.make Error.Invalid_config
+                 ("invalid config file: " ^ path ^ " (" ^ Printexc.to_string exn
+                ^ ")")))
 
 let invalid_config message = Error.make Error.Invalid_config message
 
@@ -304,9 +307,7 @@ let read_output_format_file ~defaults ~env_config ~globals =
   let _initial_root_dir, config_path =
     resolve_paths ~defaults ~env_config ~globals
   in
-  let raw_file_config =
-    try read_config_file config_path with Cli_unix.Cli_unix_error _ -> Ok None
-  in
+  let raw_file_config = read_config_file config_path in
   match raw_file_config with
   | Error _ -> None
   | Ok raw_file_config -> (

@@ -1280,6 +1280,39 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
+  test "CLI parity directory config reports invalid-config" (fun () ->
+      let root = temp_dir "logseq-cli-config-directory-" in
+      let cfg_path = Node.Path.join [| root; "cli.edn" |] in
+      try
+        mkdir_p cfg_path;
+        let result =
+          effect_result "resolve directory config"
+            (Cli_config.resolve ~defaults:(Cli_config.defaults ())
+               ~env:(env_from_pairs [||])
+               (Global_opts.create ~config_path:cfg_path ()))
+        in
+        (match result with
+        | Ok _ -> fail_test "directory config: expected Error"
+        | Error err ->
+            expect_equal "directory config code" "invalid-config"
+              (Error.code_to_string err.Error.code);
+            expect_equal "directory config message"
+              ("invalid config file: " ^ cfg_path)
+              err.Error.message;
+            expect_named_not_contains "directory config raw exception"
+              err.Error.message "EISDIR");
+        let parse_mode =
+          Cli_config.output_format_for_parse_error
+            ~defaults:(Cli_config.defaults ()) ~env:(env_from_pairs [||])
+            ~globals:(Global_opts.create ~config_path:cfg_path ())
+        in
+        expect_equal "directory config parse fallback" "human"
+          (mode_text parse_mode);
+        remove_tree root
+      with exn ->
+        remove_tree root;
+        fail_test (Printexc.to_string exn));
+
   test "CLI parity config path follows root-dir unless explicitly set"
     (fun () ->
       let root = temp_dir "logseq-cli-parity-config-path-" in
