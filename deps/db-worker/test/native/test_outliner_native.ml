@@ -5694,8 +5694,130 @@ let test_cut_paste_restores_asset_identity () =
          && Option.map uuid_of (Ldb.ref_ent link "block/link") = Some uuid)
   | _ -> failwith "expected the original asset and one link"
 
+let paste_outline text =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:
+      [ { page = { default_page with pg_title = Some "target" };
+          blocks = [ { default_block with b_title = Some "anchor" } ] } ]
+    () in
+  let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let repo = "paste-outline" in
+  Worker_state.set_datascript_conn repo conn;
+  let blocks =
+    Fun.protect ~finally:(fun () -> Worker_state.drop_datascript_conn repo)
+      (fun () ->
+        match await (Dispatcher.invoke "thread-api/paste-extract-blocks"
+          [ Wire.String repo; Wire.String text; Wire.String (uuid_of anchor) ]) with
+        | Wire.Array blocks -> blocks
+        | _ -> Alcotest.fail "Expected extracted blocks")
+  in
+  let opts = Wire.Map
+    [ Wire.Keyword "sibling?", Wire.Bool true
+    ; Wire.Keyword "keep-uuid?", Wire.Bool true
+    ; Wire.Keyword "outliner-op", Wire.Keyword "paste"
+    ; Wire.Keyword "outliner-real-op", Wire.Keyword "paste-text" ] in
+  apply_ops conn [Wire.Array [Wire.Keyword "insert-blocks";
+    Wire.Array [Wire.Array blocks; Wire.Uuid (uuid_of anchor); opts]]];
+  let saved = Array.of_list blocks |> Array.map (fun block ->
+    let id = Wire.get_exn "block/uuid" block |> Wire.as_uuid |> Option.get in
+    entity_by_uuid_exn conn id) in
+  conn, anchor, saved
+
+let test_paste_bold_outline_backlinks () =
+  let outline link =
+    [ None, "**Content**"
+    ; Some 0, "**What is a " ^ link ^ "?**"
+    ; Some 1, "A " ^ link ^ " is a file."
+    ; Some 0, "**Why keep a " ^ link ^ "?**"
+    ; Some 3, "To track releases."
+    ; Some 0, "**Who needs a " ^ link ^ "?**"
+    ; Some 5, "People do." ]
+  in
+  let text =
+    outline "[[changelog]]"
+    |> List.map (fun (parent, title) ->
+        let indent = match parent with None -> 4 | Some 0 -> 8 | Some _ -> 12 in
+        String.make indent ' ' ^ "- " ^ title)
+    |> String.concat "\n"
+  in
+  let conn, anchor, saved = paste_outline text in
+  let db = db_of conn in
+  check "one changelog page" (page_count db "changelog" = 1);
+  check "no emphasis in page name" (page_count db "changelog**" = 0);
+  let uuid = uuid_of (Option.get (Ldb.get_page db (String "changelog"))) in
+  let expected = outline (Page_ref.to_page_ref uuid) in
+  Alcotest.(check int) "outline size" (List.length expected) (Array.length saved);
+  List.iteri (fun i (parent, title) ->
+    let block = saved.(i) in
+    Alcotest.(check (option string)) "stored title" (Some title) (ent_title block);
+    Alcotest.(check (list string)) "backlink target"
+      (if List.mem i [1; 2; 3; 5] then [uuid] else []) (ref_uuid_set block);
+    Option.iter (fun p ->
+      check "outline parent" (Ldb.ref_ids block "block/parent" = [saved.(p).id])) parent)
+    expected;
+  let copied = copied_blocks_for db saved.(0) true in
+  paste_copied_tree_bang conn copied anchor
+    { Outliner_core.default_insert_opts with keep_uuid = false };
+  let db = db_of conn in
+  check "copy reuses the original page" (page_count db "changelog" = 1);
+  let page = entity_by_uuid_exn conn uuid in
+  Alcotest.(check int) "four original and four copied backlinks" 8
+    (List.length (Ldb.ref_ents page "block/_refs"))
+
+let test_seeded_outline_roundtrip () =
+  for seed = 1 to 64 do
+    let rng = Random.State.make [|seed|] in
+    let pick = Random.State.int rng in
+    let depth = ref 0 in
+    let rows = List.init (5 + pick 12) (fun i ->
+      depth := if i < 3 then i else 1 + pick (min 5 (!depth + 1));
+      let marker = [|""; "**"; "*"; "~~"; "=="|].(pick 5) in
+      let name = [|"changelog"; "release notes"; "更新"|].(pick 3) in
+      !depth, marker, name)
+    in
+    let title marker link = marker ^ "See " ^ link ^ marker in
+    let lines = List.map (fun (d, marker, name) ->
+      String.make (4 * d) ' ' ^ "- " ^ title marker ("[[" ^ name ^ "]]")) rows in
+    let text = String.concat "\n" (lines @ ["    - ```text\n      [[literal]]\n      ```"]) in
+    let conn, anchor, saved = paste_outline text in
+    let label = Printf.sprintf "seed %d" seed in
+    Alcotest.(check int) label (List.length rows + 1) (Array.length saved);
+    let root = saved.(0) in
+    paste_copied_tree_bang conn (copied_blocks_for (db_of conn) root true) anchor
+      { Outliner_core.default_insert_opts with keep_uuid = false };
+    let storage = Datascript.memory_storage () in
+    ignore (Datascript.store ~storage (db_of conn));
+    let restored = Option.get (Datascript.restore_conn storage) in
+    let db = db_of restored in
+    let expected = List.map (fun (d, marker, name) ->
+      let uuid = uuid_of (Option.get (Ldb.get_page db (String name))) in
+      d, title marker (Page_ref.to_page_ref uuid), [uuid]) rows
+      @ [1, "[[literal]]", []] in
+    let rec flatten d block =
+      let title = Option.get (ent_title block) in
+      if title = "[[literal]]" then (
+        check label (Ldb.value block "logseq.property.node/display-type" = Some (Keyword "code"));
+        check label (Ldb.value block "logseq.property.code/lang" = Some (String "text")));
+      let pages = Ldb.ref_ents block "block/refs"
+        |> List.filter (fun e -> Ldb.ident_of e = None)
+        |> List.map uuid_of in
+      (d, title, pages) ::
+      List.concat_map (flatten (d + 1)) (Ldb.sort_by_order (Ldb.ref_ents block "block/_parent"))
+    in
+    let parent = Option.get (Ldb.ref_ent (entity_by_uuid_exn restored (uuid_of anchor)) "block/parent") in
+    let roots = Ldb.ref_ents parent "block/_parent"
+      |> List.filter (fun b -> uuid_of b <> uuid_of anchor) in
+    Alcotest.(check int) label 2 (List.length roots);
+    List.iter (fun b ->
+      Alcotest.(check (list (triple int string (list string)))) label expected (flatten 0 b))
+      roots;
+    Alcotest.(check int) label 0 (page_count db "literal")
+  done
+
 let copy_paste_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
+  [ Alcotest.test_case "paste-bold-outline-backlinks" `Quick test_paste_bold_outline_backlinks;
+    Alcotest.test_case "seeded-outline-roundtrip" `Quick test_seeded_outline_roundtrip;
+    Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
     Alcotest.test_case "copy-paste-with-keep-uuid-false-duplicates-nested-tree" `Quick test_copy_paste_with_keep_uuid_false_duplicates_nested_tree;
     Alcotest.test_case "copy-paste-into-copied-tree-clones" `Quick test_copy_paste_into_copied_tree_clones;

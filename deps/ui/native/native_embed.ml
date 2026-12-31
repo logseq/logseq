@@ -530,6 +530,8 @@ let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
 let start_plugins =
   plugin_startup ~graph_ready:(fun () -> (Runtime.model ()).Model.repo <> None)
     (fun () ->
+      (* Same boot-frozen gate as Plugin_host.setup: the preference only
+         takes effect after a restart. *)
       if Settings_state.plugin_system_boot () then
         ignore (Ui_task.catch
           (Ui_task.bind (Plugin_packages.autoload ()) (fun _ ->
