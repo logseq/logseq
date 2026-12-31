@@ -2059,6 +2059,63 @@ let () =
       reject "remove page --id --page Home";
       reject "remove block --uuid --id 1");
 
+  test "CLI parity parse rejects missing show selector operands before stdin"
+    (fun () ->
+      let uuid = "00000000-0000-4000-8000-000000000001" in
+      let reject option argv =
+        let label = String.concat " " (Array.to_list argv) in
+        match Cli_parse.parse (Vec.of_array argv) with
+        | Error err ->
+            expect_error_code (label ^ " code") "invalid-options" (Error err);
+            expect_named_contains (label ^ " message") err.Error.message
+              ("--" ^ option ^ " requires a value")
+        | Ok _ -> fail_test (label ^ ": expected missing selector error")
+      in
+      List.iter
+        (fun (option, argv) -> reject option argv)
+        [
+          ("page", [| "show"; "--page" |]);
+          ("uuid", [| "show"; "--uuid" |]);
+          ("page", [| "show"; "--page"; "--uuid"; uuid |]);
+          ("uuid", [| "show"; "--uuid"; "--page"; "Home" |]);
+          ("page", [| "show"; "--page"; "--id"; "42" |]);
+          ("uuid", [| "show"; "--uuid"; "--id"; "42" |]);
+        ];
+      let parse_with_reader calls argv =
+        Cli_parse.parse
+          ~stdin_reader:(fun () ->
+            incr calls;
+            "42\n")
+          (Vec.of_array argv)
+      in
+      List.iter
+        (fun (option, argv) ->
+          let calls = ref 0 in
+          let label = String.concat " " (Array.to_list argv) in
+          match parse_with_reader calls argv with
+          | Error err ->
+              expect_error_code (label ^ " code") "invalid-options" (Error err);
+              expect_named_contains (label ^ " message") err.Error.message
+                ("--" ^ option ^ " requires a value");
+              expect_int (label ^ " reads") 0 !calls
+          | Ok _ -> fail_test (label ^ ": expected missing selector error"))
+        [
+          ("page", [| "show"; "--page"; "--id" |]);
+          ("uuid", [| "show"; "--uuid"; "--id" |]);
+        ];
+      let calls = ref 0 in
+      match parse_with_reader calls [| "show"; "--id" |] with
+      | Ok { command = Cli_request.Show (Show.Parsed_show opts); _ } ->
+          expect_int "bare id stdin reads" 1 !calls;
+          expect_equal "bare id stdin value" "42\n"
+            (expect_some "bare id stdin" opts.stdin_id)
+      | Ok _ ->
+          fail_test "expected show request";
+          assert false
+      | Error err ->
+          fail_test ("bare id stdin: " ^ err.Error.message);
+          assert false);
+
   test "CLI parity parse preserves selector controls" (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
       let preserve args = ignore (expect_parse_ok args (argv args)) in

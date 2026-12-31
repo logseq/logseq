@@ -528,12 +528,7 @@ let validate_list_common_values sort_values options =
                 (fun () ->
                   validate_csv_member_option "fields" sort_values options))))
 
-let validate_required_global_values options =
-  let required key =
-    match key with
-    | "graph" | "root-dir" | "config" | "timeout-ms" | "output" -> true
-    | _ -> false
-  in
+let validate_required_option_values required options =
   match
     Vec.find_map
       (function
@@ -544,6 +539,13 @@ let validate_required_global_values options =
   with
   | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
   | None -> Ok ()
+
+let validate_required_global_values options =
+  validate_required_option_values
+    (function
+      | "graph" | "root-dir" | "config" | "timeout-ms" | "output" -> true
+      | _ -> false)
+    options
 
 let validate_global_values options =
   Error.bind
@@ -723,7 +725,11 @@ let validate_option_values path options =
       else Ok ())
 
 let validate_entity_selector_values path options =
-  if
+  if path1 path "show" then
+    validate_required_option_values
+      (function "page" | "uuid" -> true | _ -> false)
+      options
+  else if
     Vec.length path > 0
     && (Vec.nth path 0 = "upsert" || Vec.nth path 0 = "remove")
     && not (path2 path "remove" "asset")
