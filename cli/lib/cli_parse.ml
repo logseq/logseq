@@ -917,6 +917,14 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
               }))
   | _ -> None
 
+let parsed_upsert_command_checked options kind =
+  try Ok (parsed_upsert_command options kind)
+  with Melange_edn_melange.Parse_error _ when kind = "property" ->
+    Error
+      (invalid_value "type"
+         (Option.value (option_value "type" options) ~default:"")
+         "Expected a property type")
+
 let parsed_list_command options = function
   | "page" ->
       Some
@@ -1186,15 +1194,7 @@ let parse ?stdin ?stdin_reader argv =
                   (Error.invalid_options
                      "Provide exactly one of --file or --stdin"))
     | [| "upsert"; kind |] -> (
-        let parsed =
-          try Ok (parsed_upsert_command options kind)
-          with Melange_edn_melange.Parse_error _ when kind = "property" ->
-            Error
-              (invalid_value "type"
-                 (Option.value (option_value "type" options) ~default:"")
-                 "Expected a property type")
-        in
-        match parsed with
+        match parsed_upsert_command_checked options kind with
         | Error err -> Error err
         | Ok (Some command) -> make [| "upsert"; kind |] command
         | Ok None ->
