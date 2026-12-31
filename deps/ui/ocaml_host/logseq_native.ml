@@ -1548,6 +1548,34 @@ let () =
             Toast.error (I18n.t "ui/save-changes-error"));
       window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
     end in
+  let cli_platform =
+    if Host_platform.is_macos then Cli_install.Macos
+    else if Sys.win32 then Cli_install.Windows
+    else Cli_install.Linux
+  in
+  let settings_cli_platform =
+    match cli_platform with
+    | Cli_install.Macos -> Settings_page.Macos
+    | Cli_install.Linux -> Settings_page.Linux
+    | Cli_install.Windows -> Settings_page.Windows
+  in
+  Settings_page.install_cli
+    {
+      Settings_page.platform = settings_cli_platform;
+      install =
+        (fun () ->
+          match Sys.getenv_opt "LOGSEQ_NATIVE_ASSET_DIR" with
+          | Some "" -> `Bundle_missing
+          | _ ->
+              let home =
+                match cli_platform with
+                | Cli_install.Windows -> Sys.getenv_opt "USERPROFILE"
+                | Cli_install.Macos | Cli_install.Linux -> Sys.getenv_opt "HOME"
+              in
+              Cli_install.install ~platform:cli_platform
+                { Cli_install.home = home;
+                  cli_dir = Platform_native.asset_path "cli" });
+    };
   let windows_caption = custom_titlebar && Sys.win32 in
   let caption_pixels = ref (0, 0, false) in
   if custom_titlebar then

@@ -100,5 +100,75 @@ class NativeBuildTest(unittest.TestCase):
                 restore.assert_called_once_with({"original": b"source"})
 
 
+class CliRuntimeStagingTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.checkout = self.root / "checkout"
+        skill = self.checkout / build.CLI_SKILL
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# skill\n", encoding="utf-8")
+        root = patch.object(build, "ROOT", self.checkout)
+        root.start()
+        self.addCleanup(root.stop)
+        self.source = self.root / "runtime with space"
+        self.source.mkdir()
+        (self.source / "logseq-cli.js").write_text("// cli\n", encoding="utf-8")
+        (self.source / "db-worker-node.js").write_text("// worker\n", encoding="utf-8")
+        (self.source / "db-worker-node-assets.json").write_text(
+            '{"assets": []}\n', encoding="utf-8")
+
+    def test_stages_flat_runtime_and_checkout_skill(self):
+        destination = self.root / "Resources/cli"
+        build.stage_cli_runtime(self.source, destination)
+        self.assertEqual((destination / "logseq-cli.js").read_text(), "// cli\n")
+        self.assertEqual((destination / "db-worker-node.js").read_text(), "// worker\n")
+        self.assertEqual((destination / "db-worker-node-assets.json").read_text(),
+                         '{"assets": []}\n')
+        self.assertEqual((destination / ".agents/skills/logseq-cli/SKILL.md").read_text(),
+                         "# skill\n")
+        self.assertEqual(sorted(p.relative_to(destination).as_posix() for p in destination.rglob("*") if p.is_file()),
+                         [".agents/skills/logseq-cli/SKILL.md", "db-worker-node-assets.json",
+                          "db-worker-node.js", "logseq-cli.js"])
+
+    def test_missing_required_inputs_fail_closed(self):
+        for relative in build.CLI_RUNTIME_FILES:
+            with self.subTest(relative=relative):
+                path = self.source / relative
+                content = path.read_bytes()
+                path.unlink()
+                destination = self.root / "Resources/cli"
+                try:
+                    with self.assertRaisesRegex(ValueError, "missing required file"):
+                        build.stage_cli_runtime(self.source, destination)
+                    self.assertFalse(destination.exists())
+                finally:
+                    path.write_bytes(content)
+        skill = self.checkout / build.CLI_SKILL
+        content = skill.read_bytes()
+        skill.unlink()
+        try:
+            with self.assertRaisesRegex(ValueError, "Missing CLI skill"):
+                build.stage_cli_runtime(self.source, self.root / "Resources/cli")
+            self.assertFalse((self.root / "Resources/cli").exists())
+        finally:
+            skill.write_bytes(content)
+
+    def test_nonempty_or_invalid_manifest_fails_closed(self):
+        manifest = self.source / "db-worker-node-assets.json"
+        for value in ('{"assets":["assets/data.bin"]}', '{"assets":[],"extra":1}', '[]', 'not json'):
+            with self.subTest(value=value):
+                manifest.write_text(value + "\n", encoding="utf-8")
+                destination = self.root / "Resources/cli"
+                with self.assertRaisesRegex(ValueError, "Invalid CLI runtime asset manifest|must be"):
+                    build.stage_cli_runtime(self.source, destination)
+                self.assertFalse(destination.exists())
+
+    def test_missing_runtime_directory_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            build.stage_cli_runtime(self.root / "absent", self.root / "Resources/cli")
+
+
 if __name__ == "__main__":
     unittest.main()
