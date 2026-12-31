@@ -10,7 +10,10 @@
             [logseq.db.frontend.validate :as db-validate]
             [logseq.db.test.helper :as db-test]
             [logseq.graph-parser.block :as gp-block]
+            [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
+            [logseq.outliner.property :as outliner-property]
+            [logseq.outliner.recycle :as outliner-recycle]
             [logseq.outliner.validate :as outliner-validate]))
 
 (deftest create-class
@@ -312,6 +315,77 @@
                 :block/tags
                 (map #(:db/ident (d/entity @conn (:db/id %))))))
         "New journal only has Journal tag")))
+
+(deftest reopen-recycled-journal
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/due {:logseq.property/type :date}}
+               :pages-and-blocks [{:page {:block/title "Project"}}
+                                  {:page {:block/title "Alice"}}]})
+        title "Dec 16th, 2024"
+        [_ page-uuid] (outliner-page/create! conn title {:journal? true})
+        page-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+        actor-uuid (:block/uuid (ldb/get-page @conn "Alice"))
+        child-uuid (random-uuid)
+        project-id (:db/id (ldb/get-page @conn "Project"))]
+    (outliner-core/insert-blocks! conn [{:block/uuid child-uuid :block/title "Keep this note"}
+                                        {:block/title "Nested note" :block/parent [:block/uuid child-uuid]}]
+                                  (d/entity @conn page-id) {:sibling? false :keep-uuid? true})
+    (d/transact! conn [[:db/add project-id :user.property/due page-id]])
+    (outliner-page/delete! conn page-uuid {:deleted-by-uuid actor-uuid})
+    (is (ldb/recycled? (d/entity @conn page-id)))
+    (is (nil? (ldb/get-journal-page-by-day @conn 20241216)))
+    (let [deleted-at (:logseq.property/deleted-at (d/entity @conn page-id))]
+      (outliner-page/create! conn title {:today-journal? true})
+      (let [journal (ldb/get-journal-page-by-day @conn 20241216)
+            child (d/entity @conn [:block/uuid child-uuid])]
+        (is (= page-id (:db/id journal)) "journal entity is reused")
+        (is (= page-uuid (:block/uuid journal)))
+        (is (empty? (remove ldb/page? (:block/_parent journal)))
+            "reopened journal is empty")
+        (is (ldb/recycled? child) "old content stays in Recycle")
+        (is (= deleted-at (:logseq.property/deleted-at child))
+            "old content keeps original expiry")
+        (is (= actor-uuid (-> child :logseq.property/deleted-by-ref :block/uuid)))
+        (is (ldb/recycled? (db-test/find-block-by-content @conn "Nested note")))
+        (is (= page-id (-> (d/entity @conn project-id) :user.property/due :db/id))
+            "Date property ref survives"))
+      (outliner-core/insert-blocks! conn [{:block/title "New note"}]
+                                    (d/entity @conn page-id) {:sibling? false})
+      (outliner-recycle/restore! conn child-uuid)
+      (let [child (d/entity @conn [:block/uuid child-uuid])
+            nested (db-test/find-block-by-content @conn "Nested note")]
+        (is (not (ldb/recycled? child)))
+        (is (= page-id (:db/id (:block/parent child))))
+        (is (= "New note" (:block/title (ldb/get-left-sibling child))))
+        (is (= child-uuid (-> (db-test/find-block-by-content @conn "New note")
+                              ldb/get-right-sibling :block/uuid)))
+        (is (= child-uuid (:block/uuid (:block/parent nested))))
+        (is (= page-id (:db/id (:block/page nested))))))))
+
+(deftest reopened-journal-retains-page-properties-after-recycle-expiry
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/note {:logseq.property/type :default}}})
+        title "Dec 16th, 2024"
+        [_ page-uuid] (outliner-page/create! conn title {:journal? true})
+        page (ldb/get-journal-page-by-day @conn 20241216)
+        property-value #(:user.property/note (d/entity @conn (:db/id page)))]
+    (outliner-property/create-property-text-block! conn (:db/id page) :user.property/note "Keep" {})
+    (outliner-core/insert-blocks! conn [{:block/title "Expire"}] page {:sibling? false})
+    (outliner-page/delete! conn page-uuid {:now-ms 1})
+    (outliner-page/create! conn title {:today-journal? true})
+    (is (not (ldb/recycled? (property-value))))
+    (is (= (:db/id page) (:db/id (:block/parent (property-value)))))
+    (outliner-recycle/gc! conn {:now-ms (* 31 24 3600 1000)})
+    (is (nil? (db-test/find-block-by-content @conn "Expire")))
+    (is (= "Keep" (:block/title (property-value))))))
+
+(deftest lookup-skips-recycled-journal-before-live-journal
+  (let [conn (db-test/create-conn)
+        [_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {:journal? true})
+        live-uuid (random-uuid)]
+    (outliner-page/delete! conn page-uuid)
+    (d/transact! conn [{:block/uuid live-uuid :block/journal-day 20241216}])
+    (is (= live-uuid (:block/uuid (ldb/get-journal-page-by-day @conn 20241216))))))
 
 (deftest create-journal-name-uses-current-formatter
   (let [conn (db-test/create-conn)

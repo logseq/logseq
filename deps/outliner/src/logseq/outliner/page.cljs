@@ -457,7 +457,7 @@
                            :outliner-op :create-page}
                           [:create-page [title options']])]
             {:tx-meta tx-meta'
-             :tx-data (outliner-recycle/restore-tx-data db existing-page)
+             :tx-data (outliner-recycle/restore-page-shell-tx-data db existing-page)
              :page-uuid (:block/uuid existing-page)
              :title (:block/title existing-page)})
 

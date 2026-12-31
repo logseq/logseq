@@ -202,8 +202,10 @@
       parent-valid?
       {:parent original-parent
        :page original-page
-       :order (or (:logseq.property.recycle/original-order root)
-                  (restore-order original-parent))}
+       :order (let [order (:logseq.property.recycle/original-order root)]
+                (if (and order (not-any? #(= order (:block/order %)) (:block/_parent original-parent)))
+                  order
+                  (restore-order original-parent)))}
 
       (and original-page
            (d/entity db (:db/id original-page))
@@ -286,6 +288,25 @@
     (when-let [tx-data (seq (restore-tx-data @conn root))]
       (ldb/transact! conn tx-data {:outliner-op :restore-recycled})
       true)))
+
+(defn ^:api restore-page-shell-tx-data
+  "Reopen recycled journals without restoring their notes. Keep the journal's
+  identity and properties, and preserve deletion metadata on the notes.
+  Restore other pages normally."
+  [db root]
+  (if (and (ldb/page? root)
+           (:block/journal-day root)
+           (recycled? root))
+    (let [top-blocks (->> (entity-plus/lookup-kv-then-entity root :block/_parent)
+                          (remove ldb/page?)
+                          ldb/sort-by-order)]
+      (concat
+       (when (seq top-blocks)
+         (recycle-blocks-tx-data db top-blocks
+                                 {:now-ms (:logseq.property/deleted-at root)
+                                  :deleted-by-uuid (-> root :logseq.property/deleted-by-ref :block/uuid)}))
+       (restore-tx-data db root)))
+    (restore-tx-data db root)))
 
 (defn ^:api permanently-delete-tx-data
   [db root]

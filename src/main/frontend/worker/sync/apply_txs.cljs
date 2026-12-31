@@ -1601,7 +1601,7 @@
           (doseq [ancestor (concat recycled-ancestors [existing-page])]
             (let [fresh (d/entity @conn (:db/id ancestor))]
               (ldb/transact! conn
-                             (outliner-recycle/restore-tx-data @conn fresh)
+                             (outliner-recycle/restore-page-shell-tx-data @conn fresh)
                              {:outliner-op :create-page}))))
 
         :else
