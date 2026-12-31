@@ -303,32 +303,36 @@ let parse_args : type marker.
           set_pending_error_output (error_mode ()) err;
           Error err
       | Ok () -> (
-      let input =
-        match input.stdin with
-        | Some _ -> input
-        | None when Vec.to_array positional = [| "upsert"; "batch" |]
-            && option_value "stdin" options = Some "true"
-            && not (option_present "file" options || option_present "help" options) ->
-            { input with stdin = Some (read_stdin_all ()) }
-        | None when stdin_required_for_show_id input.argv ->
-            { input with stdin = Some (read_stdin_all ()) }
-        | None -> input
-      in
-      let help =
-        if option_present "version" options then None
-        else help_group app.registry options positional
-      in
-      match help with
-      | Some group ->
-          Command_registry.render_help ~group app.registry
-          |> set_pending_message_output mode;
-          Error (Error.unknown_command "")
-      | None -> (
-          match parse_request app input with
-          | Ok request -> Ok (Parsed_argv_state (input, request))
-          | Error err ->
-              set_pending_error_output (error_mode ()) err;
-              Error err)))
+          let version = option_present "version" options in
+          let help =
+            if version then None
+            else help_group app.registry options positional
+          in
+          match help with
+          | Some group ->
+              Command_registry.render_help ~group app.registry
+              |> set_pending_message_output mode;
+              Error (Error.unknown_command "")
+          | None -> (
+              let input =
+                match input.stdin with
+                | Some _ -> input
+                | None
+                  when (not version)
+                       && Vec.to_array positional = [| "upsert"; "batch" |]
+                       && option_value "stdin" options = Some "true"
+                       && not (option_present "file" options) ->
+                    { input with stdin = Some (read_stdin_all ()) }
+                | None
+                  when (not version) && stdin_required_for_show_id input.argv ->
+                    { input with stdin = Some (read_stdin_all ()) }
+                | None -> input
+              in
+              match parse_request app input with
+              | Ok request -> Ok (Parsed_argv_state (input, request))
+              | Error err ->
+                  set_pending_error_output (error_mode ()) err;
+                  Error err)))
   | _ -> .
 
 let resolve_request_config app request input =
