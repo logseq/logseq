@@ -1233,6 +1233,20 @@ let reference_owner_ids_at (db : db) (attrs : string list)
     attrs;
   Db_reference.IdSet.elements !owner_ids
 
+let entity_exists (db : db) (eid : entity_id) : bool =
+  Option.is_some (Seq.uncons (datoms db Eavt ~e:eid ()))
+
+let entity_has_attr ?(ref_attr = false) (db : db) (eid : entity_id) (a : attr) : bool =
+  datoms db Eavt ~e:eid ~a ()
+  |> Seq.exists (fun (d : datom) ->
+       match ref_attr, d.v with
+       | true, Ref target -> entity_exists db target
+       | true, Int64 target ->
+           (match Datascript.Util.int64_to_int target with
+            | Some target -> entity_exists db target
+            | None -> false)
+       | _ -> true)
+
 let projected_reference_owner_ids (report : tx_report) : entity_id list =
   let db_before = report.db_before and db_after = report.db_after in
   let reference_attrs_changed =
@@ -1241,14 +1255,16 @@ let projected_reference_owner_ids (report : tx_report) : entity_id list =
       report.tx_data
   in
   let target_ids =
-    List.sort_uniq compare
-      (List.filter_map
-         (fun (d : datom) ->
-           if projected_reference_content_datom d
-              && entity db_before (Entity_id d.e) <> None
-           then Some d.e
-           else None)
-         report.tx_data)
+    let seen = Hashtbl.create 32 in
+    List.fold_left
+      (fun acc (d : datom) ->
+        if projected_reference_content_datom d && not (Hashtbl.mem seen d.e)
+        then begin
+          Hashtbl.add seen d.e ();
+          if entity_exists db_before d.e then d.e :: acc else acc
+        end else acc)
+      [] report.tx_data
+    |> List.sort_uniq compare
   in
   if target_ids = [] then begin
     (if not reference_attrs_changed then
@@ -1283,12 +1299,9 @@ let projected_reference_owner_ids (report : tx_report) : entity_id list =
                target_id
            @ List.filter_map
                (fun db ->
-                 match entity db (Entity_id target_id) with
-                 | Some e ->
-                     (match Ldb.value e "block/closed-value-property" with
-                      | Some _ -> Some target_id
-                      | None -> None)
-                 | None -> None)
+                 if entity_has_attr ~ref_attr:true db target_id "block/closed-value-property"
+                 then Some target_id
+                 else None)
                [ db_before; db_after ])
          target_ids)
   end
@@ -1340,9 +1353,7 @@ let reference_revision_txs ?(current_refs = false) (report : tx_report) =
       (fun db_id ->
         if
           (current_refs || not (Db_reference.IdSet.mem db_id deleted_block_ids))
-          && (match entity db_after (Entity_id db_id) with
-              | Some e -> Ldb.value e "block/uuid" <> None
-              | None -> false)
+          && entity_has_attr db_after db_id "block/uuid"
         then
           Some
             (Block_map.to_tx_op db_after
