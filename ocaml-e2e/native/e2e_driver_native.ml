@@ -563,17 +563,22 @@ let of_fixture fixture =
       Js.Promise.resolve (if optional current "editing" = None && saved then Some () else None))
   in
   let select_blocks count =
-    let rec extend remaining =
-      if remaining = 0 then Js.Promise.resolve ()
+    let rec extend size =
+      let* () = until "selected blocks" (fun () ->
+        let* snapshot = state () in
+        Js.Promise.resolve (if List.length (list snapshot "selected") = size then Some () else None))
+      in
+      if size = count then Js.Promise.resolve ()
       else
         let* () = press_key "Shift+ArrowUp" in
-        extend (remaining - 1)
+        extend (size + 1)
     in
     if count < 0 then invalid_arg "Negative native block selection count";
-    let* () = extend count in
-    until "selected blocks" (fun () ->
-      let* snapshot = state () in
-      Js.Promise.resolve (if List.length (list snapshot "selected") >= count then Some () else None))
+    if count = 0 then Js.Promise.resolve ()
+    else
+      (* Escape saves the active editor and selects its block before extension. *)
+      let* () = exit_edit () in
+      extend 1
   in
   { E2e_driver.new_page
   ; current_page_name = (fun () ->
