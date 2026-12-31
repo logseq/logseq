@@ -1953,11 +1953,15 @@ let () =
       expect_bool "search tag bare include-hidden" true
         bare.Search.include_hidden);
 
-  test "CLI parity parse rejects missing entity selector values" (fun () ->
+  test "CLI parity parse rejects missing entity selector and block input values"
+    (fun () ->
       let argv text = Array.of_list (String.split_on_char ' ' text) in
       let reject args =
         expect_parse_error_code args ":invalid-options" (argv args)
       in
+      reject "upsert block --blocks-file";
+      reject "upsert block --blocks";
+      reject "upsert block --content";
       reject "upsert block --id --content X --dry-run";
       reject "upsert task --id --content X --status todo";
       reject "upsert block --target-id --target-page Home --content X";
