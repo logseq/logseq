@@ -684,7 +684,7 @@ let validate_option_values path options =
         validate_pos_value options
       else Ok ())
 
-let validate_entity_selector_values path options =
+let validate_entity_required_values path options =
   if
     Vec.length path > 0
     && (Vec.nth path 0 = "upsert" || Vec.nth path 0 = "remove")
@@ -696,6 +696,9 @@ let validate_entity_selector_values path options =
           | ( (( "id" | "uuid" | "target-id" | "target-uuid" | "target-page"
                | "page" | "name" ) as key),
               None ) ->
+              Some key
+          | (("content" | "blocks" | "blocks-file") as key), None
+            when path2 path "upsert" "block" ->
               Some key
           | _ -> None)
         options
@@ -713,7 +716,7 @@ let validate_options path options =
   let* () = validate_global_values options in
   let* () = validate_metadata_options options in
   let* () = validate_option_values path options in
-  validate_entity_selector_values path options
+  validate_entity_required_values path options
 
 let sync_config_key_or_error = function
   | None -> Ok None
