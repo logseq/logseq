@@ -4611,6 +4611,37 @@ let () =
         (Vec.length action.update_properties);
       expect_int "remove properties" 1 (Vec.length action.remove_properties));
 
+  test "CLI parity upsert block rejects Markdown options in update mode"
+    (fun () ->
+      let reject name argv =
+        let request = expect_parse_ok name (Array.of_list argv) in
+        match request.Cli_request.command with
+        | Cli_request.Upsert (Upsert.Parsed_block opts) -> (
+            match
+              Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+                (Upsert.Parsed_block opts)
+            with
+            | Error err ->
+                expect_equal (name ^ " code") "invalid-options"
+                  (Error.code_to_string err.Error.code);
+                expect_equal (name ^ " message")
+                  "--blocks and --blocks-file are only for create mode"
+                  err.Error.message
+            | Ok _ -> fail_test (name ^ ": expected invalid-options"))
+        | _ -> fail_test (name ^ ": expected upsert block")
+      in
+      reject "id inline markdown"
+        [ "upsert"; "block"; "--id"; "123"; "--blocks"; "- Parent" ];
+      reject "uuid markdown file"
+        [
+          "upsert";
+          "block";
+          "--uuid";
+          "00000000-0000-4000-8000-000000000001";
+          "--blocks-file";
+          "/nonexistent/blocks.md";
+        ]);
+
   test "CLI parity sync config key parser accepts ws-url and http-base only"
     (fun () ->
       expect_bool "ws-url" true
