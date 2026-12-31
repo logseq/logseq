@@ -440,11 +440,11 @@ let validate_id_options keys options =
       Error.bind result (fun () -> validate_id_option key options))
     (Ok ()) keys
 
-let validate_boolean_option_values options =
+let validate_boolean_option_values is_boolean options =
   match
     Vec.find_opt
       (fun (key, value) ->
-        boolean_option key
+        is_boolean key
         &&
         match value with
         | Some value -> not (boolean_literal value)
@@ -528,11 +528,34 @@ let validate_list_common_values sort_values options =
                 (fun () ->
                   validate_csv_member_option "fields" sort_values options))))
 
+let validate_required_option_values required options =
+  match
+    Vec.find_map
+      (function
+        | key, None when required key && option_value key options = None ->
+            Some key
+        | _ -> None)
+      options
+  with
+  | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
+  | None -> Ok ()
+
+let validate_required_global_values options =
+  validate_required_option_values
+    (function
+      | "graph" | "root-dir" | "config" | "timeout-ms" | "output" -> true
+      | _ -> false)
+    options
+
 let validate_global_values options =
-  Error.bind (validate_integer_option "timeout-ms" options) (fun () ->
-      validate_member_option "output"
-        (Vec.of_array [| "human"; "json"; "edn" |])
-        options)
+  Error.bind
+    (if option_present "version" options then Ok ()
+     else validate_required_global_values options)
+    (fun () ->
+      Error.bind (validate_integer_option "timeout-ms" options) (fun () ->
+          validate_member_option "output"
+            (Vec.of_array [| "human"; "json"; "edn" |])
+            options))
 
 let parse_graph_export_edn_options options =
   match option_value "edn-options" options with
@@ -674,6 +697,13 @@ let validate_option_values path options =
       else if path2 path "upsert" "property" then
         let ( let* ) = Error.bind in
         let* () =
+          match Vec.assoc_opt "type" options with
+          | Some None -> Error (Error.invalid_options "--type requires a value")
+          | Some (Some value) when String.trim value = "" ->
+              Error (invalid_value "type" value "Expected a property type")
+          | _ -> Ok ()
+        in
+        let* () =
           match Vec.assoc_opt "ui-position" options with
           | Some None ->
               Error (Error.invalid_options "--ui-position requires a value")
@@ -695,7 +725,11 @@ let validate_option_values path options =
       else Ok ())
 
 let validate_entity_selector_values path options =
-  if
+  if path1 path "show" then
+    validate_required_option_values
+      (function "page" | "uuid" -> true | _ -> false)
+      options
+  else if
     Vec.length path > 0
     && (Vec.nth path 0 = "upsert" || Vec.nth path 0 = "remove")
     && not (path2 path "remove" "asset")
@@ -719,7 +753,15 @@ let validate_options path options =
   let ( let* ) = Error.bind in
   let* () = validate_graph_option options in
   let* () = validate_known_options path options in
-  let* () = validate_boolean_option_values options in
+  let is_boolean_option key =
+    boolean_option key
+    || (path2 path "upsert" "property" && (key = "hide" || key = "public"))
+    || (path2 path "upsert" "page" && key = "restore")
+    || path2 path "upsert" "task"
+       && (key = "no-status" || key = "no-priority" || key = "no-scheduled"
+         || key = "no-deadline")
+  in
+  let* () = validate_boolean_option_values is_boolean_option options in
   let* () = validate_global_values options in
   let* () = validate_metadata_options options in
   let* () = validate_option_values path options in
@@ -811,7 +853,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
               {
                 id = id_option "id" options;
                 page = option_value "page" options;
-                restore = option_present "restore" options;
+                restore = bool_option_value "restore" options = Some true;
                 rename = option_value "rename" options;
                 update_tags_edn = option_value "update-tags" options;
                 update_properties_edn = option_value "update-properties" options;
@@ -855,10 +897,13 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 priority = option_value "priority" options;
                 scheduled = time_option "scheduled" options;
                 deadline = time_option "deadline" options;
-                no_status = option_present "no-status" options;
-                no_priority = option_present "no-priority" options;
-                no_scheduled = option_present "no-scheduled" options;
-                no_deadline = option_present "no-deadline" options;
+                no_status = bool_option_value "no-status" options = Some true;
+                no_priority =
+                  bool_option_value "no-priority" options = Some true;
+                no_scheduled =
+                  bool_option_value "no-scheduled" options = Some true;
+                no_deadline =
+                  bool_option_value "no-deadline" options = Some true;
                 repeat = option_value "repeat" options;
                 repeat_when = option_value "repeat-when" options;
                 no_repeat = bool_option_value "no-repeat" options = Some true;
@@ -905,6 +950,14 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 public = bool_option_value "public" options;
               }))
   | _ -> None
+
+let parsed_upsert_command_checked options kind =
+  try Ok (parsed_upsert_command options kind)
+  with Melange_edn_melange.Parse_error _ when kind = "property" ->
+    Error
+      (invalid_value "type"
+         (Option.value (option_value "type" options) ~default:"")
+         "Expected a property type")
 
 let parsed_list_command options = function
   | "page" ->
@@ -1005,7 +1058,23 @@ let apply_alias_override overrides token =
               replacement ^ String.sub token index (String.length token - index)
           | None -> token))
 
-let parse ?stdin argv =
+let parse ?stdin ?stdin_reader argv =
+  let read_stdin =
+    let cached = ref None in
+    fun () ->
+      match stdin with
+      | Some text -> Some text
+      | None -> (
+          match !cached with
+          | Some text -> Some text
+          | None -> (
+              match stdin_reader with
+              | None -> None
+              | Some read ->
+                  let text = read () in
+                  cached := Some text;
+                  Some text))
+  in
   let tokenize tokens =
     let options, positional = parse_tokens tokens in
     (options, positional, Vec.to_array positional)
@@ -1022,11 +1091,14 @@ let parse ?stdin argv =
       (max 0 (Array.length positional_array - start))
       (fun index -> positional_array.(index + start))
   in
-  let make_vec path command =
+  let make_with path
+      (build_command : unit -> (Cli_request.parsed_command, Error.t) result) =
     Error.bind (validate_options path options) (fun () ->
-        let globals = globals_of_options options in
-        Ok (Cli_request.make ~globals ~path ~command ~raw_args:argv))
+        Error.bind (build_command ()) (fun command ->
+            let globals = globals_of_options options in
+            Ok (Cli_request.make ~globals ~path ~command ~raw_args:argv)))
   in
+  let make_vec path command = make_with path (fun () -> Ok command) in
   let make path command = make_vec (Vec.of_array path) command in
   if option_present "version" options then make [||] Cli_request.Version
   else if
@@ -1136,21 +1208,30 @@ let parse ?stdin argv =
         | Some command -> make [| "remove"; kind |] command
         | None ->
             Error (Error.unknown_command ("unknown command: remove " ^ kind)))
-    | [| "upsert"; "batch" |] -> (
-        let batch text = make [| "upsert"; "batch" |] (Batch text) in
-        match option_value "file" options, bool_option_value "stdin" options with
-        | Some file, None ->
-            (match Cli_unix.read_text_file file with
-             | text -> batch text
-             | exception _ -> Error (Error.invalid_options ("Cannot read batch file " ^ file)))
-        | None, Some true when not (option_present "file" options) ->
-            (match stdin with Some text -> batch text
-             | None -> Error (Error.invalid_options "Missing batch input"))
-        | _ -> Error (Error.invalid_options "Provide exactly one of --file or --stdin"))
+    | [| "upsert"; "batch" |] ->
+        make_with (Vec.of_array [| "upsert"; "batch" |]) (fun () ->
+            let batch text = Ok (Cli_request.Batch text) in
+            match option_value "file" options, bool_option_value "stdin" options with
+            | Some file, None -> (
+                match Cli_unix.read_text_file file with
+                | text -> batch text
+                | exception _ ->
+                    Error
+                      (Error.invalid_options
+                         ("Cannot read batch file " ^ file)))
+            | None, Some true when not (option_present "file" options) -> (
+                match read_stdin () with
+                | Some text -> batch text
+                | None -> Error (Error.invalid_options "Missing batch input"))
+            | _ ->
+                Error
+                  (Error.invalid_options
+                     "Provide exactly one of --file or --stdin"))
     | [| "upsert"; kind |] -> (
-        match parsed_upsert_command options kind with
-        | Some command -> make [| "upsert"; kind |] command
-        | None ->
+        match parsed_upsert_command_checked options kind with
+        | Error err -> Error err
+        | Ok (Some command) -> make [| "upsert"; kind |] command
+        | Ok None ->
             Error (Error.unknown_command ("unknown command: upsert " ^ kind)))
     | [| "search"; "block" |] ->
         make [| "search"; "block" |]
@@ -1204,29 +1285,36 @@ let parse ?stdin argv =
                   inputs_edn = option_value "inputs" options;
                 }))
     | [| "show" |] ->
-        let stdin_id =
-          if
-            option_present "id" options
-            && Option.is_none (option_value "id" options)
-          then stdin
-          else None
-        in
-        make [| "show" |]
-          (Show
-             (Show.Parsed_show
-                {
-                  id_raw = option_value "id" options;
-                  uuid = option_value "uuid" options;
-                  page = option_value "page" options;
-                  page_hierarchy =
-                    Option.value
-                      (bool_option_value "page-hierarchy" options)
-                      ~default:false;
-                  linked_references = optional_flag "linked-references" options;
-                  ref_id_footer = optional_flag "ref-id-footer" options;
-                  level = int_option "level" options;
-                  stdin_id;
-                }))
+        make_with (Vec.of_array [| "show" |]) (fun () ->
+            let id_raw = option_value "id" options in
+            let opts : Show.opts =
+              {
+                id_raw;
+                uuid = option_value "uuid" options;
+                page = option_value "page" options;
+                page_hierarchy =
+                  Option.value
+                    (bool_option_value "page-hierarchy" options)
+                    ~default:false;
+                linked_references = optional_flag "linked-references" options;
+                ref_id_footer = optional_flag "ref-id-footer" options;
+                level = int_option "level" options;
+                stdin_id = None;
+              }
+            in
+            let parsed =
+              if option_present "id" options && Option.is_none id_raw then
+                let validate =
+                  if Option.is_some stdin || Option.is_some stdin_reader then
+                    Show.validate_stdin_pending
+                  else Show.validate_parsed
+                in
+                Error.bind (validate (Show.Parsed_show opts)) (fun () ->
+                    let stdin_id = read_stdin () in
+                    Ok (Show.Parsed_show { opts with stdin_id }))
+              else Ok (Show.Parsed_show opts)
+            in
+            Error.bind parsed (fun parsed -> Ok (Cli_request.Show parsed)))
     | [| "server"; "list" |] ->
         make [| "server"; "list" |] (Server Server_command.Parsed_list)
     | [| "server"; "cleanup" |] ->

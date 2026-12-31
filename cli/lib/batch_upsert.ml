@@ -27,6 +27,9 @@ let option_text ids key value =
   match key with
   | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline" ->
       if boolean () then Some "true" else None
+  | ("no-repeat" | "no-assignee") when Option.is_some (Edn_util.as_bool value)
+    ->
+      Some (string_of_bool (boolean ()))
   | "hide" | "public" -> Some (string_of_bool (boolean ()))
   | "id" | "target-id" ->
       let text = if Option.is_some (Edn_util.as_int64 value) then literal () else string () in
@@ -69,7 +72,7 @@ let build config globals ids item =
     | Some key -> invalid ("Unsupported batch option " ^ key)
     | None -> invalid "Expected string or keyword option keys") fields in
   unwrap (Cli_parse.validate_options path options);
-  match Cli_parse.parsed_upsert_command options kind with
+  match unwrap (Cli_parse.parsed_upsert_command_checked options kind) with
   | Some (Cli_request.Upsert parsed) -> alias, unwrap (Upsert.build config globals parsed)
   | _ -> invalid "Expected an upsert"
 

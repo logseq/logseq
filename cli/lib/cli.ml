@@ -121,18 +121,8 @@ let parse_tokens argv =
   in
   loop Vec.empty Vec.empty argv
 
-let stdin_required_for_show_id argv =
-  let options, positional = parse_tokens argv in
-  Vec.length positional = 1
-  && Vec.peek_front positional = "show"
-  && option_present "id" options
-  && Option.is_none (option_value "id" options)
-
-let read_stdin_all () = Cli_unix.read_stdin_all ()
-
 let output_mode_of_options options =
   Option.bind (option_value "output" options) Output_mode.of_string
-  |> Option.value ~default:Output_mode.default
 
 let output_mode_of_globals globals =
   Option.value globals.Global_opts.output_format ~default:Output_mode.default
@@ -279,7 +269,9 @@ type ('phase, 'final) state =
 
 let make_error_state err = Error_state err
 let make_raw_argv_state _ input = Raw_argv_state input
-let parse_request _ input = Cli_parse.parse ?stdin:input.stdin input.argv
+let parse_request _ input =
+  Cli_parse.parse ?stdin:input.stdin
+    ~stdin_reader:Cli_unix.read_stdin_all input.argv
 
 let parse_args : type marker.
     app_context ->
@@ -289,45 +281,37 @@ let parse_args : type marker.
   match state with
   | Raw_argv_state input -> (
       let options, positional = parse_tokens input.argv in
-      let mode = output_mode_of_options options in
+      let explicit_mode = output_mode_of_options options in
+      let mode = Option.value explicit_mode ~default:Output_mode.default in
       let error_mode () =
-        if option_present "output" options then mode
-        else
-          Cli_config.output_format_for_parse_error ~defaults:app.defaults
-            ~env:(env_lookup input.env)
-            ~globals:(Cli_parse.globals_of_options options)
+        match explicit_mode with
+        | Some mode -> mode
+        | None ->
+            Cli_config.output_format_for_parse_error ~defaults:app.defaults
+              ~env:(env_lookup input.env)
+              ~globals:(Cli_parse.globals_of_options options)
       in
       match Cli_parse.validate_graph_option options with
       | Error err ->
           set_pending_error_output (error_mode ()) err;
           Error err
       | Ok () -> (
-      let input =
-        match input.stdin with
-        | Some _ -> input
-        | None when Vec.to_array positional = [| "upsert"; "batch" |]
-            && option_value "stdin" options = Some "true"
-            && not (option_present "file" options || option_present "help" options) ->
-            { input with stdin = Some (read_stdin_all ()) }
-        | None when stdin_required_for_show_id input.argv ->
-            { input with stdin = Some (read_stdin_all ()) }
-        | None -> input
-      in
-      let help =
-        if option_present "version" options then None
-        else help_group app.registry options positional
-      in
-      match help with
-      | Some group ->
-          Command_registry.render_help ~group app.registry
-          |> set_pending_message_output mode;
-          Error (Error.unknown_command "")
-      | None -> (
-          match parse_request app input with
-          | Ok request -> Ok (Parsed_argv_state (input, request))
-          | Error err ->
-              set_pending_error_output (error_mode ()) err;
-              Error err)))
+          let version = option_present "version" options in
+          let help =
+            if version then None
+            else help_group app.registry options positional
+          in
+          match help with
+          | Some group ->
+              Command_registry.render_help ~group app.registry
+              |> set_pending_message_output mode;
+              Error (Error.unknown_command "")
+          | None -> (
+              match parse_request app input with
+              | Ok request -> Ok (Parsed_argv_state (input, request))
+              | Error err ->
+                  set_pending_error_output (error_mode ()) err;
+                  Error err)))
   | _ -> .
 
 let resolve_request_config app request input =

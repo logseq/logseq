@@ -113,9 +113,10 @@ let resolve_target opts =
           Ok (By_page (String.trim page))
       | _ -> Error (Error.missing_target "block or page is required"))
 
+let selector_conflict_message = "only one of --id, --uuid, or --page is allowed"
+
 let invalid_options (opts : opts) =
-  if target_count opts > 1 then
-    Some "only one of --id, --uuid, or --page is allowed"
+  if target_count opts > 1 then Some selector_conflict_message
   else
     match opts.level with
     | Some level when level < 1 -> Some "level must be >= 1"
@@ -128,6 +129,14 @@ let validate_parsed (Parsed_show opts) =
   match invalid_options opts with
   | Some message -> Error (Error.invalid_options message)
   | None -> Ok ()
+
+let validate_stdin_pending parsed =
+  Error.bind (validate_parsed parsed) (fun () ->
+      match parsed with
+      | Parsed_show opts
+        when Option.is_some opts.uuid || Option.is_some opts.page ->
+          Error (Error.invalid_options selector_conflict_message)
+      | Parsed_show _ -> Ok ())
 
 let build ?registry:_ config _globals (Parsed_show opts) =
   match config.Cli_config.repo with

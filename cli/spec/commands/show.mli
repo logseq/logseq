@@ -41,5 +41,6 @@ type tree_data = {
 val normalize_stdin_id : string option -> string option
 val resolve_target : opts -> target Error.build_result
 val invalid_options : opts -> string option
+val validate_stdin_pending : parsed -> unit Error.build_result
 
 include Command_spec.S with type parsed := parsed and type action := action
