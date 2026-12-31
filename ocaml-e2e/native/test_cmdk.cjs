@@ -1069,8 +1069,10 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     const { editing } = await send('state');
     return editing?.scope === 'pane-2' && editing;
   });
-  await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
+  const { frame } = await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
   await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  // State changes before the new pane's hit targets have been rendered.
+  await send('wait', { afterFrame: frame });
   const right = (await visible()).find(n => n.text === 'one' && n.rect.x >= left.rect.x + left.rect.width);
   await send('click', { target: { id: right.id } });
   await waitFor('same block on the right', 5000, async () => {

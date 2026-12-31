@@ -20,6 +20,7 @@
  (modules logseq_code_editor)
  (enabled_if (= %{system} macosx))
  (modes (native plugin))
+ (link_flags (:standard -cclib -Wl,-fixup_chains))
  (libraries logseq_native_code_runtime)
  ; Dynlink initializes the embedded libraries in this order.
  ; The host already links regexp.native through its shared services.

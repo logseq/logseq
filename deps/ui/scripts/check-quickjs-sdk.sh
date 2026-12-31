@@ -16,15 +16,20 @@ dune_in() (
   project=$1
   shift
   cd "$project"
-  env -i HOME="$HOME" PATH="$prefix/bin:$PATH" OPAMROOT="$opam_root" OPAMSWITCH="$switch" dune "$@"
+  env -i HOME="$HOME" PATH="$prefix/bin:$PATH" OPAMROOT="$opam_root" OPAMSWITCH="$switch" \
+    LOGSEQ_SHARED_QUERY_SCI="${LOGSEQ_SHARED_QUERY_SCI:-0}" dune "$@"
 )
 
-dune_in "$worker" build --build-dir="$worker/_build/quickjs-sdk" bin/main.exe
-pnpm --dir "$root/libs" run typecheck:quickjs
+dune_in "$worker" build --build-dir="$worker/_build/quickjs-sdk" bin/main.exe &
+worker_pid=$!
+pnpm --dir "$root/libs" run typecheck:quickjs &
+types_pid=$!
 dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   native/logseq_ui_native.cmxa js_app test/quickjs/sdk_read_probe.exe \
   test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe \
   core_plugins/browser/test/browser_probe.exe core_plugins/chats/test/chats_probe.exe test/quickjs/local_services_probe.exe
+wait "$worker_pid"
+wait "$types_pid"
 node "$ui/test/quickjs/local_services_probe.mjs" "$ui/_build/quickjs-sdk/default/test/quickjs/local_services_probe.exe"
 dune_in "$ui" runtest --force --build-dir="$ui/_build/quickjs-sdk" test/quickjs core_plugins/layout/test core_plugins/flashcards/test
 sh "$ui/test/quickjs/melange/run.sh" "$ui/_build/quickjs-sdk"
