@@ -3742,6 +3742,101 @@ let () =
       expect_parse_error_code "missing cardinality" "invalid-options"
         [| "upsert"; "property"; "--id"; "42"; "--cardinality" |]);
 
+  test "upsert property visibility accepts bare and valid booleans" (fun () ->
+      let property_of name argv =
+        match (expect_parse_ok name argv).command with
+        | Cli_request.Upsert (Upsert.Parsed_property opts) -> opts
+        | _ ->
+            fail_test (name ^ ": expected upsert property");
+            assert false
+      in
+      let bare_end =
+        property_of "bare hide at end"
+          [| "upsert"; "property"; "--name"; "Score"; "--hide" |]
+      in
+      expect_bool "bare hide at end" true (expect_some "hide" bare_end.hide);
+      expect_none "absent public" bare_end.public;
+      let bare_before =
+        property_of "bare flags before option"
+          [|
+            "upsert";
+            "property";
+            "--id";
+            "42";
+            "--hide";
+            "--public";
+            "--type";
+            "node";
+          |]
+      in
+      expect_bool "bare hide before option" true
+        (expect_some "hide" bare_before.hide);
+      expect_bool "bare public before option" true
+        (expect_some "public" bare_before.public);
+      expect_bool "node type preserved" true
+        (bare_before.kind = Some Property.Node);
+      let explicit =
+        property_of "explicit visibility values"
+          [|
+            "upsert";
+            "property";
+            "--name";
+            "Score";
+            "--hide";
+            " FALSE ";
+            "--public";
+            "TrUe";
+          |]
+      in
+      expect_bool "explicit hide false" false (expect_some "hide" explicit.hide);
+      expect_bool "explicit public true" true
+        (expect_some "public" explicit.public);
+      let duplicate =
+        property_of "duplicate visibility values"
+          [|
+            "upsert";
+            "property";
+            "--id";
+            "42";
+            "--hide";
+            "true";
+            "--hide";
+            "false";
+            "--public";
+            "false";
+            "--public";
+            "true";
+          |]
+      in
+      expect_bool "duplicate hide keeps first" true
+        (expect_some "hide" duplicate.hide);
+      expect_bool "duplicate public keeps first" false
+        (expect_some "public" duplicate.public);
+      List.iter
+        (fun (label, argv) ->
+          expect_parse_error_code label "invalid-options" argv)
+        [
+          ( "hide maybe",
+            [| "upsert"; "property"; "--name"; "Score"; "--hide"; "maybe" |] );
+          ( "public yes",
+            [| "upsert"; "property"; "--id"; "42"; "--public"; "yes" |] );
+          ( "hide empty equals",
+            [| "upsert"; "property"; "--name"; "Score"; "--hide=" |] );
+          ( "public empty value",
+            [| "upsert"; "property"; "--id"; "42"; "--public"; "" |] );
+          ( "hide bogus before option",
+            [|
+              "upsert";
+              "property";
+              "--name";
+              "Score";
+              "--hide";
+              "bogus";
+              "--type";
+              "node";
+            |] );
+        ]);
+
   test "CLI parity upsert tag parses schema property and extends vectors"
     (fun () ->
       let action =

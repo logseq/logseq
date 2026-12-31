@@ -440,11 +440,11 @@ let validate_id_options keys options =
       Error.bind result (fun () -> validate_id_option key options))
     (Ok ()) keys
 
-let validate_boolean_option_values options =
+let validate_boolean_option_values is_boolean options =
   match
     Vec.find_opt
       (fun (key, value) ->
-        boolean_option key
+        is_boolean key
         &&
         match value with
         | Some value -> not (boolean_literal value)
@@ -719,7 +719,11 @@ let validate_options path options =
   let ( let* ) = Error.bind in
   let* () = validate_graph_option options in
   let* () = validate_known_options path options in
-  let* () = validate_boolean_option_values options in
+  let is_boolean_option key =
+    boolean_option key
+    || (path2 path "upsert" "property" && (key = "hide" || key = "public"))
+  in
+  let* () = validate_boolean_option_values is_boolean_option options in
   let* () = validate_global_values options in
   let* () = validate_metadata_options options in
   let* () = validate_option_values path options in
