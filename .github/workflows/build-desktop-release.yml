@@ -185,7 +185,17 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm --dir cli install --frozen-lockfile --ignore-workspace
           pnpm --dir deps/db-worker install --frozen-lockfile --ignore-workspace
+      - name: Download this run's query evaluator
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.query-sci-artifact }}
+          merge-multiple: true
+          path: deps/db-worker/sci
+      - name: Check prepared query evaluator
+        run: test -s deps/db-worker/sci/desktop_query_sci.js
       - name: Build portable CLI and db-worker-node
+        env:
+          LOGSEQ_SHARED_QUERY_SCI: '1'
         run: |
           opam exec -- pnpm cli:release
           (cd deps/db-worker && node scripts/check-schema-version.cjs && opam exec -- dune build js_api && ./node_modules/.bin/vite build --mode node)
