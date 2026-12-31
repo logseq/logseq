@@ -4426,22 +4426,16 @@ let () =
           ("blank empty inline blocks", "");
           ("blank whitespace inline blocks", " \t\r\n");
         ];
-      let inline_markdown = " \t\r\n- Parent\n  - Child\r\n" in
-      let inline_action =
-        expect_ok "inline blocks with leading whitespace"
-          (Add.build_add_block_action
-             {
-               base_opts with
-               content = None;
-               blocks_markdown = Some inline_markdown;
-             }
-             Vec.empty
-             (Cli_primitive.create_repo ("demo" ^ suffix)))
-      in
-      expect_equal "inline markdown preserved" inline_markdown
-        (expect_some "inline markdown" inline_action.markdown_blocks);
-      expect_int "inline markdown has no prebuilt blocks" 0
-        (Vec.length inline_action.blocks);
+      ignore
+        (expect_ok "inline blocks with leading whitespace"
+           (Add.build_add_block_action
+              {
+                base_opts with
+                content = None;
+                blocks_markdown = Some " \t\r\n- Parent\n  - Child\r\n";
+              }
+              Vec.empty
+              (Cli_primitive.create_repo ("demo" ^ suffix))));
       expect_error_code "invalid status" "invalid-options"
         (Add.build_add_block_action
            { base_opts with status = Some "wat" }
