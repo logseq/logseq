@@ -96,12 +96,20 @@ let read_config_file path =
     | content -> (
         if String.trim content = "" then Ok None
         else
-          try Ok (Some (Edn_util.of_edn_string content |> value_of_edn))
-          with exn ->
-            Error
-              (Error.make Error.Invalid_config
-                 ("invalid config file: " ^ path ^ " (" ^ Printexc.to_string exn
-                ^ ")")))
+          match Edn_util.of_edn_string content |> value_of_edn with
+          | exception exn ->
+              Error
+                (Error.make Error.Invalid_config
+                   ("invalid config file: " ^ path ^ " ("
+                  ^ Printexc.to_string exn ^ ")"))
+          | value
+            when Edn_util.is_null value
+                 || Option.is_some (Edn_util.as_map value) ->
+              Ok (Some value)
+          | _ ->
+              Error
+                (Error.make Error.Invalid_config
+                   ("invalid config file: " ^ path ^ " (expected EDN map)")))
 
 let invalid_config message = Error.make Error.Invalid_config message
 
