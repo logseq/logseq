@@ -13,6 +13,10 @@ on:
         description: Keep the release and update feeds unpublished until approved
         type: boolean
         default: true
+      cold-build:
+        description: Compile all application sources without restoring the Dune build tree
+        type: boolean
+        default: false
       only:
         description: Limit a non-release build to one native target
         type: choice
@@ -40,13 +44,16 @@ jobs:
       pins: ${{ steps.meta.outputs.pins }}
       runners: ${{ steps.meta.outputs.runners }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
+      query-sci-artifact: ${{ steps.sci.outputs.artifact-id }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Test toolchain selection
-        run: python3 -B .github/scripts/test_desktop_toolchain.py
+      - name: Test toolchain selection and native build scheduling
+        run: |
+          python3 -B .github/scripts/test_desktop_toolchain.py
+          python3 -B deps/ui/ocaml_host/build_test.py
       - id: meta
         env:
           TARGET: ${{ inputs.build-target }}
@@ -103,6 +110,48 @@ jobs:
             echo "channel=$TARGET"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Look up the portable query evaluator
+        id: sci-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: &sci-path deps/db-worker/sci/desktop_query_sci.js
+          key: &sci-key desktop-query-sci-v1-${{ hashFiles('deps/db-worker/sci/dune', 'deps/db-worker/sci/*.edn', 'deps/db-worker/sci/src/**', '.github/actions/setup-query-sci/action.yml') }}
+          lookup-only: ${{ inputs.cold-build }}
+      - uses: ./.github/actions/setup-query-sci
+        if: &compile-sci inputs.cold-build || steps.sci-cache.outputs.cache-hit != 'true'
+        with:
+          # Other suites can populate the deps.edn-only cache without running the SCI compiler.
+          cache-dependency-path: deps/db-worker/sci/*.edn
+      - name: Compile query evaluator for all desktop targets
+        if: *compile-sci
+        working-directory: deps/db-worker/sci
+        run: |
+          clojure -Srepro -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' \
+            -M -m cljs.main -co build.edn -c logseq.query-sci
+          mv query_sci.js desktop_query_sci.js
+      - name: Check query evaluation
+        working-directory: deps/db-worker/sci
+        run: |
+          node <<'JS'
+          const { evaluate } = require('./desktop_query_sci.js')
+          const query = JSON.stringify(['~:macro', '(count result)', [1, 2, 3]])
+          require('node:assert/strict').equal(JSON.parse(evaluate(query))[1], 3)
+          JS
+      - name: Save query evaluator for warm builds
+        if: steps.sci-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: *sci-path
+          key: *sci-key
+      - name: Share this run's query evaluator
+        id: sci
+        uses: actions/upload-artifact@v6
+        with:
+          name: query-sci-${{ github.run_attempt }}
+          path: *sci-path
+          if-no-files-found: error
+          retention-days: 14
+
   build:
     needs: prepare
     permissions:
@@ -152,6 +201,7 @@ jobs:
         with:
           node-version: '22'
           cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
+          cache-dependency-path: pnpm-lock.yaml
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -159,13 +209,55 @@ jobs:
         if: runner.os == 'macOS'
         with:
           xcode-version: '26.3'
-      - name: Restore pinned SDL3
-        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+      - name: Identify native build inputs
+        id: inputs
+        env:
+          PINS: ${{ needs.prepare.outputs.pins }}
+          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/dune-project', '.release-lui/lui.opam', '.release-lui/tooling/install_sdl3.py', '.github/scripts/desktop-opam.sh', '.github/actions/setup-desktop-compiler/action.yml') }}
+        run: |
+          test -n "$PINS"
+          echo "$PINS" | base64 --decode > release-pins.txt
+          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
+          bash .github/scripts/desktop-build-key.sh >> "$GITHUB_OUTPUT"
+      - name: Find native build artifact
+        if: ${{ !inputs.cold-build }}
+        id: tree
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE_KEY: ${{ steps.inputs.outputs.key }}
+        run: python .github/scripts/desktop_toolchain.py --tree "$TREE_KEY"
+      # An exact SDL3 hit lets Intel select the switch before downloading the Dune tree.
+      - name: Restore Intel SDL3
+        if: matrix.os == 'macos-15-intel'
+        id: intel-sdl
         uses: actions/cache/restore@v5
-        id: sdl
-        with:
+        with: &sdl-cache
           path: ${{ runner.temp }}/sdl3
           key: sdl3-${{ runner.os == 'Linux' && 'ubuntu-libdecor' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+      - name: Download native build artifact
+        id: download
+        if: steps.tree.outputs.artifact && steps.intel-sdl.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ steps.tree.outputs.artifact }}
+          run-id: ${{ steps.tree.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Restore Dune build tree and pinned SDL3
+        id: dune
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        env:
+          MSYS: winsymlinks:nativestrict
+        run: bash .github/scripts/desktop-tree.sh restore
+      - name: Restore Linux SDL3
+        if: runner.os == 'Linux' && steps.dune.outcome != 'success'
+        uses: actions/cache/restore@v5
+        id: sdl
+        with: *sdl-cache
       - name: Apple silicon libraries
         if: matrix.os == 'macos-15'
         run: |
@@ -202,11 +294,16 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
+          # A trickling Azure mirror never trips APT's idle timeout (actions/runner-images#14823).
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ "$RUNNER_ARCH" == X64 && -f "$mirrors" ]]; then
+            sudo sed -i '/azure[.]archive[.]ubuntu[.]com/s/priority:1$/priority:4/' "$mirrors"
+          fi
           sudo apt-get update
           sudo apt-get install -y pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
       - name: Build pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true' && steps.intel-sdl.outputs.cache-hit != 'true'
         run: python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3"
       - name: Configure pinned SDL3
         if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
@@ -220,11 +317,12 @@ jobs:
             if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
           } >> "$GITHUB_ENV"
       - name: Save pinned SDL3
-        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        # Also seed the Intel SDK cache when the tree supplied it.
+        if: (runner.os == 'Linux' && steps.dune.outcome != 'success' && steps.sdl.outputs.cache-hit != 'true') || (matrix.os == 'macos-15-intel' && steps.intel-sdl.outputs.cache-hit != 'true')
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/sdl3
-          key: ${{ steps.sdl.outputs.cache-primary-key }}
+          key: ${{ steps.sdl.outputs.cache-primary-key || steps.intel-sdl.outputs.cache-primary-key }}
       - name: Install Windows build libraries
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -257,20 +355,19 @@ jobs:
       - name: Select opam cache
         id: switch
         env:
-          PINS: ${{ needs.prepare.outputs.pins }}
           PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
           RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          WORKER_RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/dune-project', '.github/scripts/desktop-opam.sh', '.github/actions/setup-desktop-compiler/action.yml') }}
         run: |
-          test -n "$PINS"
-          echo "$PINS" | base64 --decode > release-pins.txt
-          # Both installers run two directories below the checkout. A relative
-          # path works in Git Bash and in the Cygwin shell selected by opam.
-          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
           bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+          bash .github/scripts/desktop-worker-key.sh >> "$GITHUB_OUTPUT"
       - name: Restore OCaml dependencies
         id: deps
         uses: ./.github/actions/restore-desktop-switch
         with:
+          tree-artifact: ${{ steps.intel-sdl.outputs.cache-hit == 'true' && steps.tree.outputs.artifact || '' }}
+          base: &switch-base ${{ steps.switch.outputs.prefix }}base-${{ steps.inputs.outputs.key }}-${{ steps.switch.outputs.sdk }}
+          worker: ${{ steps.switch.outputs.worker }}
           root: ${{ steps.switch.outputs.root }}
           family: ${{ steps.switch.outputs.family }}
           prefix: ${{ steps.switch.outputs.prefix }}
@@ -285,11 +382,9 @@ jobs:
       - name: Use the macOS SDK libffi for the Intel switch
         if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
         run: opam option --switch=. 'depext-bypass+="libffi"'
-      - name: Install native theme and core plugin build dependencies
-        # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
-        run: pnpm install --ignore-scripts --frozen-lockfile
-      - name: Install UI JavaScript dependencies
-        run: pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile
+      - name: Install native theme, core plugin and UI JavaScript dependencies
+        if: steps.deps.outputs.js-installed != 'true'
+        run: bash .github/scripts/desktop-js.sh
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
@@ -318,6 +413,7 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         working-directory: deps/ui
         env:
+          LUI_DEPS_ONLY: '1'
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: sh scripts/install-opam-deps.sh
       - name: Preserve completed Windows worker dependencies on UI setup failure
@@ -328,21 +424,32 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
-      - name: Validate and prune the switch
-        if: steps.deps.outputs.cache-hit != 'true'
+      - name: Validate and prune desktop dependencies
+        if: &persist-switch steps.deps.outputs.persist == 'true' || steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true'
         run: |
-          opam exec -- ocamlfind query lui.host
+          opam exec -- ocamlfind query sqlite3 moji melange logseq-native-http httpun mcp-kit ocaml-signal
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Restore Dune build tree
-        id: dune
-        uses: actions/cache/restore@v5
+      - name: Persist validated desktop toolchains
+        continue-on-error: true
+        if: *persist-switch
+        uses: ./.github/actions/save-desktop-switch
         with:
-          path: &dune-path ${{ runner.temp }}/native-build
-          key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ github.sha }}
-          restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
-      - uses: ./.github/actions/setup-query-sci
+          reindex: ${{ steps.deps.outputs.reindex == 'true' || steps.deps.outputs.copy == 'true' }}
+          key: *switch-base
+          worker: ${{ (steps.deps.outputs.cache-hit != 'true' || steps.deps.outputs.reindex == 'true') && steps.switch.outputs.worker || '' }}
+          family: ${{ steps.switch.outputs.family }}
+      - name: Check native build SDK
+        if: steps.dune.outcome == 'success' || steps.deps.outputs.tree-restored == 'true'
+        id: build-tree
+        env:
+          SDK: ${{ steps.switch.outputs.sdk }}
+        run: bash .github/scripts/desktop-tree.sh activate >> "$GITHUB_OUTPUT"
+      - name: Download this run's query evaluator
+        uses: actions/download-artifact@v7
         with:
-          cache-read-only: ${{ steps.dune.outputs.cache-matched-key != '' }}
+          artifact-ids: ${{ needs.prepare.outputs.query-sci-artifact }}
+          merge-multiple: true
+          path: deps/db-worker/sci
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v6
@@ -374,9 +481,15 @@ jobs:
       - name: Build Native application and SQLite worker
         env:
           DUNE_CACHE: disabled
+          LOGSEQ_SHARED_QUERY_SCI: '1'
+          LOGSEQ_GHOSTTY_PREBUILT: ${{ runner.os != 'Linux' && '1' || '0' }}
         run: |
           mkdir -p builds
-          arguments=(--build-root "$RUNNER_TEMP/native-build")
+          arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            macOS-X64) arguments+=(--parallel --workspace-lui) ;;
+            Windows-*) arguments+=(--parallel) ;;
+          esac
           if [[ "$RUNNER_OS" == Windows ]]; then
             for target in ${WINDOWS_TERMINAL_TESTS:?}; do
               arguments+=(--host-target "$target")
@@ -397,19 +510,38 @@ jobs:
             echo "Running $target"
             opam exec -- "$build/$target"
           done
-      - name: Persist validated desktop toolchains
+      - name: Submit macOS application for notarization
+        id: submit
+        if: &notarize runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
+        env: &notary-credentials
+          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          app="$DIST/LogseqNative.app"
+          ditto -c -k --zlibCompressionLevel 1 --keepParent "$app" "$RUNNER_TEMP/notary.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --no-wait --output-format json |
+            tee "$RUNNER_TEMP/submission.json"
+      # Save the build while Apple processes it, even if submission failed.
+      - name: Pack native build tree
+        id: pack
+        if: >-
+          ${{ !cancelled() && (success() || steps.submit.outcome == 'failure') &&
+              (steps.build-tree.outputs.hit != 'true' || steps.tree.outputs.sha != github.sha) }}
+        env:
+          SDK: ${{ steps.switch.outputs.sdk }}
         continue-on-error: true
-        if: steps.deps.outputs.persist == 'true'
-        uses: ./.github/actions/save-desktop-switch
+        run: bash .github/scripts/desktop-tree.sh save
+      - name: Persist native build tree
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
         with:
-          key: ${{ steps.switch.outputs.key }}
-          family: ${{ steps.switch.outputs.family }}
-      - name: Save Dune build tree
-        if: steps.dune.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: *dune-path
-          key: ${{ steps.dune.outputs.cache-primary-key }}
+          name: native-tree-${{ steps.inputs.outputs.key }}
+          path: ${{ runner.temp }}/native-tree.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: Archive Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -417,15 +549,12 @@ jobs:
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
           tar -czf "builds/Logseq-linux-$ARCH-$TAG.tar.gz" -C "$DIST" logseq-native
       - name: Notarize and staple macOS application
-        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        if: *notarize
+        env: *notary-credentials
         run: |
           app="$DIST/LogseqNative.app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait --output-format json |
+          submission=$(jq -er '.id | strings | select(length > 0)' "$RUNNER_TEMP/submission.json")
+          xcrun notarytool wait "$submission" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --output-format json |
             tee "$RUNNER_TEMP/notary.json"
           jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
           xcrun stapler staple "$app"

@@ -70,17 +70,19 @@ let current_lang () =
   | Some v -> Ui_services.storage_unquote v
   | None -> "en"
 
-(* The generated English dictionary contains UTF-8 byte strings. Decode
-   that data once at import; ordinary UI source uses {js|...|js} literals
-   and runtime strings already use the host's text representation. *)
-let tbl_of arr =
-  let h = Hashtbl.create (Array.length arr) in
-  Array.iter (fun (k, v) ->
-    let key = Ui_text.of_utf8 k |> Ui_text.to_string in
-    Hashtbl.replace h key (Ui_text.of_utf8 v)) arr;
-  h
-
-let en_tbl = lazy (tbl_of Dicts_gen.en)
+let find_en_raw key =
+  let arr = Dicts_gen.en in
+  let rec loop lo hi =
+    if lo > hi then None
+    else
+      let mid = lo + ((hi - lo) lsr 1) in
+      let k, v = arr.(mid) in
+      let c = String.compare key k in
+      if c = 0 then Some v
+      else if c < 0 then loop lo (mid - 1)
+      else loop (mid + 1) hi
+  in
+  loop 0 (Array.length arr - 1)
 
 let default_view_title_translations =
   lazy
@@ -150,8 +152,8 @@ let load loc : unit Js.Promise.t =
 let init () = load (current_lang ())
 
 let en_text key =
-  match Hashtbl.find_opt (Lazy.force en_tbl) key with
-  | Some value -> Ui_text.to_string value
+  match find_en_raw key with
+  | Some value -> Ui_text.of_utf8 value |> Ui_text.to_string
   | None -> key
 
 let t_locale (key : string) : string option =
@@ -296,7 +298,7 @@ let built_in_ident_to_i18n_key (ident : string) : string option =
         Some ("property.built-in/" ^ strip_trailing_q name)
       else None
 
-let has_en_key key = Hashtbl.mem (Lazy.force en_tbl) key
+let has_en_key key = Option.is_some (find_en_raw key)
 
 (* Port of built-in-display-title: translate when the ident maps to a known
    en.edn key; otherwise keep the entity's block/title fallback. *)

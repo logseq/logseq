@@ -1387,12 +1387,11 @@ let () =
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   if Host_platform.platform_code = 4 then
     Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
-  (* Synchronous page mounts allocate short-lived layout and paint data.
-     Give them room to die before the next minor collection. *)
-  let gc = Gc.get () in
+  (* Keep desktop heap slack small while collecting incrementally.
+     OCaml 5 allocates minor heaps and per-domain remembered-set tables
+     proportionally to minor_heap_size across every spawned domain. *)
   let normal_overhead = 20 in
-  Gc.set { gc with space_overhead = normal_overhead;
-                   minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
+  Gc.set { (Gc.get ()) with space_overhead = normal_overhead };
   let allocation_profile = ref None in
   let allocation_done = ref false in
   let allocation_trigger_mtime = ref 0. in
@@ -1618,7 +1617,6 @@ let () =
     |> List.filter Sys.file_exists
     |> Host_platform.register_font_directories
   in
-  if not accessory then register_fonts ();
   Platform.text_width_hook := (fun ~font_family ~font_size labels ->
     let size =
       Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
@@ -1676,19 +1674,17 @@ let () =
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
-    if accessory then register_fonts ();
     Virt_list.enable_table_windows ();
-    Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
-      {|{"paintsCaret":true}|}
+    let patches =
+      Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+        {|{"paintsCaret":true}|}
+    in
+    register_fonts ();
+    patches
   in
   (* Load shared preferences before the initialization domain reads them. *)
   let content_zoom = ref (Platform_native.content_zoom ()) in
-  let initial_patches =
-    if accessory then Host_requests.start_accessory initialize
-    else
-      let domain = Domain.spawn initialize in
-      fun () -> Domain.join domain
-  in
+  let initial_patches = Host_requests.start_accessory initialize in
   if (accessory && Host_platform.is_macos) || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
@@ -1851,7 +1847,7 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    if not (offscreen_test || Settings_window.accessory) then begin
+    if not Host_platform.is_macos && not (offscreen_test || Settings_window.accessory) then begin
       Sdl.raise_window !win;
       native_activate ()
     end;
@@ -7666,16 +7662,20 @@ let () =
         Keymap_data.on_shortcuts_changed update_close_keys)
     end
   end;
+  let updater_started = ref false in
   let start_updater () =
-    if Host_platform.is_macos && not capture_window && test_control = None then
-      match Native_window.updater_start () with
-      | 0 -> ()
-      | mode ->
-          Daemon_client.boot_mark "Sparkle started";
-          Settings_page.install_updater ~automatic:(mode = 2)
-            ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    if not !updater_started then begin
+      updater_started := true;
+      if Host_platform.is_macos && not capture_window && test_control = None then
+        match Native_window.updater_start () with
+        | 0 -> ()
+        | mode ->
+            Daemon_client.boot_mark "Sparkle started";
+            Settings_page.install_updater ~automatic:(mode = 2)
+              ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+    end
   in
-  start_updater ();
+  if window <> Boot.Main || accessory then start_updater ();
   if not capture_window then
     Settings_window.install ~accessory_enabled:mac_main_window ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
       ~control:desktop_server_control;
@@ -8877,7 +8877,6 @@ let () =
   let last_compacted_heap_words = ref 0 in
   let idle_paint_trimmed = ref false in
   let last_idle_heap_check = ref (Float.neg_infinity, false) in
-  let code_editor_warmed = ref false in
   let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
   let idle_heap_pressure = 48 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
@@ -9427,10 +9426,18 @@ let () =
     if Atomic.exchange capture_close_requested false then request_quit ();
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
-    (* First raise_window call blocks ~70ms on macOS; defer the
-       boot-time re-raises until the journal frame has painted so
-       they run off the critical path. *)
-    if !raises_left > 0 && !frame >= 3 then begin
+    (* On macOS, raise_window + activate blocks the main thread on startup;
+       defer activation until after the first frame is presented so it runs
+       off the critical path. If a Metal/OpenGL window starts fully occluded,
+       should_paint skips painting until it is exposed, so raise immediately
+       to avoid deadlocking activation and updater startup. *)
+    let mac_occluded_before_first_frame =
+      Host_platform.is_macos && !frame = 0 && not use_cocoa
+      && not (Native_window.presentable (Sdl.get_window_id !win))
+    in
+    if !raises_left > 0
+       && ((!frame >= 1 && Host_platform.is_macos)
+           || mac_occluded_before_first_frame || !frame >= 3) then begin
       decr raises_left;
       Daemon_client.boot_mark "raise begin";
       Sdl.raise_window !win;
@@ -9438,6 +9445,8 @@ let () =
       native_activate ();
       Daemon_client.boot_mark "raise end"
     end;
+    if not !updater_started && (!frame >= 1 || mac_occluded_before_first_frame) then
+      start_updater ();
     Host_interaction.advance_frame ui host ~now:(perf_s ())
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
@@ -9999,20 +10008,6 @@ let () =
              | Host_test_control.Invoke _ -> test_invoke := None
              | Host_test_control.Rtc _ -> test_rtc := None
              | _ -> ()));
-    (* Pre-link the code editor plugin once during the first quiet window
-       after boot so scrolling past the first code block never stalls. *)
-    if not !code_editor_warmed && not (dirty || present_interaction || pane_motion)
-       && not !fast_scroll && !frame >= 2 && now -. !last_busy >= 0.08 then begin
-      let ready = Native_embed.with_entry_lock (fun () ->
-        Option.exists (fun app ->
-          let model : Model.t = Lui_app.model app in
-          model.phase = Model.Ready && Option.is_some model.repo)
-          !Native_embed.current_app) in
-      if ready then begin
-        code_editor_warmed := true;
-        ignore (Native_code_backend.load ())
-      end
-    end;
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction || pane_motion) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while

@@ -2410,11 +2410,11 @@ let run_views ~registry ~profile ~finish =
   show_brackets_rendering ~registry ~profile;
   index_progress_visibility ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
+  let finish () =
     cross_window_routing_config_refresh ~finish:(fun () ->
     preview_block_editing ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)))) in
+      ~finish:(fun () -> configured_continuations finish))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();

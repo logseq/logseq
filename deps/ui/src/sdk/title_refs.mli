@@ -3,6 +3,7 @@ val find_close : string -> int -> int option
 val source_ranges : string -> (int * int) list
 val in_source : (int * int) list -> int -> bool
 val query_ranges : string -> (int * int) list
+val ends_in_bare_tag : string -> bool
 val scan_title :
   ?ranges:(string -> (int * int) list) ->
   string -> string list * string list * string list

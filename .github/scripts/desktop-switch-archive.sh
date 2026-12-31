@@ -25,8 +25,19 @@ case "${1:?Missing archive operation}" in
     staged_root=$(mktemp -d "$root.XXXXXX")
     trap 'rm -rf "$staged_root" "${staged_switch:-}"' EXIT
     staged_switch=$(mktemp -d _opam.XXXXXX)
-    zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -
-    zstd -dc "$archive/switch.tar.zst" | tar -C "$staged_switch" -xf -
+    (zstd -dc "$archive/root.tar.zst" | tar -C "$staged_root" -xf -) &
+    root_pid=$!
+    switch_args=(-C "$staged_switch" -xf -)
+    if [[ "${OMIT_OPAM_SOURCES:-}" == true ]]; then
+      switch_args+=(--exclude=./.opam-switch/sources)
+    fi
+    (zstd -dc "$archive/switch.tar.zst" | tar "${switch_args[@]}") &
+    switch_pid=$!
+    # Wait for both extractions before cleanup or publication.
+    status=0
+    wait "$root_pid" || status=$?
+    wait "$switch_pid" || status=$?
+    if ((status)); then exit "$status"; fi
     mv "$staged_root" "$root"
     if ! mv "$staged_switch" _opam; then
       mv "$root" "$staged_root"

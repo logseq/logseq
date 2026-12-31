@@ -23,23 +23,24 @@ let await_result expected =
   in
   wait ()
 
-let run ~exit =
+let run ~exit suffix =
   Fun.protect ~finally:T.shutdown (fun () ->
     T.start session;
     T.resize session ~cols:96 ~rows:28 ~cell_width:8 ~cell_height:18;
     if Sys.win32 then
-      T.input_text session "set /a result=17*31\recho VT-%result%\r"
+      T.input_text session ("set /a result=17*31\recho VT-%result%" ^ suffix ^ "\r")
     else
       (* A fast write can echo before the first prompt. Give the computed
          marker its own row even when the prompt arrives after that echo. *)
-      T.input_text session "result=$((17*31)); echo; echo VT-$result\r";
-    let frame = await_result "VT-527" in
+      T.input_text session ("result=$((17*31)); echo; echo VT-${result}" ^ suffix ^ "\r");
+    let frame = await_result ("VT-527" ^ suffix) in
     assert (frame.cols = 96 && frame.rows = 28);
     T.reconcile [session];
     T.start session;
     T.resize session ~cols:84 ~rows:30 ~cell_width:8 ~cell_height:18;
-    T.input_text session (if Sys.win32 then "echo AGAIN-%result%\r" else "echo; echo AGAIN-$result\r");
-    let resized = await_result "AGAIN-527" in
+    let command = if Sys.win32 then "echo AGAIN-%result%" else "echo; echo AGAIN-${result}" in
+    T.input_text session (command ^ suffix ^ "\r");
+    let resized = await_result ("AGAIN-527" ^ suffix) in
     assert (resized.cols = 84 && resized.rows = 30);
     if exit then begin
       T.input_text session "exit\r";
@@ -54,7 +55,7 @@ let run ~exit =
     T.reconcile [];
     assert (T.frame session = None))
 
-let clipboard_roundtrip () =
+let clipboard_roundtrip suffix =
   let written = ref None in
   Fun.protect
     ~finally:(fun () ->
@@ -64,22 +65,23 @@ let clipboard_roundtrip () =
       T.start session;
       T.resize session ~cols:96 ~rows:28 ~cell_width:8 ~cell_height:18;
       let pasted_command =
-        if Sys.win32 then "echo CLIP-6174" else "echo; echo CLIP-6174"
+        (if Sys.win32 then "echo CLIP-6174" else "echo; echo CLIP-6174") ^ suffix
       in
       T.set_clipboard_io
         ~read:(fun () -> Some pasted_command)
         ~write:(fun text -> written := Some text; true);
-      T.copy_to_clipboard "terminal-copy";
-      assert (!written = Some "terminal-copy");
+      T.copy_to_clipboard ("terminal-copy" ^ suffix);
+      assert (!written = Some ("terminal-copy" ^ suffix));
       T.paste_clipboard session;
       T.input_text session "\r";
-      ignore (await_result "CLIP-6174");
+      ignore (await_result ("CLIP-6174" ^ suffix));
       T.reconcile [];
       assert (T.frame session = None))
 
 let () =
   (* Use POSIX syntax regardless of the developer's interactive shell. *)
   if not Sys.win32 then Unix.putenv "SHELL" "/bin/sh";
-  run ~exit:true;
-  run ~exit:false;
-  clipboard_roundtrip ()
+  List.iter (fun suffix ->
+    run ~exit:true suffix;
+    run ~exit:false suffix;
+    clipboard_roundtrip suffix) [""; Unicode_samples.terminal_pty]
