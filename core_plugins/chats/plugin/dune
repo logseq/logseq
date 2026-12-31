@@ -25,5 +25,8 @@
    tls.unix
    xmlm
    mldoc
+   logseq_plugin_api_native
+   ppx_deriving_yojson.runtime
+   mirage-ptime
    logseq_chats
    core_chats_native))

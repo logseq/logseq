@@ -1,3 +1,8 @@
+(* Retain tiny shared modules in the host so lazy plugins resolve them without duplication. *)
+let _keep_shared () =
+  ignore (CamlinternalMod.init_mod, CamlinternalMod.update_mod,
+          Domain_name.of_string, Ipaddr.of_string)
+
 let load ~exe_dir =
   let contents = Filename.dirname exe_dir in
   let path =

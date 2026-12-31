@@ -131,7 +131,7 @@
  (name logseq_native_mcp_dynlink)
  (wrapped false)
  (modules native_mcp_dynlink)
- (libraries dynlink)
+ (libraries dynlink ipaddr yojson)
  (enabled_if (= %{system} macosx)))
 
 (library
@@ -147,7 +147,7 @@
  (name logseq_native_chats_dynlink)
  (wrapped false)
  (modules native_chats_dynlink)
- (libraries dynlink)
+ (libraries dynlink domain-name ipaddr)
  (enabled_if (= %{system} macosx)))
 
 (library
