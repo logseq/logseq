@@ -1392,21 +1392,30 @@ async function discoverPublishedGraphServer(opts) {
 }
 
 async function startDbWorkerNode(opts) {
-  await runCli(opts, ["server", "start", "--graph", opts.graph], { op: "server-start", client: opts.clientName });
-  const serverList = await runCli(opts, ["server", "list"], { op: "server-list", client: opts.clientName });
-  const servers = serverList.parsed?.data?.servers || [];
-  let graphServer = servers.find((server) => server.graph === opts.graph);
-  if (!graphServer) {
-    graphServer = await discoverPublishedGraphServer(opts);
-    if (graphServer) {
-      logEvent(opts, {
-        event: "db-worker-node",
-        level: "warn",
-        status: "server-list-missed-ready-worker",
-        client: opts.clientName,
-        pid: graphServer.pid,
-        port: graphServer.port,
-      });
+  let graphServer = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await runCli(opts, ["server", "start", "--graph", opts.graph], { op: "server-start", client: opts.clientName, attempt });
+    const serverList = await runCli(opts, ["server", "list"], { op: "server-list", client: opts.clientName, attempt });
+    const servers = serverList.parsed?.data?.servers || [];
+    graphServer = servers.find((server) => server.graph === opts.graph);
+    if (!graphServer) {
+      graphServer = await discoverPublishedGraphServer(opts);
+      if (graphServer) {
+        logEvent(opts, {
+          event: "db-worker-node",
+          level: "warn",
+          status: "server-list-missed-ready-worker",
+          client: opts.clientName,
+          pid: graphServer.pid,
+          port: graphServer.port,
+        });
+      }
+    }
+    if (graphServer && String(graphServer["base-url"] || "").startsWith("http://127.0.0.1:")) {
+      break;
+    }
+    if (attempt < 2) {
+      await delay(1000 * (attempt + 1));
     }
   }
   if (!graphServer || !String(graphServer["base-url"] || "").startsWith("http://127.0.0.1:")) {
