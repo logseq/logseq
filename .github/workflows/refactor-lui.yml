@@ -65,16 +65,50 @@ jobs:
       SUITE: ${{ matrix.suite }}
     timeout-minutes: 90
     steps:
+      - name: Refresh APT indexes alongside checkout and Node setup
+        run: |
+          mkfifo "$RUNNER_TEMP/apt-status"
+          (
+            status=0
+            sudo apt-get update || status=$?
+            echo "$status" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt-update.log" 2>&1 &
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: ${{ matrix.suite == 'contracts' && 2 || 1 }}
 
+      - &setup-pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - &setup-node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            deps/db-worker/pnpm-lock.yaml
+            deps/ui/pnpm-lock.yaml
+            deps/db-sync/pnpm-lock.yaml
+            libs/pnpm-lock.yaml
+
       - name: Resolve APT package revisions
         id: apt-packages
+        timeout-minutes: 5
         run: |
+          read -r status < "$RUNNER_TEMP/apt-status"
+          cat "$RUNNER_TEMP/apt-update.log"
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
           packages=(pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip xdotool x11-utils libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev)
+          # Cache the large Playwright downloads too. Keep --with-deps for browser upgrades.
+          if [[ "$SUITE" == web ]]; then
+            packages+=(fonts-freefont-ttf fonts-ipafont-gothic fonts-tlwg-loma-otf fonts-unifont
+                       fonts-wqy-zenhei xfonts-cyrillic xfonts-scalable libcups2t64 libdbus-1-3)
+          fi
           printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/apt-packages"
-          sudo apt-get update
           fingerprint=$(sudo apt-get --print-uris -y install "${packages[@]}" | sort | shasum -a 256 | awk '{print $1}')
           test -n "$fingerprint"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
@@ -106,23 +140,6 @@ jobs:
         with:
           path: ~/apt-package-cache
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
-
-      - &setup-pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - &setup-node
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            deps/db-worker/pnpm-lock.yaml
-            deps/ui/pnpm-lock.yaml
-            deps/db-sync/pnpm-lock.yaml
-            libs/pnpm-lock.yaml
 
       - name: Checkout lui at pinned revision
         id: lui
@@ -363,14 +380,35 @@ jobs:
           (cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
           wait "$worker"
 
-      - name: Build all development targets
+      - name: Build and test UI and worker contracts independently on Node 22
         if: matrix.suite == 'contracts'
         run: |
-          (cd deps/db-worker && opam exec -- dune build @default test/test_worker_native.exe \
-            test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe) &
-          worker=$!
-          (cd deps/ui && opam exec -- dune build)
-          wait "$worker"
+          (
+            cd deps/ui
+            opam exec -- dune build
+            node _build/default/test/ui_test/test/test_main.js
+            fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+            SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
+          ) &
+          ui=$!
+
+          cd deps/db-worker
+          opam exec -- dune build @default test/test_worker_native.exe \
+            test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe
+          # Run history-interleavings separately, retaining every history-* group.
+          sync_tests() {
+            _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
+          }
+          sync_tests 'history-i' &
+          interleavings=$!
+          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
+          sync_sim=$!
+          _build/default/test/test_worker_native.exe
+          _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
+          _build/default/test/native/test_search_native.exe
+          wait "$interleavings"
+          wait "$sync_sim"
+          wait "$ui"
 
       - &restore-sdk
         name: Restore QuickJS build cache
@@ -404,7 +442,7 @@ jobs:
 
       - name: Prune non-incremental native artifacts
         if: matrix.suite == 'contracts'
-        run: rm -rf deps/ui/_build/native-experimental
+        run: rm -rf deps/ui/_build/native-experimental deps/db-worker/_build/_tests
 
       - &save-build
         name: Save incremental build cache
@@ -483,33 +521,6 @@ jobs:
           RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
-
-      - name: Run worker and UI contracts on Node 22
-        if: matrix.suite == 'contracts'
-        run: |
-          (
-            cd deps/db-worker
-            _build/default/test/test_worker_native.exe
-            _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
-            _build/default/test/native/test_search_native.exe
-          ) &
-          worker=$!
-          # Run history-interleavings separately, retaining every history-* group.
-          sync_tests() (
-            cd deps/db-worker
-            _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
-          )
-          sync_tests 'history-i' &
-          interleavings=$!
-          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
-          sync_sim=$!
-          cd deps/ui
-          node _build/default/test/ui_test/test/test_main.js
-          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-          SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
-          wait "$worker"
-          wait "$interleavings"
-          wait "$sync_sim"
 
       - name: Check new Unicode operations and lint fixtures
         if: matrix.suite == 'contracts'
