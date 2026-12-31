@@ -473,6 +473,14 @@ test("classifies duplicate-page chaos conflicts as race outcomes", () => {
     ).outcome,
     "race-conflict",
   );
+  assert.equal(
+    classifyCliResult(
+      { code: 1, stderr: "Failure(Outliner_op.Invalid_outliner_op/1(Block no longer exists))" },
+      { status: "error" },
+      { op: "create-root" },
+    ).outcome,
+    "race-conflict",
+  );
 });
 
 test("classifies stale raw outliner block property failures as race outcomes", () => {

@@ -453,7 +453,9 @@ function expectedCliRace(parsed, context = {}, result = {}) {
       (parsed?.error?.code === "tag-not-found" || parsed?.error?.code === "ambiguous-tag-name")) ||
     (context.op === "page-delete-restore" &&
       context.phase === "delete" &&
-      parsed?.error?.code === "ambiguous-page-name")
+      parsed?.error?.code === "ambiguous-page-name") ||
+    (context.op === "create-root" &&
+      String(result.stderr || "").includes("Block no longer exists"))
   );
 }
 
