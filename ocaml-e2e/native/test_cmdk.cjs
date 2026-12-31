@@ -1216,7 +1216,8 @@ test('native-page-first-input', () => withHost(async fixture => {
     await delay(500);
     assert.equal((await state()).editing?.text, text, 'The stored row keeps the text');
     await send('key', { key: 'Escape' });
-    await send('key', { key: 'Escape' });
+    const { frame } = await send('key', { key: 'Escape' });
+    await send('wait', { afterFrame: frame });
   };
   const titles = blocks => blocks.map(b => b.title);
   const saved = (name, read, expected) => waitFor(name, 10000, async () =>
