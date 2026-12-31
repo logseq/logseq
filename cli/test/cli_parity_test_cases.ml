@@ -5769,6 +5769,12 @@ let () =
         |];
       expect_parse_error_code "missing backup src" ":invalid-options"
         [| "graph"; "backup"; "restore"; "--dst"; "demo" |];
+      expect_parse_error_code "backup --name trailing" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--graph"; "demo"; "--name" |];
+      expect_parse_error_code "backup --name before output" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--name"; "--output"; "json" |];
+      expect_parse_error_code "backup --name after value" ":invalid-options"
+        [| "graph"; "backup"; "create"; "--name"; "nightly"; "--name" |];
       expect_parse_error_code "bad sync config key" ":invalid-options"
         [| "sync"; "config"; "get"; "--key"; "graph" |]);
 
