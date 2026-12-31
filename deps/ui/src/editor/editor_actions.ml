@@ -3535,8 +3535,8 @@ let cut_selection ev =
 (* ---- external paste (handler.paste.cljs/paste-copied-text) ----
 
    text/html runs through the html->markdown port (Html_to_md, the DOM
-   equivalent of extensions/html-parser); the resulting text wins over
-   plain text. A bare pasted url wraps into {{video}}/{{twitter}}.
+   equivalent of extensions/html-parser); prefer it unless it changes
+   outline references. A bare pasted url wraps into {{video}}/{{twitter}}.
    Block-structured text extracts into blocks worker-side; text split
    by blank lines becomes one block per paragraph; anything else is a
    plain text insert. *)
@@ -3690,8 +3690,59 @@ let normalize_clipboard_newlines text =
     loop 0;
     Buffer.contents out
 
-(* the paste payload: html-converted markdown when it yields text, else
-   a macro-wrapped url, else the plain text *)
+(* HTML spans can split [[page]] and put emphasis inside the brackets.
+   Compare occurrences in order, including duplicates and nested names. *)
+let outline_refs s =
+  (* Keep completed inner links until an outer pair actually closes.
+     A dangling opener must not swallow links in later blocks. *)
+  let rec scan i stack refs =
+    if i >= String.length s then List.rev refs
+    else if s.[i] = '\n' then scan (i + 1) [] refs
+    else if Str_util.starts_at s i "[[" then scan (i + 2) ((i, refs) :: stack) refs
+    else match stack with
+      | (start, before) :: rest when Str_util.starts_at s i "]]" ->
+          scan (i + 2) rest ((start, i + 2) :: before)
+      | _ -> scan (i + 1) stack refs
+  in
+  scan 0 [] []
+
+let preserve_outline_refs ~html text markdown =
+  let rec equal_span rich i j stop =
+    i = stop || (text.[i] = rich.[j] && equal_span rich (i + 1) (j + 1) stop)
+  in
+  match outline_refs text with
+  | [] -> markdown
+  | _ when not (markdown_blocks text) -> markdown
+  | refs ->
+      (* Plain text can lack HTML code delimiters. *)
+      let code_ranges markdown =
+        if not (String.contains markdown '`') then []
+        else Title_refs.title_ranges markdown
+          |> List.filter (fun (start, _) -> markdown.[start] = '`'
+               || Str_util.source_fence_at markdown start <> None)
+      in
+      let matches rich literals =
+        let rec loop plain converted =
+          match plain, converted with
+          | [], [] -> true
+          | (i, stop) :: ps, (j, finish) :: rs ->
+              ((stop - i = finish - j && equal_span rich i j stop)
+               || List.exists (fun (start, end_) -> start <= j && finish <= end_) literals)
+              && loop ps rs
+          | _ -> false
+        in
+        loop refs (outline_refs rich)
+      in
+      let code = code_ranges markdown in
+      if matches markdown code then markdown
+      else if code = [] then text
+      else
+        (* Re-render both ends of split emphasis together, keeping code
+           delimiters. Splicing a link can leave an unmatched marker. *)
+        match Html_to_md.convert ~emphasis:false html with
+        | Some rich when matches rich (code_ranges rich) -> rich
+        | _ -> text
+
 let paste_source_text ~text ~html =
   let text = normalize_clipboard_newlines text in
   let html_md =
@@ -3700,7 +3751,7 @@ let paste_source_text ~text ~html =
     | _ -> (try Html_to_md.convert html with _ -> None)
   in
   match html_md with
-  | Some s when String.trim s <> "" -> s
+  | Some s when String.trim s <> "" -> preserve_outline_refs ~html text s
   | _ -> (
       if is_url text then
         match wrap_macro_url text with

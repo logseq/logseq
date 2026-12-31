@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -6,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
 from unittest.mock import patch
 
+import desktop_download
 from desktop_toolchain import CI, api, main, select_toolchain
 
 REPO = "logseq/logseq"
@@ -53,6 +57,97 @@ class ToolchainApiTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     api("artifacts")
                 self.assertEqual(request.call_count, attempts)
+
+
+class IntelDownloadTest(unittest.TestCase):
+    def test_independent_downloads(self):
+        for failing in (None, "tree", "switch"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                ready = threading.Barrier(2)
+
+                def fetch(name):
+                    ready.wait(timeout=5)
+                    if name == failing:
+                        raise ValueError("bad digest")
+
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="1", SWITCH_ARTIFACT="2"), \
+                     patch.object(desktop_download, "restore_tree", lambda _: fetch("tree")), \
+                     patch.object(desktop_download, "download", lambda *_: fetch("switch")):
+                    with patch("sys.stdout", io.StringIO()) as log:
+                        desktop_download.main()
+                    if failing:
+                        self.assertIn(f"Could not restore {failing}", log.getvalue())
+                expected = {name + "=true" for name in ("tree", "switch") if name != failing}
+                self.assertEqual(set(output.read_text().splitlines()), expected)
+
+    def test_switch_without_build_tree(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="", SWITCH_ARTIFACT="42"), \
+                     patch.object(desktop_download, "restore_tree") as tree, \
+                     patch.object(desktop_download, "download") as download, \
+                     patch("sys.stdout", io.StringIO()) as log:
+                    if failed:
+                        download.side_effect = ValueError("bad digest")
+                    desktop_download.main()
+                tree.assert_not_called()
+                download.assert_called_once_with("42", Path(tmp, "desktop-switch"),
+                                                 ["root.tar.zst", "switch.tar.zst"])
+                self.assertEqual(output.read_text(), "" if failed else "switch=true\n")
+                self.assertEqual("Could not restore switch" in log.getvalue(), failed)
+
+    def test_verify_archive_before_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REPOSITORY=REPO):
+            destination = Path(tmp, "switch")
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("root.tar.zst", b"root")
+                bundle.writestr("switch.tar.zst", b"switch")
+            payload = archive.getvalue()
+            metadata = {"name": "switch", "digest": "sha256:invalid"}
+            names = ["switch.tar.zst", "root.tar.zst"]
+
+            def request(command, **kwargs):
+                self.assertEqual(command[-1], "repos/logseq/logseq/actions/artifacts/42/zip")
+                kwargs["stdout"].write(payload)
+
+            with patch.object(desktop_download, "api", return_value=metadata), \
+                 patch.object(subprocess, "run", request):
+                with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+                    desktop_download.download("42", destination, names)
+                metadata["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+                with self.assertRaisesRegex(ValueError, "Unexpected files"):
+                    desktop_download.download("42", destination, ["native-tree.tar.zst"])
+                self.assertFalse(destination.exists())
+                desktop_download.download("42", destination, names)
+                self.assertEqual((destination / "root.tar.zst").read_bytes(), b"root")
+                self.assertEqual((destination / "switch.tar.zst").read_bytes(), b"switch")
+
+    def test_preserve_configured_sdl_and_check_sdk(self):
+        script = Path(__file__).resolve().with_name("desktop-tree.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="macOS", SDK="current")
+            tree, sdk = Path(tmp, "native-build"), Path(tmp, "sdl3")
+            tree.mkdir()
+            sdk.mkdir()
+            (tree / ".db").write_text("dune")
+            (sdk / "lib").write_text("archived")
+            subprocess.run(["bash", script, "save"], env=env, check=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertFalse(Path(tmp, "native-candidate").exists())
+            shutil.rmtree(tree)
+            (sdk / "lib").write_text("configured")
+            subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertEqual((sdk / "lib").read_text(), "configured")
+            subprocess.run(["bash", script, "activate"], env=dict(env, SDK="changed"), check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=env, check=True)
+            self.assertEqual((tree / ".db").read_text(), "dune")
 
 
 class DesktopBuildTest(unittest.TestCase):
@@ -386,6 +481,30 @@ class CompilerToolchainTest(unittest.TestCase):
                     self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if artifact == exact else "")
 
 
+class DesktopJavaScriptTest(unittest.TestCase):
+    def test_both_installs_must_succeed(self):
+        script = Path(__file__).resolve().with_name("desktop-js.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            pnpm = Path(tmp, "pnpm")
+            pnpm.write_text("""#!/usr/bin/env bash
+if [[ $1 == --dir ]]; then
+  touch ui
+  exit "$UI_STATUS"
+fi
+touch root
+exit "$ROOT_STATUS"
+""")
+            pnpm.chmod(0o755)
+            for root, ui in [(0, 0), (1, 0), (0, 2), (1, 2)]:
+                with self.subTest(root=root, ui=ui):
+                    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                               ROOT_STATUS=str(root), UI_STATUS=str(ui))
+                    result = subprocess.run(["bash", script], cwd=tmp, env=env)
+                    self.assertEqual(result.returncode, ui or root)
+                    for marker in ("root", "ui"):
+                        Path(tmp, marker).unlink()
+
+
 class ArchiveToolchainTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -395,9 +514,10 @@ class ArchiveToolchainTest(unittest.TestCase):
         for path in self.files:
             path.parent.mkdir()
 
-    def archive(self, operation, *, check=True):
+    def archive(self, operation, *, check=True, omit_sources=False):
         script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
-        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux",
+                   OMIT_OPAM_SOURCES=str(omit_sources).lower())
         return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
                               check=check, capture_output=True)
 
@@ -414,6 +534,23 @@ class ArchiveToolchainTest(unittest.TestCase):
             self.archive("restore")
             for path in self.files:
                 self.assertEqual(path.read_text(), version)
+
+    def test_installed_only_restore_preserves_full_archive(self):
+        switch = self.files[1].parent
+        source = switch / ".opam-switch/sources/dune/source.ml"
+        installed = switch / "lib/dune/sources/installed.ml"
+        for path in (source, installed):
+            path.parent.mkdir(parents=True)
+            path.write_text("package")
+        self.save_and_clear("original")
+        self.archive("restore", omit_sources=True)
+        self.assertFalse(source.exists())
+        self.assertEqual(installed.read_text(), "package")
+        for path in self.files:
+            self.assertEqual(path.read_text(), "original")
+            shutil.rmtree(path.parent)
+        self.archive("restore")
+        self.assertEqual(source.read_text(), "package")
 
     def test_restore_preserves_an_existing_switch(self):
         self.save_and_clear("original")
