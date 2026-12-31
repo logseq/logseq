@@ -363,14 +363,35 @@ jobs:
           (cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
           wait "$worker"
 
-      - name: Build all development targets
+      - name: Build and test UI and worker contracts independently on Node 22
         if: matrix.suite == 'contracts'
         run: |
-          (cd deps/db-worker && opam exec -- dune build @default test/test_worker_native.exe \
-            test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe) &
-          worker=$!
-          (cd deps/ui && opam exec -- dune build)
-          wait "$worker"
+          (
+            cd deps/ui
+            opam exec -- dune build
+            node _build/default/test/ui_test/test/test_main.js
+            fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+            SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
+          ) &
+          ui=$!
+
+          cd deps/db-worker
+          opam exec -- dune build @default test/test_worker_native.exe \
+            test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe
+          # Run history-interleavings separately, retaining every history-* group.
+          sync_tests() {
+            _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
+          }
+          sync_tests 'history-i' &
+          interleavings=$!
+          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
+          sync_sim=$!
+          _build/default/test/test_worker_native.exe
+          _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
+          _build/default/test/native/test_search_native.exe
+          wait "$interleavings"
+          wait "$sync_sim"
+          wait "$ui"
 
       - &restore-sdk
         name: Restore QuickJS build cache
@@ -404,7 +425,7 @@ jobs:
 
       - name: Prune non-incremental native artifacts
         if: matrix.suite == 'contracts'
-        run: rm -rf deps/ui/_build/native-experimental
+        run: rm -rf deps/ui/_build/native-experimental deps/db-worker/_build/_tests
 
       - &save-build
         name: Save incremental build cache
@@ -483,33 +504,6 @@ jobs:
           RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
-
-      - name: Run worker and UI contracts on Node 22
-        if: matrix.suite == 'contracts'
-        run: |
-          (
-            cd deps/db-worker
-            _build/default/test/test_worker_native.exe
-            _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
-            _build/default/test/native/test_search_native.exe
-          ) &
-          worker=$!
-          # Run history-interleavings separately, retaining every history-* group.
-          sync_tests() (
-            cd deps/db-worker
-            _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
-          )
-          sync_tests 'history-i' &
-          interleavings=$!
-          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
-          sync_sim=$!
-          cd deps/ui
-          node _build/default/test/ui_test/test/test_main.js
-          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-          SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
-          wait "$worker"
-          wait "$interleavings"
-          wait "$sync_sim"
 
       - name: Check new Unicode operations and lint fixtures
         if: matrix.suite == 'contracts'
