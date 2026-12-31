@@ -1754,12 +1754,14 @@ let () =
       match Lui_metal.init_window (Sdl.unsafe_ptr_of_window !win) with
       | Ok m -> Some m
       | Error _ ->
-        (* Metal needs no GL context; if init failed the window was
-           still created without one — retry as GL below. *)
-        Sdl.destroy_window !win;
-        win :=
-          sdl_ok
-            (Sdl.create_window app_name ~w:width ~h:height (flags true));
+        if not Host_platform.is_macos then begin
+          (* Metal needs no GL context; if init failed the window was
+             still created without one — retry as GL below. *)
+          Sdl.destroy_window !win;
+          win :=
+            sdl_ok
+              (Sdl.create_window app_name ~w:width ~h:height (flags true))
+        end;
         None
     end else None
   in
@@ -2048,7 +2050,10 @@ let () =
           (cocoa_renderer (Option.get cocoa_tiles),false,None)
         else if use_cpu then
           create_cpu_renderer ()
-        else
+        else if Host_platform.is_macos then begin
+          log "renderer: lui_raster+sdl-cpu (macOS fallback)";
+          create_cpu_renderer ()
+        end else
           match gctx with
           | None ->
             unavailable_renderer "No OpenGL context"
