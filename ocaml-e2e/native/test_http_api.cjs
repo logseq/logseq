@@ -344,7 +344,9 @@ test('native error notifications can be copied and survive dismissal in the log'
     const copy = await waitFor('notification copy action', 5000, async () =>
       (await nodes()).find(n => n.kind === 'button' && n.label === 'Copy to clipboard'));
     if (process.platform === 'linux') {
-      await request(fixture, 'click', { target: { id: copy.id } });
+      const { frame } = await request(fixture, 'click', { target: { id: copy.id } });
+      // Click only queues input. Let the host own the X11 selection before querying it.
+      await request(fixture, 'wait', { afterFrame: frame });
       await waitFor('full error on clipboard', 5000, async () => (await readClipboard()) === message);
     }
     await api('UI.closeMsg', 'example');
