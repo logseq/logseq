@@ -1901,6 +1901,11 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
       let* base = runtime_base repo background in
       post_invoke base name args
+  | None, "thread-api/db-sync-remote-graph-deleted", Wire.String repo :: _
+    when not (Graph_dir.same_repo t.repo repo) ->
+      let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
+      let* base = runtime_base repo background in
+      post_invoke base name args
   | _ ->
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;
