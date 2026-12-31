@@ -289,7 +289,8 @@ let is_top name =
   | _ -> false
 
 let open_ name =
-  if name = "settings" && Settings_state.open_detached () then ()
+  if name = "view-logs" && Option.is_none Platform.read_app_log then ()
+  else if name = "settings" && Settings_state.open_detached () then ()
   else if not (is_open name) then
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })

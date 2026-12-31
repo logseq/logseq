@@ -83,7 +83,6 @@ val start_accessory :
   unit -> Lui_protocol.patch_batch list
 val drain : Lui_sdl3.window -> unit
 val drain_dom_focus : ?keyboard_focus:bool -> unit -> unit
-val debug_log_path : unit -> string option
 val env : env option ref
 val rect_json : scale:float -> Lui_scene.rect -> J.t
 val jstr_opt : string -> J.t -> string option
