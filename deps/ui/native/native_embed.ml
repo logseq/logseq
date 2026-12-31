@@ -525,7 +525,10 @@ let plugins_booted = ref false
 let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
 
 let maybe_autoload_plugins () =
-  if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
+  (* The startup domain can finish boot before the SDL handoff. QuickJS
+     runtimes must be created on the thread that will dispatch events. *)
+  if not !plugins_booted && Domain.is_main_domain ()
+     && (Runtime.model ()).Model.repo <> None then begin
     plugins_booted := true;
     (* Same boot-frozen gate as Plugin_host.setup: the preference only
        takes effect after a restart. *)
