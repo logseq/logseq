@@ -200,10 +200,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15-intel') && 'pnpm' || '' }}
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            ${{ matrix.os == 'macos-15-intel' && 'deps/ui/pnpm-lock.yaml' || '' }}
+          cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
+          cache-dependency-path: pnpm-lock.yaml
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -296,6 +294,11 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
+          # A trickling Azure mirror never trips APT's idle timeout (actions/runner-images#14823).
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ "$RUNNER_ARCH" == X64 && -f "$mirrors" ]]; then
+            sudo sed -i '/azure[.]archive[.]ubuntu[.]com/s/priority:1$/priority:4/' "$mirrors"
+          fi
           sudo apt-get update
           sudo apt-get install -y pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
@@ -380,16 +383,8 @@ jobs:
         if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
         run: opam option --switch=. 'depext-bypass+="libffi"'
       - name: Install native theme, core plugin and UI JavaScript dependencies
-        # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
-        run: |
-          pnpm install --ignore-scripts --frozen-lockfile &
-          root_install=$!
-          pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile &
-          ui_install=$!
-          status=0
-          wait "$root_install" || status=$?
-          wait "$ui_install" || status=$?
-          exit "$status"
+        if: steps.deps.outputs.js-installed != 'true'
+        run: bash .github/scripts/desktop-js.sh
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')

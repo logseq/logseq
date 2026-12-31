@@ -2,7 +2,7 @@ name: Restore desktop OCaml switch
 description: Prefer a same-branch toolchain artifact, then the shared Actions cache.
 inputs:
   tree-artifact:
-    description: Trusted Intel Dune artifact to download alongside the switch
+    description: Trusted Intel Dune artifact to restore alongside the switch and desktop JS install
     default: ''
   key:
     description: Full dependency key
@@ -29,6 +29,9 @@ inputs:
     description: Compatible cache keys
     default: ''
 outputs:
+  js-installed:
+    description: Desktop JavaScript dependencies installed during the Intel download
+    value: ${{ steps.pair.outcome == 'success' }}
   tree-restored:
     description: The staged Dune tree is ready for the SDK check
     value: ${{ steps.pair.outputs.tree }}
@@ -78,14 +81,23 @@ runs:
           _opam
         key: ${{ inputs.key }}
     - id: pair
-      if: inputs.tree-artifact
+      # Cold Intel builds can overlap pnpm with the switch download alone.
+      if: >-
+        inputs.tree-artifact ||
+        (runner.os == 'macOS' && runner.arch == 'X64' && inputs.base != '' && steps.find.outputs.artifact)
       shell: bash
-      continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
         TREE_ARTIFACT: ${{ inputs.tree-artifact }}
         SWITCH_ARTIFACT: ${{ steps.find.outputs.artifact }}
-      run: python3 -B .github/scripts/desktop_download.py
+      run: |
+        python3 -B .github/scripts/desktop_download.py &
+        downloads=$!
+        status=0
+        env -u GH_TOKEN bash .github/scripts/desktop-js.sh || status=$?
+        # Artifact misses have a separate recovery path. JS installation is required.
+        wait "$downloads" || echo "::warning::Concurrent artifact restore failed"
+        exit "$status"
     - id: download
       if: steps.find.outcome == 'success' && steps.find.outputs.artifact && !steps.shared.outputs.cache-matched-key && !steps.pair.outputs.switch
       continue-on-error: true
@@ -102,6 +114,8 @@ runs:
       shell: bash
       env:
         SWITCH_KEY: ${{ steps.find.outputs.key }}
+        # An exact desktop base skips both installers. Preserve sources on partial hits.
+        OMIT_OPAM_SOURCES: ${{ runner.os == 'macOS' && runner.arch == 'X64' && inputs.base != '' && steps.find.outputs.key == inputs.base }}
         # Match actions/cache. Git Bash otherwise copies link targets that
         # may appear later in the Cygwin archive.
         MSYS: winsymlinks:nativestrict
