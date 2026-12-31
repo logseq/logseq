@@ -490,4 +490,15 @@ let read_input ~format ~path =
       | _ -> Error (unsupported_input_format format)
     in
     Cli_effect.pure result
-  with exn -> Cli_effect.pure (Error (Error.exception_error exn))
+  with
+  | Cli_unix.Cli_unix_error (_, _, detail) ->
+      Cli_effect.pure
+        (Error
+           (Error.make Error.Exception
+              ("cannot read input file \"" ^ path ^ "\": " ^ detail)))
+  | E.Parse_error detail ->
+      Cli_effect.pure
+        (Error
+           (Error.make Error.Exception
+              ("cannot parse EDN input file \"" ^ path ^ "\": " ^ detail)))
+  | exn -> Cli_effect.pure (Error (Error.exception_error exn))
