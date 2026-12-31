@@ -13,6 +13,17 @@ type updater = {
 val install_updater :
   automatic:bool -> check:(unit -> unit) -> set_auto:(bool -> unit) -> unit
 val install_titlebar : get:(unit -> bool) -> set:(bool -> unit) -> unit
+type cli_platform = Macos | Linux | Windows
+type cli_install_result =
+  [ `Installed of string
+  | `Bundle_missing
+  | `Conflict of string
+  | `Write_failed of string ]
+type cli_installer = {
+  platform : cli_platform;
+  install : unit -> cli_install_result;
+}
+val install_cli : cli_installer -> unit
 val general_pane :
   Lui_ui.ui_context -> [< `general | `tree_item ] Lui_elements.el
 val dfmt_menu :

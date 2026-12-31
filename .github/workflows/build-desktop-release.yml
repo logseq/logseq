@@ -152,8 +152,64 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build:
+  cli-runtime:
     needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      LOGSEQ_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          dune-cache: true
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
+      - name: Fetch db-worker OCaml dependencies
+        working-directory: deps/db-worker
+        run: sh scripts/install-opam-deps.sh
+      - name: Fetch CLI OCaml dependencies
+        working-directory: cli
+        run: opam install . --deps-only --with-test --yes
+      - name: Fetch pnpm dependencies
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --dir cli install --frozen-lockfile --ignore-workspace
+          pnpm --dir deps/db-worker install --frozen-lockfile --ignore-workspace
+      - name: Build portable CLI and db-worker-node
+        run: |
+          opam exec -- pnpm cli:release
+          (cd deps/db-worker && node scripts/check-schema-version.cjs && opam exec -- dune build js_api && ./node_modules/.bin/vite build --mode node)
+          node scripts/build-db-worker-node-bundle.mjs
+      - name: Stage portable CLI runtime
+        run: |
+          set -euo pipefail
+          test -s static/logseq-cli.js
+          test -s dist/db-worker-node.js
+          test -s dist/db-worker-node-assets.json
+          stage="$RUNNER_TEMP/cli-runtime"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp static/logseq-cli.js dist/db-worker-node.js dist/db-worker-node-assets.json "$stage/"
+      - name: Share portable CLI runtime
+        uses: actions/upload-artifact@v6
+        with:
+          name: logseq-cli-runtime
+          path: ${{ runner.temp }}/cli-runtime
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    needs: [prepare, cli-runtime]
     permissions:
       contents: read
       actions: read
@@ -194,6 +250,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.lui }}
           path: .release-lui
           persist-credentials: false
+      - name: Download portable CLI runtime
+        uses: actions/download-artifact@v7
+        with:
+          name: logseq-cli-runtime
+          path: ${{ runner.temp }}/cli-runtime
       - uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
@@ -485,7 +546,7 @@ jobs:
           LOGSEQ_GHOSTTY_PREBUILT: ${{ runner.os != 'Linux' && '1' || '0' }}
         run: |
           mkdir -p builds
-          arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui)
+          arguments=(--build-root "$RUNNER_TEMP/native-build" --lui-source .release-lui --cli-runtime "$RUNNER_TEMP/cli-runtime")
           case "$RUNNER_OS-$RUNNER_ARCH" in
             macOS-X64) arguments+=(--parallel --workspace-lui) ;;
             Windows-*) arguments+=(--parallel) ;;

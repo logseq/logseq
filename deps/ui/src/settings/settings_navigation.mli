@@ -7,6 +7,7 @@ val tokens_available : unit -> bool
 val search_settings :
   updates:bool ->
   titlebar:bool ->
+  cli:bool ->
   (string * string * 'a * 'b) list ->
   Lui_ui.ui_context ->
   Lui_elements.t * string Signal.signal * (unit -> unit) *
