@@ -164,10 +164,14 @@
         (http/unauthorized)
 
         :else
-        (p/let [owns? (index/<user-has-access-to-graph? db graph-id user-id)]
-          (if owns?
-            (http/json-response :graphs/access {:ok true})
-            (http/forbidden))))
+        (p/let [owns? (index/<user-has-access-to-graph? db graph-id user-id)
+                retired? (if owns?
+                           false
+                           (index/<retired-reservation? db graph-id))]
+          (cond
+            owns? (http/json-response :graphs/access {:ok true})
+            retired? (http/error-response "graph deleted" 410)
+            :else (http/forbidden))))
 
       :graph-members/list
       (cond

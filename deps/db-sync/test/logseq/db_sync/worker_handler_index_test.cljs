@@ -55,6 +55,28 @@
                           (is false (str error))
                           (done)))))))
 
+(deftest graphs-access-returns-gone-for-retired-graph-test
+  (async done
+         (let [request (js/Request. "http://localhost/graphs/graph-1/access" #js {:method "GET"})
+               url (js/URL. (.-url request))]
+           (-> (p/with-redefs [index/<user-has-access-to-graph? (fn [_db _graph-id _user-id]
+                                                                  (p/resolved false))
+                               index/<retired-reservation? (fn [_db graph-id]
+                                                             (p/resolved (= "graph-1" graph-id)))]
+                 (p/let [resp (index-handler/handle {:db :db
+                                                     :env #js {}
+                                                     :request request
+                                                     :url url
+                                                     :claims #js {"sub" "user-1"}
+                                                     :route {:handler :graphs/access
+                                                             :path-params {:graph-id "graph-1"}}})]
+                   (is (= 410 (.-status resp)))))
+               (p/then (fn []
+                         (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
+
 (deftest graphs-create-defaults-ready-for-use-true-test
   (async done
          (let [request (js/Request. "http://localhost/graphs" #js {:method "POST"})

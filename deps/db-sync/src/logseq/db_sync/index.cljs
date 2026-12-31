@@ -507,7 +507,7 @@
   (p/do!
    ;; Block reservation retries before removing membership or resetting storage.
    (common/<d1-run db (str "insert or ignore into retired_graph_reservations (graph_id) "
-                           "select graph_id from graphs where graph_id = ? and substr(graph_id, 15, 1) = '8'")
+                           "select graph_id from graphs where graph_id = ?")
                    graph-id)
    (common/<d1-run db "delete from personal_access_tokens where graph_id = ?" graph-id)
    (common/<d1-run db "delete from graph_aes_keys where graph_id = ?" graph-id)
