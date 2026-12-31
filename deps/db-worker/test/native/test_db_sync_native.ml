@@ -238,6 +238,7 @@ let preserve_state (f : unit -> 'a) : 'a =
       Db_tx.transact_pipeline_fn := pipeline_fn_prev;
       Db_tx.transact_invalid_callback := invalid_cb_prev;
       Sync_apply.handle_local_tx_ref := handle_local_tx_prev;
+      Sync_apply.clear_upload_prepare_retry_timers ();
       SD.encrypt_tx_data := sd_encrypt_tx;
       SD.decrypt_tx_data := sd_decrypt_tx;
       SD.ensure_graph_aes_key := sd_aes_key;
@@ -3385,6 +3386,79 @@ let test_flush_missing_dependency ~removed () =
           check "the newer save follows the confirmed earlier batch"
             (List.mem newer (sent_tx_ids ()))
           end))
+
+(* A deferred dependency must be retried by the uploader itself. Otherwise
+   the outbox can remain pending forever once continuous external input stops. *)
+let test_flush_missing_dependency_schedules_retry () =
+  preserve_state (fun () ->
+      Sync_deps.graph_e2ee := Some (fun _ -> false);
+      let conn, ops, _p, _child1, child2, _c3 = setup_parent_child () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let client, sent = sent_client () in
+          Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
+          Sync_client_op.update_local_tx test_repo 0;
+          let page_id =
+            match Ldb.value child2 "block/page" with
+            | Some (Ref id) -> id
+            | _ -> failwith "child has no block/page"
+          in
+          let missing_uuid = fresh_uuid () in
+          let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
+          let phantom_id = (Datascript.db display).max_eid + 1 in
+          ignore
+            (Datascript.transact_conn
+               ~tx_meta:[ "persist-op?", Bool false ] display
+               [ Add (Entity_id phantom_id, "block/uuid", Uuid missing_uuid)
+               ; Add (Entity_id phantom_id, "block/title", String "pending dependency")
+               ; Add (Entity_id phantom_id, "block/page", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/parent", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/order", String "a0")
+               ; Add (Entity_id phantom_id, "block/created-at", Int64 1L)
+               ; Add (Entity_id phantom_id, "block/updated-at", Int64 1L) ]);
+          let tx_id = fresh_uuid () in
+          let items =
+            [ db_add (block_uuid_lookup (entity_block_uuid child2))
+                "block/refs" missing_ref ]
+          in
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+                ~forward_ops:
+                  [ Wire.Array
+                      [ kw "save-block"
+                      ; Wire.Array
+                          [ wire_map
+                              [ "block/uuid", entity_block_uuid child2
+                              ; "block/title", Wire.String "waiting edit" ]
+                          ; Wire.Nil ] ] ]
+                ~tx_data_v:(tx_data items) tx_id ];
+          let real_flush = !(Sync_apply.flush_pending_fn) in
+          let flush_calls = ref 0 in
+          Sync_apply.flush_pending_fn :=
+            (fun repo client ->
+               incr flush_calls;
+               real_flush repo client);
+          let timers = ref [] in
+          Native_test_hooks.install_timers
+            ~set_timeout:(fun n fn ->
+              timers := !timers @ [ (n, fn) ];
+              { Native_test_hooks.cancelled = false })
+            ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               let flush = !(Sync_apply.flush_pending_fn) in
+               await_unit (flush test_repo client);
+               check "the initial flush stays deferred" (!flush_calls = 1);
+               check "nothing uploads while the dependency is unconfirmed" (!sent = []);
+               let retry_timer = List.nth_opt !timers 0 in
+               check "a dependency retry is scheduled" (retry_timer <> None);
+               let _, fire = Option.get retry_timer in
+               fire ();
+               await_task !(client.send_queue);
+               check "the retry wakes the uploader without new input" (!flush_calls = 2))
+            ~finally:Native_test_hooks.restore_timers))
 
 (* b96e0400c1: retractEntity on a property entity derives per-value
    db/retract ops for every datom carrying its ident — otherwise the
@@ -24437,6 +24511,8 @@ let () =
             (test_flush_missing_dependency ~removed:false)
         ; Alcotest.test_case "flush-rechecks-removed-dependency" `Quick
             (test_flush_missing_dependency ~removed:true)
+        ; Alcotest.test_case "flush-missing-dependency-schedules-retry" `Quick
+            test_flush_missing_dependency_schedules_retry
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts
