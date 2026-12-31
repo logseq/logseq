@@ -1270,9 +1270,12 @@ let parse ?stdin ?stdin_reader argv =
             in
             let parsed =
               if option_present "id" options && Option.is_none id_raw then
-                Error.bind
-                  (Show.validate_parsed (Show.Parsed_show opts))
-                  (fun () ->
+                let validate =
+                  if Option.is_some stdin || Option.is_some stdin_reader then
+                    Show.validate_stdin_pending
+                  else Show.validate_parsed
+                in
+                Error.bind (validate (Show.Parsed_show opts)) (fun () ->
                     let stdin_id = read_stdin () in
                     Ok (Show.Parsed_show { opts with stdin_id }))
               else Ok (Show.Parsed_show opts)
