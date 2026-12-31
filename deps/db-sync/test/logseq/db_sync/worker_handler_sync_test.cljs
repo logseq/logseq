@@ -360,6 +360,8 @@
                                   {:asset-uuid "legacy-title" :asset-type "txt"}}]
                            {:db-sync/skip-tx-log? true})
               (storage/set-checksum! sql "ffffffffffffffff")
+              ;; Format 2 digests predate canonical checksums for hydrated large titles.
+              (storage/set-meta! sql :checksum-format 2)
               (p/let [ready? (sync-handler/<ready-for-sync? self "graph-1")
                       _ (is ready?)
                       _ (is (= "ffffffffffffffff" (storage/get-checksum sql)))

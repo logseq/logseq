@@ -71,6 +71,18 @@ let has_title_placeholder db eid =
   | Some (String "") -> true
   | _ -> false
 
+(* A replacement download can be interrupted after the object datom lands.
+   Its object row is then newer than the stale hydrated title row, while a
+   successful hydration writes the title after the object. *)
+let needs_title_download db eid object_tx =
+  match find_datom db Eavt ~e:eid ~a:"block/title" () with
+  | Some (title_datom : datom) ->
+      (match title_datom.v with
+       | String "" -> true
+       | String _ as title -> large_title title && object_tx > title_datom.tx
+       | _ -> false)
+  | None -> false
+
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =
   (* cljs (= obj (:v datom)) — map equality is entry-order-insensitive,
      so compare normalized values *)
@@ -312,7 +324,7 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
             let confirmed = Option.value (Sync_state.confirmed_conn repo) ~default:conn in
             let confirmed_db = Conn.db confirmed in
             large_title_object_datoms confirmed_db
-            |> Seq.filter (fun (d : datom) -> has_title_placeholder confirmed_db d.e)
+            |> Seq.filter (fun (d : datom) -> needs_title_download confirmed_db d.e d.tx)
             |> Seq.filter_map (fun (d : datom) ->
                    let obj_wire = Ds_wire.transit_of_value d.v in
                    match large_title_object_wire_of obj_wire with
@@ -366,28 +378,71 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                   in
                   match eid with
                   | None ->
-                      Sync_util.fail_fast "db-sync/large-title-entity-missing"
-                        (Wire.Map
-                           [ Wire.Keyword "repo", Wire.String repo
-                           ; Wire.Keyword "e", e
-                           ; Wire.Keyword "obj", obj_wire ])
+                      (* Journal rows commit before enrichment; a delete can
+                         remove the entity before its download starts. *)
+                      Db_worker_effect.pure ()
                   | Some _ ->
                       let targets =
                         match server_writes, Sync_state.server_conn repo with
-                        | true, Some confirmed -> [ confirmed; conn ]
-                        | _ -> [ conn ]
+                        | true, Some confirmed -> [ confirmed, true; conn, false ]
+                        | _ -> [ conn, false ]
                       in
-                      let placeholder target =
+                      let title_string db eid =
+                        match Db_sync_checksum.first_datom_v db eid "block/title" with
+                        | Some (String title) -> Some title
+                        | _ -> None
+                      in
+                      (* A replacement object can arrive while the confirmed
+                         conn still holds the previous hydrated title. That
+                         value is stale server state, not a local edit. The
+                         confirmed conn is eligible while it still has the
+                         placeholder or another oversized title; a small
+                         inline title is newer authoritative content whose
+                         object removal can arrive in a later journal chunk.
+                         The display projection only inherits the download
+                         when it still has the same pre-download server
+                         value; a different value may be an unsynced local
+                         edit. *)
+                      let previous_large_title =
+                        List.find_map
+                          (fun (target, is_server) ->
+                             if not is_server then None
+                             else
+                               let db = Conn.db target in
+                               match Option.bind (resolve_on db) (title_string db) with
+                               | Some title when Db_sync_checksum.oversized_title title -> Some title
+                               | _ -> None)
+                          targets
+                      in
+                      let rehydratable (target, is_server) =
                         let db = Conn.db target in
                         Option.bind (resolve_on db) (fun eid ->
-                            if Option.exists
-                                 (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
-                                 (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
-                               && has_title_placeholder db eid
+                            let object_matches =
+                              Option.exists
+                                (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
+                                (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
+                            in
+                            let display_matches_server =
+                              not is_server &&
+                              match previous_large_title, title_string db eid with
+                              | Some before, Some current -> before = current
+                              | _ -> false
+                            in
+                            let server_has_large_title =
+                              is_server
+                              &&
+                              match title_string db eid with
+                              | Some title -> Db_sync_checksum.oversized_title title
+                              | None -> false
+                            in
+                            if object_matches
+                               && (has_title_placeholder db eid
+                                   || display_matches_server
+                                   || server_has_large_title)
                             then Some eid
                             else None)
                       in
-                      if not (List.exists (fun target -> Option.is_some (placeholder target)) targets)
+                      if not (List.exists (fun target -> Option.is_some (rehydratable target)) targets)
                       then Db_worker_effect.pure ()
                       else
                         download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
@@ -399,15 +454,15 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                                    Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
                                      (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
                                | _ -> ());
-                              (* Recheck the placeholder after the network request. *)
+                              (* Recheck eligibility after the network request. *)
                               List.iter (fun target ->
                                   Option.iter (fun eid ->
-                                      ignore (Db_transact.transact target
+                                      ignore (Db_transact.transact (fst target)
                                         [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
                                                      ; Wire.Keyword "block/title"; Wire.String title ] ]
                                         [ "rtc-tx?", Bool true; "persist-op?", Bool false
                                         ; "op", Keyword "large-title-rehydrate" ]))
-                                    (placeholder target))
+                                    (rehydratable target))
                                 targets
                             end);
                         Db_worker_effect.pure ())

@@ -196,9 +196,9 @@ let checksum_title db eid value =
        | Some (Map fields)
          when List.assoc_opt (Keyword "asset-type") fields = Some (String "txt") ->
            (match List.assoc_opt (Keyword "title-checksum") fields with
-            | Some (String checksum)
-              when valid_checksum checksum
-                   && (title = "" || title_checksum title = checksum) ->
+            | Some (String checksum) when valid_checksum checksum ->
+                (* The object checksum is canonical; the inline value is only
+                   a hydration cache and can temporarily be stale. *)
                 Keyword ("logseq.sync.large-title/" ^ checksum)
             | None -> String ""
             | _ -> value)

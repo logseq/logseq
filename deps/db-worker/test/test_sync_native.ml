@@ -2805,6 +2805,43 @@ let () =
      && List.for_all (fun eid -> title_of db eid = Some "title")
           (List.init 10 (fun i -> i + 2)))
 
+(* A journal row is committed before its large-title enrichment runs. Random
+   editing can delete the block in that window, so an absent entity is an
+   obsolete download rather than a reason to abort the rest of the batch. *)
+let () =
+  let repo = "rehydrate-deleted-entity-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, valid_items = rehydrate_fixture 1 in
+  let missing_obj = Sync_large_title.large_title_object_wire "missing-entity" "txt" in
+  let items =
+    Wire.Array
+      [ kw "db/add"; Wire.Int 999
+      ; kw Sync_large_title.large_title_object_attr; missing_obj ]
+    :: valid_items
+  in
+  let calls = ref [] in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    (match Wire.get "asset-uuid" obj with
+     | Some (Wire.String uuid) -> calls := uuid :: !calls
+     | _ -> ());
+    Db_worker_effect.pure "title"
+  in
+  let outcome = ref None in
+  Db_worker_effect.on_any
+    (Sync_large_title.rehydrate_large_titles repo
+       ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+       ~graph_e2ee:(fun () -> false)
+       ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+       ~conn:(Some conn))
+    (fun v -> outcome := Some (Ok v))
+    (fun e -> outcome := Some (Error e));
+  check "a deleted large-title entity does not fail rehydration"
+    (match !outcome with
+     | Some (Ok ()) -> true
+     | _ -> false);
+  check "a deleted large-title entity does not block later titles"
+    (!calls = [ "1" ] && title_of (Datascript.db conn) 1 = Some "title")
+
 (* cljs rehydration-preserves-local-edits-and-replaced-references *)
 let () =
   let repo = "rehydrate-edits-repo" in
@@ -2849,6 +2886,170 @@ let () =
      && title_of db 3 = Some ""
      && title_of db 4 = Some "downloaded"
      && title_of db 5 = None)
+
+(* Regression for plaintext sync repair loop: when an offloaded title is
+   replaced, the confirmed conn can still hold the previous hydrated large
+   title because the server journal only carries the object replacement.
+   That confirmed value is authoritative server state, not a local edit. *)
+let () =
+  let repo = "rehydrate-replaced-object-repo" in
+  let graph_id = fresh_uuid () in
+  let schema = Datascript.schema_of_edn_string "{}" in
+  let display = Datascript.create_conn ~schema () in
+  let confirmed = Datascript.create_conn ~schema () in
+  let eid = 1 in
+  let old_title = String.make 5000 'o' in
+  let new_title = String.make 5000 'n' in
+  let obj_wire = Sync_large_title.large_title_object_wire "replacement" "txt" in
+  List.iter
+    (fun conn ->
+       ignore
+         (Datascript.transact_conn conn
+            [ Add (Entity_id eid, "block/title", String old_title)
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit obj_wire) ]))
+    [ display; confirmed ];
+  let item =
+    Wire.Array
+      [ kw "db/add"; Wire.Int eid
+      ; kw Sync_large_title.large_title_object_attr; obj_wire ]
+  in
+  let downloads = ref 0 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr downloads;
+    Db_worker_effect.pure new_title
+  in
+  Sync_state.set_server_conn repo confirmed;
+  Fun.protect
+    ~finally:(fun () -> Sync_state.drop_server_conn repo)
+    (fun () ->
+       await
+         (Sync_large_title.rehydrate_large_titles repo
+            ~graph_id:(Some graph_id) ~tx_data:(Some [ item ]) ~download_fn
+            ~graph_e2ee:(fun () -> false)
+            ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+            ~conn:(Some display));
+       check "a replaced large title object is downloaded once"
+         (!downloads = 1);
+       check "rehydration replaces the stale confirmed large title"
+         (title_of (Datascript.db confirmed) eid = Some new_title);
+       check "rehydration replaces the same stale displayed large title"
+         (title_of (Datascript.db display) eid = Some new_title))
+
+(* Reconnect recovery scans the confirmed conn rather than the journal
+   tx-data. A replacement object whose download was interrupted still has
+   only the older hydrated title; the object datom is newer than that
+   title, so recovery must download it instead of trusting the cache. *)
+let () =
+  let repo = "rehydrate-interrupted-replacement-repo" in
+  let graph_id = fresh_uuid () in
+  let schema = Datascript.schema_of_edn_string "{}" in
+  let display = Datascript.create_conn ~schema () in
+  let confirmed = Datascript.create_conn ~schema () in
+  let eid = 1 in
+  let old_title = String.make 5000 'o' in
+  let new_title = String.make 5000 'n' in
+  let old_obj = Sync_large_title.large_title_object_wire "old" "txt" in
+  let new_obj = Sync_large_title.large_title_object_wire "replacement" "txt" in
+  List.iter
+    (fun conn ->
+       ignore
+         (Datascript.transact_conn conn
+            [ Add (Entity_id eid, "block/title", String old_title)
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit old_obj) ]);
+       ignore
+         (Datascript.transact_conn conn
+            [ Retract (Entity_id eid, Sync_large_title.large_title_object_attr,
+                       Some (Ds_wire.value_of_transit old_obj))
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit new_obj) ]))
+    [ display; confirmed ];
+  let downloads = ref 0 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr downloads;
+    Db_worker_effect.pure new_title
+  in
+  Sync_state.set_server_conn repo confirmed;
+  Fun.protect
+    ~finally:(fun () -> Sync_state.drop_server_conn repo)
+    (fun () ->
+       await
+         (Sync_large_title.rehydrate_large_titles repo
+            ~graph_id:(Some graph_id) ~tx_data:None ~download_fn
+            ~graph_e2ee:(fun () -> false)
+            ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+            ~conn:(Some display));
+       check "reconnect recovery downloads an interrupted replacement"
+         (!downloads = 1);
+       check "reconnect recovery replaces the stale confirmed title"
+         (title_of (Datascript.db confirmed) eid = Some new_title);
+       check "reconnect recovery replaces the stale displayed title"
+         (title_of (Datascript.db display) eid = Some new_title))
+
+(* A large-title download can finish after a newer inline title was
+   journaled but before the old object removal arrives in a later chunk.
+   The object still matches during that window, so confirmed-state
+   eligibility must not overwrite the inline title. *)
+let check_inline_title_race ~before_download ~local_edit =
+  let repo = "rehydrate-inline-race-repo" in
+  let graph_id = fresh_uuid () in
+  let schema = Datascript.schema_of_edn_string "{}" in
+  let display = Datascript.create_conn ~schema () in
+  let confirmed = Datascript.create_conn ~schema () in
+  let eid = 1 in
+  let old_title = String.make 5000 'o' in
+  let inline_title = "new inline title" in
+  let obj_wire = Sync_large_title.large_title_object_wire "raced" "txt" in
+  List.iter
+    (fun conn ->
+       ignore
+         (Datascript.transact_conn conn
+            [ Add (Entity_id eid, "block/title", String old_title)
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit obj_wire) ]))
+    [ display; confirmed ];
+  let item =
+    Wire.Array
+      [ kw "db/add"; Wire.Int eid
+      ; kw Sync_large_title.large_title_object_attr; obj_wire ]
+  in
+  let update_inline () =
+    List.iter
+      (fun conn ->
+         ignore
+           (Datascript.transact_conn conn
+              [ Add (Entity_id eid, "block/title", String inline_title) ]))
+      [ display; confirmed ];
+    if local_edit then
+      ignore (Datascript.transact_conn display
+                [ Add (Entity_id eid, "block/title", String "local edit") ])
+  in
+  if before_download then update_inline ();
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    check "a newer inline title skips the stale download" (not before_download);
+    if not before_download then update_inline ();
+    Db_worker_effect.pure (String.make 5000 'n')
+  in
+  Sync_state.set_server_conn repo confirmed;
+  Fun.protect
+    ~finally:(fun () -> Sync_state.drop_server_conn repo)
+    (fun () ->
+       await
+         (Sync_large_title.rehydrate_large_titles repo
+            ~graph_id:(Some graph_id) ~tx_data:(Some [ item ]) ~download_fn
+            ~graph_e2ee:(fun () -> false)
+            ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+            ~conn:(Some display));
+       check "a stale large-title download does not overwrite a newer inline confirmed title"
+         (title_of (Datascript.db confirmed) eid = Some inline_title);
+       check "a stale large-title download does not overwrite a newer inline displayed title"
+         (title_of (Datascript.db display) eid = Some (if local_edit then "local edit" else inline_title)))
+
+let () =
+  check_inline_title_race ~before_download:false ~local_edit:false;
+  check_inline_title_race ~before_download:true ~local_edit:false;
+  check_inline_title_race ~before_download:true ~local_edit:true
 
 let () =
   let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
