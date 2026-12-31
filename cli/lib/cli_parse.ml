@@ -729,6 +729,7 @@ let validate_options path options =
   let is_boolean_option key =
     boolean_option key
     || (path2 path "upsert" "property" && (key = "hide" || key = "public"))
+    || (path2 path "upsert" "page" && key = "restore")
     || path2 path "upsert" "task"
        && (key = "no-status" || key = "no-priority" || key = "no-scheduled"
          || key = "no-deadline")
@@ -825,7 +826,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
               {
                 id = id_option "id" options;
                 page = option_value "page" options;
-                restore = option_present "restore" options;
+                restore = bool_option_value "restore" options = Some true;
                 rename = option_value "rename" options;
                 update_tags_edn = option_value "update-tags" options;
                 update_properties_edn = option_value "update-properties" options;

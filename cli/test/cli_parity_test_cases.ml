@@ -3387,6 +3387,52 @@ let () =
           expect_bool "restore" true opts.restore
       | _ -> fail_test "expected upsert page");
 
+  test
+    "CLI parity upsert page restore honors explicit false and rejects malformed"
+    (fun () ->
+      let page_opts name argv =
+        match (expect_parse_ok name argv).Cli_request.command with
+        | Cli_request.Upsert (Upsert.Parsed_page opts) -> opts
+        | _ ->
+            fail_test "expected upsert page";
+            assert false
+      in
+      let false_create =
+        page_opts "explicit false restore"
+          [| "upsert"; "page"; "--page"; "Home"; "--restore"; " FALSE " |]
+      in
+      expect_bool "false restore" false false_create.restore;
+      (match
+         expect_ok "false restore action"
+           (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+              (Upsert.Parsed_page false_create))
+       with
+      | Upsert.Upsert_page { mode = Upsert.Create; restore; _ } ->
+          expect_bool "false restore action" false restore
+      | _ -> fail_test "expected Upsert_page create action");
+      let true_update =
+        page_opts "explicit true update restore"
+          [| "upsert"; "page"; "--id"; "42"; "--restore=true" |]
+      in
+      expect_bool "true update restore" true true_update.restore;
+      (match
+         expect_ok "true update restore action"
+           (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+              (Upsert.Parsed_page true_update))
+       with
+      | Upsert.Upsert_page { mode = Upsert.Update; restore; _ } ->
+          expect_bool "true update restore action" true restore
+      | _ -> fail_test "expected Upsert_page update action");
+      List.iter
+        (fun argv ->
+          expect_parse_error_code "malformed page restore" "invalid-options"
+            argv)
+        [
+          [| "upsert"; "page"; "--page"; "Home"; "--restore=maybe" |];
+          [| "upsert"; "page"; "--page"; "Home"; "--restore"; "maybe" |];
+          [| "upsert"; "page"; "--page"; "Home"; "--restore=" |];
+        ]);
+
   test_promise "CLI parity upsert page rejects recycled page by default"
     (fun () ->
       let apply_called = ref false in
