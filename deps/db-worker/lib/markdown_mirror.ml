@@ -115,7 +115,7 @@ let normalize_file_stem (s : string) : string option =
   let s =
     (* The old atomic writer admitted 210 bytes before ".md" and its
        42-byte temporary suffix. Keep existing names and the UTF-16 cap. *)
-    Worker_text.truncate_utf8 ~max_units:max_file_stem_length ~max_bytes:210 s
+    Unicode.truncate_utf8 ~max_units:max_file_stem_length ~max_bytes:210 s
   in
   if str_blank s || reserved_windows_device_name s then None else Some s
 

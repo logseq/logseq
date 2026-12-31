@@ -62,8 +62,12 @@ module Media_bar :
 val plugin_media_element :
   is_video:bool -> source:string -> width:int -> height:int -> Lui_elements.t
 val preview_images : Wire.t list -> unit
-val apply_lightbox_wheel_anchor : unit -> unit
+val apply_lightbox_zoom_anchor : unit -> unit
+val pinch_lightbox :
+  capture_anchor:(unit -> (unit -> unit) option) ->
+  phase:[ `Begin | `Update | `End ] -> scale:float -> bool
 val zoom_lightbox_by_wheel :
+  momentum:bool ->
   capture_anchor:(unit -> (unit -> unit) option) -> float -> bool
 val open_image_lightbox :
   numbering:[< `Document_order | `From_clicked ] ->

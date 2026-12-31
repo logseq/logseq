@@ -55,6 +55,7 @@ val navigation_id : ctx -> D.W.t -> string
 val text_editor_scope : ctx -> string -> string
 val read_only_in_table : D.W.t -> bool
 val table_ref_values : Lui_elements.t list -> Lui_elements.t list
+val table_date_link : Lui_elements.t -> Lui_elements.t
 val with_refresh : table_view:bool -> ctx -> ctx
 val node_view :
   positioned:bool ->

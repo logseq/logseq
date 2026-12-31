@@ -31,7 +31,7 @@ type reload_result =
     Reload_published of reload_publication
   | Reload_unchanged of reload_origin
   | Reload_superseded
-  | Reload_failed of { failure_message : string;
+  | Reload_failed of { failure_message : Moji.t;
       failure_cause : Js.Promise.error option;
     }
 type publication_receipt = Update.publication

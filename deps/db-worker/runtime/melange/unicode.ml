@@ -41,11 +41,11 @@ let utf16_units s =
   Array.init (Js.String.length s) (fun index ->
       int_of_float (Js.String.charCodeAt ~index s))
 
-let of_utf16_units units =
-  Moji.Utf16.of_units_lossy units |> Moji.Utf16.to_js_string
-
-let lowercase_source_range s =
-  Unicode_common.lowercase_source_range (Moji.Utf16.of_js_string_lossy s)
+include Unicode_common.Make (struct
+  let of_string_lossy = Moji.Utf16.of_js_string_lossy
+  let to_string = Moji.Utf16.to_js_string
+  let decode s = Moji.Utf8.decode (Bytes.of_string s)
+end)
 
 (* JS subs on UTF-16 units. *)
 let js_sub s start end_ = Js.String.substring ~start ~end_ s
@@ -55,16 +55,6 @@ let encode_utf8 s =
   | Ok text -> Moji.Utf8.encode text |> Bytes.to_string
   | Error _ -> invalid_arg "invalid UTF-16 text"
 
-let decode_utf8_strict s =
-  match Moji.Utf8.decode (Bytes.of_string s) with
-  | Ok text -> Some (Moji.Utf16.to_js_string text)
-  | Error _ -> None
-
-let decode_utf8 s =
-  match decode_utf8_strict s with
-  | Some text -> text
-  | None -> invalid_arg "invalid UTF-8 payload"
-
 let utf8_length s =
   Moji.Utf16.of_js_string_lossy s |> Moji.measure Bytes |> Moji.length_to_int
 
@@ -72,7 +62,7 @@ let truncate_utf8 ?max_units ~max_bytes s =
   let clipped =
     Moji.Utf16.of_js_string_lossy s
     |> Unicode_common.truncate_utf8 ?max_units ~max_bytes
-    |> Moji.Utf16.to_js_string
+    |> Moji.measure Units |> Moji.length_to_int
   in
   (* Keep raw JS units, including unpaired surrogates. *)
-  String.sub s 0 (String.length clipped)
+  String.sub s 0 clipped

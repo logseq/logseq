@@ -1,5 +1,6 @@
 (rule
  (targets libghostty-vt.a (dir Headers))
+ (deps (env_var LOGSEQ_GHOSTTY_PREBUILT))
  (action
   (bash "case '%{os_type}' in Win32) py=python;; *) py=python3;; esac; exec $py '%{dep:build_ghostty.py}' '%{os_type}' '%{system}' '%{architecture}'")))
 

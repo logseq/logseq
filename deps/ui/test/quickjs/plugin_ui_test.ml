@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Declarative UI tree contract: total validation, closed vocabulary. *)
 
 let pass_count = ref 0
@@ -34,6 +36,12 @@ let () =
     (obj ["type", str "text"]) false;
   check_decode "unknown node type"
     (obj ["type", str "webview"]) false;
+  let layout_node kind layout =
+    obj ["type", str kind; "layout", layout; "children", Json.Array [||]] in
+  check_decode "column layout key" (layout_node "column" (str "tiles")) true;
+  check_decode "row does not accept layout" (layout_node "row" (str "tiles")) false;
+  check_decode "layout token cannot be authored" (layout_node "column" (str "1:1")) false;
+  check_decode "layout key is a string" (layout_node "column" (num 1.)) false;
   check_decode "unknown keys rejected"
     (obj ["type", str "text"; "content", str "x"; "style", str "evil"]) false;
   check_decode "button with callback"
@@ -100,8 +108,8 @@ let () =
           "variant", str "#112233"]) false;
   check_decode "search field requires change action" (obj ["type", str "search-field"]) false;
   check_decode "search field accepts typed text and actions"
-    (obj ["type", str "search-field"; "value", str "中😀x"; "onChange", cb 1.; "onSubmit", cb 2.]) true;
-  let item id = obj ["id", str id; "label", str "A😀é中"; "icon", str "world"] in
+    (obj ["type", str "search-field"; "value", str (U.han_grin ^ "x"); "onChange", cb 1.; "onSubmit", cb 2.]) true;
+  let item id = obj ["id", str id; "label", str ("A" ^ U.grin_nfd ^ "中"); "icon", str "world"] in
   let navigation kind items props =
     obj (["type", str kind; "items", Json.Array items; "onSelect", cb 3.] @ props) in
   let tabs items = navigation "tab-list" items ["onClose", cb 4.; "onReorder", cb 5.] in

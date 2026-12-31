@@ -1,12 +1,18 @@
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+import zipfile
 from unittest.mock import patch
 
+import desktop_download
 from desktop_toolchain import CI, api, main, select_toolchain
 
 REPO = "logseq/logseq"
@@ -19,7 +25,7 @@ WORKFLOW = ".github/workflows/build-desktop-release.yml"
 def make_run(run_id=1, sha="sha", **overrides):
     data = {"id": run_id, "head_sha": sha, "event": "workflow_dispatch",
             "path": WORKFLOW, "head_repository": {"full_name": REPO},
-            "head_branch": BRANCH}
+            "head_branch": BRANCH, "conclusion": "success"}
     data.update(overrides)
     return data
 
@@ -51,6 +57,326 @@ class ToolchainApiTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     api("artifacts")
                 self.assertEqual(request.call_count, attempts)
+
+
+class IntelDownloadTest(unittest.TestCase):
+    def test_independent_downloads(self):
+        for failing in (None, "tree", "switch"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                ready = threading.Barrier(2)
+
+                def fetch(name):
+                    ready.wait(timeout=5)
+                    if name == failing:
+                        raise ValueError("bad digest")
+
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="1", SWITCH_ARTIFACT="2"), \
+                     patch.object(desktop_download, "restore_tree", lambda _: fetch("tree")), \
+                     patch.object(desktop_download, "download", lambda *_: fetch("switch")):
+                    with patch("sys.stdout", io.StringIO()) as log:
+                        desktop_download.main()
+                    if failing:
+                        self.assertIn(f"Could not restore {failing}", log.getvalue())
+                expected = {name + "=true" for name in ("tree", "switch") if name != failing}
+                self.assertEqual(set(output.read_text().splitlines()), expected)
+
+    def test_switch_without_build_tree(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="", SWITCH_ARTIFACT="42"), \
+                     patch.object(desktop_download, "restore_tree") as tree, \
+                     patch.object(desktop_download, "download") as download, \
+                     patch("sys.stdout", io.StringIO()) as log:
+                    if failed:
+                        download.side_effect = ValueError("bad digest")
+                    desktop_download.main()
+                tree.assert_not_called()
+                download.assert_called_once_with("42", Path(tmp, "desktop-switch"),
+                                                 ["root.tar.zst", "switch.tar.zst"])
+                self.assertEqual(output.read_text(), "" if failed else "switch=true\n")
+                self.assertEqual("Could not restore switch" in log.getvalue(), failed)
+
+    def test_verify_archive_before_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REPOSITORY=REPO):
+            destination = Path(tmp, "switch")
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("root.tar.zst", b"root")
+                bundle.writestr("switch.tar.zst", b"switch")
+            payload = archive.getvalue()
+            metadata = {"name": "switch", "digest": "sha256:invalid"}
+            names = ["switch.tar.zst", "root.tar.zst"]
+
+            def request(command, **kwargs):
+                self.assertEqual(command[-1], "repos/logseq/logseq/actions/artifacts/42/zip")
+                kwargs["stdout"].write(payload)
+
+            with patch.object(desktop_download, "api", return_value=metadata), \
+                 patch.object(subprocess, "run", request):
+                with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+                    desktop_download.download("42", destination, names)
+                metadata["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+                with self.assertRaisesRegex(ValueError, "Unexpected files"):
+                    desktop_download.download("42", destination, ["native-tree.tar.zst"])
+                self.assertFalse(destination.exists())
+                desktop_download.download("42", destination, names)
+                self.assertEqual((destination / "root.tar.zst").read_bytes(), b"root")
+                self.assertEqual((destination / "switch.tar.zst").read_bytes(), b"switch")
+
+    def test_preserve_configured_sdl_and_check_sdk(self):
+        script = Path(__file__).resolve().with_name("desktop-tree.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="macOS", SDK="current")
+            tree, sdk = Path(tmp, "native-build"), Path(tmp, "sdl3")
+            tree.mkdir()
+            sdk.mkdir()
+            (tree / ".db").write_text("dune")
+            (sdk / "lib").write_text("archived")
+            subprocess.run(["bash", script, "save"], env=env, check=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertFalse(Path(tmp, "native-candidate").exists())
+            shutil.rmtree(tree)
+            (sdk / "lib").write_text("configured")
+            subprocess.run(["bash", script, "restore-build"], env=env, check=True)
+            self.assertEqual((sdk / "lib").read_text(), "configured")
+            subprocess.run(["bash", script, "activate"], env=dict(env, SDK="changed"), check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=env, check=True)
+            self.assertEqual((tree / ".db").read_text(), "dune")
+
+
+class DesktopBuildTest(unittest.TestCase):
+    def test_windows_terminal_fixtures_emit_utf8_with_redirected_stdout(self):
+        fixtures = Path(__file__).resolve().parents[2] / "deps/ui/test/fixtures"
+        data = fixtures / "unicode.json"
+        output = subprocess.check_output([sys.executable, fixtures / "unicode_samples.py", data],
+                                         env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+        sample = json.loads(data.read_text(encoding="utf-8"))["terminal_pty"]
+        self.assertIn(f"let terminal_pty = {{js|{sample}|js}}".encode("utf-8"), output)
+        packed = "".join(f"\\{b:03d}" for b in sample.encode("utf-8"))
+        self.assertIn(f'let terminal_pty = "{packed}"'.encode("ascii"), output)
+
+    def test_worker_key_tracks_worker_inputs_sdk_and_ui_pins(self):
+        script = Path(__file__).resolve().with_name("desktop-worker-key.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "deps/db-worker/scripts/install-opam-deps.sh"
+            ui = root / "deps/ui/scripts/install-opam-deps.sh"
+            worker.parent.mkdir(parents=True)
+            ui.parent.mkdir(parents=True)
+            worker.write_text("pin_git example git+https://github.com/test/worker.git#main\n")
+            pkg = root / "pkg-config"
+            pkg.write_text('#!/bin/sh\necho "$SDK"\nexit "$STATUS"\n')
+            pkg.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_OS="Linux",
+                       RUNNER_ARCH="X64", ImageOS="ubuntu24", OCAML_VERSION="5.5.2",
+                       WORKER_RECIPES="worker", STATUS="0", SDK="first")
+
+            def key(pin="123", lui="a", extra="", **changes):
+                (root / "release-pins.txt").write_text(f"test/worker.git main {pin}\nlogseq/lui.git main {lui}\n")
+                ui.write_text(f"opam pin add -y -n lui git+https://github.com/logseq/lui.git#{lui * 40}\n" + extra)
+                return subprocess.check_output(["bash", script], cwd=tmp, env=dict(env, **changes),
+                                               stderr=subprocess.PIPE, text=True)
+
+            original = key()
+            self.assertEqual(original, key(lui="b", extra="opam install --deps-only lui"))
+            self.assertNotEqual(original, key(extra="pin_git extra git+https://github.com/new/pin#main"))
+            self.assertNotEqual(original, key(pin="456"))
+            for name in ("WORKER_RECIPES", "SDK", "RUNNER_ARCH", "ImageOS", "OCAML_VERSION"):
+                self.assertNotEqual(original, key(**{name: "changed"}))
+            with self.assertRaises(subprocess.CalledProcessError):
+                key(STATUS="1")
+            worker.write_text(worker.read_text().replace("#main", "#missing"))
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                key()
+            self.assertIn("Missing worker pin", failure.exception.stderr)
+
+    def test_exact_worker_beats_partial_switch_but_does_not_skip_ui(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH, GITHUB_RUN_ID="4",
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="win-full", SWITCH_PREFIX="win-", SWITCH_WORKER="worker-current"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run(), make_run(2), make_run(3)]},
+                                       {"artifacts": []}, {"artifacts": []}, {"artifacts": []},
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-old-worker-old")]},
+                                       {"artifacts": [make_artifact("toolchain-old-win-base-old-worker-current", 2,
+                                                                    sha="wrong")]},
+                                       {"artifacts": [make_artifact("toolchain-old-win-base-old-worker-current", 3)]}]
+                main()
+            self.assertEqual(out.read_text(), "run=3\nartifact=30\nkey=worker-current\n")
+
+    def test_full_switch_wins_with_or_without_worker_suffix(self):
+        for platform, suffix in (("Windows", "-worker-current"), ("Windows", ""), ("Linux", ""), ("macOS", "")):
+            with self.subTest(platform=platform, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out), RUNNER_OS=platform, SWITCH_BASE="win-base", SWITCH_FAMILY="sdk-",
+                                SWITCH_KEY="win", SWITCH_PREFIX="win-", SWITCH_WORKER="worker-current"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    name = "toolchain-sdk-win-base" + suffix
+                    request.side_effect = [{"workflow_runs": [make_run()]}] + ([] if suffix else [{"artifacts": []}]) + [
+                        {"artifacts": [make_artifact(name)]}]
+                    main()
+                reindex = "reindex=true\n" if not suffix and platform == "Windows" else ""
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{reindex}key=win-base\n")
+                request.assert_called_with("artifacts", name=name, per_page=100)
+
+    def test_preserve_switch_if_producer_can_disappear(self):
+        for conclusion, suffix, flag in (
+                (None, "", "copy"),
+                ("cancelled", "", "copy"),
+                ("failure", "-worker-current", "reindex"),
+                ("success", "-worker-current", None)):
+            with self.subTest(conclusion=conclusion, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out), RUNNER_OS="macOS", SWITCH_BASE="intel-base",
+                                SWITCH_FAMILY="sdk-", SWITCH_KEY="full", SWITCH_PREFIX="intel-",
+                                SWITCH_WORKER="worker-current", GITHUB_RUN_ID="2"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    name = "toolchain-sdk-intel-base" + suffix
+                    request.side_effect = [{"workflow_runs": [make_run(conclusion=conclusion)]}] + (
+                        [] if suffix else [{"artifacts": []}]) + [{"artifacts": [make_artifact(name)]}]
+                    main()
+                extra = f"{flag}=true\n" if flag else ""
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{extra}key=intel-base\n")
+
+    def test_preserve_only_at_risk_release_seeds_on_unsigned_branches(self):
+        for conclusion in ("success", None, "failure"):
+            with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp, "output")
+                run = make_run(head_branch="refactor/lui", conclusion=conclusion)
+                artifact = make_artifact("toolchain-intel-base-worker-current")
+                artifact["workflow_run"]["head_branch"] = "refactor/lui"
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME="fix/consumer",
+                                GITHUB_OUTPUT=str(out), RUNNER_OS="macOS", SWITCH_BASE="intel-base",
+                                SWITCH_FAMILY="", SWITCH_KEY="full", SWITCH_PREFIX="intel-",
+                                SWITCH_WORKER="worker-current", GITHUB_RUN_ID="2"), \
+                        patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                    request.side_effect = [{"workflow_runs": []}, {"artifacts": [artifact]}, run]
+                    main()
+                extra = "" if conclusion == "success" else "reindex=true\n"
+                self.assertEqual(out.read_text(), f"run=1\nartifact=10\n{extra}key=intel-base\n")
+
+    def test_only_lui_source_revision_is_independent_of_the_switch(self):
+        script = Path(__file__).resolve().with_name("desktop-build-key.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = Path(tmp, "deps/ui/scripts/install-opam-deps.sh")
+            ui.parent.mkdir(parents=True)
+            pins = Path(tmp, "release-pins.txt")
+
+            def key(revision="a", indent="", other="b", recipes="recipes", image="win25"):
+                sha = revision * 40
+                ui.write_text(f"{indent}opam pin add -y -n lui git+https://github.com/logseq/lui.git#{sha}\n")
+                pins.write_text(f"logseq/lui.git {sha} {sha}\nlogseq/rrbvec.git main {other * 40}\n")
+                env = dict(os.environ, RUNNER_ARCH="X64", ImageOS=image, OCAML_VERSION="5.5.2",
+                           RECIPES=recipes)
+                return subprocess.check_output(["bash", script], cwd=tmp, env=env, text=True)
+
+            original = key()
+            self.assertEqual(original, key("c", "  "))
+            self.assertNotEqual(original, key(other="c"))
+            self.assertNotEqual(original, key(recipes="changed-manifest"))
+            self.assertNotEqual(original, key(image="win26"))
+
+    def test_source_switch_on_runner_with_sdk_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="full", SWITCH_PREFIX="win-"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run()]},
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-new")]}]
+                main()
+            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=win-base-new\n")
+
+    def test_pin_change_restores_compatible_base_without_claiming_an_exact_hit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH, GITHUB_RUN_ID="2",
+                            GITHUB_OUTPUT=str(out), SWITCH_BASE="win-base-new", SWITCH_FAMILY="sdk-",
+                            SWITCH_KEY="win-full", SWITCH_PREFIX="win-"), \
+                    patch("sys.argv", ["desktop_toolchain.py"]), patch("desktop_toolchain.api") as request:
+                request.side_effect = [{"workflow_runs": [make_run()]}, {"artifacts": []}, {"artifacts": []},
+                                       {"artifacts": [make_artifact("toolchain-sdk-win-base-old")]}]
+                main()
+            self.assertEqual(out.read_text(), "run=1\nartifact=10\nkey=win-base-old\n")
+
+    def test_source_build_installs_only_lui_dependencies(self):
+        ui = Path(__file__).resolve().parents[2] / "deps/ui"
+        with tempfile.TemporaryDirectory() as tmp:
+            opam = Path(tmp, "opam")
+            opam.write_text('#!/bin/sh\necho "$@" >> "$LOG"\n')
+            opam.chmod(0o755)
+            log = Path(tmp, "commands")
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LOG=str(log))
+            for source in ("0", "1"):
+                log.write_text("")
+                subprocess.run(["sh", "scripts/install-opam-deps.sh"], cwd=ui,
+                               env=dict(env, LUI_DEPS_ONLY=source), check=True)
+                calls = [line.split() for line in log.read_text().splitlines()]
+                installs = [args for args in calls if args[0] in ("install", "reinstall")]
+                self.assertTrue(any("logseq-native-http" in args for args in installs))
+                if source == "1":
+                    self.assertEqual([args for args in installs if "lui" in args],
+                                     [["install", "-y", "--deps-only", "lui"]])
+                else:
+                    self.assertEqual([args[0] for args in installs if "lui" in args], ["install", "reinstall"])
+
+    def test_tree_round_trip_and_corrupt_archive(self):
+        script = Path(__file__).resolve().with_name("desktop-tree.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RUNNER_TEMP=tmp, RUNNER_OS="Linux", SDK="current")
+            tree = Path(tmp, "native-build")
+            sdk = Path(tmp, "sdl3")
+            tree.mkdir()
+            sdk.mkdir()
+            (tree / ".db").write_text("dune")
+            (sdk / "lib").write_text("sdl")
+            (sdk / "link").symlink_to("lib")
+            subprocess.run(["bash", script, "save"], env=env, check=True)
+            shutil.rmtree(tree)
+            shutil.rmtree(sdk)
+            subprocess.run(["bash", script, "restore"], env=env, check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=dict(env, SDK="other"), check=True)
+            self.assertFalse(tree.exists())
+            subprocess.run(["bash", script, "activate"], env=env, check=True)
+            self.assertEqual((tree / ".db").read_text(), "dune")
+            self.assertTrue((sdk / "link").is_symlink())
+            self.assertEqual((sdk / "link").read_text(), "sdl")
+            shutil.rmtree(tree)
+            shutil.rmtree(sdk)
+            Path(tmp, "native-tree.tar.zst").write_bytes(b"broken")
+            result = subprocess.run(["bash", script, "restore"], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(tree.exists())
+            self.assertFalse(sdk.exists())
+
+    def test_build_snapshot_requires_exact_key_and_trusted_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "output")
+            for artifact, run, found in [
+                (make_artifact("native-tree-current"), make_run(), True),
+                (make_artifact("native-tree-old"), make_run(), False),
+                (make_artifact("native-tree-current", expired=True), make_run(), False),
+                (make_artifact("native-tree-current"), make_run(head_branch="other"), False),
+            ]:
+                out.write_text("")
+                with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME=BRANCH,
+                                GITHUB_OUTPUT=str(out)), patch("sys.argv", ["desktop_toolchain.py", "--tree", "current"]), \
+                        patch("desktop_toolchain.api") as request:
+                    request.side_effect = [{"workflow_runs": [run]}, {"artifacts": [artifact]}]
+                    main()
+                self.assertEqual(out.read_text(), "run=1\nartifact=10\nsha=sha\n" if found else "")
 
 
 class CompilerToolchainTest(unittest.TestCase):
@@ -111,6 +437,30 @@ class CompilerToolchainTest(unittest.TestCase):
             manifest.write_text(manifest.read_text().replace(version, "8.0.0"))
             self.assertNotEqual(base, compiler())
 
+    def test_new_desktop_branch_can_seed_exact_tools_only_from_release_branch(self):
+        for compiler in (True, False):
+            key = "compiler-macos15-X64" if compiler else "desktop-base-macos15-X64"
+            argv = ["desktop_toolchain.py"] + (["--compiler"] if compiler else [])
+            for branch, origin, event, expected in [
+                    ("fix/test", "refactor/lui", "workflow_dispatch", True),
+                    ("fix/test", "other", "workflow_dispatch", False),
+                    ("fix/test", "refactor/lui", "pull_request", False),
+                    ("refactor/lui", "fix/test", "workflow_dispatch", False),
+                    ("master", "refactor/lui", "workflow_dispatch", False)]:
+                with self.subTest(compiler=compiler, branch=branch, origin=origin, event=event), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    out = Path(tmp, "output")
+                    out.touch()
+                    run = make_run(head_branch=origin, event=event)
+                    artifact = make_artifact("toolchain-" + key)
+                    artifact["workflow_run"]["head_branch"] = origin
+                    with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_OUTPUT=str(out),
+                                    GITHUB_REF_NAME=branch, SWITCH_FAMILY="", SWITCH_PREFIX="",
+                                    SWITCH_KEY=key), patch("sys.argv", argv), patch("desktop_toolchain.api") as request:
+                        request.side_effect = [{"workflow_runs": []}, {"artifacts": [artifact]}, run]
+                        main()
+                    self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if expected else "")
+
     def test_only_exact_compiler_from_trusted_workflow(self):
         key = "compiler-linux-a"
         exact = make_artifact("toolchain-" + key)
@@ -131,6 +481,30 @@ class CompilerToolchainTest(unittest.TestCase):
                     self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if artifact == exact else "")
 
 
+class DesktopJavaScriptTest(unittest.TestCase):
+    def test_both_installs_must_succeed(self):
+        script = Path(__file__).resolve().with_name("desktop-js.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            pnpm = Path(tmp, "pnpm")
+            pnpm.write_text("""#!/usr/bin/env bash
+if [[ $1 == --dir ]]; then
+  touch ui
+  exit "$UI_STATUS"
+fi
+touch root
+exit "$ROOT_STATUS"
+""")
+            pnpm.chmod(0o755)
+            for root, ui in [(0, 0), (1, 0), (0, 2), (1, 2)]:
+                with self.subTest(root=root, ui=ui):
+                    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                               ROOT_STATUS=str(root), UI_STATUS=str(ui))
+                    result = subprocess.run(["bash", script], cwd=tmp, env=env)
+                    self.assertEqual(result.returncode, ui or root)
+                    for marker in ("root", "ui"):
+                        Path(tmp, marker).unlink()
+
+
 class ArchiveToolchainTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -140,9 +514,10 @@ class ArchiveToolchainTest(unittest.TestCase):
         for path in self.files:
             path.parent.mkdir()
 
-    def archive(self, operation, *, check=True):
+    def archive(self, operation, *, check=True, omit_sources=False):
         script = Path(__file__).resolve().with_name("desktop-switch-archive.sh")
-        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux")
+        env = dict(os.environ, HOME=self.home, RUNNER_TEMP=self.home, RUNNER_OS="Linux",
+                   OMIT_OPAM_SOURCES=str(omit_sources).lower())
         return subprocess.run(["bash", script, operation], cwd=self.home, env=env,
                               check=check, capture_output=True)
 
@@ -160,6 +535,23 @@ class ArchiveToolchainTest(unittest.TestCase):
             for path in self.files:
                 self.assertEqual(path.read_text(), version)
 
+    def test_installed_only_restore_preserves_full_archive(self):
+        switch = self.files[1].parent
+        source = switch / ".opam-switch/sources/dune/source.ml"
+        installed = switch / "lib/dune/sources/installed.ml"
+        for path in (source, installed):
+            path.parent.mkdir(parents=True)
+            path.write_text("package")
+        self.save_and_clear("original")
+        self.archive("restore", omit_sources=True)
+        self.assertFalse(source.exists())
+        self.assertEqual(installed.read_text(), "package")
+        for path in self.files:
+            self.assertEqual(path.read_text(), "original")
+            shutil.rmtree(path.parent)
+        self.archive("restore")
+        self.assertEqual(source.read_text(), "package")
+
     def test_restore_preserves_an_existing_switch(self):
         self.save_and_clear("original")
         switch = self.files[1]
@@ -169,12 +561,16 @@ class ArchiveToolchainTest(unittest.TestCase):
         self.assertEqual(switch.read_text(), "local")
         self.assertFalse(self.files[0].parent.exists())
 
-    def test_corrupt_second_archive_leaves_no_partial_roots(self):
-        self.save_and_clear("original")
-        (self.home / "desktop-switch/switch.tar.zst").write_bytes(b"corrupt")
-        self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
-        for path in self.files:
-            self.assertFalse(path.parent.exists())
+    def test_corrupt_archive_leaves_no_partial_roots(self):
+        for name in ("root", "switch"):
+            with self.subTest(name=name):
+                self.save_and_clear("original")
+                (self.home / f"desktop-switch/{name}.tar.zst").write_bytes(b"corrupt")
+                self.assertNotEqual(self.archive("restore", check=False).returncode, 0)
+                for path in self.files:
+                    self.assertFalse(path.parent.exists())
+                    self.assertFalse(list(self.home.glob(path.parent.name + ".*")))
+                    path.parent.mkdir()
 
 
 class SelectToolchainTest(unittest.TestCase):

@@ -261,8 +261,26 @@ let can_preview_block ~measured = function
 let can_preview_journal = can_preview_block ~measured:false
 let can_preview_measured = can_preview_block ~measured:true
 
+(* Page flings render simple titles at their natural width and height.
+   Controls, property panels and media need their interactive row. *)
+let can_preview_page = function
+  | P.Block ({block; _} as row) as item ->
+      block.block_asset_type = None && block.block_display_type = None
+      && block.block_bg_color = None && block.block_hl_type = None
+      && block.block_ls_type <> Some "annotation" && not block.block_is_comments_area
+      && block.block_ref_count = 0 && block.block_order_list = None
+      && not (Properties_state.block_needs_area block || Render.is_cards_block block)
+      && not (S.can_fold_title block || Str_util.contains block.block_title "{{")
+      && Render.heading_level block.block_title = None
+      && selection_inset row (Signal.get (S.selection_sig ())) = None
+      && Option.exists (fun uuid ->
+        not (S.is_selected uuid || S.title_too_long uuid block)
+        && S.title_for uuid block.block_title = block.block_title) block.block_uuid
+      && can_preview_measured item
+  | P.Header _ | P.Footer _ -> false
+
 (* Keep the measured gap while painting inline titles without editor controls. *)
-let outline_preview ~journals ~library item height =
+let outline_preview ~natural ~journals ~library item height =
   let contents = match item with
     | Outliner_projection.Header section ->
         [text ~font_size:"var(--ls-page-title-size, 32px)" ~font_weight:500
@@ -288,18 +306,24 @@ let outline_preview ~journals ~library item height =
                 else None in
               match plain with
               | Some value ->
-                  text ~font_size:"1rem" ~line_height:"24px"
-                    ~white_space:`pre_wrap ~overflow:`hidden ~value []
+                  let label = text ~font_size:"1rem" ~line_height:"24px"
+                      ~white_space:`pre_wrap ~overflow:`hidden ~value [] in
+                  if natural then
+                    Ui_components.with_props
+                      Ui_components.Prop.[width 0; grow 1.; min_width 0; min_height 24] label
+                  else label
               | None when (Platform.desktop || short || Str_util.contains title "[[")
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
-                  Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
-                    (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
-                       [Render.content ?heading:(Model.heading_level b) ~self:uuid title])
+                  let title = Render.content ?heading:(Model.heading_level b) ~self:uuid title in
+                  if natural then column ~width:0 ~grow:1. ~min_width:0 ~min_height:24 ~main:`center [title] else
+                    Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
+                      (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap [title])
               | None ->
                   box ~margin_top:8 ~width:(min 420 (String.length title * 7))
                     ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in
         let content =
-          if Ui_services.env_native_block_controls () then
+          if natural then placeholder
+          else if Ui_services.env_native_block_controls () then
             row ~width:0 ~grow:1. ~min_width:0 [box ~grow:1. ~min_width:0 [placeholder]]
           else box ~grow:1. ~min_width:0 [placeholder] in
         let needs_area = uuid <> "" && Properties_state.block_needs_area b in
@@ -376,16 +400,18 @@ let outline_preview ~journals ~library item height =
   let font_family =
     Settings_state.editor_font_family ~apple:false
       (Settings_state.current_editor_font ()).ftype in
-  let props = [Ui_components.Prop.font_family font_family; Ui_components.Prop.overflow `hidden] in
+  let props = [Ui_components.Prop.font_family font_family;
+               (if natural then Ui_components.Prop.padding_bottom 2 else Ui_components.Prop.overflow `hidden)] in
   let props = match item with
     | Outliner_projection.Block {ancestors; block; _}
       when ancestors <> [] || S.children_of block <> [] ->
         Ui_components.Prop.position `relative :: props
     | _ -> props in
   Ui_components.with_props props
-    (box ~height:(int_of_float (Float.round height)) ~data_attrs:attrs contents)
+    (if natural then box ~data_attrs:attrs contents
+     else box ~height:(int_of_float (Float.round height)) ~data_attrs:attrs contents)
 
-let journal_preview ~library = outline_preview ~journals:false ~library
+let journal_preview ~library = outline_preview ~natural:false ~journals:false ~library
 
 let reference_row ~zoom_root rows : Tree.row_setup = fun ctx block_source ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
@@ -789,7 +815,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
       let estimate_block_height = P.estimated_block_height in
       Lazy_children.main_rows ?can_preview_journal:(if journals then Some can_preview_journal else None)
         ?can_preview_measured:(if journals then Some can_preview_measured else None)
-        ~preview:(outline_preview ~journals ~library)
+        ?can_preview_page:(if journals then None else Some can_preview_page)
+        ~preview:(outline_preview ~natural:(not journals) ~journals ~library)
         ~mount:(fun ~measured -> mount ?measured) ~active_key:active
         ~estimate_height:(if journals then journal_height else estimate_height) ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)

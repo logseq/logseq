@@ -8,7 +8,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-UI = ROOT / "deps/ui/src/shared"
+UI = ROOT / "deps/ui/src"
 WORKER = ROOT / "deps/db-worker"
 
 
@@ -18,8 +18,8 @@ def build_sources(root, target, seeds, steps):
     native = target == "native"
     sources = [
         HERE / "contracts.ml", ROOT / "deps/ui/test/unicode_edits.ml",
-        UI / target / "ui_text.ml", UI / "ui_text.mli",
-        UI / "ui_unicode.ml", UI / "ui_unicode.mli",
+        UI / "contracts" / target / "ui_unicode_host.ml", UI / "contracts/ui_text.ml",
+        UI / "contracts/ui_unicode.ml", UI / "contracts/ui_unicode.mli",
         WORKER / "runtime" / ("native" if native else "melange") / "unicode.ml",
         WORKER / "spec/platform/unicode.mli", WORKER / "runtime/unicode_common.ml",
         WORKER / "lib/worker_text.ml", WORKER / "lib/gp_utf8.ml",
@@ -43,9 +43,9 @@ def check_types(root, compiler, package):
     root = root / compiler
     root.mkdir()
     flags = [compiler, "-alert", "@unicode_unit", "-I", ".", "-I", include]
-    for interface in ("ui_text.mli", "ui_unicode.mli"):
-        shutil.copyfile(UI / interface, root / interface)
-        subprocess.run([*flags, "-c", interface], cwd=root, check=True)
+    interface = "ui_unicode.mli"
+    shutil.copyfile(UI / "contracts" / interface, root / interface)
+    subprocess.run([*flags, "-c", interface], cwd=root, check=True)
     probe = root / "units.ml"
     cmd = [*flags, "-i", probe]
     probe.write_text("""open Moji
@@ -54,8 +54,8 @@ let clip t = Ui_unicode.truncate_utf16 "abc" (measure Units t)
 let drop = Ui_unicode.drop_js_whitespace
 """)
     subprocess.run(cmd, cwd=root, check=True, stdout=subprocess.DEVNULL)
-    for path in ("Ui_text", "Alias"):
-        probe.write_text(f"module Alias = Ui_text\nlet f = {path}.leading_space_end\n")
+    for path in ("Ui_unicode", "Alias"):
+        probe.write_text(f"module Alias = Ui_unicode\nlet f = {path}.leading_space_end\n")
         result = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
         if result.returncode != 2 or "(alert unicode_unit)" not in result.stderr:
             raise SystemExit(f"{compiler} missed host offset alert for {path}: {result.stderr}")

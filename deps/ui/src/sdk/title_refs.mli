@@ -3,6 +3,7 @@ val find_close : string -> int -> int option
 val source_ranges : string -> (int * int) list
 val in_source : (int * int) list -> int -> bool
 val query_ranges : string -> (int * int) list
+val ends_in_bare_tag : string -> bool
 val scan_title :
   ?ranges:(string -> (int * int) list) ->
   string -> string list * string list * string list
@@ -23,7 +24,7 @@ val tag_name_at : string -> int -> resolved list -> resolved option
 val rewrite_page_refs :
   ?ranges:(string -> (int * int) list) ->
   string -> (string * string) list -> string
-val breadcrumb_display : refs:Wire.t option -> string -> string
+val breadcrumb_display : ?ranges:(string -> (int * int) list) -> refs:Wire.t option -> string -> string
 val breadcrumb_titles : refs:Wire.t option -> Wire.t -> string list
 val rewrite_title :
   ?ranges:(string -> (int * int) list) -> string -> resolved list -> string

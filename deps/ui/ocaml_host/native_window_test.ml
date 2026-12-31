@@ -382,6 +382,106 @@ let software_span_reuse_regression id =
   check "Independent immutable image span reuse failed" (!errors=[]);
   print_endline "native independent immutable image spans: OK"
 
+let software_scroll_raster_regression id =
+  let open Lui_scene in
+  let module Tiles = Lui_raster.Tile_renderer in
+  let tiles = Tiles.create () and previous = Scroll_raster.create () in
+  let bands = Native_window.scroll_bands () in
+  let width = 128 and rows = Tiles.band_height in
+  let mask_atlas = Atlas.create ~bpp:1 ~w:16 ~h:16 in
+  let scene = create ~mask_atlas ~color_atlas:(Atlas.create ~bpp:4 ~w:8 ~h:8) in
+  let white = color 255 255 255 255 and ink = color 30 60 90 255 in
+  let zero = 0., 0., 0., 0. in
+  let fill frect fcolor =
+    Fill { frect; fcolor; fpaint=Solid; fradii=zero; fcontinuous=false; fgradient=zero;
+           fcolor2=fcolor; fborder=zero; fborder_color=fcolor; fdashed=false;
+           fwide=0; fopacity=1. } in
+  let glyph = { gid=new_glyph_id (); gbox={gx=9.; gy=246.; gw=8.; gh=8.};
+                gu=0; gv=0; guw=8; gvh=8; gcolor=ink; gwide=0;
+                gcolored=false; gsubpixel=false; gthin=false } in
+  let write_mask c =
+    Atlas.put mask_atlas ~x:0 ~y:0 ~w:8 ~h:8 ~src:(Bytes.make 64 c) ~stride:8 in
+  let offset = ref 0 in
+  let frame ?(height=517) ?(selection=false) ?(header=32) dy =
+    offset := !offset + dy;
+    reset scene ~width ~height ~scale:1. ~clear:white;
+    glyph.gbox.gy <- 246. -. float !offset;
+    scene.glyphs <- [glyph];
+    let items = List.init 40 (fun i ->
+      fill (rect 26. (float (i*25 - !offset)) 60. 16.) (color i (i*4) 120 255)) in
+    scene.ops <-
+      [fill (rect 0. 0. (float width) (float header)) ink;
+       Push_clip { crect=rect 0. (float header) (float width) (float (height-header));
+                   cradii=zero; ccontinuous=false }] @ items @
+      [Glyphs {gstart=0; gend=1; gpaint=Solid; gcolor=ink; gcolor2=ink;
+               ggradient=zero; gwide2=0; gopacity=1.}] @
+      (if selection then [fill (rect 6. 303. 90. 12.) (color 0 0 240 70)] else []) @
+      [Pop_clip];
+    Native_window.software_begin id (width, height, rows);
+    let upload = Native_window.scroll_tiles bands id ~width ~height ~rows ~dy in
+    let drawn = ref 0 in
+    Scroll_raster.render ~workers:4 tiles previous ~dy ~phase:(Native_window.scroll_phase bands)
+      scene ~emit:(fun y h image ->
+        drawn := !drawn + h;
+        upload (y,h,image.Lui_raster.Image.stride,image.pix));
+    Native_window.software_present id;
+    let expected = (Lui_raster.render ~workers:1 ~scene ()).pix in
+    check "Scroll damage must agree with an independent full redraw"
+      (Native_window.software_read id = expected && software_composite id = expected);
+    !drawn in
+  Fun.protect ~finally:(fun () -> Tiles.release tiles; Native_window.software_dispose id) (fun () ->
+    write_mask '\255';
+    ignore (frame 0);
+    let drawn = frame 44 in
+    check "A short scroll should leave the retained interior unrasterized"
+      (drawn >= 44 && drawn < 200);
+    ignore (frame ~selection:true 13);
+    check "Window maintenance must preserve document-aligned bands" (frame ~selection:true 0 = 0);
+    check "A second stationary paint must restore sparse damage" (frame ~selection:true 0 = 0);
+    write_mask '\065';
+    ignore (frame ~header:43 (-7));
+    ignore (frame (-50));
+    ignore (frame 264);
+    ignore (frame (-264));
+    ignore (frame ~height:364 11);
+    ignore (frame 530);
+    ignore (frame (-530)));
+  print_endline "native partial scroll rasterization: OK"
+
+let software_scroll_regression id =
+  let width = 256 and height = 517 and rows = 32 in
+  let stride = width * 4 and state = Native_window.scroll_bands () in
+  let offset = ref 0 and previous = ref None in
+  List.iter (fun dy ->
+    let before = if !previous = None then [||] else software_image_ids id in
+    Native_window.software_begin id (width, height, rows);
+    let upload = Native_window.scroll_tiles state id ~width ~height ~rows ~dy in
+    offset := !offset + dy;
+    let expected = Bytes.init (height * stride) (fun i ->
+      let x = i / 4 mod width and y = i / stride in
+      let document_y = if y < 36 || x < 10 then 0 else y + !offset in
+      Char.chr (if i mod 4 = 3 then 255 else (x + document_y) land 255)) in
+    (* Workers can finish tiles out of order. *)
+    for index = (height - 1) / rows downto 0 do
+      let y = index * rows in
+      let count = min rows (height - y) in
+      upload (y, count, stride, Bytes.sub expected (y * stride) (count * stride))
+    done;
+    Option.iter (fun pixels ->
+      check "A pending scroll changed the visible frame" (software_composite id = pixels))
+      !previous;
+    Native_window.software_present id;
+    check "Scrolled layers disagree with fresh pixels"
+      (Native_window.software_read id = expected && software_composite id = expected);
+    if dy = 44 then begin
+      let after = software_image_ids id in
+      let image = 5 * 5 + 3 in
+      check "A translated interior band should keep its IOSurface"
+        (before.(image) <> 0 && before.(image) = after.(image - 5))
+    end;
+    previous := Some expected)
+    [0; 44; -12; 1; -33; 264; -264; -17; 0; 768; -768]
+
 let software_band_reuse_regression id =
   let width=2048 and height=131 and rows=64 in
   let errors=ref [] in
@@ -726,6 +826,8 @@ let () =
       (not (has_sidebar_material window_id));
     software_band_compression_regression window_id;
     software_band_reuse_regression window_id;
+    software_scroll_regression window_id;
+    software_scroll_raster_regression window_id;
     software_span_reuse_regression window_id;
     Native_window.software_begin window_id (17,131,64);
     let band = Bytes.make (17 * 64 * 4) '\255' in

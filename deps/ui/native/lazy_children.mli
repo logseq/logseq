@@ -92,6 +92,9 @@ type window_bounds = {
 }
 type window_view = {
   mounted_target : scope:string -> string -> int option;
+  root : unit -> int;
+  uncovered : top:float -> height:float -> y:float -> bool;
+  promote : (int -> bool) -> bool;
   update :
     rect_of:(int -> (float * float * float) option) ->
     height:float ->
@@ -104,9 +107,11 @@ type window_view = {
   export_end : unit -> unit;
 }
 val enable_windowed_rows : before_move:(int option -> unit) -> unit
+val promote_preview : hit:(int -> bool) -> bool
 val update_windows :
   ?at_end:bool ->
   ?fast:bool ->
+  ?in_scroll:(int -> bool) ->
   ?top:float ->
   ?anchor:([ `End of int | `Row of int ] -> unit) ->
   rect_of:(int -> (float * float * float) option) ->
@@ -138,12 +143,14 @@ module Chunk_heights :
 type window_offsets = { mutable offset : float; mutable gap : float; }
 type mounted_row = {
   node : int;
+  entry : Outliner_projection.row window_entry Signal.signal;
   pending_body : bool;
   mutable laid_out : bool;
 }
 val export_windows_begin : unit -> unit
 val export_windows_end : unit -> unit
 val main_rows :
+  ?can_preview_page:(Outliner_projection.row -> bool) ->
   ?can_preview_journal:(Outliner_projection.row -> bool) ->
   ?can_preview_measured:(Outliner_projection.row -> bool) ->
   preview:(Outliner_projection.row -> float -> 'a Lui_elements.el) ->
@@ -161,6 +168,7 @@ val main_rows :
 val windows : window_view list ref
 val windowed_rows_enabled : bool ref
 val window_rows :
+  ?can_preview_page:(Outliner_projection.row -> bool) ->
   ?can_preview_journal:(Outliner_projection.row -> bool) ->
   ?can_preview_measured:(Outliner_projection.row -> bool) ->
   preview_row:(Outliner_projection.row -> float -> 'a Lui_elements.el) ->

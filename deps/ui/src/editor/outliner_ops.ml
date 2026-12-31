@@ -1323,7 +1323,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
               | Some owner ->
                   owner.outcome <-
                     Some (Runtime.Reload_failed
-                            { failure_message = "refresh_page failed"
+                            { failure_message = Ui_text.of_utf8 "refresh_page failed"
                             ; failure_cause = Some e })
               | None -> ());
              Js.Promise.resolve ())))
@@ -1358,7 +1358,7 @@ let refresh_page_owned_result entry =
     |> Js.Promise.catch (fun cause ->
         Js.Promise.resolve
           (Runtime.Reload_failed
-             { failure_message = "refresh_page failed"
+             { failure_message = Ui_text.of_utf8 "refresh_page failed"
              ; failure_cause = Some cause }))
 
 (* debounced save-block for in-flight typing: cljs persists the editing

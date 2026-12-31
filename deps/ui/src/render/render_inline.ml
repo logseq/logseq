@@ -970,7 +970,8 @@ let day_diff ~y ~m ~d =
     utc_of (getFullYear now) (getMonth now +. 1.0) (getDate now)
   in
   let t1 = utc_of (float y) (float m) (float d) in
-  int_of_float ((t1 -. t0) /. 86400000. +. 0.5)
+  (* Both dates are UTC midnights. Their difference is an integral day count. *)
+  int_of_float ((t1 -. t0) /. 86400000.)
 
 let date_label ?title y m d =
   match day_diff ~y ~m ~d with
@@ -2546,10 +2547,9 @@ let markdown_image s i =
   if Str_util.starts_at s i "![" then
     match find_sub s (i + 2) "](" with
     | j when j >= i + 2 -> (
-        match find_sub s (j + 2) ")" with
-        | k when k > j + 2 ->
+        match Str_util.markdown_destination s (j + 2) with
+        | Some (src, k) when src <> "" ->
             let alt = sub s (i + 2) (j - i - 2) in
-            let src = sub s (j + 2) (k - j - 2) in
             (* mldoc image metadata suffix {:height h :width w} — consumed
                (never literal) and used to reserve the box before load *)
             let meta, after =
@@ -2717,8 +2717,9 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
     if i = 0 && stop = String.length s then asset_context
     else nested_asset_context asset_context in
   if Str_util.starts_at s i "[[" then
-    match find (i + 2) "]]" with
-    | j when j > i + 2 ->
+    if find (i + 2) "]]" < 0 then None else
+    match Str_util.page_ref_close s (i + 2) with
+    | Some j when j > i + 2 ->
         let inner = sub s (i + 2) (j - i - 2) in
         Some
           ( page_ref ~asset_reference:(asset_reference (j + 2)) ~refs ~self ~table inner
@@ -2734,13 +2735,13 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
      | _ -> None)
   else
     match find (i + 1) "](" with
-    | j when j > i + 1 -> (
-        match find (j + 2) ")" with
-        | k when k > j + 2 ->
+    | j when j > i + 1 && find (j + 2) ")" >= 0 -> (
+        match Str_util.markdown_destination s (j + 2) with
+        | Some (url, k) when url <> "" ->
             let label = sub s (i + 1) (j - i - 1) in
-            let url = sub s (j + 2) (k - j - 2) in
             let page_ref_target =
-              let target_url = String.trim url in
+              let raw = sub s (j + 2) (k - j - 2) in
+              let target_url = String.trim raw in
               let len = String.length target_url in
               if len > 4 && Str_util.starts_at target_url 0 "[["
                  && Str_util.ends_with target_url "]]"
@@ -2748,7 +2749,7 @@ and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
                 let target = String.trim (String.sub target_url 2 (len - 4)) in
                 if target = "" then None
                 else
-                  let target_start = j + 2 + find_sub url 0 target_url - i in
+                  let target_start = j + 2 + find_sub raw 0 target_url - i in
                   Some (target, target_start, target_start + len)
               else None
             in
@@ -3282,8 +3283,8 @@ and try_hiccup s i =
 (* #[[page]] / #tag *)
 and try_hash ~refs ~self ~table s i =
   if Str_util.starts_at s i "#[[" then
-    match find_sub s (i + 3) "]]" with
-    | j when j > i + 3 ->
+    match Str_util.page_ref_close s (i + 3) with
+    | Some j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
         if Wire.is_uuid_string inner then
           let tag = resolved_tag_ref ~refs ~self ~table ~preview:true inner in

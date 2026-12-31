@@ -15,6 +15,11 @@ let option_value key options =
 
 let option_present key options = Vec.mem_assoc key options
 
+let bool_option_value key options =
+  match option_value key options with
+  | Some value -> Some (String.lowercase_ascii (String.trim value) = "true")
+  | None -> if option_present key options then Some true else None
+
 let validate_graph_option options =
   let count =
     Vec.fold_left
@@ -56,7 +61,7 @@ let boolean_option = function
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
   | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat"
-  | "no-assignee" ->
+  | "no-assignee" | "dev-script" ->
       true
   | _ -> false
 
@@ -108,8 +113,8 @@ let globals_of_options options =
          (Option.bind (option_value "timeout-ms" options) Int64.of_string_opt))
     ?output_format:
       (Option.bind (option_value "output" options) Output.Mode.of_string)
-    ~verbose:(option_present "verbose" options)
-    ~profile:(option_present "profile" options)
+    ~verbose:(bool_option_value "verbose" options = Some true)
+    ~profile:(bool_option_value "profile" options = Some true)
     ()
 
 let parse_csv value =
@@ -117,19 +122,20 @@ let parse_csv value =
   |> Vec.map String.trim
   |> Vec.filter (fun value -> value <> "")
 
-let int_option key options =
-  Option.bind (option_value key options) int_of_string_opt
+let max_melange_int = 2147483647L
 
-let int64_option key options =
-  Option.bind (option_value key options) Int64.of_string_opt
+let parse_melange_int value =
+  Cli_primitive.parse_nonnegative_int64 ~min:0L ~max:max_melange_int value
+
+let int_option key options =
+  Option.bind (option_value key options) (fun value ->
+      Option.map Int64.to_int (parse_melange_int value))
+
+let id_option key options =
+  Option.bind (option_value key options) Id_parse.parse_positive_id
 
 let time_option key options =
   Option.bind (option_value key options) Time.parse_time
-
-let bool_option_value key options =
-  match option_value key options with
-  | Some value -> Some (String.lowercase_ascii (String.trim value) = "true")
-  | None -> if option_present key options then Some true else None
 
 let common_list_opts options =
   {
@@ -407,10 +413,31 @@ let validate_integer_option key options =
       Error (invalid_value key value "Expected integer")
   | _ -> Ok ()
 
-let validate_integer_options keys options =
+let validate_melange_int_option key options =
+  match option_value key options with
+  | None when option_present key options ->
+      Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
+  | None -> Ok ()
+  | Some value -> (
+      match parse_melange_int value with
+      | Some _ -> Ok ()
+      | None ->
+          Error
+            (invalid_value key value "Expected integer between 0 and 2147483647")
+      )
+
+let validate_id_option key options =
+  match option_value key options with
+  | Some value when Option.is_none (Id_parse.parse_positive_id value) ->
+      Error
+        (invalid_value key value
+           "Expected integer between 1 and 9223372036854775807")
+  | _ -> Ok ()
+
+let validate_id_options keys options =
   Vec.fold_left
     (fun result key ->
-      Error.bind result (fun () -> validate_integer_option key options))
+      Error.bind result (fun () -> validate_id_option key options))
     (Ok ()) keys
 
 let validate_boolean_option_values options =
@@ -490,8 +517,8 @@ let list_asset_sort_values =
     [| "id"; "title"; "asset-type"; "size"; "updated-at"; "created-at" |]
 
 let validate_list_common_values sort_values options =
-  Error.bind (validate_integer_option "limit" options) (fun () ->
-      Error.bind (validate_integer_option "offset" options) (fun () ->
+  Error.bind (validate_melange_int_option "limit" options) (fun () ->
+      Error.bind (validate_melange_int_option "offset" options) (fun () ->
           Error.bind
             (validate_member_option "order"
                (Vec.of_array [| "asc"; "desc" |])
@@ -568,9 +595,9 @@ let validate_selector_integer_values path options =
     || path2_any path "upsert" (option_names [| "page"; "tag"; "property" |])
     || path3 path "sync" "asset" "download"
     || path2 path "debug" "pull"
-  then validate_integer_option "id" options
+  then validate_id_option "id" options
   else if path2_any path "upsert" (option_names [| "block"; "asset"; "task" |])
-  then validate_integer_options (option_names [| "id"; "target-id" |]) options
+  then validate_id_options (option_names [| "id"; "target-id" |]) options
   else Ok ()
 
 let validate_metadata_options options =
@@ -639,7 +666,7 @@ let validate_option_values path options =
             validate_list_common_values list_node_sort_values options)
       else if path2 path "list" "asset" then
         validate_list_common_values list_asset_sort_values options
-      else if path1 path "show" then validate_integer_option "level" options
+      else if path1 path "show" then validate_melange_int_option "level" options
       else if path1 path "completion" then
         validate_member_option "shell"
           (Vec.of_array [| "zsh"; "bash" |])
@@ -657,13 +684,36 @@ let validate_option_values path options =
         validate_pos_value options
       else Ok ())
 
+let validate_entity_selector_values path options =
+  if
+    Vec.length path > 0
+    && (Vec.nth path 0 = "upsert" || Vec.nth path 0 = "remove")
+    && not (path2 path "remove" "asset")
+  then
+    match
+      Vec.find_map
+        (function
+          | ( (( "id" | "uuid" | "target-id" | "target-uuid" | "target-page"
+               | "page" | "name" ) as key),
+              None ) ->
+              Some key
+          | _ -> None)
+        options
+    with
+    | Some key ->
+        Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
+    | None -> Ok ()
+  else Ok ()
+
 let validate_options path options =
-  Error.bind (validate_graph_option options) (fun () ->
-      Error.bind (validate_known_options path options) (fun () ->
-          Error.bind (validate_boolean_option_values options) (fun () ->
-              Error.bind (validate_global_values options) (fun () ->
-                  Error.bind (validate_metadata_options options) (fun () ->
-                      validate_option_values path options)))))
+  let ( let* ) = Error.bind in
+  let* () = validate_graph_option options in
+  let* () = validate_known_options path options in
+  let* () = validate_boolean_option_values options in
+  let* () = validate_global_values options in
+  let* () = validate_metadata_options options in
+  let* () = validate_option_values path options in
+  validate_entity_selector_values path options
 
 let sync_config_key_or_error = function
   | None -> Ok None
@@ -687,7 +737,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_page
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 page = option_value "page" options;
                 force =
                   Option.value (bool_option_value "force" options)
@@ -698,7 +748,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_tag
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
               }))
   | "property" ->
@@ -706,7 +756,7 @@ let parsed_remove_command options = function
         (Remove
            (Parsed_property
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
               }))
   | _ -> None
@@ -723,9 +773,9 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Cli_request.Upsert
            (Upsert.Parsed_block
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -749,7 +799,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_page
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 page = option_value "page" options;
                 restore = option_present "restore" options;
                 rename = option_value "rename" options;
@@ -763,10 +813,10 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_asset
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
                 path = option_value "path" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -780,11 +830,11 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_task
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 uuid = option_value "uuid" options;
                 page = option_value "page" options;
                 content = option_value "content" options;
-                target_id = int64_option "target-id" options;
+                target_id = id_option "target-id" options;
                 target_uuid = option_value "target-uuid" options;
                 target_page = option_value "target-page" options;
                 pos =
@@ -815,7 +865,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_tag
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
                 add_properties_edn = option_value "add-properties" options;
                 remove_properties_edn = option_value "remove-properties" options;
@@ -827,7 +877,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
         (Upsert
            (Parsed_property
               {
-                id = int64_option "id" options;
+                id = id_option "id" options;
                 name = option_value "name" options;
                 kind =
                   Option.bind
@@ -853,11 +903,13 @@ let parsed_list_command options = function
            (List_command.Parsed_page
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
                 include_journal = optional_flag "include-journal" options;
-                journal_only = option_present "journal-only" options;
-                include_hidden = option_present "include-hidden" options;
+                journal_only =
+                  bool_option_value "journal-only" options = Some true;
+                include_hidden =
+                  bool_option_value "include-hidden" options = Some true;
                 updated_after = time_option "updated-after" options;
                 created_after = time_option "created-after" options;
               }))
@@ -867,10 +919,12 @@ let parsed_list_command options = function
            (Parsed_tag
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
-                with_properties = option_present "with-properties" options;
-                with_extends = option_present "with-extends" options;
+                with_properties =
+                  bool_option_value "with-properties" options = Some true;
+                with_extends =
+                  bool_option_value "with-extends" options = Some true;
               }))
   | "property" ->
       Some
@@ -878,9 +932,10 @@ let parsed_list_command options = function
            (Parsed_property
               {
                 common = common_list_opts options;
-                expand = option_present "expand" options;
+                expand = bool_option_value "expand" options = Some true;
                 include_built_in = optional_flag "include-built-in" options;
-                with_classes = option_present "with-classes" options;
+                with_classes =
+                  bool_option_value "with-classes" options = Some true;
                 with_type = true;
               }))
   | "task" ->
@@ -941,13 +996,16 @@ let apply_alias_override overrides token =
           | None -> token))
 
 let parse ?stdin argv =
-  let options, positional = parse_tokens argv in
-  let positional_array = Vec.to_array positional in
-  let options =
-    match path_alias_overrides positional_array with
-    | [] -> options
-    | overrides ->
-        argv |> Vec.map (apply_alias_override overrides) |> parse_tokens |> fst
+  let tokenize tokens =
+    let options, positional = parse_tokens tokens in
+    (options, positional, Vec.to_array positional)
+  in
+  let options, positional, positional_array =
+    let initial = tokenize argv in
+    let _, _, initial_positionals = initial in
+    match path_alias_overrides initial_positionals with
+    | [] -> initial
+    | overrides -> argv |> Vec.map (apply_alias_override overrides) |> tokenize
   in
   let positional_tail start =
     Vec.init
@@ -984,7 +1042,8 @@ let parse ?stdin argv =
           (Graph
              (Parsed_create
                 {
-                  enable_sync = option_present "enable-sync" options;
+                  enable_sync =
+                    bool_option_value "enable-sync" options = Some true;
                   e2ee_password = option_value "e2ee-password" options;
                 }))
     | [| "graph"; "switch" |] ->
@@ -993,7 +1052,9 @@ let parse ?stdin argv =
         make [| "graph"; "remove" |] (Graph Parsed_remove)
     | [| "graph"; "validate" |] ->
         make [| "graph"; "validate" |]
-          (Graph (Parsed_validate { fix = option_present "fix" options }))
+          (Graph
+             (Parsed_validate
+                { fix = bool_option_value "fix" options = Some true }))
     | [| "graph"; "info" |] -> make [| "graph"; "info" |] (Graph Parsed_info)
     | [| "graph"; "backup"; "list" |] ->
         make [| "graph"; "backup"; "list" |] (Graph Parsed_backup_list)
@@ -1088,7 +1149,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "page" |] ->
         make [| "search"; "page" |]
@@ -1097,7 +1159,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "property" |] ->
         make [| "search"; "property" |]
@@ -1106,7 +1169,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "search"; "tag" |] ->
         make [| "search"; "tag" |]
@@ -1115,7 +1179,8 @@ let parse ?stdin argv =
                 {
                   content =
                     Option.value (option_value "content" options) ~default:"";
-                  include_hidden = option_present "include-hidden" options;
+                  include_hidden =
+                    bool_option_value "include-hidden" options = Some true;
                 }))
     | [| "query"; "list" |] ->
         make [| "query"; "list" |] (Query Query.Parsed_list)
@@ -1179,9 +1244,7 @@ let parse ?stdin argv =
           (Sync
              (Sync.Parsed_download
                 {
-                  progress =
-                    (if option_present "progress" options then Some true
-                     else None);
+                  progress = bool_option_value "progress" options;
                   e2ee_password = option_value "e2ee-password" options;
                 }))
     | [| "sync"; "asset"; "download" |] ->
@@ -1190,7 +1253,7 @@ let parse ?stdin argv =
           (Sync
              (Sync.Parsed_asset_download
                 {
-                  id = int64_option "id" options;
+                  id = id_option "id" options;
                   uuid = option_value "uuid" options;
                 }))
     | [| "sync"; "remote-graphs" |] ->
@@ -1202,7 +1265,8 @@ let parse ?stdin argv =
              (Sync.Parsed_ensure_keys
                 {
                   e2ee_password = option_value "e2ee-password" options;
-                  upload_keys = option_present "upload-keys" options;
+                  upload_keys =
+                    bool_option_value "upload-keys" options = Some true;
                 }))
     | [| "sync"; "grant-access" |] ->
         make
@@ -1263,7 +1327,7 @@ let parse ?stdin argv =
               (Debug
                  (Debug.Parsed_pull
                     {
-                      id = int64_option "id" options;
+                      id = id_option "id" options;
                       uuid = option_value "uuid" options;
                       ident =
                         Option.bind ident (function
@@ -1303,7 +1367,10 @@ let parse ?stdin argv =
         make [| "doctor" |]
           (Doctor
              (Doctor.Parsed_doctor
-                { dev_script = option_present "dev-script" options }))
+                {
+                  dev_script =
+                    bool_option_value "dev-script" options = Some true;
+                }))
     | [| "login" |] ->
         if
           Vec.exists

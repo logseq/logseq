@@ -300,7 +300,7 @@ let publish_journals request pages =
   check_journal request;
   match Runtime.send_with_publication (Action.Journals_loaded pages) with
   | None -> Runtime.Reload_failed
-      { failure_message = "Journal publication was not reduced"; failure_cause = None }
+      { failure_message = Ui_text.of_utf8 "Journal publication was not reduced"; failure_cause = None }
   | Some publication ->
       let expected =
         { request.origin with Runtime.reload_generation = request.generation } in
@@ -364,11 +364,11 @@ let load_journals_owned origin =
            else begin
              Runtime.send Action.Page_load_failed;
              Js.Promise.resolve (Runtime.Reload_failed
-               { failure_message = "Journal load failed"; failure_cause = Some e })
+               { failure_message = Ui_text.of_utf8 "Journal load failed"; failure_cause = Some e })
            end
          end)
   | _ -> Js.Promise.resolve (Runtime.Reload_failed
-      { failure_message = "Owned reload requires a journal route"; failure_cause = None })
+      { failure_message = Ui_text.of_utf8 "Owned reload requires a journal route"; failure_cause = None })
 
 let load_journals () =
   match Runtime.capture_reload_origin () with
@@ -1102,7 +1102,12 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
     | _ -> sidebar_page in
   let displayed = Runtime.route () in
-  if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
+  (* Router.init starts listening before the boot graph connection exists.
+     Until Boot_graph_ready the hash itself is the pending navigation state;
+     boot then re-reads that final hash when resolving the initial route.
+     Do not issue graph reads for the empty pre-boot repo. *)
+  if (Runtime.model ()).Model.phase = Model.Booting then ()
+  else if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
       ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
       !pending_navigation
   then ()

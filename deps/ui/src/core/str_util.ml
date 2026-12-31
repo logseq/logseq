@@ -16,6 +16,17 @@ let starts_at s i pat =
   let n = String.length pat in
   i >= 0 && i + n <= String.length s && byte_eq_from s i pat 0 n
 
+let page_ref_close (s : string) i =
+  let n = String.length s in
+  let rec go depth i =
+    if i + 1 >= n then None
+    else if s.[i] = '[' && s.[i + 1] = '[' then go (depth + 1) (i + 2)
+    else if s.[i] = ']' && s.[i + 1] = ']' then
+      if depth = 0 then Some i else go (depth - 1) (i + 2)
+    else go depth (i + 1)
+  in
+  go 0 i
+
 (* index of needle from position i *)
 let index_from s i sub =
   let n = String.length s and m = String.length sub in
@@ -274,6 +285,46 @@ let replace_all s ~pat ~rep =
     in
     go 0;
     Buffer.contents buf
+
+(* The closing delimiter belongs to the Markdown link, while balanced
+   parentheses belong to its destination. Keep the original source end
+   separate from the unescaped URL used for navigation. *)
+let markdown_destination s start =
+  let sub s off len = Js.String.slice ~start:off ~end_:(off + len) s in
+  let n = String.length s in
+  let escaped = Buffer.create 16 in
+  let rec scan segment i depth =
+    if i >= n then None else
+    match s.[i] with
+    | '\\' when i + 1 < n && List.mem s.[i + 1] ['('; ')'; '\\'] ->
+        Buffer.add_string escaped (sub s segment (i - segment));
+        Buffer.add_char escaped s.[i + 1];
+        scan (i + 2) (i + 2) depth
+    | '\n' | '\r' -> None
+    | '[' when i = start && starts_at s start "[[" ->
+        (match index_from s (start + 2) "]]" with
+         | Some close -> scan segment (close + 2) depth
+         | None -> None)
+    | '(' -> scan segment (i + 1) (depth + 1)
+    | ')' when depth > 0 -> scan segment (i + 1) (depth - 1)
+    | ')' ->
+        let tail = sub s segment (i - segment) in
+        let url = if segment = start then tail else Buffer.contents escaped ^ tail in
+        Some (url, i)
+    | _ -> scan segment (i + 1) depth in
+  scan start start 0
+
+let escape_markdown_destination url =
+    if not (String.contains url '(' || String.contains url ')' || String.contains url '\\') then url
+    else match markdown_destination (url ^ ")") 0 with
+    | Some (parsed, _) when parsed = url -> url
+    | _ ->
+        let escape c text =
+          String.split_on_char c text |> String.concat ("\\" ^ String.make 1 c) in
+        url |> escape '\\' |> escape '(' |> escape ')'
+
+let markdown_link ~label url =
+  "[" ^ label ^ "](" ^ escape_markdown_destination url ^ ")"
 
 (* "\"en\"" -> "en" — storage values are edn-ish strings *)
 (* "ws://host///" -> "ws://host" *)

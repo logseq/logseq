@@ -211,14 +211,14 @@
  (action
   (setenv LOGSEQ_ICON_DATA %{dep:../assets/tabler-children.json}
    (run %{test})))
- (libraries codemirror-ml.language codemirror-ml.state sqlite3 imagelib uri logseq_ui_native core_flashcards_native core_sidebar_native logseq_ocaml_host_platform lui lui.host lui.ime lui.input lui.layout lui.paint lui.retained lui.scene lui.store lui.svg lui.text lui.theme lui.window ocaml-signal unix yojson
+ (libraries unicode_samples codemirror-ml.language codemirror-ml.state sqlite3 imagelib uri logseq_ui_native core_flashcards_native core_sidebar_native logseq_ocaml_host_platform lui lui.host lui.ime lui.input lui.layout lui.paint lui.retained lui.scene lui.store lui.svg lui.text lui.theme lui.window ocaml-signal unix yojson
    logseq_native_host_services logseq_native_entry logseq_native_interaction
    logseq_native_code_runtime))
 
 (test
  (name daemon_client_test)
  (modules daemon_client_test)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries unicode_samples logseq_ui_native unix threads.posix))
 
 (test
  (name native_desktop_server_test)
@@ -236,21 +236,21 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-fetch-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_fetch_test.exe}))
- (libraries digestif logseq_native_entry core_sidebar_native logseq_ocaml_host_platform lui lui.layout lui.scene lui.store ocaml-signal threads.posix unix yojson
+ (libraries unicode_samples digestif logseq_native_entry core_sidebar_native logseq_ocaml_host_platform lui lui.layout lui.scene lui.store ocaml-signal threads.posix unix yojson
    logseq_ui_native logseq_native_host_services))
 
 (test
  (name handbook_data_test)
  (modules handbook_data_test handbook_scenarios)
  (preprocess (pps lui.ppx))
- (libraries logseq_ui_native))
+ (libraries unicode_samples logseq_ui_native))
 
 (library
  (name logseq_native_entry)
  (wrapped false)
- (modules native_embed bridge native_window)
+ (modules native_embed bridge native_window scroll_raster)
  (library_flags (:include host_link_flags.sexp))
- (libraries logseq_ui_native logseq_native_interaction yojson threads.posix unix lui.store lui.scene lui.host lui.window lui.input lui.ime sdl3 lui.sdl3 lui.ax lui.ax_windows)
+ (libraries logseq_ui_native logseq_native_interaction yojson threads.posix unix lui.raster lui.retained lui.store lui.scene lui.host lui.window lui.input lui.ime sdl3 lui.sdl3 lui.ax lui.ax_windows)
  (foreign_stubs
   (language c)
   (names ocaml_host_stubs host_pdf_stubs host_pdf_export_stubs host_media_windows_stubs)
@@ -263,7 +263,7 @@
 (test
  (name native_lifecycle_test)
  (modules native_lifecycle_test)
- (libraries core_sidebar_native lui lui.input lui.scene lui.sdl3 lui.store lui.window ocaml-signal
+ (libraries unicode_samples core_sidebar_native lui lui.input lui.scene lui.sdl3 lui.store lui.window ocaml-signal
    logseq_ui_native unix threads.posix yojson logseq_native_entry lui.layout))
 
 (test
@@ -274,7 +274,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-dictionary-test-') as root:\n env = dict(os.environ, HOME=root, LOGSEQ_ROOT_DIR=root + '/graphs', LOGSEQ_UI_STATE_DIR=root + '/state', LOGSEQ_NO_LOGIN_DAEMON='1')\n dictionaries = os.path.join(os.environ['DUNE_SOURCEROOT'], '../../resources/dicts')\n sys.exit(subprocess.call([sys.argv[1], dictionaries], env=env))"
    %{exe:native_dictionary_test.exe}))
- (libraries core_sidebar_native lui ocaml-signal
+ (libraries unicode_samples core_sidebar_native lui ocaml-signal
    logseq_ui_native unix threads.posix yojson logseq_native_entry))
 
 (test
@@ -292,7 +292,7 @@
 (test
  (name host_interaction_test)
  (modules host_interaction_test)
- (libraries logseq_native_interaction lui lui.host lui.scene lui.store lui.window lui.paint lui.layout))
+ (libraries unicode_samples logseq_native_interaction lui lui.host lui.scene lui.store lui.window lui.paint lui.layout))
 
 (library
  (name logseq_renderer_metrics)
@@ -313,7 +313,7 @@
 (test
  (name host_images_test)
  (modules host_images_test)
- (libraries uri logseq_ui_native logseq_native_entry logseq_ocaml_host_platform lui lui.host lui.layout lui.paint lui.resource lui.scene lui.store threads.posix unix
+ (libraries unicode_samples uri logseq_ui_native logseq_native_entry logseq_ocaml_host_platform lui lui.host lui.layout lui.paint lui.resource lui.scene lui.store threads.posix unix
    logseq_native_host_services lui.resource_loaders imagelib))
 
 (test

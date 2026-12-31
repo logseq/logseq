@@ -26,10 +26,13 @@ let image_url source =
     !asset_url_hook (String.sub source 6 (String.length source - 6))
   else source
 
+let layout_attrs = Option.map (fun token -> ["data-plugin-layout", token])
+
 let image_policy_attrs allow_private =
   [ "data-plugin-image-private", if allow_private then "true" else "false" ]
 
 type wheel_handler =
+  momentum:bool ->
   x:float -> y:float -> delta_x:float -> delta_y:float ->
   ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
 
@@ -46,10 +49,10 @@ let register_wheel_handler scope handler =
     | Some _ | None -> ());
   key
 
-let dispatch_wheel key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
+let dispatch_wheel ?(momentum = false) key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
   match Hashtbl.find_opt wheel_handlers key with
   | Some handler ->
-      handler ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta;
+      handler ~momentum ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta;
       true
   | None -> false
 
@@ -214,8 +217,8 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
-      chr 'M'; num gap; chr ','; num padding; chr ',';
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+      chr 'M'; opt str layout; chr ','; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
@@ -1342,11 +1345,11 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
-           (column ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
               (render_children children)))
@@ -1503,8 +1506,8 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
               in
               Some
                 (register_wheel_handler ctx.Lui_ui.ui_scope
-                   (fun ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
-                     if zoom_enabled && delta_y <> 0. then begin
+                   (fun ~momentum ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
+                     if zoom_enabled && not momentum && delta_y <> 0. then begin
                        let offset_x, offset_y, scale = Runtime.signal_get viewport_st in
                        let magnitude = Float.abs delta_y in
                        let units = if magnitude >= 20. then magnitude /. 100. else magnitude in
@@ -1708,10 +1711,10 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
         with_panel_shadow shadow
           (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
-             (column ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+             (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
                 ?width ?max_width ?height ?shrink
                 (List.map static (Array.to_list children))))

@@ -579,12 +579,10 @@ let link_at_caret buf pos =
         | o when o < 0 -> None
         | o -> (
             let p_open = index_from "](" o in
-            if p_open >= 0 && pos <= index_from ")" p_open + 1 then
-              let c = index_from ")" (p_open + 2) in
-              if c >= 0 then
-                Some (String.sub buf (p_open + 2) (c - p_open - 2))
-              else None
-            else None)
+            if p_open < 0 then None else
+            match Str_util.markdown_destination buf (p_open + 2) with
+            | Some (url, stop) when pos <= stop + 1 -> Some url
+            | _ -> None)
       in
       match md with
       | Some u when u <> "" -> Some (`Url u)
@@ -657,7 +655,7 @@ let insert_link_model (m : Edit_model.t) =
   let selected = String.sub m.source lo (hi - lo) in
   let content, forward =
     if selected = "" then "[]()", 1
-    else if A.is_url selected then "[](" ^ selected ^ ")", 1
+    else if A.is_url selected then Str_util.markdown_link ~label:"" selected, 1
     else "[" ^ selected ^ "]()", String.length selected + 3
   in
   let updated = Edit_model.splice m lo hi content in

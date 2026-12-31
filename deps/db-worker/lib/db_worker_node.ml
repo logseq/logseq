@@ -109,7 +109,7 @@ let send_json (res : Http_server.res) (status : int) (payload : Wire.t) : unit =
   Http_server.write_head res ~status
     ~headers:(response_headers
       [ "Content-Type", "application/json"
-      ; "Content-Length", string_of_int (Worker_text.utf8_length body) ]);
+      ; "Content-Length", string_of_int (Unicode.utf8_length body) ]);
   Http_server.write res body;
   Http_server.res_end res
 
@@ -117,7 +117,7 @@ let send_text (res : Http_server.res) (status : int) (text : string) : unit =
   Http_server.write_head res ~status
     ~headers:(response_headers
       [ "Content-Type", "text/plain"
-      ; "Content-Length", string_of_int (Worker_text.utf8_length text) ]);
+      ; "Content-Length", string_of_int (Unicode.utf8_length text) ]);
   Http_server.write res text;
   Http_server.res_end res
 
@@ -131,7 +131,7 @@ let send_transit (res : Http_server.res) (status : int) (payload : string) :
   Http_server.write_head res ~status
     ~headers:(response_headers
       [ "Content-Type", "application/transit+json"
-      ; "Content-Length", string_of_int (Worker_text.utf8_length payload) ]);
+      ; "Content-Length", string_of_int (Unicode.utf8_length payload) ]);
   Http_server.write res payload;
   Http_server.res_end res
 
@@ -1216,7 +1216,7 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
          | _ -> ());
         E.bind
           (let open Db_worker_effect.Infix in
-           Graph_storage_key.check ~graphs_dir:storage.graphs_dir ~repo ~create:false >>= fun () ->
+           Graph_storage_key.check ~graphs_dir:storage.graphs_dir ~repo Admission >>= fun () ->
            Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
              ?ticket:opts.opt_admission_ticket
              ?generation:opts.opt_graph_generation ())

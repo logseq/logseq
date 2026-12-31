@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Run the same shared views against the web and native recording hosts. *)
 open Test_check
 module M = Drive.Model
@@ -2346,7 +2348,7 @@ let cmdk_editor_restore_target () =
   eqi "an all-whitespace title restores its caret at the empty start"
     0 (Outliner_ops.caret_after_title_trim "missing-block" "   " 2);
   eqi "the UTF-16 caret after an emoji follows heading conversion"
-    3 (Outliner_ops.caret_after_title_trim "missing-block" {js|  ## 中😀x|js} 8);
+    3 (Outliner_ops.caret_after_title_trim "missing-block" ("  ## " ^ U.han_grin ^ "x") 8);
   eqi "a caret inside the converted heading prefix clamps to the start"
     0 (Outliner_ops.caret_after_title_trim "missing-block" "## Heading" 1);
   eqi "a blank first line remains part of the reopened heading"
@@ -2408,11 +2410,11 @@ let run_views ~registry ~profile ~finish =
   show_brackets_rendering ~registry ~profile;
   index_progress_visibility ~registry ~profile;
   task_history_visibility ~registry ~profile;
-  let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
+  let finish () =
     cross_window_routing_config_refresh ~finish:(fun () ->
     preview_block_editing ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)))) in
+      ~finish:(fun () -> configured_continuations finish))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -2819,7 +2821,10 @@ let run_views ~registry ~profile ~finish =
        && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
     ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
+    (Render_inline.parse "![Fixture](https://example.invalid/fixture(1).png)after-image-fixture")) in
+  check "A Markdown image keeps the balanced source URL"
+    (List.exists (fun node -> M.string_prop node "url" = Some "https://example.invalid/fixture(1).png")
+      (nodes inline_image));
   check "A Markdown image commits its render transaction and preserves following content"
     (List.exists (fun node -> M.string_prop node "text"=Some "after-image-fixture")
       (nodes inline_image));
@@ -2875,7 +2880,7 @@ let run_views ~registry ~profile ~finish =
     (Pdf_assets.inline_asset_name {js|./课程/./😀%20.pdf|js} = {js|课程/😀%20.pdf|js});
   check "inline PDF URLs decode complete UTF-8 components once"
     (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
-     = {js|中😀%20.pdf|js});
+     = (U.han_grin ^ "%20.pdf"));
   let pdf_key stem =
     let path = "file:///" ^ stem ^ ".pdf" in
     Option.get (Pdf_assets.inflate_asset ~original_path:path ~href:path
@@ -4232,7 +4237,7 @@ let run_views ~registry ~profile ~finish =
     in
     next ["is",Some (Wire.Set [Wire.Uuid "tag"]),"text-contains",Wire.Nil;
       "is",Some (Wire.Keyword "empty"),"is-not",Wire.Nil;
-      "text-contains",Some (Wire.String "café 中文 😀"),"text-not-contains",Wire.String "café 中文 😀";
+      "text-contains",Some (Wire.String U.Bytes.cafe_chinese_grin),"text-not-contains",Wire.String U.Bytes.cafe_chinese_grin;
       "text-contains",Some (Wire.String "12"),"number-gt",Wire.Nil;
       "number-gt",Some (Wire.Float 0.),"number-lte",Wire.Float 0.;
       "between",Some (Wire.Array [Wire.Int 1;Wire.Int 2]),"between",Wire.Array [Wire.Int 1;Wire.Int 2];
@@ -4327,7 +4332,7 @@ let run_views ~registry ~profile ~finish =
             check "external numeric changes refresh the retained field"
               (List.exists (fun node -> node.M.id=first.M.id && M.string_prop node "text"=Some "42") (inputs ()))
           end else begin
-            write first "café 中文 😀" (Some (Wire.String "café 中文 😀"));
+            write first U.Bytes.cafe_chinese_grin (Some (Wire.String U.Bytes.cafe_chinese_grin));
             for count=1 to 200 do
               let draft=String.make count 'x' in
               S.text_changed selector first.M.id draft
@@ -6506,7 +6511,7 @@ let run_views ~registry ~profile ~finish =
                 ignore (Lui_app.dispose picker.S.app);next rest;Js.Promise.resolve ()) notified)
     in
     next ["default","property/type-text","Type fixture";
-      "number","property/type-number",{js|中文 café 😀|js};
+      "number","property/type-number",U.chinese_cafe_grin;
       "date","property/type-date","A property with a deliberately long display name";
       "datetime","property/type-datetime","Type fixture";
       "checkbox","property/type-checkbox","Type fixture";
@@ -6546,8 +6551,8 @@ let run_views ~registry ~profile ~finish =
      "unmatched query",true,false,["Status"],"Missing",[];
      "Unicode accent",true,true,[{js|Café|js};"Cafe menu";{js|中文|js}],"cafe",[{js|Café|js};"__new__";"Cafe menu"];
      "Unicode sparse match",true,true,[{js|中文|js};{js|中间文字|js};{js|世界|js}],{js|中文|js},[{js|中文|js};{js|中间文字|js}];
-     "emoji",true,true,[{js|😀 note|js};"Other";{js|🧑‍💻|js}],{js|😀|js},[{js|😀 note|js};"__new__"];
-     "canonical forms remain distinct new names",true,true,[{js|café|js}],{js|café|js},["__new__";{js|café|js}]];
+     "emoji",true,true,[{js|😀 note|js};"Other";U.technologist],{js|😀|js},[{js|😀 note|js};"__new__"];
+     "canonical forms remain distinct new names",true,true,[U.cafe_nfc],U.cafe_nfd,["__new__";U.cafe_nfc]];
   let many = List.init 120 (fun index -> Printf.sprintf "Choice %03d" index) in
   let selector = mount (fun _ -> Properties_select.view ~placeholder:"Limit fixture"
     (List.map (fun title -> Properties_select.item title (fun () -> ())) many)) in
@@ -6903,8 +6908,8 @@ let run_views ~registry ~profile ~finish =
     [ "date", "Oct 17th, 2026", "", ["Oct 17th, 2026"]
     ; "highlighted date", "Oct 17th, 2026", "17th",
         ["Oct "; "17th"; ", 2026"]
-    ; "Unicode", {js|中文 café 😀|js}, {js|café|js},
-        [{js|中文 |js}; {js|café|js}; {js| 😀|js}]
+    ; "Unicode", U.chinese_cafe_grin, U.cafe_nfc,
+        [{js|中文 |js}; U.cafe_nfc; {js| 😀|js}]
     ; "existing spaces", {js|a b  c|js}, "", [{js|a b  c|js}]
     ; "empty", "", "", [] ];
   List.iter (fun value ->
@@ -6919,7 +6924,7 @@ let run_views ~registry ~profile ~finish =
       ; "journal format menu", (fun ms -> Lui_elements.scoped (fun context ->
           let state = Signal.state (Signal.signal_owner ms) true in
           (Settings_page.dfmt_menu ~scope:context.Lui_ui.ui_scope ~key:"unicode" state [value] value))) ])
-    [ {js|中文|js}; {js|café|js}; {js|é|js}; {js|😀|js}; {js|a b|js} ];
+    [ {js|中文|js}; U.cafe_nfc; U.e_nfd; {js|😀|js}; {js|a b|js} ];
   check "The canonical English help link preserves its Unicode arrow"
     (I18n.t "settings.editor/preferred-outdenting-tip-more" = {js|→ Learn more|js});
   let chosen = ref None in

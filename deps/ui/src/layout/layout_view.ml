@@ -1,5 +1,5 @@
-module Layout = Installed_plugins.Layout
 open Lui_elements
+module Layout = Installed_plugins.Layout
 module L = Layout_model
 
 let reading_column = Pane_content.reading_column

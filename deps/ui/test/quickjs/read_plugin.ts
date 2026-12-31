@@ -23,7 +23,7 @@ const connected = logseq.ready(async (info) => {
     )
     check(logseq.baseInfo === info, 'shared metadata snapshot')
     check(info.workspace?.version === 1 && !info.workspace.granted &&
-      ['UI.paneFactory', 'UI.paneFactory.v3', 'Workspace.snapshot', 'Workspace.onChanged',
+      ['UI.paneFactory', 'UI.paneFactory.v3', 'UI.registerLayout', 'Workspace.snapshot', 'Workspace.onChanged',
         'Workspace.addSidebarWidget', 'Flashcards.addReviewWidget', 'DB.watchQuery']
         .every(op => info.workspace!.operations.includes(op)) &&
       Object.isFrozen(info.workspace) && Object.isFrozen(info.workspace.operations),

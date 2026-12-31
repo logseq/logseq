@@ -436,6 +436,7 @@ val button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   ?label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.button_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->
@@ -696,7 +697,7 @@ val toolbar_icon_button :
   ?shortcut_hint:string ->
   ?shortcut_hint_signal:string Signal.signal ->
   ?transition:string -> Lui_elements.t list -> Lui_elements.toolbar_el
-val chrome_button : Lui_elements.t -> Lui_elements.t
+val chrome_button : ?hover_foreground:string -> Lui_elements.t -> Lui_elements.t
 val tag_link_foreground : string
 val tag_link_appearance : ?in_block:bool -> Lui_elements.t -> Lui_elements.t
 val leading_toolbar :

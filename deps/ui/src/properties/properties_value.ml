@@ -956,6 +956,46 @@ let pending_activation context ctx ident value_uuid activate =
        && take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid
     then activate ()
 
+let table_reference_label context title =
+  let ranges text =
+    let protected = Title_refs.source_ranges text in
+    let rec code start acc =
+      match String.index_from_opt text start '`' with
+      | None -> acc
+      | Some i when Title_refs.in_source protected i -> code (i + 1) acc
+      | Some i ->
+          match String.index_from_opt text (i + 1) '`' with
+          | None -> acc
+          | Some j -> code (j + 1) ((i, j + 1) :: acc) in
+    code 0 protected in
+  let references text =
+    let refs, _, _ = Title_refs.scan_title ~ranges text in
+    List.filter W.is_uuid_string refs in
+  match references title with
+  | [] -> None
+  | ids ->
+      let label = Signal.state context.Lui_ui.ui_scheduler title in
+      let seen = Hashtbl.create 4 and entries = ref [] in
+      (* Reuse the inline renderer's batched metadata pulls. Bound fan-out and
+         follow each target once, even when blocks refer back to one another. *)
+      let rec visit uuid =
+        if Hashtbl.length seen < 128 && not (Hashtbl.mem seen uuid) then begin
+          Hashtbl.add seen uuid ();
+          let meta = Render_inline.uuid_meta_state context uuid
+              ~fallback:(Render_inline.plain_ref_meta "" false false) () in
+          let update (target : Render_inline.ref_meta) =
+            if target.title <> "" && not (Str_util.contains_ci target.title "{{cloze") then begin
+              let name = Render_inline.first_line target.title in
+              entries := (W.Uuid uuid, W.String name) :: !entries;
+              Signal.set label (Title_refs.breadcrumb_display ~ranges ~refs:(Some (W.Map !entries)) title);
+              if String.contains name '[' then List.iter visit (references name)
+            end in
+          ignore (Signal.own context.ui_scope
+            (Signal.subscribe ~emit_initial:true (Signal.value meta) update))
+        end in
+      List.iter visit ids;
+      Some (Signal.value label)
+
 let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
@@ -1037,11 +1077,15 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                | Some block -> !block.Model.block_title
                | None -> initial in
              let content =
-               if title <> "" then
+               if title <> "" then scoped (fun preview ->
                    (* Cloze answers are hidden visually; never expose the raw
                       answer as the button's accessible label. *)
-                   let label =
-                     if contains_substring title "{{cloze" then None else Some title in
+                   let label, label_signal =
+                     if Str_util.contains_ci title "{{cloze" then None, None
+                     else match if compact && String.contains title '[' then
+                         table_reference_label preview title else None with
+                       | Some _ as resolved -> None, resolved
+                       | None -> Some title, None in
                    let content =
                      match Render_inline.plain_text ~allow_newlines:true title with
                      | Some value when compact ->
@@ -1062,7 +1106,8 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                       Ui_components.Prop.hover_background "transparent";
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
-                     (Ui_components.button ?label ?tooltip:(if compact then label else None)
+                     (Ui_components.button ?label ?label_signal ?tooltip_signal:label_signal
+                        ?tooltip:(if compact then label else None)
                         ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
@@ -1070,7 +1115,7 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
                         ((if D.row_type row = "url" then url_warning title else [])
-                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ]))
+                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ])))
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -1472,6 +1517,11 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            on_dismiss ();
            Js.Promise.resolve ())) ~on_dismiss])))
 
+let table_date_link =
+  Ui_components.with_props
+    [ Ui_components.Prop.foreground Ui_theme.Semantic.text_body
+    ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link ]
+
 let date_view ?panel_active ?(register_control = true) ?(table_view = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
@@ -1513,15 +1563,10 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
     (repeated || List.mem ident ["logseq.property/deadline"; "logseq.property/scheduled"])
     && Option.fold ~none:false ~some:(fun date -> time > date +. 59000.) compare_date
   in
-  let foreground time repeated =
-    if overdue time repeated then
-      "var(--lx-property-overdue-fg)"
-    else "inherit"
+  let foreground color time repeated =
+    if overdue time repeated then "var(--lx-property-overdue-fg)" else color
   in
-  let link_foreground time repeated =
-    if overdue time repeated then foreground time repeated
-    else "var(--lx-accent-11, var(--ls-link-text-color))"
-  in
+  let resting_color = if table_view then Ui_theme.Semantic.text_body else Ui_theme.Semantic.text_link in
   let overdue_attrs time repeated =
     if overdue time repeated then
       let label = I18n.t "property/overdue" in
@@ -1602,7 +1647,7 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
               (Signal.value now) (Signal.value repeated))
           (Lui_elements.row ~cross:`center ~gap:4
             ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
-            ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
+            ~foreground:(reactive (foreground "inherit") (Signal.value now) (Signal.value repeated))
             [date_label (match ymd_of_datetime_value value with
            | Some _ when Ui_services.env_publishing () && D.ref_uuid value = None ->
                text ~value:(reactive label (Settings_state.signal ())) []
@@ -1613,10 +1658,10 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
                in
                let url = "#/page/" ^ target in
                Ui_parts.string_prop Lui_protocol.HoverForeground
-                 ~value:(reactive link_foreground (Signal.value now) (Signal.value repeated))
+                 ~value:(reactive (foreground Ui_theme.Semantic.text_link) (Signal.value now) (Signal.value repeated))
                (link ~style_class:"page-ref"
                  ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
-                 ~foreground:(reactive link_foreground (Signal.value now) (Signal.value repeated))
+                 ~foreground:(reactive (foreground resting_color) (Signal.value now) (Signal.value repeated))
                  ~url
                  ~target:`self_
                  ~on_press:(fun _ ->
@@ -1668,28 +1713,6 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
 
      ])))
 
-let many_dates_view ~register_control ~hover ctx row : t =
- Lui_elements.scoped (fun context ->
-  Settings_state.ensure context;
-  let values = List.filter (fun value -> not (D.value_empty_p value))
-    (D.value_elems (D.row_value row)) in
-  Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
-    (List.concat_map (fun (index, value) ->
-      let label = date_display value in
-      (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
-      @ [match D.ref_uuid value with
-         | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
-         | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
-         | None -> (match ymd_of_datetime_value value with
-             | None -> text ~value:(reactive label (Settings_state.signal ())) []
-             | Some (y, m, d) ->
-                 let url = "#/page/" ^ Ui_services.uri_encode_component
-                   (Dates.journal_title_ymd ~y ~m ~d) in
-                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:(reactive label (Settings_state.signal ()))
-                   ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])])
-      (List.mapi (fun index value -> index, value) values)
-      @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)]))
-
 let table_ref_values chips =
   match chips with
   | [] -> []
@@ -1697,6 +1720,38 @@ let table_ref_values chips =
       [text ~min_width:0 ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
          (List.concat (List.mapi (fun index chip ->
               if index = 0 then [chip] else [text ~value:", " []; chip]) chips))]
+
+let many_dates_view ~table_view ~register_control ~hover ctx row : t =
+ Lui_elements.scoped (fun context ->
+  Settings_state.ensure context;
+  let date_link = if table_view then table_date_link else Fun.id in
+  let render value =
+    let label = date_display value in
+    let plain () = text ~value:(reactive label (Settings_state.signal ())) [] in
+    match D.ref_uuid value with
+    | Some uuid ->
+        date_link @@ link ~url:("#/page/" ^ uuid) ~target:`self_
+          ~text:(reactive label (Settings_state.signal ())) []
+    | None when Ui_services.env_publishing () -> plain ()
+    | None -> (match ymd_of_datetime_value value with
+        | None -> plain ()
+        | Some (y, m, d) ->
+            let url = "#/page/" ^ Ui_services.uri_encode_component
+              (Dates.journal_title_ymd ~y ~m ~d) in
+            date_link @@ link ~url ~target:`self_ ~style_class:"page-ref"
+              ~text:(reactive label (Settings_state.signal ()))
+              ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])
+  in
+  let dates = D.value_elems (D.row_value row)
+    |> List.filter (fun value -> not (D.value_empty_p value))
+    |> List.map render in
+  let labels =
+    if table_view then table_ref_values dates
+    else List.concat (List.mapi (fun index date ->
+      if index = 0 then [date]
+      else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []; date]) dates) in
+  Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:(if table_view then `nowrap else `wrap) ~min_width:0
+    (labels @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)]))
 
 (* chips of the current refs — click navigates to the page *)
 let asset_value uuid ext value =
@@ -1728,7 +1783,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ?(asset_panel = false) ?on_activate row : t list =
   let value = D.row_value row in
   let picker_chip = Option.is_some on_activate in
-  let tag = table_view && D.row_ident row = Some "block/tags" in
+  let tag = table_view && D.row_type row = "class" && D.row_many row in
   let chips = List.filter_map
     (fun r ->
       let title = D.ref_title r in
@@ -1830,15 +1885,22 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.chrome_button @@
+            [Ui_components.chrome_button ~hover_foreground:Ui_components.tag_link_foreground @@
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
+        else if table_view && not (D.row_many row) then
+          let display = (if class_p then "#" else "") ^ title in
+          Ui_components.button ~variant:`secondary ~size:`sm ~text:"" ~label:display
+            ~style:(Slot_style.make ~hover_foreground:Ui_theme.Semantic.text_link ())
+            ~min_width:0 ~tooltip:display ~on_press_detail:note_press ~on_press:navigate
+            ~data_attrs:menu_attrs [text ~value:display ~min_width:0 ~truncate:true []]
         else if table_view then
+          Ui_components.with_props [Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_link] @@
           link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
             ~text:((if class_p then "#" else "") ^ title)
-            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:menu_attrs []
+            ~on_press_detail:note_press ~on_press:navigate ~data_attrs:(("tabindex", "0") :: menu_attrs) []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
             ~text:((if class_p then "#" else "") ^ title)
@@ -1854,7 +1916,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     | chip :: rest ->
         chip :: box ~opacity:0.5 ~margin_left:(-4) [text ~value:"," []] :: separated rest
   in
-  if table_view then table_ref_values chips
+  if table_view && D.row_many row then table_ref_values chips
   else if D.row_many row && D.row_type row <> "asset" then separated chips
   else chips
 
@@ -1944,7 +2006,7 @@ let extends_view ?(table_view = false) ~register_control ctx row : t =
         S.refresh_all ();
         Runtime.signal_set picker_st (Some (options, selected'))
   in
-  let chips = ref_chips ~plain:(not table_view) row in
+  let chips = ref_chips ~table_view ~plain:(not table_view) row in
   (value_control ctx row ~enabled:register_control ~activate:(fun () -> load (); Runtime.signal_set open_ true)
   (column ~gap:2 ~grow:1.0 ~min_width:0
      [ Lui_elements.row ?grow:(if table_view then None else Some 1.)
@@ -2499,7 +2561,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () = open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row in
   let positioned_node = positioned && D.row_type row = "node" in
-  let chips = ref_chips ~asset_panel ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
+  let chips = ref_chips ~asset_panel ~table_view ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill || positioned_node then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
   let picker_button =
@@ -2540,6 +2602,7 @@ let node_view ~positioned ?(register_control = true) ?(surface = `Default) ?(bot
         ?style_class:(if many || chips = [] then Some "pdf-export-exclude" else None)
         ~label:(I18n.t "property/select-property-placeholder")
         ~main:`start ~min_height:24 ~min_width:24
+        ?padding_horizontal:(if table_view then Some 0 else None)
         ~on_press:(fun _ -> activate ())
         (if many || chips = [] then [] else chips)
   in
@@ -2742,7 +2805,8 @@ let rec view ?bind_edit ?bind_toggle ?panel_active ?(register_control = true) ?(
   else
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
-  else if D.row_many row' && List.mem ty ["date"; "datetime"] then many_dates_view ~register_control ~hover ctx row'
+  else if D.row_many row' && List.mem ty ["date"; "datetime"] then
+    many_dates_view ~table_view ~register_control ~hover ctx row'
   else if D.row_closed_values row' <> [] then
     choice_view ?bind_toggle ~table_view ~register_control ctx row'
       (closed_value_view ~panel:panel_indent ~register_control ~icon_size:positioned_icon_size

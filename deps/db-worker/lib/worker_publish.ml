@@ -145,7 +145,7 @@ let block_search_content (block : entity) : string option =
     in
     (* Published text omits a split scalar. Version 3 vector inputs keep their own policy. *)
     let content =
-      Worker_text.truncate_utf8 ~max_bytes:max_int ~max_units:publish_search_max_length content
+      Unicode.truncate_utf8 ~max_bytes:max_int ~max_units:publish_search_max_length content
     in
     Some (Unicode.trim content)
   end

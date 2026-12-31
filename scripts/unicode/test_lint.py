@@ -86,7 +86,7 @@ let untouched v = let slice x _ _ = x in slice v 0 4
 let header token = String.lowercase_ascii token
 let matches text prefix = String.sub text 0 (String.length prefix) = prefix
 let clip title = Ui_unicode.truncate_utf16 title (Ui_unicode.utf16_budget 48)
-let bytes text = Worker_text.utf8_length text
+let bytes text = Unicode.utf8_length text
 let prefix title = (String.sub title 0 2 [@unicode.allow "Validated ASCII header"])
 """)
         self.lint(0, self.file.name)

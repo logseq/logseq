@@ -628,7 +628,7 @@ let truncate_native_utf8 max_bytes payload =
 
 let truncate_log_text payload =
   if Sys.backend_type = Other "Melange" then
-    Worker_text.truncate_utf8 ~max_bytes:log_text_max_bytes payload
+    Unicode.truncate_utf8 ~max_bytes:log_text_max_bytes payload
   else truncate_native_utf8 log_text_max_bytes payload
 
 (* Validation entities can contain hostile multi-megabyte titles. Preserve the
