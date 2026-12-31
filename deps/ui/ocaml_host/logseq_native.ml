@@ -6672,16 +6672,9 @@ let () =
       (* Hit the real link, bullet or editor on the original button down. *)
       (Option.get !paint_before_press) ()
     end in
-  let swallow_option_text = ref false in
   let handle_input ?key_name input =
     (match input with
      | Input.Button_down (x, y, _, _, _) -> promote_at x y
-     | Input.Key_down (key, mods, _) ->
-         swallow_option_text :=
-           Host_platform.is_macos
-           && Host_interaction.code_block_leave_chord key mods
-           && Logseq_codemirror.navigates (Ui.focused ui)
-           && (current_ime ()).Lui_ime.marked_text = ""
      | _ -> ());
     (if Sys.win32 then match input with
      | Input.Move _ when !scrollbar_drag <> None || !window_drag <> None -> ()
@@ -6712,10 +6705,6 @@ let () =
          if dismissed then invalidate_component_paint ()
      | _ -> ());
     match input with
-    | Input.Text_input _ when !swallow_option_text ->
-        swallow_option_text := false;
-        on_component_input ();
-        []
     | Input.Key_down (Input.Escape, mods, false)
       when (capture_window || Settings_window.is_child) && mods = Input.mods_none
            && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
@@ -7649,6 +7638,9 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = initial_patches () in
+  (match window with
+   | Boot.Main | Settings _ -> Host.enqueue (fun () -> Native_embed.start_plugins `Window_ready)
+   | Quick_capture _ -> ());
   if Host_platform.is_macos && not capture_window then begin
     native_install_menus (not Settings_window.is_child);
     if not Settings_window.is_child then begin

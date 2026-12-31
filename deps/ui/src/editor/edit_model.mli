@@ -1,5 +1,5 @@
 module E = Edit_runs
-type units = Bytes | U16
+type units = Block_document.units = Bytes | U16
 val cp_len : units -> string -> int -> int
 val decode_cp : units -> string -> int -> int
 val prev_cp : units -> string -> int -> int
@@ -9,18 +9,21 @@ val next_caret_off : units -> string -> int -> int
 val prev_off : units -> string -> int -> int
 val clamp_caret : units -> string -> int -> int
 type cp_class = Space | Word | Punct
-val word_bounds : units -> string -> int -> int * int
+val word_bounds :
+  ?segment:(string -> int -> int * int) -> units -> string -> int -> int * int
 type t = {
   source : string;
+  document : Block_document.t;
   stops : int array option ref;
   version : int;
   runs : E.run list;
   markup : bool;
   units : units;
   caret : int;
+  folded_entry : bool;
   caret_upstream : bool;
   anchor : int option;
-  pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ];
+  pending_closer : Block_pairs.pending;
   pointer_anchor_upstream : bool option;
   composition : (int * int) option;
   composition_text : string;
@@ -34,6 +37,7 @@ val is_block_ref : E.run -> bool
 val snap_ref : t -> int -> forward:bool -> int
 val create : ?markup:bool -> ?units:units -> string -> t
 val set_markup : t -> bool -> t
+val offset_of_utf16 : t -> int -> int option
 val set_source : t -> string -> t
 val selection_range : t -> (int * int) option
 val has_selection : t -> bool
@@ -45,14 +49,22 @@ val last_line : t -> bool
 val line_bounds_at : t -> int -> int * int
 val line_bounds : t -> int * int
 val delim_shown : t -> E.run -> bool
+val at_read_hit : t -> t
 val atomic_expanded : t -> E.run -> bool
 val pointer_offset : ?extend:bool -> t -> int -> int
 val revealed_delims : t -> E.run list
 val shape : t -> string
+val close_reference : t -> int -> t
+val complete_block : t -> string -> caret:int -> t
+val complete : t -> int -> int -> string -> back:int -> t
+val fullwidth_opener : t -> string -> string option
+val type_text : popup:bool -> t -> string -> t
+val run_command : string -> t -> t
 val splice : t -> int -> int -> string -> t
 val insert_text : t -> string -> t
 val atomic_ending_at : t -> int -> E.run option
 val atomic_starting_at : t -> int -> E.run option
+val delete_span : t -> int -> int -> t
 val delete_backward : t -> t
 val delete_forward : t -> t
 val delete_word_backward : ?separate_line_endings:bool -> t -> t

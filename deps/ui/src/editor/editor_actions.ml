@@ -61,14 +61,21 @@ let update_model uuid f =
       if model != e.S.model then begin
         let source_changed = model.Edit_model.source <> e.S.model.Edit_model.source in
         let caret_moved = model.Edit_model.caret <> e.S.model.Edit_model.caret in
+        let updated = S.with_model e model in
         if source_changed then begin
           (match e.S.owner with
            | S.Persisted -> S.record_history_start e
            | S.Explicit_draft _ -> ());
           Editor_sink.invalidate uuid
+        end else if (caret_moved || model.anchor <> e.model.anchor)
+                    && (Edit_model.has_selection model || Edit_model.has_selection e.model) then begin
+          (* Modified arrows record a pre-navigation cursor for structural undo.
+             Text replacement needs the final selection, including a collapse. *)
+          S.note_editor_start_pos_from_arrow model.caret;
+          S.record_history_start ~force:true updated
         end else if caret_moved then
-          S.note_editor_start_pos_from_arrow model.Edit_model.caret;
-        S.set (fun st -> {st with S.editing = Some (S.with_model e model)});
+          S.note_editor_start_pos_from_arrow model.caret;
+        S.set (fun st -> {st with S.editing = Some updated});
         (match e.S.owner, S.editing () with
          | S.Explicit_draft owner, Some live
            when source_changed && live.S.epoch == e.S.epoch && owner#current ->
@@ -234,7 +241,8 @@ let resolve_initial_click (request : S.focus_request) (editing : S.editing) =
       | None -> false
       | Some offset ->
           let offset = Edit_model.pointer_offset editing.S.model offset in
-          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset in
+          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset
+            |> Edit_model.at_read_hit in
           S.set_silent (fun st ->
               match st.S.editing with
               | Some current when current.S.epoch == editing.S.epoch
@@ -319,11 +327,13 @@ let rec apply_focus () =
              since this focus was requested, the stored caret is
              stale — keep where the model put it *)
           if !S.last_edit_input_ms <= armed_ms then
-            (match S.editing () with
-             | Some e when Edit_model.selection_range e.S.model <> None -> ()
-             | Some e when e.S.model.pending_closer = `Quote_space
-                           && e.S.model.caret = request.S.focus_caret -> ()
-             | _ -> set_caret uuid request.S.focus_caret);
+            Option.iter (fun model ->
+              match Edit_model.selection_range model with
+              | Some (lo, hi) -> Editor_sink.select_range uuid lo hi
+              | None when model.pending_closer = `Quote_space
+                          && model.caret = request.S.focus_caret -> ()
+              | None -> set_caret uuid request.S.focus_caret)
+              (edit_model uuid);
           (* the sink's runs prop and first layout can lag the landing —
              a split/merge's remount by far more than a patch or two —
              and the immediate measure then yields no caret rect, so the
@@ -376,6 +386,10 @@ and retry_focus () =
        | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
+  else if Option.exists (fun r -> r.S.code_input <> None) !S.pending_focus then
+    (* A cold code module signals readiness on mount. Stop polling without
+       losing its pending input or extending the retry budget. *)
+    ()
   else (
     (* Geometry may never arrive after a remount. Keep the model caret
        and release the queue, including clicks targeting other blocks. *)
@@ -436,9 +450,14 @@ let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
          | _ -> None)
     | None -> None
   in
+  let code_input =
+    if S.edit_units = Edit_model.U16 && S.ready ()
+       && Option.exists S.is_source_block (S.find uuid)
+    then Some []
+    else None in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
   ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
-  ; focus_click = click; focus_owner = owner }
+  ; focus_click = click; focus_owner = owner; code_input }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -973,6 +992,9 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
             let editing = S.mk_editing ~caret ~submit_on_enter ?reopen ~uuid ~buffer ~scope ~base:buffer () in
+            let editing = match read_offset with
+              | Some _ -> S.with_model editing (Edit_model.at_read_hit editing.S.model)
+              | None -> editing in
             S.history_input_before := None;
             S.clear_editor_start_pos ();
             arm_focus ~schedule:false
@@ -1026,7 +1048,7 @@ let committed_caret (e : S.editing) =
 let restore_editing_session (e : S.editing) =
   let caret = committed_caret e in
   match e.S.reopen with
-  | Some reopen -> reopen caret
+  | Some reopen -> reopen caret ignore
   | None ->
       focus_or_enter_edit ~submit_on_enter:e.S.submit_on_enter ~scope:e.S.scope
         e.S.uuid caret
@@ -1168,17 +1190,6 @@ let rec exit_edit_impl mode =
                  Printf.eprintf "PERF editing-clear src=exit_edit uuid=%s\n%!" e.uuid);
               Editor_sink.invalidate e.uuid;
               S.clear_editor_start_pos ();
-              let reenter =
-                match !(S.pending_raw_reenter) with
-                | Some u when u = e.uuid && not select ->
-                    S.pending_raw_reenter := None;
-                    S.set_raw_code (Some u);
-                    Some u
-                | _ ->
-                    S.pending_raw_reenter := None;
-                    S.set_raw_code None;
-                    None
-              in
               S.set (fun st ->
                   { st with
                     S.editing = None
@@ -1203,12 +1214,7 @@ let rec exit_edit_impl mode =
                   ; action_bar =
                       (if select then false else st.action_bar)
                   });
-              S.notify_edit_exit ~scope:e.scope e.uuid;
-              (* Publish the cleared target before re-entering raw mode; the
-                 same uuid/scope pair would otherwise coalesce and the row
-                 would never observe the raw-mode transition. *)
-              if reenter <> None then Runtime.flush_now ();
-              Option.iter (fun u -> enter_edit ~scope:e.scope u (-1)) reenter
+              S.notify_edit_exit ~scope:e.scope e.uuid
           | _ -> ()
         in
         (* Exit belongs to the editing session, even when its route changes
@@ -1764,23 +1770,29 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
         batch.input_ready <- false;
         (match S.editing () with
          | Some e -> Option.iter Ops.release_save (Ops.take_pending_save_for e.S.uuid)
-         | None -> ());
+         | None -> ())
+      end;
+      batch.restore
+    in
+    let enqueue_recovery () =
+      if current () then begin
         let queued = Queue.copy S.pending_edit_actions in
         Queue.clear S.pending_edit_actions;
         List.rev !S.optimistic_input_replay
         |> List.iter (fun (seq, replay) ->
             if seq > batch.replay_after then
-              S.enqueue_edit_action ~real:true (fun () -> if current () then replay ()));
+              (* A replayed Enter starts a new batch. Later input belongs to
+                 that batch and still carries its own route and draft guards. *)
+              S.enqueue_edit_action ~real:true replay);
         S.optimistic_input_replay := [];
         Queue.iter (fun f -> Queue.add f S.pending_edit_actions) queued
-      end;
-      batch.restore
+      end
     in
     let current_guard =
       { structure_current = current
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
-          if quick_add then refresh_quick_add ()
+          let* () = if quick_add then refresh_quick_add ()
           else (
             batch.owner.outcome <- None;
             Option.iter (fun editing ->
@@ -1790,7 +1802,9 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
               | _ -> ()) batch.restore;
             let* () = Ops.refresh_page_then ~owner:batch.owner
                 (fun () -> Js.Promise.resolve ()) in
-            Ops.require_refresh_success batch.owner))
+            Ops.require_refresh_success batch.owner) in
+          enqueue_recovery ();
+          Js.Promise.resolve ())
       ; structure_finish = (fun () -> retire_split batch)
       }
     in
@@ -2298,14 +2312,19 @@ let merge_next_now uuid =
               move_children_ops next uuid @ [ Ops.delete_blocks [ next_uuid ] ]
 
             in
-            let context = Runtime.repo (), Runtime.route () in
+            let context = Runtime.model () in
+            let owner = Ops.refresh_owner_for None in
+            let current () = Ops.refresh_current ?owner context in
             let p = (let* nbuf =
                  Ops.title_for_edit
                    (String.trim
                       (S.title_for next_uuid next.Model.block_title))
                in
+               if not (current ()) then Js.Promise.resolve () else
                let merged, caret = merge_source ~markup:(not (Ops.is_source_block b)) buf nbuf in
-              if context <> (Runtime.repo (), Runtime.route ()) then Js.Promise.resolve ()
+               let* save = Ops.save_block_parsed
+                   ~retract_attributes:(not (preserve_empty_title b)) uuid merged in
+              if not (current ()) then Js.Promise.resolve ()
               else (
               S.set (fun st ->
                   { st with
@@ -2316,11 +2335,10 @@ let merge_next_now uuid =
                   });
               remove_embedded_leaf e.scope next next_uuid;
               request_focus uuid caret;
-              Ops.apply_parsed_and_refresh
+              Ops.apply_and_refresh
                    ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                      ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) ())
-                   ~retract_attributes:(not (preserve_empty_title b))
-                   ~rest:ops [ (uuid, merged) ])) in
+                   (save :: ops))) in
             run_structure ~restore:(Some e) p (fun () ->
               if S.editing_uuid () = Some uuid then request_focus uuid (caret_of uuid))))
   | _ -> ()
@@ -2332,9 +2350,12 @@ let merge_next_now uuid =
    Delete must not produce a merge at all. A merge_next arriving while
    a plan is armed is part of the same burst: the armed plan already
    supersedes it. *)
-let merge_next uuid =
+let merge_next ~repeat uuid =
   match !S.merge_plan_seq with
   | Some _ -> ()
+  (* An auto-repeat burst can be drained in a single turn after a worker
+     reply. Start the next merge before replaying the following Delete. *)
+  | None when repeat -> merge_next_now uuid
   | None ->
       let plan = !S.edit_input_seq in
       S.merge_plan_seq := Some plan;
@@ -3523,7 +3544,14 @@ let cut_block_text uuid =
         block.Model.block_title (fun () ->
           ignore (Ops.apply_and_refresh [ Ops.delete_blocks [ uuid ] ])))
 
-let copy_selection_text ?(plain = false) () = write_selection_copy ~plain ~cut:false ()
+let copy_selection_text ?(plain = false) () =
+  match S.editing () with
+  | Some editing when plain ->
+      let lo, hi = sel_span_of editing.model in
+      let text = if lo = hi then editing.buffer else String.sub editing.buffer lo (hi - lo) in
+      ignore (write_clipboard_text ~current:(clipboard_action_current ()) text
+        (fun () -> S.clipboard := None))
+  | _ -> write_selection_copy ~plain ~cut:false ()
 let cut_selection_text () = write_selection_copy ~plain:false ~cut:true ()
 let cut_selection_from_block_menu () =
   write_selection_copy ~edit_previous:false ~plain:false ~cut:true ()
@@ -3540,40 +3568,6 @@ let cut_selection ev =
    Block-structured text extracts into blocks worker-side; text split
    by blank lines becomes one block per paragraph; anything else is a
    plain text insert. *)
-
-let is_url s =
-  let t = String.trim s in
-  Str_util.starts_with t "http://" || Str_util.starts_with t "https://"
-
-(* extensions/video.cljs's host set — the regexes also pin the path
-   shape, but for macro-wrapping a url the host check is what matters *)
-let is_video_url url =
-  let s = String.lowercase_ascii (String.trim url) in
-  let host =
-    let s =
-      if Str_util.starts_with s "http://" then String.sub s 7 (String.length s - 7)
-      else if Str_util.starts_with s "https://" then
-        String.sub s 8 (String.length s - 8)
-      else s
-    in
-    match String.index_opt s '/' with
-    | Some i -> String.sub s 0 i
-    | None -> s
-  in
-  let host =
-    List.fold_left
-      (fun h p -> if Str_util.starts_with h p then String.sub h (String.length p) (String.length h - String.length p) else h)
-      host [ "www."; "m."; "player." ]
-  in
-  List.mem host
-    [ "youtube.com"; "youtu.be"; "y2u.be"; "youtube-nocookie.com"
-    ; "bilibili.com"; "vimeo.com" ]
-
-let wrap_macro_url url =
-  if is_video_url url then Some ("{{video " ^ url ^ "}}")
-  else if Str_util.starts_with url "https://twitter.com" || Str_util.starts_with url "https://x.com"
-  then Some ("{{twitter " ^ url ^ "}}")
-  else None
 
 (* cljs markdown-blocks?: "(^|\n)\s*(?:[-+*]|#+)\s+", a ``` fence line,
    or a $$ line makes the clipboard block-structured *)
@@ -3692,8 +3686,7 @@ let normalize_clipboard_newlines text =
 
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
-let paste_source_text ~text ~html =
-  let text = normalize_clipboard_newlines text in
+let paste_payload ~macros ~text ~html =
   let html_md =
     match String.trim html with
     | "" -> None
@@ -3702,8 +3695,8 @@ let paste_source_text ~text ~html =
   match html_md with
   | Some s when String.trim s <> "" -> s
   | _ -> (
-      if is_url text then
-        match wrap_macro_url text with
+      if Str_util.is_url text then
+        match Option.bind macros (fun (rules : Block_macros.rules) -> rules.from_url text) with
         | Some m -> m
         | None -> text
       else
@@ -3711,54 +3704,18 @@ let paste_source_text ~text ~html =
         | Some outline -> outline
         | None -> text)
 
-let link_selection source lo hi =
-  let n = String.length source in
-  let rec scan i start =
-    if i >= n || (i > lo && start = None) then `Outside else
-    match source.[i], start with
-    | '\n', _ -> scan (i + 1) None
-    | '[', None -> scan (i + 1) (Some i)
-    | ']', Some first when Str_util.starts_at source i "](" ->
-        (match Str_util.markdown_destination source (i + 2) with
-         | Some (_, stop) ->
-             if i + 2 <= lo && hi <= stop then `Destination
-             else if first <= lo && hi <= stop + 1 then `Link
-             else scan (stop + 1) None
-         | None -> scan (i + 2) None)
-    | _ -> scan (i + 1) start
-  in
-  scan 0 None
-
-let enclosed_at source pos left right =
-  let left_len = String.length left and right_len = String.length right in
-  pos >= left_len
-  && pos + right_len <= String.length source
-  && String.sub source (pos - left_len) left_len = left
-  && String.sub source pos right_len = right
-
-let block_ref_id text =
-  let n = String.length text in
-  if n = 40 && String.sub text 0 2 = "((" && String.sub text (n - 2) 2 = "))"
-     && Wire.is_canonical_uuid_string (String.sub text 2 36)
-  then Some (String.sub text 2 36)
-  else None
+let paste_source_text ~text ~html =
+  paste_payload ~macros:(Some Block_macros.defaults) ~text:(normalize_clipboard_newlines text) ~html
 
 let paste_editor_text (model : Edit_model.t) ~text ~html =
-  let lo, hi = sel_span_of model in
-  let selected = String.sub model.source lo (hi - lo) in
   let text = normalize_clipboard_newlines text in
-  let text_url = is_url text and selected_url = is_url selected in
-  match block_ref_id text with
-  | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
-  | _ ->
-  if String.trim selected <> "" && (text_url || selected_url) then
-    match link_selection model.source lo hi with
-    | `Destination when text_url -> Str_util.escape_markdown_destination text
-    | `Destination | `Link -> text
-    | `Outside when text_url && selected_url -> text
-    | `Outside when selected_url -> Str_util.markdown_link ~label:text selected
-    | `Outside -> Str_util.markdown_link ~label:selected text
-  else paste_source_text ~text ~html
+  match Block_links.get model.document with
+  | None -> text
+  | Some links ->
+      let lo, hi = sel_span_of model in
+      match links.paste ~source:model.source ~lo ~hi text with
+      | Some value -> value
+      | None -> paste_payload ~macros:(Block_macros.get model.document) ~text ~html
 
 (* cljs edit-last-block-after-inserted! — after a paste, editing moves to
    the last inserted block so sequential pastes append in order *)
@@ -4665,6 +4622,13 @@ let restore_editor_history result =
              | _ -> Option.fold ~none:false ~some:(fun source ->
                  source.S.source_kind = S.Field_editor) (S.block_source scope) in
            let e = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer:title ~scope ~base:title () in
+           (* A movement before a structural edit can supply a different
+              start position. Only restore an anchor for its recorded focus. *)
+           let e = match Wire.map_get cursor "anchor", Wire.map_get cursor "end-pos" with
+             | Some (Wire.Int anchor), Some (Wire.Int focus)
+               when undo && caret = focus && anchor <> caret ->
+                 S.with_model e (Edit_model.select e.S.model ~anchor ~focus)
+             | _ -> e in
            S.clear_editor_start_pos ();
            S.set (fun st -> { st with S.editing = Some e;
              S.selected = S.String_set.empty; anchor = None; action_bar = false });
@@ -4777,19 +4741,7 @@ let route_of uuid : Edit_input.route =
       with_escape_edit_exit (fun () ->
         match draft () with
         | Some e -> dismiss_draft e
-        | None ->
-            (* Master: the first Esc in a live code surface persists and
-               re-enters the plain block editor in raw mode; a second Esc
-               (raw mode, no cm instance) selects. On web the cm keymap
-               consumes Esc before this path; on native the shared keydown
-               is the only dispatch. *)
-            if !(S.code_instance_live) uuid && not (S.is_raw_code uuid) then begin
-              S.pending_raw_reenter := Some uuid;
-              exit_edit ~select:false
-            end
-            else begin
-              exit_edit ~select:(not (submit_on_enter ()))
-            end))
+        | None -> exit_edit ~select:(not (submit_on_enter ()))))
   ; focused =
       (fun b ->
         S.focused_block := (if b then Some uuid else None))

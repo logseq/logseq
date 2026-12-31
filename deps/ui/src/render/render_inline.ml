@@ -955,18 +955,6 @@ let cloze_reveal_all = ref false
 
 (* cljs fsrs.cljs cloze-cp: every \\ segment before the last belongs to
    the answer; only the final segment is the cue. *)
-let cloze_answer_cue arg_str =
-  let rec last_from pos acc =
-    match find_sub arg_str pos "\\\\" with
-    | j when j >= 0 -> last_from (j + 2) j
-    | _ -> acc
-  in
-  match last_from 0 (-1) with
-  | j when j >= 0 ->
-      let cue = String.trim (sub arg_str (j + 2) (String.length arg_str - j - 2)) in
-      (String.trim (sub arg_str 0 j), if cue = "" then None else Some cue)
-  | _ -> (String.trim arg_str, None)
-
 (* {{cloze answer\\cue}} — activation toggles the cue and the inline answer. *)
 let cloze_el answer cue : t =
  Lui_elements.custom (fun context parent ->
@@ -1008,105 +996,6 @@ let cloze_el answer cue : t =
   node)
 
 (* ---------- macros ---------- *)
-
-let macro_args body =
-  match String.index_opt body ' ' with
-  | None -> (String.trim body, "")
-  | Some i ->
-      (String.lowercase_ascii (sub body 0 i)
-      , String.trim (sub body (i + 1) (String.length body - i - 1)))
-
-let function_macro_end s start fallback =
-  let length = String.length s in
-  let rec scan i braces quoted =
-    if i >= length then fallback
-    else match s.[i] with
-      | '\\' -> scan (i + 2) braces quoted
-      | '"' -> scan (i + 1) braces (not quoted)
-      | '{' when not quoted -> scan (i + 1) (braces + 1) false
-      | '}' when not quoted && braces > 0 -> scan (i + 1) (braces - 1) false
-      | '}' when not quoted && Str_util.starts_at s i "}}" -> i
-      | _ -> scan (i + 1) braces quoted
-  in
-  scan start 0 false
-
-(* mldoc inline.ml macro_arg: a [[page ref]], [nested](link),
-   or "quoted" arg may contain commas — only the bare
-   fallback splits at ',' *)
-let split_macro_args args =
-  let n = String.length args in
-  let buf = Buffer.create n in
-  let out = ref [] in
-  let push () =
-    let a = String.trim (Buffer.contents buf) in
-    Buffer.clear buf;
-    if a <> "" then out := a :: !out
-  in
-  let rec go i depth quoted =
-    if i >= n then (
-      push ();
-      List.rev !out)
-    else
-      let c = String.unsafe_get args i in
-      if quoted then (
-        Buffer.add_char buf c;
-        match c with
-        | '\\' when i + 1 < n ->
-            Buffer.add_char buf (String.unsafe_get args (i + 1));
-            go (i + 2) depth quoted
-        | '"' -> go (i + 1) depth false
-        | _ -> go (i + 1) depth quoted)
-      else
-        match c with
-        | '"' ->
-            Buffer.add_char buf c;
-            go (i + 1) depth true
-        | '[' ->
-            Buffer.add_char buf c;
-            go (i + 1) (depth + 1) quoted
-        | ']' ->
-            Buffer.add_char buf c;
-            let depth' = max 0 (depth - 1) in
-            if depth' = 0 && i + 1 < n && args.[i + 1] = '(' then
-              (* (url) tail of a nested link — commas inside are part
-                 of the same argument *)
-              go_link_tail (i + 1) 1
-            else go (i + 1) depth' quoted
-        | ',' when depth = 0 ->
-            push ();
-            go (i + 1) depth quoted
-        | _ ->
-            Buffer.add_char buf c;
-            go (i + 1) depth quoted
-  and go_link_tail i pd =
-    if i >= n then (
-      push ();
-      List.rev !out)
-    else
-      match String.unsafe_get args i with
-      | '(' ->
-          Buffer.add_char buf '(';
-          go_link_tail (i + 1) (pd + 1)
-      | ')' ->
-          Buffer.add_char buf ')';
-          if pd = 1 then go (i + 1) 0 false else go_link_tail (i + 1) (pd - 1)
-      | c ->
-          Buffer.add_char buf c;
-          go_link_tail (i + 1) pd
-  in
-  go 0 0 false
-
-(* cljs macro-cp: when the args are ≥2 and the first opens a page ref
-   while the last closes one, the whole list is a single (multi-ref)
-   argument *)
-let macro_arguments arg_str =
-  match split_macro_args arg_str with
-  | (first :: _) as args
-    when List.length args >= 2
-         && Str_util.starts_with first "[["
-         && Str_util.ends_with (List.nth args (List.length args - 1)) "]]" ->
-      [ String.concat ", " args ]
-  | args -> args
 
 (* cljs macro->text *)
 let macro_to_text name arguments =
@@ -1389,11 +1278,11 @@ let video_macros s =
           if finish <= i + 2 then scan (i + 2) acc
           else
             let body = sub s (i + 2) (finish - i - 2) in
-            let name, arg_str = macro_args body in
+            let name, arg_str = Macro_syntax.macro_args body in
             let stop = finish + 2 in
             let acc =
               if List.mem name [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ]
-              then { start = i; stop; body; name; arguments = macro_arguments arg_str } :: acc
+              then { start = i; stop; body; name; arguments = Macro_syntax.macro_arguments arg_str } :: acc
               else acc
             in
             scan stop acc
@@ -2384,17 +2273,39 @@ let display_math_rows ~source_offsets ~source_end pieces =
   in
   split [] [] pieces
 
-let hard_break_text_flow ~source_end render pieces =
+let hard_break_text_flow ~source ~group_plain ~source_offsets render pieces =
+  let source_end = String.length source in
   let add_line stop run lines = List.rev_append (render stop (List.rev run)) lines in
+  (* Only combine complete, verbatim rows. A rich row keeps its own hit
+     targets and the original byte offset of its trailing margin. *)
+  let rec take start stop count = function
+    | Plain (offset, value) :: Hard_break last :: rest
+      when count < Str_util.flow_lines && offset = stop + 1
+           && offset + String.length value = last && last - start <= 4096 ->
+        take start last (count + 1) rest
+    | rest -> stop, rest
+  in
   let rec split run lines = function
     | [] -> List.rev (add_line source_end run lines)
+    | Plain (start, value) :: Hard_break stop :: rest
+      when group_plain && run = [] && start + String.length value = stop ->
+        let last, rest = take start stop 1 rest in
+        let lines =
+          if last = stop then add_line stop [Plain (start, value)] lines
+          else
+            let value = String.sub source start (last - start) in
+            let data_attrs = if source_offsets then read_source_attrs start else [] in
+            text ~style_class:"block-title-lines" ~value ~data_attrs [] :: lines
+        in
+        split [] lines rest
     | Hard_break stop :: rest -> split [] (add_line stop run lines) rest
     | piece :: rest -> split (piece :: run) lines rest
   in
   column ~cross:`stretch (split [] [] pieces)
 
 let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
-    ~source_end pieces =
+    ~source pieces =
+  let source_end = String.length source in
   let text_width =
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
@@ -2407,6 +2318,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
   if hard_breaks && List.exists (function Hard_break _ -> true | _ -> false) pieces then
+    let group_plain = not text_width && Str_util.long_multiline source in
     let line stop run =
       let data_attrs = read_source_row_attrs ~source_offsets stop in
       match run with
@@ -2419,7 +2331,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
             else data_attrs in
           [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
     in
-    [ hard_break_text_flow ~source_end line pieces ]
+    [ hard_break_text_flow ~source ~group_plain ~source_offsets line pieces ]
   else if text_width then
     [ column ~cross:`stretch (display_math_rows ~source_offsets ~source_end pieces) ]
   else render pieces
@@ -2586,7 +2498,7 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
   else
     List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
     |> render_native_flow ~source_offsets ~display_math_row ~hard_breaks
-         ~source_end:(String.length s)
+         ~source:s
 
 and inline_content ~in_label ~refs ~self ~table ~query_function source =
   parse_phrasing ~in_label ~refs ~self ~table ~query_function source
@@ -3131,11 +3043,11 @@ and macro_el ~refs ~self ?table ?query_function ?video_occurrence ?macro_offset 
   render_macro ~in_label:false ~refs ~self ?table ?query_function ?video_occurrence ?macro_offset ?source body
 
 and render_macro ~in_label ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?(macro_offset = 0) ?source body =
-  let name, arg_str = macro_args body in
-  let arguments = macro_arguments arg_str in
+  let name, arg_str = Macro_syntax.macro_args body in
+  let arguments = Macro_syntax.macro_arguments arg_str in
   match name with
   | "cloze" ->
-      let answer, cue = cloze_answer_cue arg_str in
+      let answer, cue = Macro_syntax.cloze_answer_cue arg_str in
       cloze_el (inline_content ~in_label ~refs ~self ~table ~query_function answer) cue
   | "query" -> macro_warning_el (U.t "block.macro/query-deprecated")
   | "namespace" ->
@@ -3352,8 +3264,8 @@ and try_macro ~in_label ~refs ~self ~table ~query_function s i =
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
         let start = i + 2 in
-        let name, args = macro_args (sub s start (j - start)) in
-        let j = if name = "function" then function_macro_end s start j else j in
+        let name, args = Macro_syntax.macro_args (sub s start (j - start)) in
+        let j = if name = "function" then Macro_syntax.function_macro_end s start j else j in
         let body = sub s start (j - start) in
         let len = j + 2 - i in
         let piece =
@@ -3364,7 +3276,7 @@ and try_macro ~in_label ~refs ~self ~table ~query_function s i =
         let display =
           match name with
           | "video" | "twitter" | "tweet" ->
-              (match macro_arguments args with
+              (match Macro_syntax.macro_arguments args with
                | url :: _ when looks_like_url url -> url
                | _ -> label)
           | _ -> label
@@ -3532,7 +3444,7 @@ let heading_lines ~asset_context ~self ?query_function ?highlight s =
         let body =
           if Platform.desktop then
             render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
-              ~source_end:(String.length s) body
+              ~source:s body
           else render body
         in
         render (List.rev head), Some body

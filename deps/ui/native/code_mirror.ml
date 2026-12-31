@@ -16,32 +16,18 @@ let on_native_event uuid ~name ~value ~key =
          | Some editing when editing.uuid = uuid -> ()
          | _ -> Editor_actions.enter_edit uuid (String.length (Editor_actions.model_title uuid)))
     | "blur", _ ->
-        (* The raw-mode reenter unmounts the cm surface, which blurs it as a
-           side effect; that blur must not exit the session it just created. *)
         (match Editor_state.editing () with
-        | Some editing when editing.uuid = uuid
-            && not (Editor_state.is_raw_code uuid
-                    || !(Editor_state.pending_raw_reenter) = Some uuid) ->
-            Editor_actions.blur_commit ()
-        | _ -> ())
+         | Some editing when editing.uuid = uuid -> Editor_actions.blur_commit ()
+         | _ -> ())
     | ("navigate-up" | "navigate-down"), _ ->
         (* The column in the destination follows the code editor's line. *)
         Option.iter (fun prefix ->
           let model = { (Edit_model.create prefix) with caret = String.length prefix } in
           ignore (Editor_actions.arrow_nav ~model uuid (name = "navigate-up")))
           key
-    | "key", Some source ->
-        (match key with
-         | Some "Escape" ->
-             (* Master: persist, arm raw-mode, re-enter the plain block editor
-                at end (via exit_edit finish). A second Esc selects. *)
-             Editor_actions.sync_buffer uuid source;
-             Editor_state.pending_raw_reenter := Some uuid;
-             Editor_actions.exit_edit ~select:false
-         | Some "Shift-Enter" ->
-             Editor_actions.sync_buffer uuid source;
-             Editor_actions.insert_sibling_after ~force_sibling:true ~source uuid
-         | _ -> ())
+    | "key", Some source when key = Some "Escape" ->
+        Editor_actions.sync_buffer uuid source;
+        Editor_actions.exit_edit ~select:true
     | _ -> ()
 
 (* Native block editors mount calc output inside the textarea-backed
@@ -63,13 +49,7 @@ let focus_block ~caret uuid =
       true
   | _ -> false
 
-let install () =
-  Editor_state.code_focus := focus_block;
-  Editor_state.code_instance_live :=
-    (fun uuid ->
-      match Native_code_backend.current () with
-      | Some backend -> backend.has_instance uuid
-      | None -> false)
+let install () = Editor_state.code_focus := focus_block
 
 let copy_button ~instance_key =
   match Option.bind (Native_code_backend.current ())

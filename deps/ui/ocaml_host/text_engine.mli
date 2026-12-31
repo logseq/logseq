@@ -140,6 +140,9 @@ val text_ops :
   int -> Lui_scene.rect -> Lui_scene.color -> string -> Lui_scene.op list
 val measure : Lui_store.t -> int -> scale:float -> float * float
 val measure_text : ?width:float -> t -> int -> string -> float * float
+val fit_multiline : (float -> Lui_text.layout) -> float -> Lui_text.layout
+val flow_span_rects : Lui_text.layout -> int -> int -> Lui_text.rect list
+val block_hit : Lui_text.layout -> float * float -> int
 type input_layout = {
   shaped : Lui_text.layout;
   origin_x : float;

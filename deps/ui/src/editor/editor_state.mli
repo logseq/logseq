@@ -79,7 +79,7 @@ type editing = {
   base : string;
   model : Edit_model.t;
   submit_on_enter : bool;
-  reopen : (int -> unit) option;
+  reopen : (int -> (unit -> unit) -> unit) option;
   owner : editing_owner;
   selection_return : draft_selection_return option;
   epoch : int ref;
@@ -87,7 +87,7 @@ type editing = {
 val mk_editing :
   ?caret:int ->
   ?submit_on_enter:bool ->
-  ?reopen:(int -> unit) ->
+  ?reopen:(int -> (unit -> unit) -> unit) ->
   ?owner:editing_owner ->
   ?selection_return:draft_selection_return option ->
   uuid:string ->
@@ -129,6 +129,7 @@ type focus_request = {
   focus_input_seq : int;
   focus_reveal_row : bool;
   mutable focus_click : (float * float * float) option;
+  mutable code_input : Edit_input.event list option;
   mutable focus_owner : (string * int ref) option;
 }
 val pending_focus : focus_request option ref
@@ -380,11 +381,8 @@ val title_signal :
 val clear_overrides : ?through:int -> unit -> unit
 val prune_overrides : String.t list -> unit
 val code_buffer_of : (string -> string option) ref
+val code_replay : (string -> Edit_input.event -> bool) ref
 val code_focus : (caret:int -> string -> bool) ref
-val code_instance_live : (string -> bool) ref
-val pending_raw_reenter : string option ref
-val set_raw_code : string option -> unit
-val is_raw_code : string -> bool
 val find_parent_in :
   Model.block list -> String.t -> (Model.block option * int) option
 val find_parent_in_scope :

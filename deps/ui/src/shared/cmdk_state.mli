@@ -176,6 +176,7 @@ val on_composition : t -> bool -> unit
 val cancel_requests : t -> unit
 val open_palette : ?move:bool -> t -> unit
 val close : t -> unit
+val restore_focus_after_close : ?command:string -> t -> view -> unit
 val clear_filter : t -> unit
 val clear_or_close : t -> bool
 val set_hl : t -> int -> bool -> unit

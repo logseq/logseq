@@ -280,23 +280,25 @@ let cocoa_kill_to_line_end view =
     true)
   else false
 
+let insert_text view text =
+  let state = Editor.state view in
+  if State.Editor_state.read_only state then false
+  else (
+    ignore
+      (Editor.dispatch view
+         (State.Editor_state.update state
+            [
+              State.Editor_state.replace_selection state
+                (State.Change_set.String text);
+              State.Transaction.spec ~scroll_into_view:true
+                ~user_event:"input" ();
+            ]));
+    true)
+
 let cocoa_yank view =
   match !cocoa_kill_ring with
   | None -> false
-  | Some text ->
-      let state = Editor.state view in
-      if State.Editor_state.read_only state then false
-      else (
-        ignore
-          (Editor.dispatch view
-             (State.Editor_state.update state
-                [
-                  State.Editor_state.replace_selection state
-                    (State.Change_set.String text);
-                  State.Transaction.spec ~scroll_into_view:true
-                    ~user_event:"input" ();
-                ]));
-        true)
+  | Some text -> insert_text view text
 
 let cocoa_center_selection view =
   let state = Editor.state view in
@@ -467,8 +469,36 @@ let save (_ : t) = ()
 external set_editor_method : t -> string -> 'a -> unit = ""
   [@@mel.set_index]
 
+let replay_input editor event =
+  let view = Option.get editor.view in
+  match event with
+  | Edit_input.Insert text | Composition (Comp_end, text) ->
+      ignore (insert_text view (state_utf16 text))
+  | Key (event, _) ->
+      let key = View.Keymap.key_of_utf16 (state_utf16 event.key) in
+      let modifiers : View.Keymap.modifiers =
+        { alt = event.alt; ctrl = event.ctrl; meta = event.meta; shift = event.shift } in
+      ignore (Editor.run_scope_handlers view
+        { key; modifiers; base_key = None; shifted_key = None; is_modifier = false })
+  | Delete intent ->
+      let open Commands.Command_descriptor in
+      let run command = ignore (Commands.Command_view.find command view) in
+      (match intent with
+       | Edit_input.Del_backward -> run DeleteCharBackward
+       | Del_forward -> run DeleteCharForward
+       | Del_word_backward | Del_word_backward_with_line_stops -> run DeleteGroupBackward
+       | Del_word_forward -> run DeleteGroupForward
+       | Del_to_next_word_start -> run DeleteGroupForwardWin
+       | Del_line_backward -> run DeleteLineBoundaryBackward
+       | Del_line_forward -> run DeleteLineBoundaryForward
+       | Del_selection ->
+           if selection_start editor <> selection_end editor then
+             ignore (insert_text view State.Utf16.empty))
+  | _ -> invalid_arg "Unexpected source input"
+
 let install_editor_api editor =
   set_editor_method editor "getValue" (fun () -> get_value editor);
+  set_editor_method editor "replayInput" (replay_input editor);
   set_editor_method editor "setValue" (fun value -> set_value editor value);
   set_editor_method editor "destroy" (fun () -> destroy editor);
   set_editor_method editor "applyOptions" (fun options -> apply_options editor options);
@@ -556,7 +586,7 @@ let create_editor textarea spec =
     State.Facet.of_ Editor.keymap
       [
         Editor.key_binding ~key:(shortcut "Escape") ~run:(run_callback "onEscape") ();
-        Editor.key_binding ~key:(shortcut "Shift-Enter") ~run:(run_callback "onShiftEnter") ();
+        Editor.key_binding ~key:(shortcut "Shift-Enter") ~run:(Commands.Command_view.find Commands.Command_descriptor.InsertNewline) ();
       ]
   in
   let mac_cocoa_keymap =

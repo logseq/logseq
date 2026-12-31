@@ -6,9 +6,42 @@ let nfkc = transform (Normalize.apply NFKC)
 let nfd = transform (Normalize.apply NFD)
 let lowercase = transform Case.lowercase
 let uppercase = transform Case.uppercase
-let trim = transform (Space.trim Ecmascript)
-let triml = transform (Space.trim ~side:`Left Ecmascript)
-let trimr = transform (Space.trim ~side:`Right Ecmascript)
+
+(* Keep Moji's lossy decoding and whitespace rules, but avoid materializing
+   the entire title again when only its edges need trimming. *)
+let whitespace_at s i =
+  let decoded = String.get_utf_8_uchar s i in
+  if Space.is_space Ecmascript (Uchar.utf_decode_uchar decoded)
+  then Uchar.utf_decode_length decoded else 0
+
+let rec skip_left s i =
+  if i = String.length s then i
+  else match whitespace_at s i with
+    | 0 -> i
+    | n -> skip_left s (i + n)
+
+let rec skip_right s start stop =
+  if stop <= start then start
+  else
+    let rec lead i =
+      if i > start && Char.code s.[i] land 0xc0 = 0x80 then lead (i - 1) else i
+    in
+    let i = lead (stop - 1) in
+    if i + whitespace_at s i = stop then skip_right s start i else stop
+
+let slice s start stop =
+  if start = 0 && stop = String.length s then s
+  else String.sub s start (stop - start)
+
+let trim_side side source =
+  let s = Utf8.to_string (Utf8.of_string_lossy source) in
+  let start = if side = `Right then 0 else skip_left s 0 in
+  let stop = if side = `Left then String.length s else skip_right s start (String.length s) in
+  slice s start stop
+
+let trim = trim_side `Both
+let triml = trim_side `Left
+let trimr = trim_side `Right
 
 include Unicode_common.Make (struct
   let of_string_lossy = Utf8.of_string_lossy

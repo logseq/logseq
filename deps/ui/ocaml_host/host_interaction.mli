@@ -7,7 +7,6 @@ module Editor_ime :
   end
 val windows_window_shortcut :
   Lui_window.Input.mods -> repeat:bool -> string -> [ `Restart | `New_window ] option
-val code_block_leave_chord : Lui_window.Input.key -> Lui_window.Input.mods -> bool
 val text_entry : string -> bool
 val read_copy_allowed : target:string -> focused:string -> bool
 val handle_key_or_default :

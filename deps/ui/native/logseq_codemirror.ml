@@ -267,13 +267,6 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
         ~autofocus:(source_role = "query-code")
         ?accessibility_identifier ?style_class
         ~data_attrs ~on_input:publish
-        ~on_navigation_key:(fun nav ->
-          if nav.key = "Enter" && nav.shift then
-            match on_event with
-            | Some handler ->
-                handler ~name:"key" ~value:(Some (Signal.get_state source))
-                  ~key:(Some "Shift-Enter")
-            | None -> ())
         []
     in
     match parent with

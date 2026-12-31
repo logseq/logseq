@@ -112,6 +112,7 @@ let affected_by affected =
       || List.exists block_hits block.block_embed_children in
     fun document ->
       Hashtbl.length changed > 0
-      && (Option.exists hit document.uuid || List.exists block_hits document.blocks
+      && (Option.exists hit document.uuid || List.exists hit document.page.page_tag_uuids
+          || List.exists block_hits document.blocks
           || List.exists block_hits document.page.page_parents)
   end

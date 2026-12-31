@@ -1041,6 +1041,7 @@ let configured_popup_ownership () =
            (Editor_state.mk_editing ~uuid ~scope:"main" ~buffer:"/link" ~base:"/link" ~caret:5 ())})
        | `Scope -> Editor_state.set (fun state -> {state with editing=Some {editor with scope="right"}})
        | `Input -> Editor_state.note_input ()
+       | `Plain -> Editor_actions.update_model uuid (fun m -> Edit_model.set_markup m false)
        | `Source -> Editor_actions.update_model uuid (fun value -> Edit_model.set_source value "newer text")
        | `Caret -> Editor_actions.set_caret uuid 2
        | `Popup -> open_popup ()
@@ -1058,7 +1059,7 @@ let configured_popup_ownership () =
       Outliner_ops.pending_save := None;
       Editor_commands.active := None;
       Runtime.editor_popup_open := false)
-      [`Unchanged; `Epoch; `Scope; `Input; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
+      [`Unchanged; `Epoch; `Scope; `Input; `Plain; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
 
 let hidden_property_scope () =
   let previous = !Properties_state.show_empty in
@@ -2368,16 +2369,16 @@ let cmdk_editor_restore_target () =
   services.Cmdk_services.restore_editing
     { Cmdk_services.target_uuid = "transient-table-block"
     ; target_scope = "table-title"
-    ; target_caret = 4
+    ; target_caret = 4; target_anchor = None
     ; target_submit_on_enter = true
-    ; target_reopen = Some (fun caret -> reopened := Some caret)
+    ; target_reopen = Some (fun caret _ -> reopened := Some caret)
     };
   check "a transient editor session uses its captured reopen continuation"
     (!reopened = Some 4);
   let overlay_reopened = ref None in
   Editor_actions.restore_editing_session
     { editing with
-      Editor_state.reopen = Some (fun caret -> overlay_reopened := Some caret) };
+      Editor_state.reopen = Some (fun caret _ -> overlay_reopened := Some caret) };
   check "overlay editor restoration reuses the post-trim caret and reopen continuation"
     (!overlay_reopened = Some 1)
 
@@ -3229,7 +3230,7 @@ let run_views ~registry ~profile ~finish =
       (List.filter (fun n -> class_has n "ui__calendar-day") (nodes editor_calendar)));
   let prevented = ref false in
   check "Editor calendar navigation is consumed before editor commands"
-    (Editor_commands.popup_key ~key:"ArrowRight" ~inside:(fun () -> true)
+    (Editor_commands.popup_key ~shift:false ~key:"ArrowRight" ~inside:(fun () -> true)
        ~prevent_default:(fun () -> prevented:=true));
   check "The editor key router leaves calendar navigation to the focused button"
     (!Editor_commands.active=Some popup && not !prevented);
@@ -8726,7 +8727,9 @@ let run_views ~registry ~profile ~finish =
     ; move_blocks_vert = (fun _ -> incr legacy_selection)
     ; toggle_collapse = (fun _ -> incr legacy_selection)
     ; set_collapsed = (fun _ _ -> incr legacy_selection)
-    ; restore_editing = (fun target -> restored_edits := target :: !restored_edits)
+    ; restore_editing = (fun ?command target ->
+        Option.iter (fun cid -> routed_commands := cid :: !routed_commands) command;
+        restored_edits := target :: !restored_edits)
     }
   in
   let search = mount (fun ms -> Cmdk_view.render ~services ms) in
@@ -8902,7 +8905,7 @@ let run_views ~registry ~profile ~finish =
         (not (Cmdk_state.get search_st).open_
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
     let target = {Cmdk_services.target_uuid="block-under-edit";
-      target_scope="main"; target_caret=7; target_submit_on_enter=false;
+      target_scope="main"; target_caret=7; target_anchor=None; target_submit_on_enter=false;
       target_reopen=None} in
     restored_edits := [];
     open_search pages;
@@ -8911,6 +8914,17 @@ let run_views ~registry ~profile ~finish =
     escape (); drain ();
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
+       && not (Cmdk_state.get search_st).open_);
+    restored_edits := [];
+    routed_commands := [];
+    open_search pages;
+    let selected = { target with target_anchor = Some 2 } in
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_edit_at_open=Some selected};
+    Cmdk_state.run_item search_st (item 0 (Run "editor/insert-link"));
+    drain ();
+    check "Palette HTML Link restores the selection and dispatches once"
+      (!restored_edits = [selected] && !routed_commands = ["editor/insert-link"]
        && not (Cmdk_state.get search_st).open_);
     let cancel_edit () =
       restored_edits := [];
@@ -9090,6 +9104,11 @@ let run_views ~registry ~profile ~finish =
        && not (Cmdk_state.get footer_st).open_))
     [Open_page "ref-target"; Open_block "ref-target"];
   select pages 1;
+  let answer = Cmdk_view.handle_keydown footer_st
+    {key="c"; meta=true; ctrl=false; shift=false; alt=false; composing=false; query_text_selected=true} in
+  check "Selected query text owns copy while a result is highlighted"
+    (not answer.prevent && not answer.stop && !footer_effects = []
+     && (Cmdk_state.get footer_st).open_);
   ignore (Cmdk_view.handle_keydown footer_st
     {key="c"; meta=true; ctrl=false; shift=false; alt=false; composing=false; query_text_selected=false});
   check "palette copy shortcut shares the selected-result copy action"
@@ -9195,7 +9214,11 @@ let run_views ~registry ~profile ~finish =
   check "a disabled override counts as custom rather than unset"
     (Keymap_data.count Keymap_data.Custom = 1
      && Keymap_data.count Keymap_data.Disabled = 5
-     && Keymap_data.count Keymap_data.Unset = 9);
+     && Keymap_data.count Keymap_data.Unset = 10);
+  check "Mac word shortcuts follow Cocoa and Ctrl+L cannot clear text"
+    (Keymap_data.bindings "editor/backward-word" = ["ctrl+alt+b"]
+     && Keymap_data.bindings "editor/forward-word" = ["ctrl+alt+f"]
+     && Keymap_data.bindings "editor/clear-block" = []);
   Ui_services.storage_remove "ls-shortcuts";
   refresh_bindings ();
   check "shortcut ownership excludes mutually exclusive navigation and popup contexts"

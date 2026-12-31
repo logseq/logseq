@@ -281,6 +281,24 @@ let collect read =
   next ()
 
 let () =
+  test "Unicode trimming of block titles" (fun () ->
+    let spaces = "\u{feff}\t\u{a0}\u{2000}\u{200a}\u{2028}\u{2029}\u{3000}\r\n" in
+    let body = "🦉\u{200b} title \u{85}中" in
+    let title = spaces ^ body ^ spaces in
+    check "Both ends use ECMAScript whitespace"
+      (Unicode.trim title = body && Unicode.trim spaces = "" && Unicode.trim "" = "");
+    check "Trimming one end preserves the other"
+      (Unicode.triml title = body ^ spaces && Unicode.trimr title = spaces ^ body);
+    check "Zero-width space and next line are not ECMAScript whitespace"
+      (Unicode.trim "\u{200b}x\u{85}" = "\u{200b}x\u{85}");
+    check "Trimming preserves lossy UTF-8 decoding inside the title"
+      (Unicode.trim " x\255y " = "x\u{fffd}y");
+    let large = String.concat "\n" (List.init 2500 (fun _ -> body)) in
+    let before = Gc.allocated_bytes () in
+    let trimmed = Unicode.trim large in
+    let allocated = Gc.allocated_bytes () -. before in
+    check "Trimming a clean title does not allocate a copy of the block"
+      (trimmed = large && allocated < float (String.length large)));
   test "WebSocket close frame validation" test_websocket_close_frame_validation;
   test "WebSocket ping pong" (test_websocket_answers_ping "" []);
   test "WebSocket buffered ping pong"

@@ -339,6 +339,16 @@ let test_composition (h : host) =
   check "comp cancel not composing" (not (EM.composing (m ())));
   let* () = Ops.flush_pending_save () in
   check "comp cancel schedules no save" (save_ops () = []);
+  A.update_model "b1" (fun model -> EM.select model ~anchor:0 ~focus:5);
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
+  Editor_keys.apply_input "b1" (EI.Insert {js|【|js});
+  check "A fullwidth insert during preedit cannot wrap the selection early"
+    (EM.composing (m ()) && (m ()).source = "hello");
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, {js|【|js}));
+  check "A committed fullwidth opener wraps the selection once" ((m ()).source = "[hello]");
+  let* () = Ops.flush_pending_save () in
+  ops := [];
+  set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   (* blur mid-composition: cancels the composition, keeps source +
      caret, reports the blur *)
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
@@ -1552,12 +1562,12 @@ let test_external_paste_text_transforms () =
     let target = url ^ suffix in
     let _, replaced = paste_result ("[x](" ^ url ^ ")") 4 (4 + String.length url) ~text:target in
     check "replacement destinations round-trip inside a link"
-      (Editor_keys.link_at_caret replaced 1 = Some (`Url target));
+      (Block_links.link_at_caret replaced 1 = Some (`Url target));
     let _, plain = paste_result url 0 (String.length url) ~text:target in
     eqs "bare URLs stay plain" target plain;
     let _, link = paste_result "#123" 0 4 ~text:target in
     check "pasted destinations round-trip with a hashtag label"
-      (Editor_keys.link_at_caret link 2 = Some (`Url target));
+      (Block_links.link_at_caret link 2 = Some (`Url target));
     let _, tags, _ = Title_refs.scan_title link in
     check "pasted link label does not become a tag" (tags = []))
     ["/search?q=foo("; "/search?q=foo)"; "/foo(1)bar"];
@@ -3697,6 +3707,121 @@ let test_indent_undo_restores_start_pos (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_reference_undo_caret_after_pointer (h : host) =
+  let source = "Before [[11111111-2222-4333-8444-555555555555]] after" in
+  let key name = Editor_keys.apply_input "b1" (EI.Key (EM.key_ev name, false)) in
+  let pointer offset extend =
+    Editor_keys.apply_input "b1" (EI.Pointer {offset; extend; upstream = false}) in
+  let* () = settle h 40 in
+  List.iter (fun (label, start, extend, edit, before, after) ->
+    reset_editor ();
+    S.history_input_before := None;
+    S.clear_editor_start_pos ();
+    stage_page h [Test_check.block "b1" source];
+    set_editing ~uuid:"b1" ~buffer:source ~caret:0 ~base:source;
+    key "Home";
+    pointer start false;
+    Option.iter (fun stop -> pointer stop true) extend;
+    edit ();
+    let save = Option.get (Ops.pending_save_for "b1") in
+    let before_cursor =
+      Option.get (W.map_get save.Ops.opts "undo-redo/editor-info") in
+    let after_cursor =
+      Option.get (W.map_get save.Ops.opts "undo-redo/editor-info-after") in
+    check (label ^ " records the pointer position for undo")
+      (W.get before_cursor "start-pos" = Some (W.Int before));
+    check (label ^ " records the post-edit position for redo")
+      (W.get after_cursor "end-pos" = Some (W.Int after)))
+    [ "Backspace", 47, None, (fun () -> key "Backspace"), 47, 7
+    ; "Delete", 7, None, (fun () -> key "Delete"), 7, 7
+    ; "drag/shift-click replace selection", 7, Some 47,
+      (fun () -> Editor_keys.apply_input "b1" (EI.Insert "X")), 47, 8 ];
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_keyboard_selection_undo (h : host) =
+  let run direction expected =
+    let* () = settle h 40 in
+    reset_editor ();
+    S.history_input_before := None;
+    S.clear_editor_start_pos ();
+    stage_page h [Test_check.block "b1" "abcd"];
+    set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:0 ~base:"abcd";
+    install_worker ~repo:h.repo h;
+    let shift key = Editor_keys.apply_input "b1" (EI.Key (EM.key_ev ~shift:true key, false)) in
+    shift "ArrowRight";
+    shift direction;
+    Editor_keys.apply_input "b1" (EI.Insert "X");
+    let save = Option.get (Ops.pending_save_for "b1") in
+    let cursor = Option.get (W.map_get save.Ops.opts "undo-redo/editor-info") in
+    let* () = A.restore_history
+        (W.Map [ W.Keyword "undo?", W.Bool true
+               ; W.Keyword "editor-cursors", W.List [cursor] ]) in
+    Editor_keys.apply_input "b1" (EI.Insert "Y");
+    eqs ("typing after undo of Shift+Right then Shift+" ^ direction) expected
+      (editing_now ()).S.buffer;
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run "ArrowRight" "Ycd" in
+  run "ArrowLeft" "Yabcd"
+
+let test_editor_command_selection (h : host) =
+  let* () = settle h 40 in
+  let start source caret =
+    reset_editor ();
+    stage_page h [Test_check.block "b1" source];
+    set_editing ~uuid:"b1" ~buffer:source ~caret ~base:source
+  in
+  start "``````" 3;
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  let model = (editing_now ()).model in
+  let module D = Block_document in
+  let selection = D.Selection.main (D.State.selection model.document) in
+  check "Enter puts both carets on the blank line between fences"
+    (model.caret = 4 && D.Range.head selection = 4 && D.Range.anchor selection = 4);
+  let source = "foo **bold** bar" in
+  List.iter (fun command ->
+    start source 8;
+    A.update_model "b1" EM.at_read_hit;
+    Editor_keys.dispatch_command command;
+    let model = (editing_now ()).model in
+    eqs (command ^ " preserves concealed Markdown") source model.source;
+    check (command ^ " reveals delimiters before deleting")
+      (model.caret = 8 && EM.revealed_delims model <> []))
+    ["editor/kill-line-before"; "editor/kill-line-after";
+     "editor/backward-kill-word"; "editor/forward-kill-word"];
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_restore_history_pointer_selection (h : host) =
+  let source = "weekend westlake ride" in
+  let pointer offset extend =
+    Editor_keys.apply_input "b1" (EI.Pointer {offset; extend; upstream = false})
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [Test_check.block "b1" source];
+  set_editing ~uuid:"b1" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo h;
+  pointer 8 false;
+  pointer 16 true;
+  Editor_keys.apply_input "b1" (EI.Insert "X");
+  let save = Option.get (Ops.pending_save_for "b1") in
+  let before_cursor =
+    Option.get (W.map_get save.Ops.opts "undo-redo/editor-info")
+  in
+  let* () = A.restore_history
+      (W.Map [ W.Keyword "undo?", W.Bool true
+             ; W.Keyword "editor-cursors", W.List [before_cursor] ]) in
+  check "undo restores the replaced pointer selection"
+    (EM.selection_range (editing_now ()).S.model = Some (8, 16));
+  Editor_keys.apply_input "b1" (EI.Insert "Y");
+  check "typing after undo replaces the restored selection"
+    ((editing_now ()).S.buffer = "weekend Y ride");
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- run ---------- *)
 
 let test_exit_waits_for_save (h : host) =
@@ -5008,13 +5133,11 @@ let test_code_conversion_focus (h : host) =
   in
   let* () = math ["",false;"Existing content ",false;"Existing content ",true] in
   let services = Ui_services.get () and previous_popup = !Popups_state.active in
-  let off_insert = services.dom.subscribe_document_event ~capture:true
-    "ls:editor-insert" Editor_keys.on_editor_insert in
   let off_command = services.dom.subscribe_document_event ~capture:true
     "ls:editor-command" Editor_commands.on_command in
   let rec slash = function
     | [] ->
-        off_insert (); off_command (); Popups_state.active:=previous_popup;
+        off_command (); Popups_state.active:=previous_popup;
         reset_editor (); install_worker ~repo:h.repo h; Js.Promise.resolve ()
     | (command,title,query,typed,sibling)::rest ->
         reset_editor ();
@@ -7820,6 +7943,53 @@ let test_template_does_not_save_search_title (h : host) =
   in
   run ["","inserted"; "/","inserted"; "/","typed"; "/","empty"; "/","stale"; "/","rejected"]
 
+let test_plugin_slash_input (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "note /test"];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"note /test" ~caret:10 ~base:"note /test";
+  let popup = Option.get !Popups_state.active in
+  let ac : Popups_state.ac =
+    { kind = Slash; anchor = None; previous_results = None; flip = None; flipx = None;
+      query = "test"; tpos = 5; tlen = 1; items = []; chosen = 0; auuid = "b1";
+      editor = S.editing (); title_editor = None; replaced_source = None } in
+  let pid = "test-multiple-inputs" in
+  let remove : Js.Json.t Js.Dict.t -> string -> bool = [%mel.raw {|Reflect.deleteProperty|}] in
+  let cleanup () =
+    ignore ((List.assoc "unregister_plugin_slash_command" Plugin_host.api_methods)
+      (Js.Json.string pid) Js.Json.null Js.Json.null Js.Json.null);
+    ignore (remove Plugin_host.installed pid) in
+  Js.Dict.set Plugin_host.installed pid (Js.Json.object_ (Js.Dict.empty ()));
+  Fun.protect ~finally:cleanup (fun () ->
+    let input text = Js.Json.array [|Js.Json.string "editor/input"; Js.Json.string text|] in
+    ignore ((List.assoc "register_plugin_slash_command" Plugin_host.api_methods)
+      (Js.Json.string pid)
+      (Js.Json.array [|Js.Json.string "test"; Js.Json.array [|input "A"; input "B"|]|])
+      Js.Json.null Js.Json.null);
+    Popups_state.set_ac popup (Some ac);
+    Popups_state.apply_item popup ac ~meta:false
+      (Popups_state.mk_item ~key:"plugin-test" ~label:"" (Plugin_slash (pid, "test")));
+    check "Plugin inputs append at the new caret after erasing a slash trigger once"
+      (A.live_buffer "b1" = "note AB"));
+  Ops.flush_pending_save ()
+
+let test_stale_link_form (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "/link"];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"/link" ~caret:5 ~base:"/link";
+  Editor_commands.open_link_form false "b1" 0;
+  A.update_model "b1" (fun m -> Edit_model.set_markup m false);
+  ignore (Editor_commands.popup_key ~shift:false ~key:"Enter"
+    ~inside:(fun () -> true) ~prevent_default:ignore);
+  List.iter (fun command -> Editor_commands.run_editor_cmd "b1" command 0 0)
+    ["link"; "image-link"; "query"; "advanced-query"];
+  check "Link submission after switching to source leaves the raw document untouched"
+    (Option.is_none !Editor_commands.active && A.live_buffer "b1" = "/link");
+  Js.Promise.resolve ()
+
 let test_slash_cancellation_titles (h : host) =
   let rec next = function
     | [] -> Js.Promise.resolve ()
@@ -7848,7 +8018,7 @@ let test_slash_cancellation_titles (h : host) =
           (A.live_buffer "b1" = expected);
         let handled =
           if image then
-            Editor_commands.popup_key ~key:"Escape"
+            Editor_commands.popup_key ~shift:false ~key:"Escape"
               ~inside:(fun () -> true) ~prevent_default:(fun () -> ())
           else begin
             Popups_state.close_ac popup;
@@ -8185,6 +8355,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_code_conversion_focus h in
   let* () = test_calculator_exit_structure h in
   let* () = test_template_does_not_save_search_title h in
+  let* () = test_plugin_slash_input h in
+  let* () = test_stale_link_form h in
   let* () = test_slash_cancellation_titles h in
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h in
@@ -8247,6 +8419,10 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
+  let* () = test_reference_undo_caret_after_pointer h in
+  let* () = test_restore_history_pointer_selection h in
+  let* () = test_keyboard_selection_undo h in
+  let* () = test_editor_command_selection h in
   let* () = test_clipboard_text_paste_editor_lifetime h in
   let* () = test_memory_clipboard_block_paste h in
   let* () = test_markdown_paste_extract_lifetime h in

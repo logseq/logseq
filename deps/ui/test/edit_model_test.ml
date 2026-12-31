@@ -111,15 +111,32 @@ let test_run_kinds () =
    | rs -> check "code inner literal" false;
            Js.log ("got: " ^ show_runs rs))
 
+let test_multiline_runs prefix page =
+  let before = prefix ^ "\r\nplain\n" and after = "\ntail\nend" in
+  let source = before ^ "**bold**\n[[" ^ page ^ "]]" ^ after in
+  let rs = R.runs source in
+  eqs "multiline runs preserve the exact source" source (R.recompose rs);
+  match rs with
+  | [first; opening; bold; closing; newline; reference; last] ->
+      check "merged runs keep both source boundaries"
+        (first.text = before && first.start_off = 0 && first.end_off = String.length before
+         && last.text = after && last.start_off = reference.end_off
+         && last.end_off = String.length source);
+      check "merging stops at delimiters, styled text and references"
+        (opening.kind = R.Delim && closing.kind = R.Delim
+         && bold.text = "bold" && bold.cls = "ed-bold" && newline.text = "\n"
+         && reference.kind = R.Atomic && reference.display = page)
+  | _ -> check ("unexpected multiline runs " ^ show_runs rs) false
+
 let test_page_alias_autocomplete_range () =
   let source = "[Atlas alias]([[Project Atlas]])" in
   let model = M.create source in
   check "page alias label does not trigger page autocomplete"
-    (Popups_state.page_reference_at model 4 = None);
+    (Block_syntax.page_reference_at ~source model.runs 4 = None);
   let target_start = String.length "[Atlas alias](" in
   let target_end = target_start + String.length "[[Project Atlas]]" in
   let target_caret = target_start + 2 + String.length "Pro" in
-  (match Popups_state.page_reference_at model target_caret with
+  (match Block_syntax.page_reference_at ~source model.runs target_caret with
    | None -> check "page alias target remains autocomplete range" false
    | Some range ->
        eqi "page alias autocomplete starts at target" target_start range.start_off;
@@ -157,6 +174,91 @@ let test_reveal () =
     (M.atomic_expanded { m2 with caret = at.R.start_off + 1 } at);
   check "atomic collapsed at right edge"
     (not (M.atomic_expanded { m2 with caret = at.R.end_off } at))
+
+let test_folded_pointer_drag () =
+  let source = "**abcdefghijk**" in
+  let entered =
+    M.at_read_hit (M.select (M.create source) ~anchor:4 ~focus:4)
+  in
+  check "read hit starts folded" (M.revealed_delims entered = []);
+  let input model offset extend =
+    Edit_input.handle ~route:Edit_input.no_route
+      ~conduit:Edit_input.no_conduit model
+      (Edit_input.Pointer { offset; extend; upstream = false })
+  in
+  let drag_to target = input (input entered 4 false) target true in
+  let pressed = input entered 4 false in
+  check "same-position press stays folded" (M.revealed_delims pressed = []);
+  let nested = M.at_read_hit (M.select (M.create "**~~abc~~**") ~anchor:5 ~focus:5) in
+  let replace_to offset = (M.insert_text (input nested offset true) "X").source in
+  eqs "forward drag keeps nested closers" "**~~aX~~**" (replace_to 11);
+  eqs "backward drag keeps nested openers" "**~~Xbc~~**" (replace_to 0);
+  let dragged = input (input pressed 5 true) 7 true in
+  eq "folded drag selects cde" (Some (4, 7)) (M.selection_range dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  check "folded drag keeps delimiters hidden" (M.revealed_delims dragged = []);
+  let typed = M.insert_text dragged "X" in
+  eqs "typing replaces the full drag selection" "**abXfghijk**" typed.M.source;
+  check "typing keeps the folded layout" (M.revealed_delims typed = []);
+  let end_dragged = drag_to 15 in
+  eq "folded drag to the trailing margin stops before the hidden closer"
+    (Some (4, 13)) (M.selection_range end_dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  let end_typed = M.insert_text end_dragged "X" in
+  eqs "typing at the trailing margin preserves the hidden closer"
+    "**abX**" end_typed.M.source;
+  check "trailing-margin typing keeps the folded layout"
+    (M.revealed_delims end_typed = []);
+  let start_dragged = drag_to 0 in
+  eq "reverse folded drag to the leading margin stops after the hidden opener"
+    (Some (2, 4)) (M.selection_range start_dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  let start_typed = M.insert_text start_dragged "X" in
+  eqs "reverse typing at the leading margin preserves the hidden opener"
+    "**Xcdefghijk**" start_typed.M.source;
+  check "leading-margin typing keeps the folded layout"
+    (M.revealed_delims start_typed = []);
+  let moved = M.apply dragged (M.Caret_move M.Right) in
+  check "explicit movement reveals delimiters" (M.revealed_delims moved <> [])
+
+let test_concealed_delimiter_delete () =
+  let enter caret =
+    M.at_read_hit (M.select (M.create "foo **bold** bar") ~anchor:caret ~focus:caret)
+  in
+  List.iter (fun intent ->
+    let model = Edit_input.handle ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        (enter 8) (Edit_input.Delete intent) in
+    eqs "line deletion preserves hidden markers" "foo **bold** bar" model.source;
+    check "line deletion reveals markers in place" (model.caret = 8 && M.revealed_delims model <> []))
+    [Edit_input.Del_line_backward; Edit_input.Del_line_forward];
+  let backward = M.delete_backward (enter 7) in
+  eqs "backspace deletes the visible letter" "foo **old** bar" backward.M.source;
+  eqi "visible-letter backspace caret" 6 backward.M.caret;
+  check "visible-letter backspace stays folded" (M.revealed_delims backward = []);
+  let backward = M.delete_backward backward in
+  eqs "concealed backspace reveals without deleting" "foo **old** bar" backward.M.source;
+  eqi "concealed backspace keeps caret" 6 backward.M.caret;
+  eqi "concealed backspace shows both delimiters" 2
+    (List.length (M.revealed_delims backward));
+  let forward = M.delete_forward (enter 9) in
+  eqs "forward delete removes the visible letter" "foo **bol** bar" forward.M.source;
+  eqi "visible-letter forward caret" 9 forward.M.caret;
+  check "visible-letter forward stays folded" (M.revealed_delims forward = []);
+  let forward = M.delete_forward forward in
+  eqs "concealed forward reveals without deleting" "foo **bol** bar" forward.M.source;
+  eqi "concealed forward keeps caret" 9 forward.M.caret;
+  eqi "concealed forward shows both delimiters" 2
+    (List.length (M.revealed_delims forward));
+  let word_backward = M.delete_word_backward (enter 6) in
+  eqs "word backspace preserves the hidden opener" "foo **bold** bar" word_backward.M.source;
+  eqi "word backspace keeps caret" 6 word_backward.M.caret;
+  eqi "word backspace shows both delimiters" 2
+    (List.length (M.revealed_delims word_backward));
+  let word_forward = M.delete_word_forward (enter 10) in
+  eqs "word forward preserves the hidden closer" "foo **bold** bar" word_forward.M.source;
+  eqi "word forward keeps caret" 10 word_forward.M.caret;
+  eqi "word forward shows both delimiters" 2
+    (List.length (M.revealed_delims word_forward))
 
 (* ---------- caret arithmetic / UTF-8 ---------- *)
 
@@ -391,6 +493,9 @@ let test_set_markup_collapsed_caret () =
   let converted = M.set_markup model true in
   eqi "markup conversion snaps a collapsed caret out of the reference"
     atomic_end converted.M.caret;
+  let module D = Block_document in
+  let range = D.Selection.main (D.State.selection converted.document) in
+  eqi "markup conversion updates the document caret" atomic_end (D.Range.head range);
   check "markup conversion does not select the reference"
     (not (M.has_selection converted))
 
@@ -424,8 +529,60 @@ let test_double_click () =
     ; "one  two", 4, 2, Some (3, 5)
     ; "", 0, 2, None
     ; "中文 word", 7, 2, Some (7, 11)
+    ; "西湖，Logseq", 6, 2, Some (6, 9)
+    ; "西湖Logseq", 6, 2, Some (6, 12)
+    ; "湖👩‍💻Logseq", 7, 2, Some (3, 14)
+    ; "湖é", 4, 2, Some (3, 6)
     ; "one two", 4, 3, Some (0, 7)
     ]
+
+let test_document_transactions units prefix emoji word =
+  let check_document label (model : M.t) anchor head =
+    let module D = Block_document in
+    let range = D.Selection.main (D.State.selection model.document) in
+    check (label ^ " CodeMirror selection")
+      (D.Range.anchor range = anchor && D.Range.head range = head);
+    eqs (label ^ " CodeMirror document") model.source
+      (D.decode units (D.State.doc model.document))
+  in
+  let source = prefix ^ emoji ^ word ^ "\r\nend" in
+  let first = String.length prefix in
+  let last = first + String.length emoji in
+  let selected = M.select (M.create ~units source) ~anchor:last ~focus:first in
+  check_document "reversed selection" selected 3 1;
+  check "UTF-16 start and end map to host offsets"
+    (M.offset_of_utf16 selected 1 = Some first && M.offset_of_utf16 selected 3 = Some last);
+  check "partial surrogate and out-of-range offsets are rejected"
+    (List.for_all (fun pos -> M.offset_of_utf16 selected pos = None) [-1; 2; 999]);
+  let marked = M.composition_update (M.composition_begin selected first) ~text:word in
+  check_document "preedit" marked 3 1;
+  eqs "preview does not change the committed document" source marked.source;
+  eqs "preedit replaces only the selection for display" (prefix ^ word ^ word ^ "\r\nend")
+    (M.display_model marked).source;
+  let cancelled = M.composition_cancel marked in
+  check "cancel restores reversed selection"
+    (cancelled.anchor = Some last && cancelled.caret = first && cancelled.source = source);
+  let same = M.insert_text cancelled emoji in
+  check_document "identical replacement" same 3 3;
+  check "identical replacement collapses selection after the emoji"
+    (same.source = source && same.caret = last && not (M.has_selection same));
+  let committed = M.composition_commit marked "X" in
+  check_document "commit" committed 2 2;
+  eqs "composition replaces exactly the selected scalar" (prefix ^ "X" ^ word ^ "\r\nend") committed.source;
+  let moved = M.move same M.Right ~extend:true in
+  check_document "move" moved 3 4;
+  check_document "clear" (M.apply moved M.Clear_selection) 4 4;
+  let edited = M.insert_text moved "[[ref]]" in
+  eqs "edit after selection movement" (prefix ^ emoji ^ "[[ref]]\r\nend") edited.source;
+  let deleted = M.delete_backward edited in
+  check_document "delete reference" deleted 3 3;
+  eqs "reference backspace preserves Unicode and CRLF" (prefix ^ emoji ^ "\r\nend") deleted.source;
+  let updated = M.set_source deleted (word ^ emoji ^ "\r\nend") in
+  check_document "external update" updated 3 3;
+  eqs "edit after external replacement uses updated document"
+    (word ^ emoji ^ "X\r\nend") (M.insert_text updated "X").source;
+  eqs "prior snapshot remains reusable" (prefix ^ "Y" ^ word ^ "\r\nend")
+    (M.insert_text selected "Y").source
 
 let test_unicode_sequences () =
   let open Unicode_edits in
@@ -448,16 +605,111 @@ let test_unicode_sequences () =
     exercise M.U16 (fun s -> Ui_text.of_utf8 s |> Ui_text.to_string) (fun p -> p.units) seed
   done
 
+let test_block_commands units emoji =
+  let module C = Codemirror_ml_state in
+  let updates = ref 0 in
+  let observer = C.Facet.of_ C.Editor_state.transaction_extender
+      (fun _ -> incr updates; None) in
+  let observe (m : M.t) =
+    let effects = [C.State_effect.of_ C.State_effect.append_config observer] in
+    let tr = C.Editor_state.update m.document [C.Transaction.spec ~effects ()] in
+    { m with document = C.Transaction.state tr } in
+  let run id m =
+    updates := 0;
+    let result = M.run_command id m in
+    check (id ^ " single transaction") (!updates = 1);
+    eqs (id ^ " projection") result.source
+      (Block_document.decode units (C.Editor_state.doc result.document));
+    result in
+  let select text a b = observe (M.select (M.create ~units text) ~anchor:a ~focus:b) in
+  List.iter (fun (id, mark) ->
+    let width = String.length mark in
+    let point = run id (select emoji (String.length emoji) (String.length emoji)) in
+    eqs (id ^ " empty") (emoji ^ mark ^ mark) point.source;
+    check (id ^ " inside") (point.caret = String.length emoji + width);
+    eqs (id ^ " toggle off") emoji (run id point).source;
+    let plain = "a\t" ^ emoji ^ "\nb" in
+    let wrapped = run id (select plain (String.length plain - 1) 1) in
+    eqs (id ^ " reversed selection") ("a\t" ^ mark ^ emoji ^ mark ^ "\nb") wrapped.source;
+    check (id ^ " after selection") (wrapped.caret = String.length wrapped.source - 2);
+    let lo = 2 + width in
+    let unwrapped = run id (M.select wrapped ~anchor:lo ~focus:(lo + String.length emoji)) in
+    eqs (id ^ " unwrap") plain unwrapped.source;
+    check (id ^ " select unwrapped") (unwrapped.anchor = Some 2 && unwrapped.caret = 2 + String.length emoji);
+    let blank = run id (select "a  b" 1 3) in
+    eqs (id ^ " blank") ("a" ^ mark ^ "  " ^ mark ^ "b") blank.source;
+    check (id ^ " blank selection") (blank.anchor = Some (1 + width) && blank.caret = 3 + width);
+    let source = M.set_markup point false in
+    check (id ^ " unavailable in source") (M.run_command id source == source);
+    eqs (id ^ " restore extension") emoji (run id (M.set_markup source true)).source;
+    let ime = M.composition_begin point point.caret in
+    check (id ^ " preedit") (M.run_command id ime == ime))
+    ["editor/bold", "**"; "editor/italics", "*"; "editor/highlight", "=="; "editor/strike-through", "~~"];
+  let literal = M.create ~units ~markup:false "x" in
+  check "source has no Logseq commands" (C.Editor_state.facet literal.document Block_commands.commands = []);
+  check "source has no Logseq shortcuts"
+    (List.for_all (fun (key, shift) -> Block_commands.shortcut literal.document ~shift key = None)
+       ["b", false; "i", false; "s", true; "h", true; "enter", false]);
+  let rich = M.set_markup literal true in
+  let removed = M.set_markup rich false in
+  let enabled m = let state = m.M.document in
+    [ Option.is_some (Block_completion.get state); Option.is_some (Block_pairs.get state)
+    ; Option.is_some (Block_links.get state); Option.is_some (Block_macros.get state)
+    ; Block_syntax.runs state "**a**" <> Edit_runs.literal_runs "**a**" ] in
+  check "rich compartment installs all block features" (List.for_all Fun.id (enabled rich));
+  check "source removes all block features" (not (List.exists Fun.id (enabled removed)));
+  check "source ignores stale completion" (M.complete removed 0 1 "y" ~back:0 == removed);
+  let trigger = emoji ^ "/cloze" in
+  let m = select trigger 0 0 in
+  updates := 0;
+  let m = M.complete m (String.length emoji) (String.length trigger) "{{cloze }}" ~back:2 in
+  check "macro and caret in one transaction"
+    (!updates = 1 && m.source = emoji ^ "{{cloze }}" && m.caret = String.length m.source - 2);
+  let m = select ("[[" ^ emoji) (2 + String.length emoji) 2 in
+  updates := 0;
+  let m = M.close_reference m 2 in
+  check "bracket completion keeps reverse selection in one transaction"
+    (!updates = 1 && m.anchor = Some (2 + String.length emoji) && m.caret = 2
+     && m.source = "[[" ^ emoji ^ "]]" && M.close_reference m 2 == m);
+  let preedit = M.composition_begin (select emoji 0 (String.length emoji)) 0 in
+  check "a typed opener cannot commit preedit"
+    (M.type_text ~popup:false preedit "[" == preedit);
+  let pair = run "[" (select emoji 0 (String.length emoji)) in
+  eqs "pair keeps emoji" ("[" ^ emoji ^ "]") pair.source;
+  let link = run "editor/insert-link" (select emoji 0 (String.length emoji)) in
+  eqs "link keeps emoji" ("[" ^ emoji ^ "]()") link.source;
+  eqs "clear" "" (run "editor/clear-block" link).source
+
 let run () =
+  check "commas and escaped parentheses in macro links preserve argument boundaries"
+    (Macro_syntax.macro_arguments {|[x](a,b), [y](a(b,c)d), [z](a\),b), next|}
+     = ["[x](a,b)"; "[y](a(b,c)d)"; {|[z](a\),b)|}; "next"]);
+  test_block_commands M.Bytes "🦉";
+  test_block_commands M.U16 {js|🦉|js};
   test_unicode_sequences ();
   test_set_markup_collapsed_caret ();
+  test_document_transactions M.Bytes "中" "🦉" "文";
+  test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
+  let trailing = "a" ^ Js.String.slice ~start:1 {js|🦉|js} in
+  check "a lone low surrogate does not consume the previous character"
+    (M.prev_cp M.U16 trailing 2 = 1 && M.clamp_caret M.U16 trailing 1 = 1);
+  let lone = Js.String.fromCharCode 0xd800 ^ "x" in
+  let label = M.select (M.create ~units:M.U16 lone) ~anchor:0 ~focus:2 in
+  eqs "keep unpaired UTF-16 in a link label" ("[" ^ lone ^ "]()")
+    (M.run_command "editor/insert-link" label).source;
+  check "a lone high surrogate does not consume the next character"
+    (M.cp_len M.U16 lone 0 = 1 && M.decode_cp M.U16 lone 0 = Char.code lone.[0]);
   test_source_replacement ();
   test_double_click ();
   test_byte_exact ();
   test_run_kinds ();
+  test_multiline_runs "中文🦉" "西湖";
+  test_multiline_runs {js|中文🦉|js} {js|西湖|js};
   test_rendered_copy ();
   test_page_alias_autocomplete_range ();
   test_reveal ();
+  test_folded_pointer_drag ();
+  test_concealed_delimiter_delete ();
   test_utf8 ();
   test_units_multibyte ();
   test_caret_moves ();

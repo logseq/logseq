@@ -22,6 +22,7 @@
     "gen:icon-data": "node scripts/gen-icon-data.mjs",
     "gen:emoji-data": "node scripts/gen-emoji-data.mjs",
     "test:codemirror-web": "node scripts/test-codemirror-ml-web.mjs",
+    "test:block-ime": "node scripts/test-block-editor-ime.mjs",
     "test:cache-assets": "node scripts/test-cache-safe-assets.mjs"
   }
 }

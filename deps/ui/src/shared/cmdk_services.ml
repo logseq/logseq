@@ -75,8 +75,9 @@ type editor_target =
   { target_uuid : string
   ; target_scope : string
   ; target_caret : int
+  ; target_anchor : int option
   ; target_submit_on_enter : bool
-  ; target_reopen : (int -> unit) option
+  ; target_reopen : (int -> (unit -> unit) -> unit) option
   }
 
 type selection_target = unit -> unit
@@ -146,7 +147,7 @@ type t =
   ; editing_uuid : unit -> string option
   ; editing_target : unit -> editor_target option
   ; capture_focus_return : unit -> (unit -> bool)
-  ; restore_editing : editor_target -> unit
+  ; restore_editing : ?command:string -> editor_target -> unit
   ; editing : unit -> bool
   ; selection_target : unit -> selection_target option
   ; selected_uuids : unit -> string list (* document order *)
@@ -204,7 +205,7 @@ type t =
   ; indent : bool -> unit
   ; move_blocks_vert : bool -> unit
   ; select_single : string -> unit
-  ; open_selected_block : unit -> unit
+  ; open_selected_block : ?command:string -> unit -> unit
   ; toggle_collapse : string -> unit
   ; set_collapsed : string -> bool -> unit
   ; toggle_open_blocks : unit -> unit

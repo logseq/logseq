@@ -33,7 +33,8 @@ let () =
 
 let () =
   let open Fest.Promise in
-  Fest.Promise.test "native-code-block-opens-editor" (fun () ->
+  let source_test kind =
+    Fest.Promise.test ("native-" ^ kind ^ "-block-opens-editor") (fun () ->
     Native_fixture.with_host (fun fixture ->
       let module Driver = E2e_driver_native in
       let driver = Driver.of_fixture fixture in
@@ -47,16 +48,35 @@ let () =
           | _ -> None)
       in
       let* () = driver.new_page () in
-      let* () = driver.run_slash_command "Code block" in
+      let* () = driver.run_slash_command (String.capitalize_ascii kind ^ " block") in
       let* () = E2e_driver_native.click_node fixture "the visible code editor" (fun () -> textarea ()) in
       let* _ = Driver.until "the focused code editor"
           (textarea ~matches:(fun node -> Driver.bool node "focused")) in
-      let source = "const café = 1;" in
-      let* _ = request "type" ["text", Js.Json.string source] in
-      let* _ = Driver.until "text in the code editor"
+      let type_source source = request "type" ["text", Js.Json.string source] in
+      let expect_source source =
+        Driver.until "source text in the focused editor"
           (textarea ~matches:(fun node ->
+            Driver.bool node "focused" &&
             Option.bind (Driver.optional node "text") Js.Json.decodeString = Some source)) in
-      Js.Promise.resolve ()))
+      let source = "const café = 1; /" in
+      let* _ = type_source source in
+      let* _ = expect_source source in
+      let* () = driver.press_key "ControlOrMeta+k" in
+      let* _ = expect_source source in
+      let* () = driver.press_key "ControlOrMeta+Shift+p" in
+      let* _ = expect_source source in
+      let* () = driver.press_key "ControlOrMeta+b" in
+      let* () = driver.press_key "ControlOrMeta+Enter" in
+      let* _ = type_source "second" in
+      let* () = driver.press_key "Shift+Enter" in
+      let* _ = type_source "third" in
+      let* _ = expect_source (source ^ "\nsecond\nthird") in
+      let* () = driver.press_key "Escape" in
+      let* _ = Driver.until "source editor lost focus" (fun () ->
+        let* current = textarea ~matches:(fun node -> Driver.bool node "focused") () in
+        Js.Promise.resolve (if Option.is_none current then Some () else None)) in
+      Js.Promise.resolve ())) in
+  List.iter source_test ["code"; "math"]
 
 let () =
   let open Fest.Promise in

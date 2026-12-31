@@ -50,14 +50,9 @@ let replace_range uuid from to_ text =
       let n = String.length m.Edit_model.source in
       let f = max 0 (min from n) in
       let t = max f (min to_ n) in
-      let caret = f + String.length text in
-      let m' =
-        Edit_model.select
-          (Edit_model.splice m f t text)
-          ~anchor:caret ~focus:caret
-      in
-      A.update_model uuid (fun _ -> m');
-      (m'.Edit_model.source, caret)
+      let updated = Edit_model.splice m f t text in
+      A.update_model uuid (fun _ -> updated);
+      (updated.source, updated.caret)
   | None -> (A.live_buffer uuid, 0)
 
 (* ---------- property batches ---------- *)
@@ -86,9 +81,26 @@ let exit_to_props uuid ops =
   let buf = A.live_buffer uuid in
   let restore = S.editing () in
   S.set (fun st -> { st with S.editing = None });
-  A.with_focus_after ~restore uuid 0
+  let recover current =
+    match current, restore, !S.pending_focus with
+    | true, Some e, Some { focus_uuid; code_input = Some input; _ }
+      when focus_uuid = uuid && input <> [] ->
+        let replay model = function
+          | Edit_input.Insert text -> Edit_model.insert_text model text
+          | Key (key, _) -> fst (Edit_model.handle_key model key)
+          | _ -> model in
+        Some (S.with_model e (List.fold_left replay e.model (List.rev input)))
+    | _ -> restore
+  in
+  A.with_focus_after ~recover ~restore uuid 0
     (let* sop = Ops.save_block_parsed uuid buf in
-     Ops.apply_and_refresh (sop :: ops))
+     Ops.apply_and_refresh (sop :: ops));
+  (* On the web the first code surface waits for a lazy module. Keep input
+     on its focus request so cancellation also discards the pending text. *)
+  if Ui_services.env_edit_units () = `U16 then
+    match !S.pending_focus with
+    | Some request when request.focus_uuid = uuid -> request.code_input <- Some []
+    | _ -> ()
 
 (* ---------- calendar ---------- *)
 
@@ -172,7 +184,8 @@ let owns_popup p =
   | None -> false
 
 let popup_current p =
-  owns_popup p && match p.configured with
+  owns_popup p
+  && match p.configured with
   | None -> true
   | Some checkpoint -> Popups_state.configured_checkpoint_current checkpoint
 
@@ -272,7 +285,11 @@ let commit_cal p =
 let cal_table (p : popup) : t =
   Ui_components.calendar_grid ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~year:p.cy ~month:p.cm ~day:(Some p.cd)
     ~tab_day:p.cd
-    ~on_navigate:(fun cy cm cd -> update_p (fun p -> {p with cy;cm;cd}))
+    ~on_navigate:(fun cy cm cd ->
+      update_p (fun p -> {p with cy;cm;cd});
+      (* Enter can arrive before the host applies autofocus. *)
+      let id = Printf.sprintf "calendar-day-%04d-%02d-%02d" cy cm cd in
+      Option.iter (fun day -> day.Ui_services.focus ()) (Ui_services.dom_by_id id))
     ~on_pick:(fun y m d ->
       update_p (fun p -> {p with cy=y;cm=m;cd=d});
       with_p commit_cal)
@@ -978,14 +995,12 @@ let submit_link p =
         (String.trim url, String.trim label, image)
     | _ -> invalid_arg "submit_link: not a link popup"
   in
-  let label = if label = "" then url else label in
-  let bang = if image then "!" else "" in
-  let nv, caret =
-    insert_at_trigger p
-      (bang ^ Str_util.markdown_link ~label url)
-  in
-  Ops.schedule_save p.uuid nv;
-  close_popup p ~focus_caret:caret
+  match Option.bind (A.edit_model p.uuid) (fun model -> Block_links.get model.document) with
+  | None -> close_popup p
+  | Some links ->
+      let nv, caret = insert_at_trigger p (links.form ~image ~label ~url) in
+      Ops.schedule_save p.uuid nv;
+      close_popup p ~focus_caret:caret
 
 let link_form_body ps : t =
   column ~key:"link" ~style_class:"ls-editor-link-form" ~gap:8
@@ -1306,7 +1321,7 @@ let open_link_form ?configured image uuid from =
 
 (* editor_keys hands over the decoded fields — Web_dom ev values cannot
    cross this module boundary now that the module is portable *)
-let popup_key ~key ~inside ~prevent_default =
+let popup_key ~key ~shift ~inside ~prevent_default =
   match !active with
   | None -> false
   | Some p when not (popup_current p) -> close_popup p; false
@@ -1315,7 +1330,15 @@ let popup_key ~key ~inside ~prevent_default =
       | (Cal_insert _ | Cal_prop _),
           ("ArrowRight" | "ArrowLeft" | "ArrowDown" | "ArrowUp"
           | "Home" | "End" | "PageUp" | "PageDown") ->
-          (* The focused control owns navigation; only stop editor routing. *)
+          (* Until the day button receives focus, the key still targets
+             the block. Move the popup cursor before the block sees it. *)
+          if not (inside ()) then begin
+            prevent_default ();
+            let cy, cm, cd = Dates.calendar_navigate
+                ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
+                ~year:p.cy ~month:p.cm ~day:p.cd ~key ~shift in
+            update_p (fun p -> {p with cy;cm;cd})
+          end;
           true
       | (Cal_insert _ | Cal_prop _), "Enter" ->
           prevent_default ();
@@ -1479,7 +1502,19 @@ let toggle_children_list uuid caret =
 let run_editor_cmd uuid command from to_ =
   (* Master leaves /link in the editor while the link form is open.
      Submitting replaces it, while cancelling leaves it in the block. *)
-  let replacement = match command with "link" | "image-link" -> "/link" | _ -> "" in
+  let replacement =
+    match command with
+    | "link" | "image-link" ->
+        Option.bind (A.edit_model uuid) (fun model ->
+          Option.map (fun _ -> "/link") (Block_links.get model.document))
+    | "query" | "advanced-query" ->
+        Option.bind (A.edit_model uuid) (fun model ->
+          Option.map (fun (rules : Block_macros.rules) -> (rules.template Query).text)
+            (Block_macros.get model.document))
+    | _ -> Some "" in
+  match replacement with
+  | None -> ()
+  | Some replacement ->
   let buffer, caret = replace_range uuid from to_ replacement in
   Ops.schedule_save uuid buffer;
   match command with
@@ -1514,12 +1549,6 @@ let run_editor_cmd uuid command from to_ =
   | "number-list" -> toggle_own_list uuid caret
   | "number-children" -> toggle_children_list uuid caret
   | "query" | "advanced-query" ->
-      (* cljs run-query-command! tags the block Query + opens the query
-         view; a {{query }} title produces the same surface *)
-      let nv, _ =
-        replace_range uuid caret caret "{{query }}"
-      in
-      Ops.schedule_save uuid nv;
       A.exit_edit ~select:false
   | "add-property" -> Properties_dialog.open_for_block uuid
   | _ ->

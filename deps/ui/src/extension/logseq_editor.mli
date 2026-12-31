@@ -32,5 +32,6 @@ val create : int -> W.Document.t -> (string -> Lui_protocol.wire_value Lui_proto
 val set_property : W.Element.t -> string -> Lui_protocol.wire_value -> unit
 val cleanup : W.Element.t -> unit
 val on_keydown : W.Element.t -> Js.Json.t -> unit
+val restart_caret_on_keydown : Js.Json.t -> unit
 val parse_runs : string -> run_span array
 val conduit : string -> Edit_input.conduit option

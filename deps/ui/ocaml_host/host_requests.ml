@@ -101,10 +101,13 @@ type env = {
 }
 
 let env : env option ref = ref None
+external word_segment : string -> int -> int * int = "logseq_word_segment"
+
 let test_download_dir = ref None
 let install ?test_dir e =
   test_download_dir := test_dir;
-  env := Some e
+  env := Some e;
+  if Host_platform.is_macos then Edit_input.word_segmenter := Some word_segment
 
 let inflate_zip_entry ~expected_size data =
   if expected_size < 0 then failwith "Invalid inflated ZIP entry size";
@@ -370,6 +373,23 @@ let tag_boundary e id ~x lo hi =
   let r = e.rect_of id in
   if x < r.Lui_scene.x +. r.w /. 2. then lo else hi
 
+(* Use the shaped fragment under the pointer, including the short final
+   row of a wrapped reference. Its brackets always own the outer edges. *)
+let flow_atomic_boundary (layout : Lui_text.layout)
+    (range : Text_engine.flow_projection) ~x ~y offset lo hi =
+  let a, b = range.content_lo, range.content_hi in
+  let text = layout.lay_text in
+  if offset <= a + 2 && b - a >= 4 && String.sub text a 2 = "[[" then Some lo
+  else if offset >= b - 2 && b - a >= 4 && String.sub text (b - 2) 2 = "]]" then Some hi
+  else
+    match Text_engine.flow_span_rects layout a b with
+    | [] | [_] -> None
+    | rects ->
+        List.find_map (fun (r : Lui_text.rect) ->
+            if r.ry <= y && y < r.ry +. r.rh && r.rw > 0. then
+              Some (if x < r.rx +. r.rw /. 2. then lo else hi)
+            else None) rects
+
 let fragment_offset_at e ctx x y =
   let wx, wy = ctx.ox +. float x, ctx.oy +. float y in
   let n = Array.length ctx.nodes in
@@ -407,7 +427,7 @@ let fragment_offset_at e ctx x y =
       let layout, x0, y0 = e.text_layout id text in
       let scale = e.scale () in
       lo + min (hi - lo)
-        (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
+        (Text_engine.block_hit layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
 let iter_fragment_line_ranges ~skip_hidden e ctx emit =
@@ -587,7 +607,7 @@ let editor_hit_at e ctx x y =
     let x = (wx -. surface.surface_x) /. scale
     and y = (wy -. surface.surface_y) /. scale in
     let layout = surface.surface_layout in
-    let offset = Lui_text.hit_test layout (x, y) in
+    let offset = Text_engine.block_hit layout (x, y) in
     let lines = layout.lay_lines in
     (* The two rows at a soft wrap can share the same hit offset. *)
     let upstream =
@@ -597,7 +617,11 @@ let editor_hit_at e ctx x y =
          | Some index -> wraps_after lines index && offset = lines.(index).ll_line.stop
          | None -> false) in
     let tag_hit id first last =
-      if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then Some (tag_boundary e id ~x:wx first last)
+      if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then
+        let projection = Hashtbl.find surface.surface_ranges id in
+        (match flow_atomic_boundary layout projection ~x ~y offset first last with
+         | Some _ as edge -> edge
+         | None -> Some (tag_boundary e id ~x:wx first last))
       else None
     in
     { offset = source_offset ~tag_hit ~before_opening:upstream ctx group surface ~bias:`Hit offset
@@ -618,9 +642,10 @@ let iter_line_ranges ?(skip_hidden = false) ?(keyboard = false) e ctx emit =
         let before_opening = keyboard && Sys.win32 in
         Array.iteri (fun index (line : Lui_text.line_layout) ->
           let start = line.ll_line.start and stop = line.ll_line.stop in
+          let soft_start = index > 0 && wraps_after lines (index - 1) in
           let first =
-            source_offset ctx group surface ~bias:(if index = 0 then `Before else `After)
-              ~before_opening:(before_opening && index > 0 && wraps_after lines (index - 1))
+            source_offset ctx group surface ~bias:(if soft_start then `After else `Before)
+              ~before_opening:(before_opening && soft_start)
               start in
           let last =
             source_offset ctx group surface ~bias:`After
@@ -1190,6 +1215,7 @@ type editor_pointer = { mutable drag : (string * editor_hit) option }
 type pending_multi_click = {
   multi_bid : string;
   multi_clicks : int;
+  multi_point : float * float;
   multi_at : float;
 }
 
@@ -1199,6 +1225,19 @@ type pending_multi_click = {
    resolved caret: markup delimiters can appear in edit mode and move the
    original click coordinates away from the visible word. *)
 let pending_multi_click : pending_multi_click option ref = ref None
+
+(* A double click targets a glyph, whereas a single click targets
+   its nearest insertion boundary. Check the preceding cluster's ink. *)
+let word_hit e ctx (x, y) offset =
+  match Lui_store.string_prop e.store ctx.sink "source" with
+  | Some text when offset > 0 && offset <= String.length text ->
+      let previous = Edit_model.prev_off Bytes text offset in
+      let px = x *. e.scale () -. ctx.ox and py = y *. e.scale () -. ctx.oy in
+      if List.exists (fun (r : Lui_scene.rect) ->
+          r.x <= px && px < r.x +. r.w && r.y <= py && py < r.y +. r.h)
+          (selection_rects e ctx (previous, offset))
+      then previous else offset
+  | _ -> offset
 
 let content_block_bid e path =
   List.find_map
@@ -1241,7 +1280,7 @@ let handle_editor_pointer e state ~path input =
           let offset =
             match Array.find_index (fun id -> List.mem id path && cls_has e id "ed-block-ref") ctx.nodes with
             | Some i when i < Array.length ctx.runs -> fst ctx.runs.(i) + 2
-            | _ -> hit.offset in
+            | _ -> if clicks = 2 then word_hit e ctx (x, y) hit.offset else hit.offset in
           event ctx "dblclick" (String_map.empty
             |> String_map.add "offset" (IntValue offset)
             |> String_map.add "clicks" (IntValue clicks))
@@ -1256,7 +1295,7 @@ let handle_editor_pointer e state ~path input =
          | None ->
            Option.map
              (fun bid ->
-                { multi_bid = bid; multi_clicks = clicks
+                { multi_bid = bid; multi_clicks = clicks; multi_point = (x, y)
                 ; multi_at = Unix.gettimeofday () })
              (content_block_bid e path));
     handled
@@ -1326,6 +1365,7 @@ let flush_pending_multi_click e =
             pending_multi_click := None;
             if Ui.focused e.ui <> ctx.sink then
               ignore (try_set_input_focus e multi.multi_bid true);
+            let off = if multi.multi_clicks = 2 then word_hit e ctx multi.multi_point off else off in
             let fields =
               J.to_string
                 (`Assoc [ "offset", `Int off; "clicks", `Int multi.multi_clicks ])
@@ -1346,7 +1386,9 @@ let reveal_focused_editor (e : env) editor =
   match scroll_parent e.store editor with
   | Some port when (e.rect_of editor).h > (e.rect_of port).h ->
       (* Aligning an oversized editor to its bottom can hide the insertion point. *)
-      let view = e.rect_of port in
+      let view = Host_interaction.clip_to_scroll_ancestors
+          ~store:e.store ~rect_of:e.rect_of editor (e.rect_of port) in
+      if Lui_scene.rect_empty view then [] else
       (match laid_out_editor_caret e with
        | Some caret when caret.y < view.y ->
            Ui.scroll_by e.ui e.store port (caret.y -. view.y)
@@ -1374,7 +1416,8 @@ let flush_pending_focus ~restore_editor =
        (match ed_ctx e bid with
         | Some ctx when Ui.focused e.ui = ctx.sink ->
           let editor = Option.get (Lui_store.parent e.store ctx.sink) in
-          if not (Lui_scene.rect_empty (Rects.get e.rects editor)) then begin
+          if not (Lui_scene.rect_empty (Rects.get e.rects editor))
+             && not (Editor_actions.initial_click_pending bid) then begin
             pending_focus_reveal := None;
             let epoch = Ui.scroll_epoch e.ui in
             e.apply_actions (reveal_focused_editor e editor);

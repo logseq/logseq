@@ -57,6 +57,18 @@ let contains_ci hay needle =
 
 let index_of s sub = index_from s 0 sub
 
+(* Bound native text reflow without splitting a logical line. *)
+let flow_lines = 32
+
+let long_multiline s =
+  let rec scan start remaining =
+    remaining = 0 ||
+    match String.index_from_opt s start '\n' with
+    | None -> false
+    | Some stop -> scan (stop + 1) (remaining - 1)
+  in
+  scan 0 flow_lines
+
 let index_ci hay needle =
   let h = String.lowercase_ascii hay and n = String.lowercase_ascii needle in
   index_of h n
@@ -67,17 +79,19 @@ let ends_with s suf =
   let ls = String.length s and lf = String.length suf in
   ls >= lf && starts_at s (ls - lf) suf
 
-let starts_with_ci s prefix =
+let starts_at_ci s i prefix =
   let n = String.length prefix in
-  String.length s >= n
+  i >= 0 && i + n <= String.length s
   &&
   let rec go k =
     k = n
-    || (Char.lowercase_ascii (String.unsafe_get s k)
+    || (Char.lowercase_ascii (String.unsafe_get s (i + k))
         = Char.lowercase_ascii (String.unsafe_get prefix k)
         && go (k + 1))
   in
   go 0
+
+let starts_with_ci s prefix = starts_at_ci s 0 prefix
 
 (* leading whitespace: space, tab, CR *)
 let ltrim s =
@@ -322,6 +336,10 @@ let escape_markdown_destination url =
         let escape c text =
           String.split_on_char c text |> String.concat ("\\" ^ String.make 1 c) in
         url |> escape '\\' |> escape '(' |> escape ')'
+
+let is_url s =
+  let t = String.trim s in
+  starts_with t "http://" || starts_with t "https://"
 
 let markdown_link ~label url =
   "[" ^ label ^ "](" ^ escape_markdown_destination url ^ ")"

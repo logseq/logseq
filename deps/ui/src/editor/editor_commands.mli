@@ -60,7 +60,7 @@ val open_link_form :
   ?configured:Popups_state.configured_checkpoint ->
   bool -> string -> int -> unit
 val popup_key :
-  key:string ->
+  key:string -> shift:bool ->
   inside:(unit -> bool) -> prevent_default:(unit -> unit) -> bool
 val click_guard : unit -> bool
 val cycle_todo : string -> unit

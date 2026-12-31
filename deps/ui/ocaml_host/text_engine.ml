@@ -1460,6 +1460,24 @@ let flow_body t id =
 let text_fit_width width =
   if width > 0. then width +. 1. else width
 
+(* Native measurement may offer a natural width and several snapped
+   widths. Rows that fit can use the same glyphs and hit positions. *)
+let fit_multiline shape width =
+  let natural = shape 0. in
+  (* LUI splits LF before shaping. Other mandatory breaks can be
+     handled by the platform only when it receives a finite width. *)
+  let text = natural.Lui_text.lay_text in
+  let rec can_fit i =
+    i = String.length text ||
+    match text.[i] with
+    | '\r' | '\011' | '\012' -> false
+    | '\xc2' when Str_util.starts_at text i "\u{85}" -> false
+    | '\xe2' when Str_util.starts_at text i "\u{2028}" || Str_util.starts_at text i "\u{2029}" -> false
+    | _ -> can_fit (i + 1)
+  in
+  if width <= 0. || (natural.lay_width < width && can_fit 0) then natural
+  else shape width
+
 let flow_inputs t id offered =
   match flow_body t id with
   | None -> None
@@ -1482,8 +1500,14 @@ let flow_inputs t id offered =
 
 let shape_flow t id body title width font line_height max_lines =
   let shape line_height =
-    let cache = layout_cache_for_text t id (String.length (Lui_text.span_text body.flow_spans)) in
-    Lui_text.Cache.layout_spans cache ~width ?line_height ?max_lines font body.flow_spans
+    let text = Lui_text.span_text body.flow_spans in
+    let layout width =
+      let cache = layout_cache_for_text t id (String.length text) in
+      Lui_text.Cache.layout_spans cache ~width ?line_height ?max_lines font body.flow_spans in
+    if Lui_store.string_prop (t.store ()) id "style-class" = Some "ed-line"
+       && String.contains text '\n'
+    then fit_multiline layout width
+    else layout width
   in
   match title, line_height, body.title_layout with
   | true, Some minimum, Some (w, f, height, lines, layout)
@@ -1768,6 +1792,9 @@ let layout_string t store id ~width ~display_only s =
   let font = cached_font t store id and line_height = cached_line_height t store id in
   if display_only && String.length s > 2048 && is_code_editor store id then
     Lui_text.layout ~caret_units:false ~width ?line_height font s
+  else if Lui_store.string_prop store id "style-class" = Some "block-title-lines" then
+    fit_multiline (fun width -> Lui_text.Cache.layout t.layouts ~width ?line_height
+      ~caret_units:(not display_only) font s) width
   else
     Lui_text.Cache.layout (layout_cache_for_text t id (String.length s)) ~width ?line_height
       ~caret_units:(not display_only) font s
@@ -2318,11 +2345,21 @@ let code_accessibility_bounds t id region ~clip ~text ~caret =
     add caret caret { cursor with x = cursor.x -. pan; w = scale };
     !bounds
 
-let input_hit ?(pan_y = 0.) t g ~pan ~x ~y =
+(* Newline selection boxes extend past the last glyph. A margin click
+   still belongs to this row, even beyond the selection box. *)
+let block_hit layout (x, y) =
+  let offset = Lui_text.hit_test layout (x, y) in
+  if offset = 0 || layout.lay_text.[offset - 1] <> '\n' then offset
+  else match Array.find_opt (fun (line : Lui_text.line_layout) ->
+    y < line.ll_top +. line.ll_height) layout.lay_lines with
+    | Some line -> min offset line.ll_line.stop
+    | None -> offset
+
+let input_hit ?(hit = Lui_text.hit_test) ?(pan_y = 0.) t g ~pan ~x ~y =
   let scale = t.scale () in
   let y = (y -. g.origin_y +. pan_y) /. scale in
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
-  Lui_text.hit_test g.shaped (x, y)
+  hit g.shaped (x, y)
 
 let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
     ~(rect : Lui_scene.rect) ~x ~y =
@@ -2449,7 +2486,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
           Option.bind line (fun line ->
             let right = layout.origin_x +. input_line_offset layout local_y scale
                         +. line.ll_line.width *. scale in
-            if x >= right then Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+            if x >= right then Some (source_byte node start (input_hit ~hit:block_hit t layout ~pan:0. ~x ~y))
             else None))
     in
     (* A wrapped run's bounds overlap neighboring runs. Hit the painted
@@ -2512,7 +2549,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
-              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y)))
+              else Some (source_byte node start (input_hit ~hit:block_hit t layout ~pan:0. ~x ~y)))
         | _ -> atomic_element_hit node
 
 let bind_input t ui =

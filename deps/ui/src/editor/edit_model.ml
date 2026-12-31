@@ -19,65 +19,7 @@ module E = Edit_runs
    [Bytes] — UTF-8 encoded text (native OCaml, test corpora);
    [U16] — proper JS strings (web: Melange strings are UTF-16, so one
    "char" is one code unit and astral codepoints span two). *)
-type units = Bytes | U16
-
-(* does the unit at i continue a codepoint that started before it —
-   UTF-8 continuation byte, or UTF-16 low surrogate *)
-let is_cont u s i =
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes -> b land 0xC0 = 0x80
-  | U16 -> b >= 0xDC00 && b <= 0xDFFF
-
-(* unit length of the codepoint starting at i; malformed leading units
-   decode as length 1 so stepping never loops *)
-let cp_len u s i =
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes ->
-    if b < 0x80 || b < 0xC2 then 1
-    else if b < 0xE0 then 2
-    else if b < 0xF0 then 3
-    else if b < 0xF8 then 4
-    else 1
-  | U16 ->
-    if b >= 0xD800 && b <= 0xDBFF && i + 1 < String.length s then 2
-    else 1
-
-let decode_cp u s i =
-  let n = String.length s in
-  let b = Char.code s.[i] in
-  match u with
-  | Bytes ->
-    let cont k =
-      if i + k < n then Char.code s.[i + k] land 0x3F else 0
-    in
-    if b < 0x80 || b < 0xC2 then b
-    else if b < 0xE0 then (b land 0x1F) lsl 6 lor cont 1
-    else if b < 0xF0 then
-      (b land 0x0F) lsl 12 lor (cont 1 lsl 6) lor cont 2
-    else if b < 0xF8 then
-      (b land 0x07) lsl 18 lor (cont 1 lsl 12) lor (cont 2 lsl 6)
-      lor cont 3
-    else b
-  | U16 ->
-    if b >= 0xD800 && b <= 0xDBFF && i + 1 < n then
-      0x10000 + ((b - 0xD800) lsl 10) + (Char.code s.[i + 1] - 0xDC00)
-    else b
-
-(* start offset of the codepoint whose last unit is at/left of c - 1 *)
-let prev_cp u s c =
-  let i = ref (c - 1) in
-  while !i > 0 && is_cont u s !i do
-    decr i
-  done;
-  !i
-
-(* clamp to [0, len] and snap back to a codepoint boundary *)
-let clamp_caret u s off =
-  let n = String.length s in
-  let off = max 0 (min n off) in
-  if off < n && is_cont u s off then prev_cp u s off else off
+include Block_text
 
 (* Built on the first arrow move, shared until the source changes. *)
 let boundaries units source =
@@ -188,35 +130,62 @@ let word_left ?(line_endings = `Cross) u s off =
       in
       go i
 
-let word_bounds u s off =
+(* Double-click selection is local to the clicked script. Only send the
+   adjacent CJK text to the host dictionary, even in a very large block. *)
+let selection_class u s i =
+  let cp = decode_cp u s i in
+  if (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x3400 && cp <= 0x9fff)
+     || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x323af)
+  then `Cjk
+  else if (cp >= 0x2000 && cp <= 0x206f) || (cp >= 0x3000 && cp <= 0x303f)
+       || (cp >= 0xff01 && cp <= 0xff0f) || (cp >= 0xff1a && cp <= 0xff20)
+       || (cp >= 0xff3b && cp <= 0xff40) || (cp >= 0xff5b && cp <= 0xff65)
+       || (cp >= 0x2600 && cp <= 0x27bf) || (cp >= 0x1f000 && cp <= 0x1faff)
+  then `Cluster
+  else `Text (cp_class u s i)
+
+let word_bounds ?segment u s off =
   let n = String.length s in
   if n = 0 then 0, 0 else
+  let offsets = boundaries u s in
+  let previous = step offsets ~backward:true and next = step offsets ~backward:false in
   let off = clamp_caret u s off in
-  let off = if off = n then prev_cp u s off else off in
-  let cls = cp_class u s off in
+  let off = if off = n then previous n
+    else previous (next off) in
+  let cls = selection_class u s off in
   let rec left i =
     if i = 0 then i else
-    let p = prev_cp u s i in
-    if cp_class u s p = cls then left p else i
+    let p = previous i in
+    if selection_class u s p = cls then left p else i
   in
   let rec right i =
-    if i < n && cp_class u s i = cls then right (i + cp_len u s i) else i
+    if i < n && selection_class u s i = cls then right (next i) else i
   in
-  left off, right off
+  match cls, segment with
+  | `Cluster, _ | `Cjk, None -> off, next off
+  | `Cjk, Some segment ->
+      let lo, hi = left off, right off in
+      let a, b = segment (String.sub s lo (hi - lo)) (off - lo) in
+      if a < 0 || a > off - lo || b <= off - lo || b > hi - lo then
+        invalid_arg "Word segment must contain its hit";
+      lo + a, lo + b
+  | `Text _, _ -> left off, right off
 
 (* --- model ------------------------------------------------------------------ *)
 
 type t =
-  { source : string           (* the db-stored block text *)
+  { source : string           (* flat projection for runs, LUI and persistence *)
+  ; document : Block_document.t
   ; stops : int array option ref
   ; version : int             (* bumped on every buffer change *)
   ; runs : E.run list         (* display runs over [source] *)
   ; markup : bool             (* false keeps source text literal in the editor *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
+  ; folded_entry : bool      (* keep the read layout through pointer entry, dragging and typing *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pending_closer : [ `None | `Ref of int | `Leading_dollar | `Quote_space ]
+  ; pending_closer : Block_pairs.pending
   ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
@@ -258,9 +227,6 @@ let editable_page_ref (r : E.run) =
   r.kind = E.Atomic && r.page_ref_range = None
   && List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
 
-let display_runs markup source =
-  if markup then E.runs source else E.literal_runs source
-
 let snap_ref m off ~forward =
   let rec find = function
     | [] -> off
@@ -280,29 +246,56 @@ let next_word_start m =
   if snapped > target then skip_word_spaces ~stop_at_line_end:true m.units m.source snapped
   else snapped
 
-let rebuild m source ~caret ~anchor ~dirty =
+(* Plugins and CodeMirror address the logical document in UTF-16. Reject
+   partial scalars instead of retargeting a plugin edit to nearby text. *)
+let host_offset units source target =
+  let n = String.length source in
+  if target < 0 || target > n then None else
+  match units with
+  | U16 -> if target < n && is_cont U16 source target then None else Some target
+  | Bytes ->
+      let rec walk i pos =
+        if pos = target then Some i
+        else if i = n || pos > target then None
+        else
+          let width = cp_len Bytes source i in
+          walk (i + width) (pos + if width = 4 then 2 else 1)
+      in
+      walk 0 0
+
+let offset_of_utf16 m target = host_offset m.units m.source target
+
+let with_selection ?(keep_folded = false) m ~caret ~anchor =
+  let document = Block_document.select m.units m.source m.document ~anchor ~caret in
+  let same_point = caret = m.caret && Option.value m.anchor ~default:caret = caret
+    && Option.value anchor ~default:caret = caret in
+  let folded_entry = m.folded_entry && (keep_folded || same_point) in
+  { m with document; caret; anchor; folded_entry }
+
+let rebuild m transaction source ~caret ~anchor ~dirty =
+  let document = Codemirror_ml_state.Transaction.state transaction in
   let next =
-    { m with source; stops = ref None; version = m.version + 1
-    ; runs = display_runs m.markup source
+    { m with source; document; stops = ref None; version = m.version + 1
+    ; runs = Block_syntax.runs document source
+    ; folded_entry = m.folded_entry && Option.is_some dirty
     ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
   let next_caret = snap_ref next caret ~forward:true in
-  { next with
-    caret = next_caret
-  ; anchor =
-      Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor
-  }
+  let anchor = Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor in
+  with_selection next ~caret:next_caret ~anchor
 
 let create ?(markup = true) ?(units = Bytes) source =
-  { source
+  let document = Block_document.create ~markup units source in
+  { source; document
   ; stops = ref None
   ; version = 0
-  ; runs = display_runs markup source
+  ; runs = Block_syntax.runs document source
   ; markup
   ; units
   ; caret = 0
+  ; folded_entry = false
   ; caret_upstream = false
   ; anchor = None
   ; pending_closer = `None; pointer_anchor_upstream = None
@@ -316,20 +309,17 @@ let create ?(markup = true) ?(units = Bytes) source =
 let set_markup m markup =
   if m.markup = markup then m
   else
+    let document = Block_document.configure markup m.document in
     let next =
-      { m with markup; runs = display_runs markup m.source
+      { m with markup; document; pending_closer = `None
+      ; runs = Block_syntax.runs document m.source
       ; lines = lines_of_source m.source; vertical_goal_x = None }
     in
     let caret = snap_ref next next.caret ~forward:true in
-    { next with
-      caret
-    ; anchor =
-        (match next.anchor with
-         | Some off when off <> next.caret ->
-             Some (snap_ref next off ~forward:(off > caret))
-         | Some _ -> Some caret
-         | None -> None)
-    }
+    let anchor = Option.map (fun off ->
+      if off = next.caret then caret
+      else snap_ref next off ~forward:(off > caret)) next.anchor in
+    with_selection next ~caret ~anchor
 
 (* External replacement preserves offsets in the unchanged prefix/suffix. *)
 let set_source m source =
@@ -355,7 +345,8 @@ let set_source m source =
   in
   let caret = remap m.caret in
   let anchor = Option.map remap m.anchor in
-  rebuild m source ~caret ~anchor ~dirty:None
+  let transaction = Block_document.replace m.units m.source m.document 0 old_len source in
+  rebuild m transaction source ~caret ~anchor ~dirty:None
 
 let selection_range m =
   match m.anchor with
@@ -432,7 +423,13 @@ let delim_shown m (r : E.run) =
   (* An upstream caret at the opening edge still belongs to the row
      before the construct. A selection inside it can still reveal it. *)
   let upstream = Option.value m.pointer_anchor_upstream ~default:m.caret_upstream in
-  r.kind = E.Delim && in_reveal ~include_start:(not upstream) m r.reveal
+  r.kind = E.Delim && not m.folded_entry && in_reveal ~include_start:(not upstream) m r.reveal
+
+(* Opening the source must not displace the glyph that was hit. Keep
+   the same layout during a drag so the pointer tracks the same text. *)
+let at_read_hit m =
+  if List.exists (delim_shown m) m.runs then {m with folded_entry = true}
+  else m
 
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
@@ -443,6 +440,20 @@ let atomic_expanded m (r : E.run) =
 (* A pointer cannot split a page delimiter or leave half of a collapsed
    link selected. Keyboard moves still reach each editable character. *)
 let pointer_offset ?(extend = false) m off =
+  (* A margin hit can include a zero-width delimiter. Keep the moving
+     edge inside the markup when the drag started inside it. *)
+  let off =
+    if not (extend && m.folded_entry) then off
+    else
+      let anchor = Option.value m.anchor ~default:m.caret in
+      (* Resolve outer delimiters first, including nested closers. *)
+      let adjust edge (r : E.run) =
+        let lo, hi = r.reveal in
+        if r.kind <> E.Delim || anchor <= lo || anchor >= hi then edge
+        else if edge = hi && r.end_off = hi then r.start_off
+        else if edge = lo && r.start_off = lo then r.end_off
+        else edge in
+      List.fold_left adjust off (if off > anchor then List.rev m.runs else m.runs) in
   match List.find_opt (fun (r : E.run) ->
     r.kind = E.Atomic && r.start_off < off && off < r.end_off) m.runs with
   | Some r when editable_page_ref r ->
@@ -474,26 +485,95 @@ let shape m =
 (* replace source[lo, hi) with [text]; caret lands at end of insert.
    [text] must share [source]'s unit representation — the conduit hands
    over host text already in the model's units. *)
-let splice m lo hi text =
-  let n = String.length m.source in
+let edit_range m lo hi =
   let lo = clamp_caret m.units m.source lo
   and hi = clamp_caret m.units m.source hi in
   let lo, hi = min lo hi, max lo hi in
-  let lo, hi =
-    if lo = hi then
-      let off = snap_ref m lo ~forward:true in (off, off)
-    else (snap_ref m lo ~forward:false, snap_ref m hi ~forward:true)
+  if lo = hi then
+    let off = snap_ref m lo ~forward:true in off, off
+  else snap_ref m lo ~forward:false, snap_ref m hi ~forward:true
+
+let splice m lo hi text =
+  let lo, hi = edit_range m lo hi in
+  let transaction = Block_document.replace m.units m.source m.document lo hi text in
+  let source = Block_document.project m.units m.source lo hi transaction in
+  let inserted = String.length text in
+  rebuild m transaction source ~caret:(lo + inserted) ~anchor:None
+    ~dirty:(Some (lo, hi - lo, inserted))
+
+(* Commands own their selection in the resulting document. Convert offsets
+   only at the host boundary and publish the edit once, including its caret. *)
+let apply_command m transaction =
+  let module Cm = Codemirror_ml_state in
+  let offset source doc pos =
+    if m.units = Bytes && String.length source = Cm.Text.length doc then pos
+    else match host_offset m.units source pos with
+    | Some n -> n
+    | None -> invalid_arg "Block command split a scalar"
   in
-  (* single O(n) buffer build — String.sub would copy the whole source
-     twice under Melange (bytes_of_string per call) *)
-  let tl = String.length text in
-  let b = Bytes.create (n - (hi - lo) + tl) in
-  Bytes.blit_string m.source 0 b 0 lo;
-  Bytes.blit_string text 0 b lo tl;
-  Bytes.blit_string m.source hi b (lo + tl) (n - hi);
-  let source = Bytes.unsafe_to_string b in
-  rebuild m source ~caret:(lo + tl) ~anchor:None
-    ~dirty:(Some (lo, hi - lo, tl))
+  let selection = Cm.Editor_selection.main (Cm.Transaction.new_selection transaction) in
+  let doc = Cm.Transaction.new_doc transaction in
+  let current = Cm.Editor_state.doc m.document in
+  let changes = Cm.Transaction.changes transaction in
+  let first = ref None and last = ref (0, 0) in
+  Cm.Change_set.iter_changed_ranges changes (fun a b c d ->
+    if !first = None then first := Some (a, c);
+    last := (b, d));
+  match !first with
+  | None ->
+      with_selection { m with document = Cm.Transaction.state transaction }
+        ~caret:(offset m.source doc (Cm.Selection_range.head selection))
+        ~anchor:(Some (offset m.source doc (Cm.Selection_range.anchor selection)))
+  | Some (start, from) ->
+      let stop, to_ = !last in
+      let lo = offset m.source current start and hi = offset m.source current stop in
+      let text = Block_document.decode m.units (Cm.Text.slice doc ~from ~to_ ()) in
+      let source = Block_document.splice m.source lo hi text in
+      let caret = offset source doc (Cm.Selection_range.head selection) in
+      let anchor = offset source doc (Cm.Selection_range.anchor selection) in
+      let anchor =
+        if anchor <> caret || caret <> lo + String.length text then Some anchor else None in
+      rebuild m transaction source ~caret ~anchor
+        ~dirty:(Some (lo, hi - lo, String.length text))
+
+let run m (command : Codemirror_ml_state.Editor_state.command) =
+  let result = ref m in
+  let dispatch tr = result := apply_command m tr in
+  ignore (command ~state:m.document ~dispatch);
+  !result
+
+let run_command id m =
+  if Option.is_some m.composition then m else
+  match Block_commands.find m.document id with
+  | None -> m
+  | Some command -> run m command
+
+let close_reference m at =
+  match Block_completion.get m.document with
+  | Some rules when Option.is_none m.composition && at >= 0 && at <= String.length m.source ->
+      run m (rules.close_reference ~at:(Block_document.position m.units m.source m.document at))
+  | _ -> m
+
+let complete m lo hi text ~back =
+  match Block_completion.get m.document with
+  | None -> m
+  | Some _ when Option.is_some m.composition -> m
+  | Some rules ->
+      let lo, hi = edit_range m lo hi in
+      let pos = Block_document.position m.units m.source m.document in
+      let text = Block_document.encode m.units text in
+      run m (rules.replace ~from:(pos lo) ~to_:(pos hi) ~text ~back)
+
+let complete_block m source ~caret =
+  match Block_completion.get m.document with
+  | Some rules when Option.is_none m.composition ->
+      let text = Block_document.encode m.units source in
+      let length = Codemirror_ml_state.Utf16.length text in
+      let caret = clamp_caret m.units source caret in
+      let head = Block_text.position m.units source ~length caret in
+      let to_ = Codemirror_ml_state.Text.length (Codemirror_ml_state.Editor_state.doc m.document) in
+      run m (rules.replace ~from:0 ~to_ ~text ~back:(length - head))
+  | _ -> m
 
 let insert_text m text =
   match selection_range m with
@@ -510,6 +590,14 @@ let atomic_starting_at m off =
   List.find_opt
     (fun (r : E.run) -> r.kind = E.Atomic && r.start_off = off)
     m.runs
+
+(* Reveal a concealed delimiter before a deletion crosses it. *)
+let delete_span m lo hi =
+  if m.folded_entry && List.exists (fun (r : E.run) ->
+      r.kind = E.Delim && r.start_off < hi && lo < r.end_off
+      && in_reveal m r.reveal) m.runs
+  then { m with folded_entry = false }
+  else splice m lo hi ""
 
 let caret_step ~backward m =
   let offsets =
@@ -550,7 +638,7 @@ let delete_backward m =
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m (deletion_target ~backward:true m) m.caret "")
+          delete_span m (deletion_target ~backward:true m) m.caret)
 
 let delete_forward m =
   match selection_range m with
@@ -562,7 +650,7 @@ let delete_forward m =
         match atomic_starting_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m m.caret (deletion_target ~backward:false m) "")
+          delete_span m m.caret (deletion_target ~backward:false m))
 
 let delete_word_backward ?(separate_line_endings = false) m =
   match selection_range m with
@@ -575,7 +663,7 @@ let delete_word_backward ?(separate_line_endings = false) m =
         | None ->
           let line_endings = if separate_line_endings then `Consume else `Cross in
           let target = word_left ~line_endings m.units m.source m.caret in
-          splice m target m.caret "")
+          delete_span m target m.caret)
 
 let delete_word_forward ?(to_next_word_start = false) m =
   match selection_range m with
@@ -592,7 +680,7 @@ let delete_word_forward ?(to_next_word_start = false) m =
           | None when to_next_word_start -> next_word_start m
           | None -> word_right m.units m.source m.caret
         in
-        splice m m.caret target "")
+        delete_span m m.caret target)
 
 (* --- caret movement ----------------------------------------------------------- *)
 
@@ -646,15 +734,14 @@ let move ?(keep_end_row = false) m d ~extend =
   in
   let caret_upstream = keep_end_row && d = End && caret = target
                        && shared_line_end caret m.lines in
-  { m with caret; caret_upstream; anchor; pending_closer = `None; pointer_anchor_upstream = None; vertical_goal_x = None }
+  { (with_selection m ~caret ~anchor) with caret_upstream; pending_closer = `None; pointer_anchor_upstream = None; vertical_goal_x = None }
 
 let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
   (* The caller knows the hit row even when the line table is still pending. *)
-  { m with
-    anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
-  ; caret
-  ; pending_closer = `None
+  let anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus)) in
+  { (with_selection ~keep_folded:pointer_selection m ~caret ~anchor) with
+    pending_closer = `None
   ; pointer_anchor_upstream =
       if pointer_selection then Some (Option.value m.pointer_anchor_upstream ~default:m.caret_upstream)
       else None
@@ -663,33 +750,42 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   }
 
 let select_all m =
-  { m with anchor = Some 0; pending_closer = `None; pointer_anchor_upstream = None; caret = String.length m.source
+  { (with_selection m ~anchor:(Some 0) ~caret:(String.length m.source)) with
+    pending_closer = `None; pointer_anchor_upstream = None
   ; caret_upstream = false; vertical_goal_x = None }
 
-(* IMEs may insert both sides of a pair and leave the caret inside it.
-   Prefer the longest matching sequence that straddles or ends at the caret. *)
-let fullwidth_ref_patterns =
-  [ {js|【【】】|js}; {js|【】【】|js}; {js|【【】|js}; {js|【】【|js}; {js|【【|js} ]
+let fullwidth_opener m text =
+  Option.bind (Block_pairs.get m.document) (fun rules ->
+    let lo, hi = Option.value (selection_range m) ~default:(m.caret, m.caret) in
+    rules.fullwidth_opener ~source:m.source ~lo ~hi text)
 
 let normalize_fullwidth_ref ~insert_end m =
-  let find pattern =
-    let len = String.length pattern in
-    let rec search start =
-      if start < 0 || start + len < m.caret then None
-      (* A previous opener can be on the left. Only closers or openers
-         supplied by this edit may be consumed to the right of the caret. *)
-      else if start + len <= insert_end && Str_util.starts_at m.source start pattern
-      then Some (start, start + len)
-      else search (start - String.length {js|【|js})
-    in
-    search (m.caret - String.length {js|【|js})
-  in
-  if has_selection m then m
-  else match List.find_map find fullwidth_ref_patterns with
-    | None -> m
-    | Some (start, stop) ->
-        let caret = start + 2 in
-        select (splice m start stop "[[]]") ~anchor:caret ~focus:caret
+  if has_selection m then m else
+  match Block_pairs.get m.document with
+  | None -> m
+  | Some rules ->
+      match rules.fullwidth_ref ~source:m.source ~caret:m.caret ~insert_end with
+      | None -> m
+      | Some (start, stop) -> complete m start stop "[[]]" ~back:2
+
+let type_text ~popup m text =
+  if Option.is_some m.composition then m else
+  match Block_pairs.get m.document with
+  | None -> insert_text m text
+  | Some rules ->
+      let lo, hi = match selection_range m with
+        | Some range -> range
+        | None -> m.caret, m.caret in
+      match rules.classify ~source:m.source ~lo ~hi ~pending:m.pending_closer ~popup text with
+      | Consume pending_closer -> { m with pending_closer }
+      | Skip -> select m ~anchor:(lo + 1) ~focus:(lo + 1)
+      | (Literal | Wrap _) as action ->
+          let next = match action with
+            | Literal -> insert_text m text
+            | Wrap command -> run m command
+            | _ -> assert false in
+          let pending_closer = rules.after_input ~source:next.source ~lo ~hi ~caret:next.caret ~wrapped:(action <> Literal) text in
+          if pending_closer = next.pending_closer then next else { next with pending_closer }
 
 (* --- IME composition -----------------------------------------------------------
    Contract: the conduit does NOT insert marked text into [source];
@@ -806,7 +902,7 @@ let apply m a =
   | Caret_move d -> move m d ~extend:false
   | Select_move d -> move m d ~extend:true
   | Select_all -> select_all m
-  | Clear_selection -> { m with anchor = None; pending_closer = `None; pointer_anchor_upstream = None }
+  | Clear_selection -> { (with_selection m ~caret:m.caret ~anchor:None) with pending_closer = `None; pointer_anchor_upstream = None }
   | Delete D_backward -> delete_backward m
   | Delete D_forward -> delete_forward m
   | Delete D_word_backward -> delete_word_backward m

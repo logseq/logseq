@@ -24,8 +24,6 @@
  ; Dynlink initializes the embedded libraries in this order.
  ; The host already links regexp.native through its shared services.
  (embed_in_plugin_libraries
-   codemirror-ml.typed_key
-   codemirror-ml.state
    codemirror-ml.style-mod
    codemirror-ml.view
    codemirror-ml.native

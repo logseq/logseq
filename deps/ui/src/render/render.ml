@@ -132,6 +132,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
            Separate inline children are laid out next to one another. *)
         let allow_newlines =
           Platform.desktop && tag = "span" && Option.is_none prefix
+          && not (Str_util.long_multiline s)
         in
         Render_inline.plain_text ~allow_newlines s
     | _ -> None

@@ -34,10 +34,11 @@ type run =
 
 let join_cls a b = if a = "" then b else if b = "" then a else a ^ " " ^ b
 
-(* [sub] on the materialized bytes: Melange [String.sub] copies the
-   whole source per call (O(len s)), while [Bytes.sub] copies only the
-   slice — all run text extraction goes through it *)
-let sub_of sb a n = Bytes.unsafe_to_string (Bytes.sub sb a n)
+(* Native slices use byte offsets and Melange slices use UTF-16 offsets.
+   Reuse the original for the top-level scan and unformatted blocks. *)
+let sub_of source start len =
+  if start = 0 && len = String.length source then source
+  else Js.String.slice source ~start ~end_:(start + len)
 
 let plain sb a b cls : run =
   { start_off = a; end_off = b; kind = Plain
@@ -92,37 +93,29 @@ let rec seg (acc : run list) sb lo hi ~cls : run list =
   if !cur < hi then acc := plain sb !cur hi cls :: !acc;
   !acc
 
-(* Merge adjacent Plain runs that share a class (e.g. a matched literal
-   like a <2026-01-01> timestamp between plain gaps) — cosmetic only,
-   byte coverage is unchanged. *)
-let merge_plains (rs : run list) : run list =
-  match rs with
-  | [] -> []
-  | r0 :: tl ->
-      let acc, last =
-        List.fold_left
-          (fun (acc, (last : run)) (r : run) ->
-            match last.kind, r.kind with
-            | Plain, Plain
-              when last.cls = r.cls && last.end_off = r.start_off ->
-                (acc, { last with end_off = r.end_off
-                                ; text = last.text ^ r.text })
-            | _ -> (last :: acc, r))
-          ([], r0) tl
-      in
-      List.rev (last :: acc)
+(* [seg] returns runs in reverse order. Keep the right edge fixed while
+   walking left, then slice each merged span once from the original source. *)
+let merge_plains sb last rest =
+  let finish first stop =
+    if first.end_off = stop then first
+    else { first with end_off = stop; text = sub_of sb first.start_off (stop - first.start_off) }
+  in
+  let rec loop acc first stop = function
+    | left :: rest when left.kind = Plain && first.kind = Plain
+                        && left.end_off = first.start_off && left.cls = first.cls ->
+        loop acc left stop rest
+    | left :: rest -> loop (finish first stop :: acc) left left.end_off rest
+    | [] -> finish first stop :: acc
+  in
+  loop [] last last.end_off rest
 
 let runs s : run list =
-  (* one O(n) conversion up front; every slice/extraction below is
-     O(slice) on both runtimes *)
-  let sb = Bytes.of_string s in
-  merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
+  match seg [] s 0 (String.length s) ~cls:"" with
+  | ([] | [_]) as runs -> runs
+  | last :: rest -> merge_plains s last rest
 
 let literal_runs s : run list =
-  if s = "" then []
-  else
-    let sb = Bytes.of_string s in
-    [ plain sb 0 (String.length s) "" ]
+  if s = "" then [] else [ plain s 0 (String.length s) "" ]
 
 (* Reuse the editor's tokenizer. Complete constructs retain their source,
    while a selection inside a label or an emphasis span stays literal. *)

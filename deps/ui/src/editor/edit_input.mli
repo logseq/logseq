@@ -47,6 +47,7 @@ val vertical :
   ?by_paragraph:bool ->
   conduit:conduit ->
   extend:bool -> Edit_model.t -> Edit_model.dir -> Edit_model.t
+val word_segmenter : (string -> int -> int * int) option ref
 val handle :
   route:route -> conduit:conduit -> Edit_model.t -> event -> Edit_model.t
 val measure : conduit -> Edit_model.t -> frame

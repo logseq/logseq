@@ -170,8 +170,13 @@ let capture_focus_return () =
   let selection = Editor_state.selection_snapshot () in
   fun () ->
     focus_return_current ~order ~context ~editing
-    && (not (Editor_state.selection_active ())
-        || Editor_state.selection_snapshot () = selection)
+    && match Editor_state.selection_snapshot (), selection with
+       | None, _ -> true
+       | Some live, Some previous ->
+           (* The action bar can appear while the palette is open. Its
+              visibility does not change which occurrence owns focus. *)
+           { live with snapshot_action_bar = previous.snapshot_action_bar } = previous
+       | Some _, None -> false
 
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm

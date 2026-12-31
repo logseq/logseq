@@ -4,9 +4,12 @@ val index_from : string -> int -> string -> int option
 val contains : string -> string -> bool
 val contains_ci : string -> string -> bool
 val index_of : string -> string -> int option
+val flow_lines : int
+val long_multiline : string -> bool
 val index_ci : string -> string -> int option
 val starts_with : string -> string -> bool
 val ends_with : string -> string -> bool
+val starts_at_ci : string -> int -> string -> bool
 val starts_with_ci : string -> string -> bool
 val ltrim : string -> string
 val trim : string -> string
@@ -29,6 +32,7 @@ type footnote_definition = {
 val footnote_parts : string -> string * footnote_definition list
 val replace_all : string -> pat:string -> rep:string -> string
 val escape_markdown_destination : string -> string
+val is_url : string -> bool
 val markdown_link : label:string -> string -> string
 val markdown_destination : string -> int -> (string * int) option
 val strip_trailing_slashes : string -> string

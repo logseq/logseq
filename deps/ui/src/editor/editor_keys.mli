@@ -5,8 +5,6 @@ val block_edit_exclusions : string
 val ( let* ) : 'a Js.Promise.t -> ('a -> 'b Js.Promise.t) -> 'b Js.Promise.t
 val control_target : Ui_services.ev -> bool
 val insert_autopair : Edit_model.t -> string -> Edit_model.t
-val link_at_caret :
-  string -> int -> [> `Page of string | `Url of string ] option
 type vertical_outcome =
     Vertical_inside
   | Vertical_noop
@@ -18,6 +16,7 @@ val stroke_of : Ui_services.ev -> string option
 val page_menu_navigated : unit -> bool
 val page_menu_items : string -> Ui_services.el list
 val page_menu_key : Ui_services.ev -> bool
+val source_owns_shortcuts : Ui_services.el option -> bool
 val on_global_key : Ui_services.ev -> unit
 val on_normal_key : Ui_services.ev -> unit
 type vertical_phase =
@@ -57,7 +56,6 @@ val on_native_pointerup : Ui_services.ev -> unit
 val on_keydown : Ui_services.ev -> unit
 val on_paste : Ui_services.ev -> unit
 val on_click : Ui_services.ev -> unit
-val on_editor_insert : Ui_services.ev -> unit
 val on_mousedown : Ui_services.ev -> unit
 val on_file_dragover : Ui_services.ev -> unit
 val install_once : unit -> unit
