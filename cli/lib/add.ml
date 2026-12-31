@@ -187,6 +187,11 @@ let invalid_options (opts : opts) =
     nonempty opts.blocks_markdown || Option.is_some opts.blocks_file
   in
   let has_metadata = nonempty opts.tags_edn || nonempty opts.properties_edn in
+  let input_sources =
+    Vec.filter Option.is_some
+      (Vec.of_array [| opts.content; opts.blocks_markdown; opts.blocks_file |])
+  in
+  let multiple_input_sources = Vec.length input_sources > 1 in
   let invalid_target_uuid =
     match opts.target_uuid with
     | Some uuid -> not (Cli_primitive.is_uuid_string uuid)
@@ -206,6 +211,8 @@ let invalid_options (opts : opts) =
   | _, _, _ when has_blocks && has_metadata ->
       Some
         "tags and properties cannot be combined with --blocks or --blocks-file"
+  | _, _, _ when multiple_input_sources ->
+      Some "only one of --content, --blocks, or --blocks-file is allowed"
   | _ -> None
 
 module Node_crypto = struct
