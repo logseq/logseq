@@ -11556,6 +11556,17 @@ let test_remote_delete_close_converts_graph_to_local () =
           check "pending local operation rows survive conversion"
             (List.length (Sync_apply.pending_txs test_repo ()) = pending_before)))
 
+let test_remote_delete_explicit_ignores_mismatched_graph () =
+  with_remote_upload (fun _display _confirmed _server _client _sent _parent _child _c2 _c3 ->
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-2");
+      Sync_client.remote_graph_deleted test_repo "graph-1";
+      check "mismatched deletion keeps the local sync identity"
+        (Sync_util.get_graph_id test_repo = Some "graph-2");
+      check "mismatched deletion keeps the server projection"
+        (Option.is_some (Sync_state.server_conn test_repo));
+      check "mismatched deletion leaves no recovery marker"
+        (Sync_client_op.remote_deleted_graph_id test_repo = None))
+
 let test_remote_absence_probe_converts_graph_to_local () =
   with_remote_upload (fun display _confirmed _server client _sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -22939,6 +22950,8 @@ let () =
             (test_reconnect_fences_a_preparing_upload ~encrypted:false)
         ; Alcotest.test_case "remote-delete-close-converts-graph-to-local" `Quick
             test_remote_delete_close_converts_graph_to_local
+        ; Alcotest.test_case "remote-delete-explicit-ignores-mismatched-graph" `Quick
+            test_remote_delete_explicit_ignores_mismatched_graph
         ; Alcotest.test_case "remote-absence-probe-converts-graph-to-local" `Quick
             test_remote_absence_probe_converts_graph_to_local
         ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick

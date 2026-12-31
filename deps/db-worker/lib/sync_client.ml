@@ -621,9 +621,13 @@ let cancel_sync () =
    through the same idempotent path before stopping the socket; a later
    close event then has nothing left to do. *)
 let remote_graph_deleted repo graph_id =
-  Sync_state.with_graph_access (fun () ->
-      detach_deleted_remote_graph repo (Some graph_id));
-  stop_for_repo repo
+  if Sync_util.get_graph_id repo = Some graph_id then begin
+    Sync_state.with_graph_access (fun () ->
+        detach_deleted_remote_graph repo (Some graph_id));
+    stop_for_repo repo
+  end else
+    Worker_log.info "db-sync/remote-delete-mismatch"
+      [ "repo", repo; "graph-id", graph_id ]
 
 let stop () : unit Db_worker_effect.t =
   cancel_sync ();
