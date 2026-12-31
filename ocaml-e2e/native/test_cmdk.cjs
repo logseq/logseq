@@ -1031,15 +1031,15 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   // Use the same URL as the split search result, including the page UUID.
   const { uuid } = (await send('state')).page;
   const path = '#/page/' + uuid;
-  await send('navigate', { path });
+  const navigation = await send('navigate', { path });
+  await send('wait', { afterFrame: navigation.frame });
   await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
   const add = await waitFor('Contents placeholder', 5000, async () =>
     (await visible()).find(n => n.parentBlockUuid === uuid));
-  await send('click', { target: { id: add.id } });
+  const click = await send('click', { target: { id: add.id } });
+  await send('wait', { afterFrame: click.frame });
   for (const text of ['one', 'two']) {
-    await waitFor('empty editor before ' + text, 5000, async () => (await send('state')).editing?.text === '');
-    await send('type', { text });
-    await waitFor(`typed ${text}`, 5000, async () => (await send('state')).editing?.text === text);
+    await typeInEmptyRow(send, visible, text);
     await key('Return');
   }
   await key('Escape');
