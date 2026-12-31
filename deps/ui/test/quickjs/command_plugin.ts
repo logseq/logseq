@@ -245,6 +245,17 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Invalid_request'
       )
     if (!missingUserPropRejected) throw Error('missing qualified property auto-created')
+    const invalidOwnSuffixRejected = await editor
+      .upsertBlockProperty(block.uuid, ':plugin.property.command-probe/release.v2', 'nope')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Invalid_request'
+      )
+    if (!invalidOwnSuffixRejected) throw Error('invalid qualified plugin property suffix auto-created')
+    const journalPage = await editor.getBlock('00000000-0000-0000-0000-000000000113')
+    if (!journalPage?.id) throw Error('missing journal page fixture')
+    await editor.upsertBlockProperty(page.uuid, ':block/alias', [journalPage.id], { entityId: true })
+    await editor.upsertBlockProperty(page.uuid, ':block/alias', [], { reset: true })
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })

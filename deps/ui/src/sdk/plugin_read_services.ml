@@ -432,6 +432,9 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                 if String.starts_with ~prefix ident then
                   String.sub ident plen (String.length ident - plen)
                 else property_ref_value key in
+              (match property_key local_name with
+               | Ok _ -> ()
+               | Error error -> stop error);
               Some (Wire.Array [Wire.kw "upsert-property";
                 Wire.Array [Wire.kw ident;
                   Wire.Map [Wire.kw "logseq.property/type", Wire.kw property_type;
@@ -690,7 +693,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword ("node" | "date" | "asset")), Number_value n
+              | Some (Wire.Keyword ("node" | "date" | "asset" | "page")), Number_value n
                   when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
                     Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
