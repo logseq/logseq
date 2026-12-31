@@ -16,8 +16,9 @@ type sibling_direction = Previous_sibling | Next_sibling
 type insertion_position = First_child | Last_child | Before | After
 type insert_options
 type property_key
+type property_ref
 type property_value = Text_value of string | Number_value of float | Checkbox_value of bool
-type property_patch = (property_key * property_value option) list
+type property_patch = (property_ref * property_value option) list
 type property_set
 type batch_block
 type page_edge = Prepend | Append
@@ -42,7 +43,7 @@ type mutation =
   | Delete_property of property_key
   | Assign_property of {
       target : identity;
-      key : property_key;
+      key : property_ref;
       values : property_value list;
       reset : bool;
       entity_id : bool;
@@ -53,8 +54,8 @@ type mutation =
   | Insert_batch_blocks of identity * batch_block list * insertion_position
   | Insert_page_block of identity * string * page_edge * property_set
   | Update_block of identity * string * property_patch
-  | Upsert_block_property of identity * property_key * property_value
-  | Remove_block_property of identity * property_key
+  | Upsert_block_property of identity * property_ref * property_value
+  | Remove_block_property of identity * property_ref
   | Remove_block of identity
   | Move_block of identity * identity * move_position
   | Create_page of string * string option
@@ -319,8 +320,10 @@ val custom_uuid : insert_options -> string option
 val auto_ordered_list : insert_options -> bool
 val property_key : string -> (property_key, error) result
 val property_key_value : property_key -> string
+val property_ref : string -> (property_ref, error) result
+val property_ref_value : property_ref -> string
 val property_set : Json.t -> (property_set, error) result
-val property_set_entries : property_set -> (property_key * property_value) list
+val property_set_entries : property_set -> (property_ref * property_value) list
 val batch_blocks : Json.t -> (batch_block list, error) result
 val batch_options : Json.t -> (insertion_position, error) result
 val batch_content : batch_block -> string

@@ -120,6 +120,14 @@ let run path =
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/url";
        Wire.kw "logseq.property/type", Wire.kw "url";
        Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
+    special_page "portable user note" "118" "logseq.class/Property"
+      [Wire.kw "db/ident", Wire.kw "user.property/portable-note";
+       Wire.kw "logseq.property/type", Wire.kw "string";
+       Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
+    special_page "other plugin secret" "119" "logseq.class/Property"
+      [Wire.kw "db/ident", Wire.kw "plugin.property.other-plugin/secret";
+       Wire.kw "logseq.property/type", Wire.kw "string";
+       Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
     Wire.Map [Wire.kw "block/uuid", Wire.Uuid "00000000-0000-0000-0000-000000000115";
       Wire.kw "block/title", Wire.String "https://example.com";
       Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1;
