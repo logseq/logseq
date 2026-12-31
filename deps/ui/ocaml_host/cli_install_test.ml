@@ -149,9 +149,30 @@ let test_missing_bundle_and_write_failure () =
       assert (install ~platform:Macos { home = None; cli_dir } = `Write_failed "~/.local/bin/logseq");
       assert (install ~platform:Macos { home = Some ""; cli_dir } = `Write_failed "~/.local/bin/logseq"))
 
+let test_app_translocation_guard () =
+  with_temp_dir (fun root ->
+      let home = make_home root in
+      let transient =
+        Filename.concat root
+          "AppTranslocation/not-a-uuid/d/nested/AppTranslocation/aBcDeFaB-cDeF-4AbC-8dEf-AbCdEfAbCdEf/d"
+      in
+      let cli_dir = make_bundle transient () in
+      assert (install ~platform:Macos { home = Some home; cli_dir } = `App_translocated);
+      assert (names home = []);
+      let lookalike =
+        Filename.concat root
+          "Stable/AppTranslocation/11111111-2222-4333-8444-55555555555/d"
+      in
+      let cli_dir = make_bundle lookalike () in
+      assert (install ~platform:Macos { home = Some home; cli_dir } = `Installed "~/.local/bin/logseq");
+      let target = launcher_path Macos ~home in
+      assert (names (Filename.dirname target) = [ "logseq" ]);
+      assert (read_file target = launcher_contents Macos ~entry:(Unix.realpath (Filename.concat cli_dir "logseq-cli.js"))))
+
 let () =
   test_install_repeat_and_execute ();
   test_platforms_and_windows_wrapper ();
   test_existing_paths_are_never_replaced ();
   test_missing_bundle_and_write_failure ();
+  test_app_translocation_guard ();
   print_endline "cli_install_test: all cases passed"

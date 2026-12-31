@@ -7,6 +7,7 @@ type environment = { home : string option; cli_dir : string }
 type outcome =
   [ `Installed of string
   | `Bundle_missing
+  | `App_translocated
   | `Conflict of string
   | `Write_failed of string ]
 

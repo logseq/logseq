@@ -99,6 +99,7 @@ type cli_platform = Macos | Linux | Windows
 type cli_install_result =
   [ `Installed of string
   | `Bundle_missing
+  | `App_translocated
   | `Conflict of string
   | `Write_failed of string ]
 
@@ -318,6 +319,9 @@ let advanced_pane ctx =
              | `Bundle_missing ->
                  set_feedback Cli_error
                    (T.t "settings.advanced/install-cli-bundle-error")
+             | `App_translocated ->
+                 set_feedback Cli_error
+                   (T.t "settings.advanced/install-cli-translocated-error")
              | `Conflict path ->
                  set_feedback Cli_error
                    (T.tf "settings.advanced/install-cli-conflict-error" [ path ])
