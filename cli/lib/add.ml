@@ -242,7 +242,10 @@ let read_blocks (opts : opts) args =
   | Some text, _, _ -> Ok (Vec.empty, Some text)
   | None, Some path, _ -> (
       try Ok (Vec.empty, Some (read_file path))
-      with exn -> Error (Error.make Error.Invalid_blocks (path ^ ": " ^ Printexc.to_string exn)))
+      with Cli_unix.Cli_unix_error (_, _, detail) ->
+        Error
+          (Error.make Error.Invalid_blocks
+             ("cannot read blocks file \"" ^ path ^ "\": " ^ detail)))
   | None, None, Some content when content <> "" ->
       Ok (Vec.singleton (Block.make ~title:content ()), None)
   | None, None, _ when not (Vec.is_empty args) ->
