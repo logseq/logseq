@@ -98,12 +98,12 @@ let assert_expanded_parent env parent child =
 
 let indent_into_collapsed_block_while_editing env =
   let* () =
-    new_collapsed_parent_and_sibling env "collapsed parent" "hidden child"
+    new_collapsed_parent_and_sibling env (Const.text "collapsed parent") (Const.text "hidden child")
       "indent me"
   in
   let* () = B.jump_to_block env "indent me" in
   let* () = K.tab env in
-  let* _ = assert_expanded_parent env "collapsed parent" "hidden child" in
+  let* _ = assert_expanded_parent env (Const.text "collapsed parent") (Const.text "hidden child") in
   let* _ =
     Assert.is_visible env
       ".ls-block[data-level='1'] .editor-wrapper textarea"
@@ -394,10 +394,16 @@ let rec repeat n f =
 
 (* --- shared scenarios ---------------------------------------------------- *)
 
+let b1 = Const.name "b1"
+let b2 = Const.name "b2"
+let b3 = Const.name "b3"
+let b4 = Const.name "b4"
+let b5 = Const.name "b5"
+
 let create_test_page_and_insert_blocks env =
   let* n = wait_page_tree_block_count env 1 in
   Fest.deep_equal n 1 Fest.expect;
-  let* () = B.new_blocks env [ "first block"; "second block" ] in
+  let* () = B.new_blocks env [ (Const.name "first block"); (Const.name "second block") ] in
   let* () = Util.exit_edit env in
   let* n = wait_page_tree_block_count env 2 in
   Fest.deep_equal n 2 Fest.expect;
@@ -431,65 +437,65 @@ let indent_and_outdent env =
     in
     go 3
   in
-  let* () = B.new_blocks env [ "b1"; "b2" ] in
+  let* () = B.new_blocks env [ b1; b2 ] in
   let* () = B.indent env in
   let* () = B.outdent env in
   (* indent a block with its children *)
-  let* () = B.new_block env "b3" in
+  let* () = B.new_block env b3 in
   let* () = B.indent env in
-  let* () = arrow_up_to "b2" in
+  let* () = arrow_up_to b2 in
   let* () = B.indent env in
   let* () = Util.exit_edit env in
-  let* x1 = block_text_position env "b1" in
-  let* x2 = block_text_position env "b2" in
-  let* x3 = block_text_position env "b3" in
+  let* x1 = block_text_position env b1 in
+  let* x2 = block_text_position env b2 in
+  let* x3 = block_text_position env b3 in
   Fest.deep_equal (x1 < x2 && x2 < x3) true Fest.expect;
   (* unindent a block with its children *)
   let* () = B.open_last_block env in
-  let* () = B.new_blocks env [ "b4"; "b5" ] in
+  let* () = B.new_blocks env [ b4; b5 ] in
   let* () = B.indent env in
-  let* () = arrow_up_to "b4" in
+  let* () = arrow_up_to b4 in
   let* () = B.outdent env in
   let* () = Util.exit_edit env in
-  let* x2 = block_text_position env "b2" in
-  let* x3 = block_text_position env "b3" in
-  let* x4 = block_text_position env "b4" in
-  let* x5 = block_text_position env "b5" in
+  let* x2 = block_text_position env b2 in
+  let* x3 = block_text_position env b3 in
+  let* x4 = block_text_position env b4 in
+  let* x5 = block_text_position env b5 in
   Fest.deep_equal (x2 = x4 && x3 = x5 && x2 < x3) true Fest.expect;
   Js.Promise.resolve ()
 
 let indent_outdent_embed_page env =
-  let* () = Page.new_page env "Page embed" in
-  let* () = B.new_blocks env [ "b1"; "b2" ] in
-  let* () = Page.new_page env "Page testing" in
-  let* () = B.new_blocks env [ "b3"; "" ] in
+  let* () = Page.new_page env (Const.name "Page embed") in
+  let* () = B.new_blocks env [ b1; b2 ] in
+  let* () = Page.new_page env (Const.name "Page testing") in
+  let* () = B.new_blocks env [ b3; "" ] in
   let* () = Util.input_command env "Node embed" in
-  let* () = Util.press_seq env ~delay:60. "Page embed" in
+  let* () = Util.press_seq env ~delay:60. (Const.name "Page embed") in
   let* _ =
     Pw.wait_for env "#ac-0.menu-link:has-text('Page embed')"
   in
   let* () = K.press env ~delay:60. "Enter" in
   let* () = Util.exit_edit env in
-  let* () = B.new_blocks env [ "b4" ] in
+  let* () = B.new_blocks env [ b4 ] in
   let* () = B.outdent env in
   let* () = B.indent env in
   let* () = Util.exit_edit env in
-  let* x2 = block_text_position env "b2" in
-  let* x3 = block_text_position env "b3" in
-  let* x4 = block_text_position env "b4" in
+  let* x2 = block_text_position env b2 in
+  let* x3 = block_text_position env b3 in
+  let* x4 = block_text_position env b4 in
   Fest.deep_equal (x2 = x4) true Fest.expect;
   Fest.deep_equal (x3 < x2) true Fest.expect;
   Js.Promise.resolve ()
 
 let move_up_down env =
-  let* () = B.new_blocks env [ "b1"; "b2"; "b3"; "b4" ] in
+  let* () = B.new_blocks env [ b1; b2; b3; b4 ] in
   let* () = Util.repeat_keyboard env 2 "Shift+ArrowUp" in
   let* contents =
-    Util.wait_page_blocks_contents env [ "b1"; "b2"; "b3"; "b4" ]
+    Util.wait_page_blocks_contents env [ b1; b2; b3; b4 ]
   in
   Fest.deep_equal
     (Array.to_list contents)
-    [ "b1"; "b2"; "b3"; "b4" ] Fest.expect;
+    [ b1; b2; b3; b4 ] Fest.expect;
   let chord dir =
     (if Config.mac then "Meta" else "Alt") ^ "+Shift+Arrow" ^ dir
   in
@@ -501,7 +507,7 @@ let move_up_down env =
     if Array.to_list contents = expected || tries <= 0 then
       Js.Promise.resolve contents
     else begin
-      let* () = Pw.click env ".ls-block :text('b4')" in
+      let* () = Pw.click env (Printf.sprintf ".ls-block :text('%s')" b4) in
       let* () = Util.repeat_keyboard env 2 "Shift+ArrowUp" in
       let* () = K.press env (chord dir) in
       let* () = Util.wait_timeout env 300. in
@@ -515,10 +521,10 @@ let move_up_down env =
   let* () =
     K.press env (chord "Up")
   in
-  let* contents = press_until [ "b3"; "b4"; "b1"; "b2" ] "Up" 3 in
+  let* contents = press_until [ b3; b4; b1; b2 ] "Up" 3 in
   Fest.deep_equal
     (Array.to_list contents)
-    [ "b3"; "b4"; "b1"; "b2" ] Fest.expect;
+    [ b3; b4; b1; b2 ] Fest.expect;
   let* () =
     K.press env (chord "Down")
   in
@@ -526,45 +532,45 @@ let move_up_down env =
   let* () =
     K.press env (chord "Down")
   in
-  let* contents = press_until [ "b1"; "b2"; "b3"; "b4" ] "Down" 3 in
+  let* contents = press_until [ b1; b2; b3; b4 ] "Down" 3 in
   Fest.deep_equal
     (Array.to_list contents)
-    [ "b1"; "b2"; "b3"; "b4" ] Fest.expect;
+    [ b1; b2; b3; b4 ] Fest.expect;
   Js.Promise.resolve ()
 
 let delete_blocks_scenario env =
-  let* () = B.new_blocks env [ "b1"; "b2"; "b3"; "b4" ] in
+  let* () = B.new_blocks env [ b1; b2; b3; b4 ] in
   let* () = B.delete_blocks env in
-  let* _ = Util.wait_edit_content env "b3" in
+  let* _ = Util.wait_edit_content env b3 in
   let* () = Util.repeat_keyboard env 2 "Shift+ArrowUp" in
   let* () = B.delete_blocks env in
-  let* _ = Util.wait_edit_content env "b1" in
+  let* _ = Util.wait_edit_content env b1 in
   let* n = Util.page_blocks_count env in
   Fest.deep_equal n 1 Fest.expect;
   Js.Promise.resolve ()
 
 let delete_end env =
-  let* () = B.new_blocks env [ "b1"; "b2"; "b3" ] in
+  let* () = B.new_blocks env [ b1; b2; b3 ] in
   let* () = K.arrow_up env in
   (* ArrowUp is delivered to whatever element had focus; under load the
      focus move to b2's editor lags the keypress and Delete lands on a
      detached element. Wait until the focused editor actually shows b2
      before pressing Delete. *)
-  let* _ = Util.wait_edit_content env "b2" in
+  let* _ = Util.wait_edit_content env b2 in
   let* () = K.delete env in
-  let* _ = Util.wait_edit_content env "b2b3" in
+  let* _ = Util.wait_edit_content env (b2 ^ b3) in
   let* n = Util.page_blocks_count env in
   Fest.deep_equal n 2 Fest.expect;
   Js.Promise.resolve ()
 
 let delete_test_with_children env =
-  let* () = B.new_blocks env [ "b1"; "b2"; "b3"; "b4" ] in
+  let* () = B.new_blocks env [ b1; b2; b3; b4 ] in
   let* () = B.indent env in
   let* () = K.arrow_up env in
   let* () = B.indent env in
   let* () = K.arrow_up env in
   let* () = B.delete_blocks env in
-  let* _ = Util.wait_edit_content env "b1" in
+  let* _ = Util.wait_edit_content env b1 in
   let* n = Util.page_blocks_count env in
   Fest.deep_equal n 1 Fest.expect;
   Js.Promise.resolve ()
@@ -601,7 +607,7 @@ let () =
     "focused-root-block-cannot-indent-or-move-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ "focused-root"; "focused-child" ] in
+    let* () = B.new_blocks env [ "focused-root"; (Const.text "focused-child") ] in
     (* ArrowUp can be swallowed under load — then editing stays on the
        child, root_id captures the child's uuid, and every downstream
        step self-consistently zooms/verifies the WRONG block. Press
@@ -1107,10 +1113,10 @@ let () =
   Fest.Promise.test "child-guide-toggles-descendants-only" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ "Parent"; "Child A" ] in
+    let* () = B.new_blocks env [ (Const.name "Parent"); (Const.name "Child A") ] in
     let* () = B.indent env in
-    let* () = B.new_block env "Child B" in
-    let* () = B.new_block env "Grandchild" in
+    let* () = B.new_block env (Const.name "Child B") in
+    let* () = B.new_block env (Const.name "Grandchild") in
     let* () = B.indent env in
     let* () = Util.exit_edit env in
     let* (uuid : string) =
@@ -1131,19 +1137,19 @@ let () =
     |} in
     Fest.deep_equal highlighted true Fest.expect;
     let* () = Pw.click_l bottom in
-    let* _ = Assert.is_hidden env (block_q "Grandchild") in
-    let* _ = Assert.is_visible env (block_q "Child A") in
-    let* _ = Assert.is_visible env (block_q "Child B") in
-    let* () = Pw.hover_l (Pw.q env (block_q "Child A")) in
+    let* _ = Assert.is_hidden env (block_q (Const.name "Grandchild")) in
+    let* _ = Assert.is_visible env (block_q (Const.name "Child A")) in
+    let* _ = Assert.is_visible env (block_q (Const.name "Child B")) in
+    let* () = Pw.hover_l (Pw.q env (block_q (Const.name "Child A"))) in
     let* (cleared : bool) = Pw.eval_js env {|
       [...document.querySelectorAll('.block-children-left-border')].every(
         el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)')
     |} in
     Fest.deep_equal cleared true Fest.expect;
     let* () = Pw.click_l top in
-    let* _ = Assert.is_visible env (block_q "Grandchild") in
-    let* () = collapse_block_by_arrow env "Parent" in
-    let* _ = Assert.is_hidden env (block_q "Child A") in
+    let* _ = Assert.is_visible env (block_q (Const.name "Grandchild")) in
+    let* () = collapse_block_by_arrow env (Const.name "Parent") in
+    let* _ = Assert.is_hidden env (block_q (Const.name "Child A")) in
     Fixtures.validate_graph env)
 
 let () =
@@ -1176,7 +1182,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      new_collapsed_parent_and_sibling env "collapsed parent" "hidden child"
+      new_collapsed_parent_and_sibling env (Const.text "collapsed parent") (Const.text "hidden child")
         "select me"
     in
     let* () = B.jump_to_block env "select me" in
@@ -1184,7 +1190,7 @@ let () =
     let* _ = Assert.selected_block_text env "select me" in
     let* () = K.tab env in
     let* _ =
-      assert_expanded_parent env "collapsed parent" "hidden child"
+      assert_expanded_parent env (Const.text "collapsed parent") (Const.text "hidden child")
     in
     let* _ =
       Assert.is_visible env
@@ -1198,17 +1204,17 @@ let () =
     "enter-then-tab-on-collapsed-block-expands-it-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ "collapsed parent"; "hidden child" ] in
+    let* () = B.new_blocks env [ (Const.text "collapsed parent"); (Const.text "hidden child") ] in
     let* () = B.indent env in
     let* () = Util.exit_edit env in
-    let* () = collapse_block_by_arrow env "collapsed parent" in
-    let* () = B.jump_to_block env "collapsed parent" in
+    let* () = collapse_block_by_arrow env (Const.text "collapsed parent") in
+    let* () = B.jump_to_block env (Const.text "collapsed parent") in
     let* () = Util.move_cursor_to_end env in
     let* () = Keyboard.enter_in_editor env in
     let* () = K.tab env in
     let* () = Keyboard.type_in_editor env "new child" in
     let* _ =
-      assert_expanded_parent env "collapsed parent" "hidden child"
+      assert_expanded_parent env (Const.text "collapsed parent") (Const.text "hidden child")
     in
     let* _ =
       Assert.is_visible env
@@ -1349,13 +1355,13 @@ let () =
   Fest.Promise.test "delete-concat-test-2-blocks" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ ""; "b2" ] in
+    let* () = B.new_blocks env [ ""; b2 ] in
     let* () = B.indent env in
     let* () = arrow_up_to_empty env in
-    let* () = delete_merge_wait env "b2" in
+    let* () = delete_merge_wait env b2 in
     let* () = Util.exit_edit env in
     let* contents = Util.get_page_blocks_contents env in
-    Fest.deep_equal (Array.to_list contents) [ "b2" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ b2 ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
@@ -1363,13 +1369,13 @@ let () =
   Fest.Promise.test "delete-concat-test-3-blocks" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ ""; "b2"; "b3" ] in
+    let* () = B.new_blocks env [ ""; b2; b3 ] in
     let* () = B.indent env in
     let* () = arrow_up_to_empty env in
-    let* () = delete_merge_wait env "b2" in
+    let* () = delete_merge_wait env b2 in
     let* () = Util.exit_edit env in
     let* contents = Util.get_page_blocks_contents env in
-    Fest.deep_equal (Array.to_list contents) [ "b2"; "b3" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ b2; b3 ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
@@ -1377,7 +1383,7 @@ let () =
   Fest.Promise.test "delete-concat-test-with-children" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ ""; "b2"; "b3" ] in
+    let* () = B.new_blocks env [ ""; b2; b3 ] in
     let* () = B.indent env in
     let* () = K.arrow_up env in
     let* () = B.indent env in
@@ -1393,17 +1399,17 @@ let () =
   Fest.Promise.test "delete-concat-test-with-tag" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_blocks env [ ""; "b2" ] in
+    let* () = B.new_blocks env [ ""; b2 ] in
     let* () = B.indent env in
     let* () = Util.set_tag env "tag1" in
     let* () = arrow_up_to_empty env in
-    let* () = delete_merge_wait env "b2" in
+    let* () = delete_merge_wait env b2 in
     let* () = Util.exit_edit env in
     let* _ =
       Assert.is_visible env ".ls-block a.tag:has-text('tag1')"
     in
     let* contents = Util.get_page_blocks_contents env in
-    Fest.deep_equal (Array.to_list contents) [ "b2" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ b2 ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
@@ -1412,10 +1418,10 @@ let () =
     "backspace-empty-first-child-keeps-empty-parent-subtree-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "backspace empty first child" in
+    let* () = Page.new_page env (Const.name "backspace empty first child") in
     let* page_obj =
       Api.ls_api_call env "editor.getBlock"
-        [| Json.string "backspace empty first child" |]
+        [| Json.string (Const.name "backspace empty first child") |]
     in
     let page_uuid = Option.get (Api.get_string page_obj "uuid") in
     let children =
@@ -1512,10 +1518,10 @@ let () =
     "consecutive-backspace-does-not-restore-deleted-blocks-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "consecutive backspace deletion" in
+    let* () = Page.new_page env (Const.name "consecutive backspace deletion") in
     let* page_obj =
       Api.ls_api_call env "editor.getBlock"
-        [| Json.string "consecutive backspace deletion" |]
+        [| Json.string (Const.name "consecutive backspace deletion") |]
     in
     let page_uuid = Option.get (Api.get_string page_obj "uuid") in
     let* blocks =
@@ -1573,7 +1579,7 @@ let () =
     "held-backspace-does-not-duplicate-merged-content-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "held backspace merge" in
+    let* () = Page.new_page env (Const.name "held backspace merge") in
     let* () =
       B.new_blocks env [ "Foo"; ""; "Foo"; ""; "Foo"; "" ]
     in
@@ -1612,7 +1618,7 @@ let () =
     "boundary-delete-and-backspace-merge-contract-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let page_name = "boundary edit history" in
+    let page_name = Const.name "boundary edit history" in
     let* () = Page.new_page env page_name in
     let* page_obj =
       Api.ls_api_call env "editor.getBlock" [| Json.string page_name |]
@@ -1707,7 +1713,7 @@ let () =
   Fest.Promise.test "drag-selects-rendered-text-or-blocks-from-margin" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let first = "A😀中文 selection" and last = "last row" in
+    let first = Unicode_samples.app_selection and last = "last row" in
     let* () = B.new_blocks env [first; "middle row"; last] in
     let* () = Util.exit_edit env in
     let box selector =
@@ -1782,20 +1788,20 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let* _ = Page.get_page_name env in
     let initial =
-      [ t "drag first" []; t "drag second" []; t "drag third" [] ]
+      [ t (Const.text "drag first") []; t (Const.text "drag second") []; t (Const.text "drag third") [] ]
     in
     let reordered =
-      [ t "drag third" []; t "drag first" []; t "drag second" [] ]
+      [ t (Const.text "drag third") []; t (Const.text "drag first") []; t (Const.text "drag second") [] ]
     in
     let* () =
-      B.new_blocks env [ "drag first"; "drag second"; "drag third" ]
+      B.new_blocks env [ (Const.text "drag first"); (Const.text "drag second"); (Const.text "drag third") ]
     in
     let* () = Util.exit_edit env in
     let* () = wait_for_content_tree env initial in
     (* a drop can miss the before-zone under load; the same drag is
        idempotent so retry until the tree reflects it *)
     let rec drag_until tries =
-      let* () = drag_block env "drag third" "drag first" "before" in
+      let* () = drag_block env (Const.text "drag third") (Const.text "drag first") "before" in
       let* ok = content_tree_matches env reordered in
       if ok then Js.Promise.resolve ()
       else if tries <= 1 then wait_for_content_tree env reordered
@@ -1828,29 +1834,29 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let initial =
-      [ t "drag parent" [];
-        t "drag child candidate" [];
-        t "drag tail" [] ]
+      [ t (Const.text "drag parent") [];
+        t (Const.text "drag child candidate") [];
+        t (Const.text "drag tail") [] ]
     in
     let indented =
-      [ t "drag parent" [ t "drag child candidate" [] ]; t "drag tail" [] ]
+      [ t (Const.text "drag parent") [ t (Const.text "drag child candidate") [] ]; t (Const.text "drag tail") [] ]
     in
     let outdented =
-      [ t "drag parent" [];
-        t "drag tail" [];
-        t "drag child candidate" [] ]
+      [ t (Const.text "drag parent") [];
+        t (Const.text "drag tail") [];
+        t (Const.text "drag child candidate") [] ]
     in
     let* () =
-      B.new_blocks env [ "drag parent"; "drag child candidate"; "drag tail" ]
+      B.new_blocks env [ (Const.text "drag parent"); (Const.text "drag child candidate"); (Const.text "drag tail") ]
     in
     let* () = Util.exit_edit env in
     let* () = wait_for_content_tree env initial in
     let* () =
-      drag_block env "drag child candidate" "drag parent" "inside"
+      drag_block env (Const.text "drag child candidate") (Const.text "drag parent") "inside"
     in
     let* () = wait_for_content_tree env indented in
     let* () =
-      drag_block env "drag child candidate" "drag tail" "after"
+      drag_block env (Const.text "drag child candidate") (Const.text "drag tail") "after"
     in
     let* () = wait_for_content_tree env outdented in
     Fixtures.validate_graph env)
@@ -1861,12 +1867,12 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* page_name = Page.get_page_name env in
-    let* () = B.new_blocks env [ "cycle parent"; "cycle child" ] in
+    let* () = B.new_blocks env [ (Const.text "cycle parent"); (Const.text "cycle child") ] in
     let* () = B.indent env in
     let* () = Util.exit_edit env in
     let* tree = block_tree env page_name in
     let before = content_tree tree in
-    let* () = drag_block env "cycle parent" "cycle child" "inside" in
+    let* () = drag_block env (Const.text "cycle parent") (Const.text "cycle child") "inside" in
     let* tree = block_tree env page_name in
     Fest.deep_equal (trees_equal (content_tree tree) before) true Fest.expect;
     Fixtures.validate_graph env)
@@ -1876,27 +1882,27 @@ let () =
   Fest.Promise.test "undo-history-is-scoped-to-current-graph-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let graph_a = "undo-a-" ^ Util.random_uuid () in
-    let graph_b = "undo-b-" ^ Util.random_uuid () in
+    let graph_a = Const.name ("undo-a-" ^ Util.random_uuid ()) in
+    let graph_b = Const.name ("undo-b-" ^ Util.random_uuid ()) in
     let* _ = Graph.new_graph env graph_a ~enable_sync:false () in
-    let* () = Page.new_page env "undo graph a page" in
-    let* () = B.new_block env "graph a history" in
+    let* () = Page.new_page env (Const.name "undo graph a page") in
+    let* () = B.new_block env (Const.text "graph a history") in
     let* (graph_a_block_id : string Js.Nullable.t) =
       current_editing_block_id env
     in
     let graph_a_block_id = Option.get (Js.Nullable.toOption graph_a_block_id) in
     let* () =
-      wait_for_block_content env graph_a_block_id "graph a history"
+      wait_for_block_content env graph_a_block_id (Const.text "graph a history")
     in
     let* _ = Graph.new_graph env graph_b ~enable_sync:false () in
-    let* () = Page.new_page env "undo graph b page" in
-    let* () = B.new_block env "graph b history" in
+    let* () = Page.new_page env (Const.name "undo graph b page") in
+    let* () = B.new_block env (Const.text "graph b history") in
     let* (graph_b_block_id : string Js.Nullable.t) =
       current_editing_block_id env
     in
     let graph_b_block_id = Option.get (Js.Nullable.toOption graph_b_block_id) in
     let* () =
-      wait_for_block_content env graph_b_block_id "graph b history"
+      wait_for_block_content env graph_b_block_id (Const.text "graph b history")
     in
     let* () = B.undo env in
     let* () = wait_for_block_content env graph_b_block_id "" in
@@ -1905,6 +1911,6 @@ let () =
         ~need_input_password:false
     in
     let* () =
-      wait_for_block_content env graph_a_block_id "graph a history"
+      wait_for_block_content env graph_a_block_id (Const.text "graph a history")
     in
     Fixtures.validate_graph env)

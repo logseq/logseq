@@ -184,7 +184,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let property_name = "property-value-lifecycle" in
-    let target_title = "property value target" in
+    let target_title = Const.name "property value target" in
     let* owner_page = Ls_page.get_page_name env in
     let* () = Block.new_block env target_title in
     let* () = Util.input_command env "Add property" in
@@ -291,7 +291,7 @@ let () =
     Fixtures.with_page_open (fun env ->
       let* _ = E2e_assert.graph_loaded env in
       let* () = Fixtures.new_logseq_page env in
-      let* () = Block.new_blocks env [ "picker target" ] in
+      let* () = Block.new_blocks env [ (Const.text "picker target") ] in
       let* () =
         Keyboard.press env
           (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")

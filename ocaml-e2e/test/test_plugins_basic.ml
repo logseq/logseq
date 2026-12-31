@@ -59,22 +59,22 @@ let () =
   Fest.Promise.test "editor-apis-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "test-block-apis" in
+    let* () = Page.new_page env (Const.name "test-block-apis") in
     let* _ =
-      call env "ui.showMsg" [| s "hello world"; s "info" |]
+      call env "ui.showMsg" [| s (Const.text "hello world"); s "info" |]
     in
     let* ret =
       call env "editor.appendBlockInPage"
-        [| s "test-block-apis"; s "append-block-in-page-0" |]
+        [| s (Const.name "test-block-apis"); s (Const.text "append-block-in-page-0") |]
     in
     let* ret1 =
       call env "editor.appendBlockInPage"
-        [| s "append-block-in-current-page-0" |]
+        [| s (Const.text "append-block-in-current-page-0") |]
     in
     let* uuid = assert_api_ls_block env ret in
     let* _ = assert_api_ls_block env ret1 in
     let* inserted =
-      call env "editor.insertBlock" [| s uuid; s "insert-0" |]
+      call env "editor.insertBlock" [| s uuid; s (Const.text "insert-0") |]
     in
     let* _ = assert_api_ls_block env inserted in
     let* _ =
@@ -93,25 +93,25 @@ let () =
   Fest.Promise.test "append-block-in-page-stays-at-page-root-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "test-append-block-root" in
-    let* page = call env "editor.getPage" [| s "test-append-block-root" |] in
+    let* () = Page.new_page env (Const.name "test-append-block-root") in
+    let* page = call env "editor.getPage" [| s (Const.name "test-append-block-root") |] in
     let* root =
       call env "editor.appendBlockInPage"
-        [| s "test-append-block-root"; s "root" |]
+        [| s (Const.name "test-append-block-root"); s "root" |]
     in
     let* nested =
       call env "editor.insertBlock"
-        [| s (uuid_of root); s "nested-1";
+        [| s (uuid_of root); s (Const.text "nested-1");
            o [ ("sibling", b false) ] |]
     in
     let* _ =
       call env "editor.insertBlock"
-        [| s (uuid_of nested); s "nested-2";
+        [| s (uuid_of nested); s (Const.text "nested-2");
            o [ ("sibling", b true) ] |]
     in
     let* appended =
       call env "editor.appendBlockInPage"
-        [| s "test-append-block-root"; s "appended" |]
+        [| s (Const.name "test-append-block-root"); s "appended" |]
     in
     let* appended_block =
       call env "editor.getBlock" [| s (uuid_of appended) |]
@@ -128,10 +128,10 @@ let () =
   Fest.Promise.test "block-properties-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Page.new_page env "test-block-properties-apis" in
+    let* () = Page.new_page env (Const.name "test-block-properties-apis") in
     let* ret =
       call env "editor.appendBlockInPage"
-        [| s "test-block-properties-apis";
+        [| s (Const.name "test-block-properties-apis");
            s "block-in-page-0";
            o [ ("properties", o [ ("new-p1", n 1.) ]) ] |]
     in
@@ -144,7 +144,7 @@ let () =
     in
     let* props2 =
       call env "editor.getPageProperties"
-        [| s "test-block-properties-apis" |]
+        [| s (Const.name "test-block-properties-apis") |]
     in
     let* _ = Pw.wait_for env ".property-k:text('new-p1')" in
     Fest.deep_equal (get_i prop1 "value") (Some 1) Fest.expect;
@@ -326,7 +326,7 @@ let () =
   Fest.Promise.test "insert-block-with-properties" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let page = "insert-block-properties-test" in
+    let page = Const.name "insert-block-properties-test" in
     let* () = Page.new_page env page in
     let* b1 =
       call env "editor.insertBlock"
@@ -342,7 +342,7 @@ let () =
                      ("x5", o [ ("foo", s "bar") ]);
                      ("x6", s "Page x");
                      ("x7", a [| s "Page y"; s "Page z" |]);
-                     ("x8", s "some content") ] );
+                     ("x8", s (Const.text "some content")) ] );
                ( "schema",
                  o
                    [ ("x6", o [ ("type", s "page") ]);
@@ -392,7 +392,7 @@ let () =
     Fest.deep_equal (Array.to_list names) [ "page y"; "page z" ] Fest.expect;
     let* x8_block = get_block_of (Option.get (prop_ref "x8")) in
     Fest.deep_equal
-      (get_s x8_block "title") (Some "some content") Fest.expect;
+      (get_s x8_block "title") (Some (Const.text "some content")) Fest.expect;
     Fest.deep_equal
       (Option.is_some (get x8_block "page"))
       true Fest.expect;
@@ -402,7 +402,7 @@ let () =
   Fest.Promise.test "update-block-with-properties" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let page = "update-block-properties-test" in
+    let page = Const.name "update-block-properties-test" in
     let* () = Page.new_page env page in
     let* block =
       call env "editor.insertBlock" [| s page; s "b1" |]
@@ -411,7 +411,7 @@ let () =
     let* _ =
       call env "editor.updateBlock"
         [| s block_uuid;
-           s "b1-new-content";
+           s (Const.text "b1-new-content");
            o
              [ ( "properties",
                  o
@@ -422,7 +422,7 @@ let () =
                      ("y5", o [ ("foo", s "bar") ]);
                      ("y6", s "Page x");
                      ("y7", a [| s "Page y"; s "Page z" |]);
-                     ("y8", s "some content") ] );
+                     ("y8", s (Const.text "some content")) ] );
                ( "schema",
                  o
                    [ ("y6", o [ ("type", s "page") ]);
@@ -501,7 +501,7 @@ let () =
         [| n (float_of_int (Option.get (in_id "y8"))) |]
     in
     Fest.deep_equal
-      (get_s y8_block "title") (Some "some content") Fest.expect;
+      (get_s y8_block "title") (Some (Const.text "some content")) Fest.expect;
     Fest.deep_equal
       (Option.is_some (get y8_block "page"))
       true Fest.expect;
@@ -601,8 +601,8 @@ let () =
   Fest.Promise.test "create-page-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* result = call env "editor.createPage" [| s "Test page 1" |] in
-    Fest.deep_equal (get_s result "title") (Some "Test page 1") Fest.expect;
+    let* result = call env "editor.createPage" [| s (Const.name "Test page 1") |] in
+    Fest.deep_equal (get_s result "title") (Some (Const.name "Test page 1")) Fest.expect;
     let first_tag =
       match get_list result "tags" with
       | Some arr -> arr.(0)
@@ -614,7 +614,7 @@ let () =
     (* create page with properties *)
     let* result =
       call env "editor.createPage"
-        [| s "Test page 2";
+        [| s (Const.name "Test page 2");
            o
              [ ("px1", s "test");
                ("px2", n 1.);
@@ -626,8 +626,8 @@ let () =
                    [ ("px3", o [ ("type", s "page") ]);
                      ("px4", o [ ("type", s "page") ]) ] ) ] |]
     in
-    let* page = call env "editor.getBlock" [| s "Test page 2" |] in
-    Fest.deep_equal (get_s result "title") (Some "Test page 2") Fest.expect;
+    let* page = call env "editor.getBlock" [| s (Const.name "Test page 2") |] in
+    Fest.deep_equal (get_s result "title") (Some (Const.name "Test page 2")) Fest.expect;
     let first_tag =
       match get_list result "tags" with
       | Some arr -> arr.(0)
@@ -745,7 +745,7 @@ let () =
   Fest.Promise.test "get-tag-objects-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let page = "tag objects test" in
+    let page = Const.name "tag objects test" in
     let* () = Page.new_page env page in
     let* _ =
       call env "editor.insertBlock"
@@ -892,9 +892,9 @@ let () =
     in
     Fest.deep_equal (len result) 0 Fest.expect;
     (* filters out non-tag pages *)
-    let* () = Page.new_page env "regular-page" in
+    let* () = Page.new_page env (Const.name "regular-page") in
     let* result =
-      call env "editor.getTagsByName" [| s "regular-page" |]
+      call env "editor.getTagsByName" [| s (Const.name "regular-page") |]
     in
     Fest.deep_equal (len result) 0 Fest.expect;
     (* similar names *)
