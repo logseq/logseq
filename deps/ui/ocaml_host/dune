@@ -157,7 +157,7 @@
  (libraries
   (select chats_loader.ml from
    (logseq_native_chats_dynlink -> chats_loader.macos.ml)
-   (core_chats_native -> chats_loader.static.ml))))
+   (core_chats_native logseq_ui_native -> chats_loader.static.ml))))
 
 (library
  (name logseq_native_code_loader)
