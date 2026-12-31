@@ -81,10 +81,12 @@ let test_method_mapping () =
    | Error Native_api_dispatcher.Invalid_arguments -> ()
    | _ -> failwith "dispatcher accepted missing positional args");
   let control_text = Printf.sprintf "control%ctext" (Char.chr 1) in
-  let encoded = Native_json.stringify_js (Js.Json.JString control_text) in
-  (match (try Some (Yojson.Safe.from_string encoded) with Yojson.Json_error _ -> None) with
-   | Some (`String value) when value = control_text -> ()
-   | _ -> failwith "JSON string encoding did not escape control characters");
+  List.iter (fun text ->
+    let encoded = Native_json.stringify_js (Js.Json.JString text) in
+    match Yojson.Safe.from_string encoded with
+    | `String decoded when decoded = text -> ()
+    | _ -> failwith "JSON string encoding did not preserve text and control characters")
+    [control_text; Unicode_samples.rare_nfd_emoji ^ control_text ^ Unicode_samples.mixed];
   (match
      Native_api_dispatcher.invoke fake_invoke ~method_:"logseq.cli.getPageData"
        ~args:(Js.Json.JArray [| Js.Json.JString "Page" |])

@@ -18,8 +18,8 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let suffix = Util.random_uuid () in
-    let source_name = "alias-source-" ^ suffix in
-    let alias_name = "alias-target-" ^ suffix in
+    let source_name = Const.name ("alias-source-" ^ suffix) in
+    let alias_name = Const.name ("alias-target-" ^ suffix) in
     let* tag = Api.ls_api_call env "editor.createTag" [| Api.str source_name |] in
     let tag_uuid = Option.value ~default:"" (Api.get_uuid tag ()) in
     let* alias_page =
@@ -86,7 +86,7 @@ let () =
   Fest.Promise.test "page-title-tag-autocomplete-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let tag_name = "page-title-autocomplete-tag" in
+    let tag_name = Const.name "page-title-autocomplete-tag" in
     let rec go = function
       | [] -> Js.Promise.resolve ()
       | page_name :: rest ->
@@ -135,7 +135,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let tag_name = "page-tag-conversion" in
-    let object_page = "page-tag-object" in
+    let object_page = Const.name "page-tag-object" in
     let* () = Ls_page.new_page env tag_name in
     let* () = Keyboard.esc env in
     let* () = Pw.click env ".toolbar-dots-btn" in

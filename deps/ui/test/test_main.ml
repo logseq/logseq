@@ -141,7 +141,7 @@ let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logse
 let () = Editor_keys.install_once ()
 let () = Ui_dom_web_regression_test.run ()
 let () = Test_lui_apply.test_icon_palette_search_lifecycle ()
-let () = Test_lui_apply.test_quick_add_retained_store ()
+let () = List.iter Test_lui_apply.test_quick_add_retained_store ("Note" :: unicode_texts)
 let () = Test_lui_apply.test_internal_link_targets ()
 let () = Test_lui_apply.test_menu_document_keyboard ()
 let () = Theme_web_test.run ()
@@ -365,7 +365,7 @@ let test_editor_cmds () =
   Runtime.read_model := (fun () ->
       { Model.initial with
         Model.repo = Some "logseq_db_test"
-      ; Model.journals = [ page [ block "c1" "Copy me" ] ]
+      ; Model.journals = [ page [ block "c1" "Copy me"; block "c2" U.rare_nfd_emoji ] ]
       });
   Web_dom.on_document_event "ls:open-dialog" (fun ev ->
       match
@@ -634,6 +634,25 @@ let test_decode () =
 (* ---- Wire helpers ---- *)
 
 let test_wire () =
+  List.iter (fun text ->
+    let field key = Wire.kw key, Wire.String text in
+    let data = Wire.Map [field "block/title"; field "block/name"] in
+    eqs "Unicode block title" text (Decode.block_of_wire data).block_title;
+    eqs "Unicode fallback name" text
+      (Decode.block_of_wire (Wire.Map [field "block/name"])).block_title;
+    eqs "Unicode page title" text (Option.get (Decode.page_of_summary data)).page_title;
+    check "Unicode notification"
+      (match Decode.toast_of_wire (Wire.Array [Wire.String text; Wire.Keyword "success"]) with
+       | Some toast -> toast.toast_text = text
+       | None -> false);
+    let value = text ^ "\n\"\\" ^ text in
+    let encoded = Edn.to_string (Wire.Map [Wire.kw "text", Wire.String value]) in
+    check ("Unicode EDN roundtrip: " ^ text)
+      (Wire.map_get_string (Edn.parse encoded) "text" = Some value);
+    let json = Js.Json.stringify (Js.Json.string value) in
+    check ("Unicode command history: " ^ text) (Cmdk_json.decode json = Cmdk_json.Str value);
+    check ("Unicode layout: " ^ text) (Layout_json.parse json = Some (`String value)))
+    unicode_texts;
   let m =
     Wire.Map
       [ (Wire.kw "k1", Wire.String "v1"); (Wire.kw "k2", Wire.Int 42) ]
@@ -727,6 +746,12 @@ let test_router () =
     (Router.parse_path "page/foo" = Page "foo");
   check "route page decode"
     (Router.parse_path "page/my%20page" = Page "my page");
+  List.iter (fun title ->
+    let path = "page/" ^ Js.Global.encodeURIComponent title in
+    check ("Unicode page route: " ^ title) (Router.parse_path path = Page title);
+    check ("Unicode block route: " ^ title)
+      (Router.parse_path (path ^ "/block/" ^ Js.Global.encodeURIComponent title)
+       = Page_block (title, title))) unicode_texts;
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
   (* A block uuid inside the page segment resolves to the zoom view at load
@@ -1076,6 +1101,14 @@ let test_fuzzy2 () =
 (* ---- I18n + Commands_data ---- *)
 
 let test_ui_strings () =
+  List.iter (fun text ->
+    eqs "Unicode translation argument" ("Create page called '" ^ text ^ "'")
+      (I18n.tf "cmdk.info/create-page" [text]);
+    eqs "Unicode replacement" ("a" ^ text ^ "b")
+      (I18n.replace_all "a+b" ~pat:"+" ~rep:text);
+    eqs "Unicode display fallback" text
+      (I18n.built_in_display_title ~ident:"logseq.property/no-such-thing" ~fallback:text ()))
+    unicode_texts;
   eqs "t known key" "Create page" (I18n.t "cmdk.create/page");
   eqs "t unknown falls back to key" "no/such-key"
     (I18n.t "no/such-key");
@@ -1129,6 +1162,17 @@ let test_ui_strings () =
 (* ---- Block_parse ---- *)
 
 let test_block_parse () =
+  List.iter (fun title ->
+    let plain, refs, tags, _ = Block_parse.parse_title title in
+    check ("Unicode plain title: " ^ title) (plain = title && refs = [] && tags = []);
+    let source = "[[" ^ title ^ "]]" in
+    check ("Unicode reference range: " ^ title)
+      (Block_parse.scan_tok source 0 = Some (`Page, title, String.length source));
+    let _, refs, _, _ = Block_parse.parse_title source in
+    check ("Unicode reference title: " ^ title)
+      (match refs with
+       | [r] -> Wire.map_get_string r "block/title" = Some title
+       | _ -> false)) unicode_texts;
   let uu = "01234567-89ab-cdef-0123-456789abcdef" in
   check "uuid_shaped" (Block_parse.uuid_shaped uu);
   check "uuid_shaped short" (not (Block_parse.uuid_shaped "abc"));
@@ -5958,6 +6002,10 @@ let test_collaborator_member_requests ~finish =
           Js.Promise.resolve ()))
 
 let test_graphs_ops () =
+  List.iter (fun name ->
+    check ("Valid Unicode graph name: " ^ name)
+      (Graphs_ops.invalid_chars name = [] && not (Graphs_ops.invalid_name name)))
+    unicode_texts;
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
   check "invalid_chars ok" (Graphs_ops.invalid_chars "MyGraph" = []);
@@ -8917,7 +8965,8 @@ let () =
     ; Ui_dom_web_regression_test.backup_pruning
     ; Ui_dom_web_regression_test.worker_call_lifetime
     ; Ui_dom_web_regression_test.desktop_create_reservation
-    ; Ui_dom_web_regression_test.page_rename_route
+    ; Ui_dom_web_regression_test.page_rename_route "New title"
+    ; Ui_dom_web_regression_test.page_rename_route (U.jamo ^ U.e_nfd ^ " " ^ U.woman_technologist_medium ^ " " ^ U.hebrew ^ " " ^ U.yosh)
     ; Theme_web_test.custom_css_graph_switch
     ; test_page_delta_cyclic_embed_source
     ; test_embedded_undo

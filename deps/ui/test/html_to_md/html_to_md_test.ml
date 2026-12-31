@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let () =
   List.iter
     (fun (html, expected) ->
@@ -36,4 +38,11 @@ let () =
     ; ("<table><tr><td>A</td><td>B</td><td>C</td></tr><tr><td colspan=\"2\" rowspan=\"2\">D</td><td>E</td></tr><tr><td>F</td></tr></table>",
        Some "|  |  |  |\n| ---- | ---- | ---- |\n| A | B | C |\n| D |  | E |\n|  |  | F |")
     ; ("<p>A<p>B", Some "A\n\nB")
+    ; (("<p>" ^ U.yosh ^ " " ^ U.e_nfd ^ "<br>" ^ U.rtl_spaced ^ "</p><p>" ^ U.jamo ^ "</p>"), Some (U.yosh ^ " " ^ U.e_nfd ^ "\n" ^ U.rtl_spaced ^ "\n\n" ^ U.jamo))
+    ; (("<ul><li>" ^ U.un_flag ^ "<ul><li>" ^ U.devanagari ^ "</li></ul></li></ul>"), Some ("- " ^ U.un_flag ^ "\n\t- " ^ U.devanagari))
+    ; (("<a href='https://example.com'>" ^ U.woman_technologist_medium ^ U.han ^ "</a>"), Some ("[" ^ U.woman_technologist_medium ^ U.han ^ "](https://example.com)"))
+    ; (("<strong>" ^ U.e_nfd ^ "</strong> <em>" ^ U.thai ^ "</em> <code>" ^ U.airplane ^ "</code>"), Some ("**" ^ U.e_nfd ^ "** *" ^ U.thai ^ "* `" ^ U.airplane ^ "`"))
+    ; (("<pre><code>" ^ U.yosh ^ "\n  " ^ U.hebrew ^ "</code></pre>"), Some ("```\n" ^ U.yosh ^ "\n  " ^ U.hebrew ^ "\n```"))
+    ; (("<table><tr><th>" ^ U.jamo ^ "</th></tr><tr><td>" ^ U.yosh ^ "|" ^ U.woman_technologist_medium ^ "</td></tr></table>"),
+       Some ("| " ^ U.jamo ^ " |\n| ---- |\n| " ^ U.yosh ^ "\\|" ^ U.woman_technologist_medium ^ " |"))
     ]

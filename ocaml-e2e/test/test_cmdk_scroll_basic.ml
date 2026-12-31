@@ -9,6 +9,7 @@ let kbd_highlight = scroll_container ^ " [data-kb-highlighted]"
 let mouse_item = scroll_container ^ " .transition-colors.cursor-pointer"
 
 let setup_search env ?(suffix = "") prefix n =
+  let prefix = Const.name prefix in
   let rec go i =
     if i >= n then Js.Promise.resolve ()
     else

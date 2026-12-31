@@ -2,7 +2,7 @@ type node =
   | Text of string
   | Element of string * (Markup.name * string) list * node list
 
-type context = { level : int; pre : bool; in_table : bool }
+type context = { level : int; pre : bool; in_table : bool; emphasis : bool }
 
 let normalize_text text =
   let output = Buffer.create (String.length text) in
@@ -31,7 +31,8 @@ let rec render context = function
       let attr name = List.assoc_opt ("", name) attrs in
       let wrap marker =
         let inner = contents () in
-        if inner = "" then "" else marker ^ inner ^ marker
+        if inner = "" || (not context.emphasis && marker <> "`") then inner
+        else marker ^ inner ^ marker
       in
       if List.mem tag denied_tags then ""
       else
@@ -239,7 +240,7 @@ and render_table_cell context children =
     text;
   Buffer.contents escaped
 
-let convert html =
+let convert ?(emphasis = true) html =
   if String.trim html = "" then None
   else
     let nodes =
@@ -251,7 +252,7 @@ let convert html =
       |> Markup.to_list
     in
     let text =
-      String.concat "" (List.map (render { level = 0; pre = false; in_table = false }) nodes)
+      String.concat "" (List.map (render { level = 0; pre = false; in_table = false; emphasis }) nodes)
       |> String.trim
     in
     let output = Buffer.create (String.length text) in

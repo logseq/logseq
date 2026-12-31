@@ -38,7 +38,7 @@ let () =
   Fest.Promise.test "graph-empty-state-and-name-validation-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let graph_name = "sample-valid-graph-" ^ uuid () in
+    let graph_name = Const.name ("sample-valid-graph-" ^ uuid ()) in
     let* () = Graph.goto_all_graphs env in
     let* _ =
       E2e_assert.is_visible_l (has_text env "Create a new graph" "#main-content-container")
@@ -84,30 +84,30 @@ let () =
   Fest.Promise.test "graph-refresh-and-browser-history-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let page_a = "graph history a" in
-    let page_b = "graph history b" in
+    let page_a = Const.name "graph history a" in
+    let page_b = Const.name "graph history b" in
     let* () = Ls_page.new_page env page_a in
-    let* () = Block.new_block env "history a content" in
+    let* () = Block.new_block env (Const.text "history a content") in
     let* () = Util.exit_edit env in
     let* () = Ls_page.new_page env page_b in
-    let* () = Block.new_block env "history b content" in
+    let* () = Block.new_block env (Const.text "history b content") in
     let* () = Util.exit_edit env in
     let* _ = Pw.go_back env in
     let* _ =
       E2e_assert.is_visible_l
-        (has_text env "history a content" "#main-content-container")
+        (has_text env (Const.text "history a content") "#main-content-container")
     in
     let* _ = Pw.go_forward env in
     let* _ =
       E2e_assert.is_visible_l
-        (has_text env "history b content" "#main-content-container")
+        (has_text env (Const.text "history b content") "#main-content-container")
     in
     let* _ = Util.refresh_until_graph_loaded env in
     let* name = Ls_page.get_page_name env in
     Fest.equal name page_b Fest.expect;
     let* _ =
       E2e_assert.is_visible_l
-        (has_text env "history b content" "#main-content-container")
+        (has_text env (Const.text "history b content") "#main-content-container")
     in
     Fixtures.validate_graph env)
 
@@ -149,8 +149,8 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let suffix = uuid () in
-    let page_name = "direct-route-page-" ^ suffix in
-    let block_content = "direct route block " ^ suffix in
+    let page_name = Const.name ("direct-route-page-" ^ suffix) in
+    let block_content = Const.text ("direct route block " ^ suffix) in
     let* () = Ls_page.new_page env page_name in
     let* () = Block.new_block env block_content in
     let* container = Util.get_edit_block_container env in
@@ -212,12 +212,12 @@ let () =
   Fest.Promise.test "local-graph-delete-and-list-metadata-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let graph_name = "graph-delete-" ^ uuid () in
+    let graph_name = Const.name ("graph-delete-" ^ uuid ()) in
     let* _ =
       Graph.new_graph env graph_name ~enable_sync:false ~graph_e2ee:false ()
     in
-    let* () = Ls_page.new_page env "local graph deletion page" in
-    let* () = Block.new_block env "local graph deletion content" in
+    let* () = Ls_page.new_page env (Const.name "local graph deletion page") in
+    let* () = Block.new_block env (Const.text "local graph deletion content") in
     let* () = Graph.goto_all_graphs env in
     let card =
       Pw.q env (Printf.sprintf "div[data-testid='logseq_db_%s']" graph_name)
@@ -237,14 +237,14 @@ let () =
     let* () = E2e_assert.have_count_l card 0 in
     let* () =
       E2e_assert.have_count_l
-        (has_text env "local graph deletion content" "#main-content-container")
+        (has_text env (Const.text "local graph deletion content") "#main-content-container")
         0
     in
     let* _v =
       Graph.switch_graph env "Demo" ~wait_sync:false
         ~need_input_password:false
     in
-    let* () = Ls_page.new_page env "post deletion validation" in
+    let* () = Ls_page.new_page env (Const.name "post deletion validation") in
     let* () = Util.exit_edit env in
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = E2e_assert.is_visible env "#search-button" in
@@ -285,8 +285,8 @@ let () =
   Fest.Promise.test "default-home-route-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Ls_page.new_page env "sample default home" in
-    let* () = Block.new_block env "default home content" in
+    let* () = Ls_page.new_page env (Const.name "sample default home") in
+    let* () = Block.new_block env (Const.text "default home content") in
     let* () = Util.exit_edit env in
     let base, graph_id = graph_base_and_id env in
     let graph_id = Option.value ~default:"" graph_id in
@@ -296,20 +296,20 @@ let () =
       let* _ = Pw.navigate env "about:blank" in
       Pw.navigate env home_url
     in
-    let* () = set_default_home env (Some "sample default home") in
+    let* () = set_default_home env (Some (Const.name "sample default home")) in
     let* _ = navigate_home () in
     let* _ =
       E2e_assert.is_visible_l
-        (has_text env "sample default home" "[data-testid='page title']")
+        (has_text env (Const.name "sample default home") "[data-testid='page title']")
     in
     let* name = Ls_page.get_page_name env in
-    Fest.equal name "sample default home" Fest.expect;
+    Fest.equal name (Const.name "sample default home") Fest.expect;
     let* () = set_default_home env (Some "missing sample home") in
     let* _ = navigate_home () in
     let* _ = E2e_assert.is_visible env "#journals" in
     let* _ = E2e_assert.is_hidden env ".loading-graph" in
     let* () = set_default_home env None in
-    let* () = Ls_page.new_page env "post default home validation" in
+    let* () = Ls_page.new_page env (Const.name "post default home validation") in
     let* () = Util.exit_edit env in
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ = E2e_assert.is_visible env "#search-button" in
@@ -320,7 +320,7 @@ let () =
     (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "restore interaction target" in
+    let* () = Block.new_block env (Const.name "restore interaction target") in
     let* () = Util.exit_edit env in
     let* _ = Pw.refresh env in
     let* _ =
@@ -347,10 +347,10 @@ let () =
     let* () = Pw.click env ".toolbar-dots-btn" in
     let* _ = E2e_assert.is_visible env "[role='menuitem']" in
     let* () = Keyboard.esc env in
-    let* () = Block.jump_to_block env "restore interaction target" in
+    let* () = Block.jump_to_block env (Const.name "restore interaction target") in
     let* () = Util.move_cursor_to_end env in
     let* () = Util.press_seq env " after restore" in
     let* content = Util.get_edit_content env in
-    Fest.equal content (Some "restore interaction target after restore")
+    Fest.equal content (Some (Const.name "restore interaction target" ^ " after restore"))
       Fest.expect;
     Fixtures.validate_graph env)

@@ -84,8 +84,8 @@ let () =
     "references-embeds-and-mounted-instance-refresh-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let target_page = "block sample target" in
-    let source_page = "block sample source" in
+    let target_page = Const.name "block sample target" in
+    let source_page = Const.name "block sample source" in
     let* () = Page.new_page env target_page in
     let* target =
       Api.ls_api_call env "editor.appendBlockInPage"
@@ -142,9 +142,9 @@ let () =
   Fest.Promise.test "page-reference-survives-immediate-reload-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let target = "reload reference target" in
+    let target = Const.name "reload reference target" in
     let* _ = Api.ls_api_call env "editor.createPage" [| Json.string target |] in
-    let* () = Page.new_page env "reload reference source" in
+    let* () = Page.new_page env (Const.name "reload reference source") in
     let* () = B.new_block env ("[[" ^ target ^ "]]") in
     let* () = Util.exit_edit env in
     let* () =
@@ -160,9 +160,9 @@ let () =
   Fest.Promise.test
     "unlinked-reference-filter-and-breadcrumb-test" (fun () ->
     let* env = env in
-    let target = "reference sample target" in
-    let include_page = "reference include" in
-    let exclude_page = "reference exclude" in
+    let target = Const.name "reference sample target" in
+    let include_page = Const.name "reference include" in
+    let exclude_page = Const.name "reference exclude" in
     let seed name text =
       let* _ = Api.ls_api_call env "editor.createPage" [| Json.string name |] in
       Api.ls_api_call env "editor.appendBlockInPage" [| Json.string name; Json.string text |]
@@ -257,7 +257,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      B.new_blocks env [ "comment sample a"; "comment sample b" ]
+      B.new_blocks env [ (Const.text "comment sample a"); (Const.text "comment sample b") ]
     in
     let* () = B.select_blocks env 2 in
     let* () = Util.search_and_click env "Add comment" in
@@ -310,7 +310,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      B.new_blocks env [ "reaction sample a"; "reaction sample b" ]
+      B.new_blocks env [ "reaction sample a"; (Const.text "reaction sample b") ]
     in
     let* () = B.select_blocks env 2 in
     let* () = Util.search_and_click env "Add reaction" in
@@ -338,7 +338,7 @@ let () =
     let* () =
       Pw.click_l
         (Loc.filter env ".block-title-wrap"
-           ~has_text:"reaction sample b")
+           ~has_text:(Const.text "reaction sample b"))
     in
     let* () = Util.search_and_click env "Add comment" in
     let* () = Pw.fill env ".ls-comment-add textarea" "reaction comment" in
@@ -367,7 +367,7 @@ let () =
 let () =
   Fest.Promise.test "icon-and-structural-tag-visibility-test" (fun () ->
     let* env = env in
-    let* page_name = Fixtures.create_page ~name:"icon sample page" env in
+    let* page_name = Fixtures.create_page ~name:(Const.name "icon sample page") env in
     let* () = Util.exit_edit env in
     let* () = Pw.hover_l (Pw.q env ".ls-page-title-actions") in
     let* () = Pw.click env ".ls-page-title-actions button[aria-label='Add icon']" in
@@ -377,7 +377,7 @@ let () =
         ".cp__emoji-icon-picker button:has(em-emoji[id='books'])"
     in
     let* _ = Assert.is_visible env ".ls-page-icon" in
-    let* () = B.new_block env "icon sample block" in
+    let* () = B.new_block env (Const.text "icon sample block") in
     let* () = Util.set_tag env "task" in
     let* () = Util.exit_edit env in
     let* () =
@@ -407,7 +407,7 @@ let () =
   Fest.Promise.test "property-create-and-name-validation-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = B.new_block env "property validation owner" in
+    let* () = B.new_block env (Const.text "property validation owner") in
     let* () = add_property_through_ui env "valid-property" "Text" in
     let* () =
       Assert.have_count_l
@@ -508,7 +508,7 @@ let () =
           ( "sample-date", "date",
             Json.number (float_of_int journal_id), "not-a-date" ) ]
     in
-    let property_name = "sample-url" in
+    let property_name = Const.name "sample-url" in
     let initial_value = "https://logseq.com" in
     let updated_value = "https://docs.logseq.com" in
     let* _ =
@@ -565,8 +565,8 @@ let () =
     "property-type-cardinality-and-checkbox-choice-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "sample-schema-property" in
-    let checkbox_property_name = "sample-checkbox-choice" in
+    let property_name = Const.name "sample-schema-property" in
+    let checkbox_property_name = Const.name "sample-checkbox-choice" in
     let* page_name = current_page_name env in
     let* block =
       Api.ls_api_call env "editor.appendBlockInPage"
@@ -650,8 +650,8 @@ let () =
     "property-default-description-position-and-hidden-state-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "sample-configured-property" in
-    let tag_name = "sample configured class" in
+    let property_name = Const.name "sample-configured-property" in
+    let tag_name = Const.name "sample configured class" in
     let* property =
       Api.ls_api_call env "editor.upsertProperty"
         [| Json.string property_name;
@@ -679,8 +679,8 @@ let () =
                    [| Api.obj [ ("name", Json.string property_name) ] |]
                ) ] |]
     in
-    let* () = Page.new_page env "configured object host" in
-    let* () = B.new_block env "configured object" in
+    let* () = Page.new_page env (Const.name "configured object host") in
+    let* () = B.new_block env (Const.name "configured object") in
     let* () = Util.set_tag env tag_name in
     let* () = Util.exit_edit env in
     let* () =
@@ -719,9 +719,9 @@ let () =
     (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "sample bidirectional" in
-    let owner_tag = "SampleOwner" in
-    let container_page = "bidirectional refresh host" in
+    let property_name = Const.name "sample bidirectional" in
+    let owner_tag = Const.name "SampleOwner" in
+    let container_page = Const.name "bidirectional refresh host" in
     let* owner_class =
       Api.ls_api_call env "editor.createTag"
         [| Json.string owner_tag;
@@ -807,10 +807,10 @@ let () =
   Fest.Promise.test "tag-inheritance-schema-and-object-view-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let parent_tag_name = "SampleParent" in
-    let child_tag_name = "SampleChild" in
-    let inherited_property = "sample-inherited-property" in
-    let child_property = "sample-child-property" in
+    let parent_tag_name = Const.name "SampleParent" in
+    let child_tag_name = Const.name "SampleChild" in
+    let inherited_property = Const.name "sample-inherited-property" in
+    let child_property = Const.name "sample-child-property" in
     let* parent_tag =
       Api.ls_api_call env "editor.createTag"
         [| Json.string parent_tag_name;
@@ -837,7 +837,7 @@ let () =
            Json.number
              (float_of_int (Option.get (Api.get_int parent_tag "id"))) |]
     in
-    let* () = Page.new_page env "tag object host" in
+    let* () = Page.new_page env (Const.name "tag object host") in
     let* page_name = current_page_name env in
     let* obj =
       Api.ls_api_call env "editor.appendBlockInPage"
@@ -883,9 +883,9 @@ let () =
   Fest.Promise.test "tag-template-dynamic-values-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let tag_name = "sample template class" in
-    let template_page = "sample tag template" in
-    let template_root = "sample template root" in
+    let tag_name = Const.name "sample template class" in
+    let template_page = Const.name "sample tag template" in
+    let template_root = Const.text "sample template root" in
     let* () = Page.new_page env template_page in
     let* template =
       Api.ls_api_call env "editor.appendBlockInPage"
@@ -921,7 +921,7 @@ let () =
            Json.number
              (float_of_int (Option.get (Api.get_int tag "id"))) |]
     in
-    let page_name = "sample templated object" in
+    let page_name = Const.name "sample templated object" in
     let* () = Page.new_page env page_name in
     let* () = Pw.wait_for_hidden env ".search-results" in
     let* obj =
@@ -957,7 +957,7 @@ let () =
   Fest.Promise.test "checkbox-property-toggle-persists-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "e2e checkbox" in
+    let property_name = Const.name "e2e checkbox" in
     let* page_name = Page.get_page_name env in
     let* _ =
       Api.ls_api_call env "editor.upsertProperty"
@@ -986,7 +986,7 @@ let () =
 let () =
   Fest.Promise.test "positioned-node-values-open-the-picker" (fun () ->
     let* env = env in
-    let host = "Positioned node host" in
+    let host = Const.name "Positioned node host" in
     let create name =
       Api.ls_api_call env "editor.createPage" [| Json.string name |]
     in

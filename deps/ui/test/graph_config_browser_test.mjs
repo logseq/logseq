@@ -56,12 +56,14 @@ test('Unicode page lookups and case-distinct tags survive a reload', async t => 
 
 test('Zoom titles preserve complete graphemes without changing the block', async t => {
   const { page, insert } = await openGraph(t);
-  const prefix = 'a'.repeat(46);
-  const title = prefix + u.woman_technologist + 'x';
-  const { uuid } = await insert(title);
-  await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
-  await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
-  assert.equal(await page.title(), prefix + '...');
+  for (const [count, suffix] of [[46, u.woman_technologist], [45, u.woman_technologist_medium], [46, u.un_flag], [47, u.e_nfd], [47, u.jamo]]) {
+    const prefix = 'a'.repeat(count);
+    const title = prefix + suffix + 'x';
+    const { uuid } = await insert(title);
+    await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
+    await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
+    assert.equal(await page.title(), prefix + '...');
+  }
 });
 
 test('Only the zoomed block opens incoming references automatically', async t => {
@@ -134,6 +136,7 @@ test('Toggling a folded checklist updates its visible item and keeps the hidden 
 
 for (const [kind, prefix, label] of [
   ['a footnote definition', '[^one]: Notes 😀\n', 'Review[^one]'],
+  ['a Unicode footnote', `[^two]: ${u.woman_technologist_medium}${u.rare_nfd}\n`, `${u.hebrew} ${u.jamo}${u.un_flag}[^two]`],
   ['a code fence', '~~~sh\n- [ ] literal\n~~~\n', 'Review'],
 ]) {
   test('A checklist after ' + kind + ' updates the original marker', async t => {
@@ -152,7 +155,8 @@ for (const [kind, prefix, label] of [
 
 test('Checklist and callout decks keep their Practice buttons', async t => {
   const { page, api, insert } = await openGraph(t);
-  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP']) {
+  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP',
+    `- [ ] ${u.rare_nfd_emoji}`, `#+BEGIN_TIP\n${u.hebrew} ${u.jamo} ${u.devanagari} ${u.un_flag}\n#+END_TIP`]) {
     const { uuid } = await insert(title);
     await api('add_block_tag', uuid, 'Cards');
     const row = page.locator('#ls-block-' + uuid);
@@ -162,21 +166,23 @@ test('Checklist and callout decks keep their Practice buttons', async t => {
 
 test('The editable title length counts UTF-16 units and preserves the full text', async t => {
   const { page, api, insert, configure } = await openGraph(t);
-  const limit = await insert('中😀');
-  const large = await insert('中😀x');
-  await configure({ 'block/title-max-length': 3 });
-  const row = page.locator('#ls-block-' + large.uuid);
-  assert.match(await row.innerText(), /Large block/);
-  await row.locator('.block-title-wrap').click();
-  assert.equal(await row.locator('.editor-wrapper').count(), 0);
-  assert.equal(await row.locator('.block-title-wrap').innerText(), '中😀x');
-  const editable = page.locator('#ls-block-' + limit.uuid);
-  assert.doesNotMatch(await editable.innerText(), /Large block/);
-  await editable.locator('.block-title-wrap').click();
-  await editable.locator('.editor-wrapper').waitFor();
-  await page.keyboard.press('Escape');
-  await api('set_current_graph_configs', { 'block/title-max-length': 4 });
-  await row.getByText(/Large block/).waitFor({ state: 'detached' });
+  for (const title of [u.han_grin, `${u.rare_nfd}${u.jamo}${u.woman_technologist_medium}${u.un_flag}`, `${u.rtl_spaced} ${u.devanagari}`]) {
+    const limit = await insert(title);
+    const large = await insert(title + 'x');
+    await configure({ 'block/title-max-length': title.length });
+    const row = page.locator('#ls-block-' + large.uuid);
+    assert.match(await row.innerText(), /Large block/);
+    await row.locator('.block-title-wrap').click();
+    assert.equal(await row.locator('.editor-wrapper').count(), 0);
+    assert.equal(await row.locator('.block-title-wrap').innerText(), title + 'x');
+    const editable = page.locator('#ls-block-' + limit.uuid);
+    assert.doesNotMatch(await editable.innerText(), /Large block/);
+    await editable.locator('.block-title-wrap').click();
+    await editable.locator('.editor-wrapper').waitFor();
+    await page.keyboard.press('Escape');
+    await api('set_current_graph_configs', { 'block/title-max-length': title.length + 1 });
+    await row.getByText(/Large block/).waitFor({ state: 'detached' });
+  }
 });
 
 test('Slash command descriptions can be hidden without removing commands', async t => {

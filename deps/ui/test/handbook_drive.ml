@@ -137,7 +137,13 @@ let run ~finish =
             (!copies=["logseq://handbook/1.start/_1.first_topic"]);
           press "handbook-back";
           check "Chapter steps retain one return destination" (text (I18n.t "help.handbook/popular-topics"));
-          press "handbook-category-1.start";input "guide";
+          press "handbook-category-1.start";
+          List.iter (fun query ->
+            input query;
+            check "Handbook finds the Unicode chapter title"
+              (has "handbook-topic-1.start/_1.first_topic"))
+            [Unicode_samples.chinese; Unicode_samples.cafe_nfd];
+          input "guide";
           check "Handbook search shows scoped chapter results"
             (has "handbook-topic-1.start/_3.guide/second" && not (has "handbook-topic-3.sync/_1.setup"));
           let search=Option.get (find "handbook-search") in

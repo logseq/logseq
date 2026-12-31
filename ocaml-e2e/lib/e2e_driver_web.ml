@@ -17,7 +17,7 @@ let rec block_node_of_json json =
 
 
 let new_unique_page env =
-  let title = "page " ^ Util.random_uuid () in
+  let title = Const.name ("page " ^ Util.random_uuid ()) in
   let attempt () =
     let* () = Util.search env title in
     let item =

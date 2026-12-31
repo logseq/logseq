@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Unit tests for the shared editor view + input layer:
 
    - run-node emit structure: line rows, plain/delim/pill runs, the
@@ -486,7 +488,7 @@ let test_u16 () =
   eqi "u16 emoji next" 3 (M.next_off M.U16 s2 1);
   eqi "u16 emoji prev" 1 (M.prev_off M.U16 s2 3);
   eqi "u16 emoji clamp" 1 (M.clamp_caret M.U16 s2 2);
-  let m = M.create ~units:M.U16 (js "😀가x") in
+  let m = M.create ~units:M.U16 (js "😀" ^ U.jamo ^ "x") in
   let m = M.select m ~anchor:2 ~focus:2 in
   let selected = M.move m M.Right ~extend:true in
   check "shift-right selects a decomposed Hangul syllable after an emoji"
@@ -519,7 +521,7 @@ let test_bytes_default () =
 (* incremental line table: [lines_step] must emit exactly what a fresh
    [lines_of] produces on every transition, and must return the previous
    list untouched when only caret/selection/composition moved *)
-let test_incremental () =
+let test_incremental inserted =
   let src = "alpha **b1** line0\nbeta line1 **b2**\ngamma line2 tail" in
   let m0 = M.create src in
   let cache = Edit_view.line_cache () in
@@ -532,9 +534,9 @@ let test_incremental () =
   (* plain-char insert inside line 1: line 0 is reused, line 2 is a
      shifted copy, the whole result equals a full recompute *)
   let pos = String.index src '\n' + 5 in
-  let m3 = M.splice m1 pos pos "X" in
+  let m3 = M.splice m1 pos pos inserted in
   check "splice records dirty span"
-    (m3.M.dirty = Some (pos, 0, 1));
+    (m3.M.dirty = Some (pos, 0, String.length inserted));
   check "splice keeps line count"
     (List.length m1.M.lines = List.length m3.M.lines);
   check "splice keeps shape" (M.shape m1 = M.shape m3);
@@ -675,7 +677,7 @@ let run ~env =
   test_emit_structure ~env ();
   test_canonical_tag_pill ~env ();
   test_empty_line_pad ~env ();
-  test_incremental ();
+  List.iter test_incremental ["X"; (U.Bytes.e_nfd ^ U.Bytes.yosh ^ U.Bytes.woman_technologist_medium); (U.Bytes.hebrew ^ U.Bytes.jamo ^ U.Bytes.devanagari)];
   test_shape_gated ~env ();
   test_inline_code_padding ~env ();
   test_overlay ~env ();

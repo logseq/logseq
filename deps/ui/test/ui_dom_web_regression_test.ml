@@ -120,7 +120,7 @@ let test_calc_output () =
        && List.for_all (fun line ->
          let get : string -> string = Stub_dom.get_field line "getAttribute" in
          get "style" = "white-space:pre;line-height:1.45rem;height:1.45rem") lines))
-    ["1+1"; "2^256"; ""; "bad("]
+    (["1+1"; "2^256"; ""; "bad("] @ Test_check.unicode_texts)
 
 let rename_nav_fixture : unit -> (unit -> unit) = [%mel.raw {|
   function () {
@@ -238,7 +238,7 @@ let desktop_create_reservation ~finish =
     Js.Promise.resolve ()) |> Js.Promise.then_ (fun () ->
       clear_desktop_host (); finish (); Js.Promise.resolve ()))
 
-let page_rename_route ~finish =
+let page_rename_route title ~finish =
   let open Promise_ext in
   let old_editor = !Editor_state.st in
   Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
@@ -286,8 +286,8 @@ let page_rename_route ~finish =
   let task =
     model := {!model with editing_title = true};
     let editing = !model in
-    let* () = Page_ops.rename uuid "New title" in
-    let refreshed = {!model with route_page = Some {page with page_title = "New title"}} in
+    let* () = Page_ops.rename uuid title in
+    let refreshed = {!model with route_page = Some {page with page_title = title}} in
     let section_key m =
       (List.hd (Outline_viewport_state.sections m)).Outliner_projection.section_key in
     check "Resolving a renamed page by UUID keeps the next edit mounted"
