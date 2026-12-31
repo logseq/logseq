@@ -8906,7 +8906,10 @@ let () =
     | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
   in
   run_stages
-    [ test_zip_asset_exclusions
+    [ (* Run before other scenarios queue debounced, global property refreshes. *)
+      Shared_ui_regression_test.task_history_refetch_on_enable
+        ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ; test_zip_asset_exclusions
     ; test_startup_graph_resolution
     ; test_graph_creation_and_open
     ; test_repo_config_restore_fallback
