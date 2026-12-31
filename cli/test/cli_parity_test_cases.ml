@@ -4382,9 +4382,15 @@ let () =
         (Add.build_add_block_action
            {
              base_opts with
+             content = None;
              blocks_markdown = Some "[\"Block\"]";
              tags_edn = Some "[\"Project\"]";
            }
+           Vec.empty
+           (Cli_primitive.create_repo "demo"));
+      expect_error_code "conflicting block input sources" "invalid-options"
+        (Add.build_add_block_action
+           { base_opts with blocks_file = Some "/nonexistent/blocks.md" }
            Vec.empty
            (Cli_primitive.create_repo "demo"));
       expect_error_code "invalid status" "invalid-options"
