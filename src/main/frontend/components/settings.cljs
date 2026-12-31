@@ -883,6 +883,34 @@
         (js/logseq.api.relaunch))
      [:span.text-sm.opacity-50 (t :settings.general/native-titlebar-desc)])))
 
+(hsx/defc adwaita-style-row
+  [t]
+  (let [user-cfgs (rfx/use-sub [:electron/user-cfgs])
+        desktop-env (rfx/use-sub [:electron/desktop-env])
+        csd-rounding-mode (rfx/use-sub [:electron/csd-rounding-mode])
+        native-titlebar? (:window/native-titlebar? user-cfgs)
+        needs-relaunch? (and (not native-titlebar?)
+                             (or (:native-csd-rounded-shadow? desktop-env)
+                                 (= :css-transparent csd-rounding-mode)
+                                 (= "wayland" (:session-type desktop-env))
+                                 (= :gnome (:desktop-family desktop-env))
+                                 (:gnome? desktop-env)))
+        enabled? (some? (state/platform-style user-cfgs desktop-env))]
+    (toggle
+     "adwaita-style"
+     (t :settings.general/adwaita-style)
+     enabled?
+     #(let [next-enabled? (not enabled?)
+            apply! (fn []
+                     (state/set-state! [:electron/user-cfgs :window/adwaita-style?] next-enabled?)
+                     (ipc/ipc :userAppCfgs :window/adwaita-style? next-enabled?))]
+        (if-not needs-relaunch?
+          (apply!)
+          (when (js/confirm (t :ui/relaunch-confirm))
+            (-> (apply!)
+                (p/finally (fn [] (js/logseq.api.relaunch)))))))
+     [:span.text-sm.opacity-50 (t :settings.general/adwaita-style-desc)])))
+
 (hsx/defc settings-general
   [current-repo]
   (let [preferred-language (rfx/use-sub [:preferred-language])
@@ -894,6 +922,7 @@
      (theme-modes-row t)
      (editor-font-family-row t editor-font)
      (when (and (util/electron?) (not util/mac?)) (native-titlebar-row t))
+     (when (and (util/electron?) util/linux?) (adwaita-style-row t))
      (when show-radix-themes? (accent-color-row false))
      (when (config/global-config-enabled?) (edit-global-config-edn))
      (when current-repo (edit-config-edn))

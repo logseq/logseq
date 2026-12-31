@@ -377,6 +377,70 @@
   []
   (js/document.getElementById "dynamic-style-scope"))
 
+(def ^:private adwaita-accent-css-props
+  ["--adw-system-accent-bg"
+   "--adw-system-accent-hsl"
+   "--adw-system-accent-primary-fg"
+   "--adw-system-accent-fg"
+   "--adw-system-accent-hover"
+   "--adw-system-accent-soft"
+   "--adw-system-accent-ring"])
+
+(defn system-accent-css-vars
+  "Returns CSS custom property overrides for desktop system accent color only
+  when a platform style is active and the user has not explicitly selected
+  another Radix accent color."
+  [{:keys [platform-style desktop-env theme accent-color]}]
+  (when (and (some? platform-style)
+             (or (nil? accent-color) (= accent-color "logseq")))
+    (when-let [{:keys [bg bg-hsl primary-fg] :as palette} (:accent-color desktop-env)]
+      (when-let [{:keys [fg hover soft ring]} (get palette (if (= theme "dark") :dark :light))]
+        {"--adw-system-accent-bg" bg
+         "--adw-system-accent-hsl" bg-hsl
+         "--adw-system-accent-primary-fg" primary-fg
+         "--adw-system-accent-fg" fg
+         "--adw-system-accent-hover" hover
+         "--adw-system-accent-soft" soft
+         "--adw-system-accent-ring" ring}))))
+
+(defn apply-platform-style!
+  [{:keys [platform-style native-titlebar? csd-rounding-mode desktop-env theme accent-color]}]
+  (let [^js doc js/document.documentElement
+        ^js cl (.-classList doc)
+        ^js style (.-style doc)
+        gnome? (boolean (or (= :gnome (:desktop-family desktop-env))
+                            (:gnome? desktop-env)))
+        wayland? (= "wayland" (:session-type desktop-env))
+        css-rounded? (boolean (and (some? platform-style)
+                                   (not native-titlebar?)
+                                   (= :css-transparent csd-rounding-mode)))
+        reduced-motion? (boolean (and (some? platform-style) (:reduced-motion? desktop-env)))
+        accent-vars (system-accent-css-vars {:platform-style platform-style
+                                             :desktop-env desktop-env
+                                             :theme theme
+                                             :accent-color accent-color})]
+    (js-invoke cl (if gnome? "add" "remove") "is-gnome")
+    (js-invoke cl (if wayland? "add" "remove") "is-wayland")
+    (js-invoke cl (if native-titlebar? "add" "remove") "is-native-titlebar")
+    (js-invoke cl (if css-rounded? "add" "remove") "is-adwaita-css-rounded")
+    (js-invoke cl (if reduced-motion? "add" "remove") "is-reduced-motion")
+    (js-invoke cl (if (seq accent-vars) "add" "remove") "has-system-accent")
+    (if (some? platform-style)
+      (.setAttribute doc "data-platform-style" platform-style)
+      (.removeAttribute doc "data-platform-style"))
+    (doseq [prop adwaita-accent-css-props]
+      (if-let [v (get accent-vars prop)]
+        (.setProperty style prop v)
+        (.removeProperty style prop)))))
+
+(defn normalize-desktop-env
+  "Normalizes a desktop-env map decoded via `js->clj` so keyword fields
+  (such as `:desktop-family`) match the shape produced by Transit IPC."
+  [env]
+  (when (map? env)
+    (cond-> env
+      (string? (:desktop-family env)) (update :desktop-family keyword))))
+
 (defn inject-document-devices-envs!
   []
   (let [^js cl (.-classList js/document.documentElement)]
@@ -399,14 +463,42 @@
                ["restore-zoom-level" #(when-let [zoom-level (storage/get :zoom-level)] (js/window.apis.setZoomLevel zoom-level))]
                ["full-screen" #(do (js-invoke cl (if (= % "enter") "add" "remove") "is-fullscreen")
                                    (state/set-state! :electron/window-fullscreen? (= % "enter")))]
-               ["maximize" #(state/set-state! :electron/window-maximized? %)]]]
+               ["maximize" #(do (js-invoke cl (if % "add" "remove") "is-maximized")
+                                (state/set-state! :electron/window-maximized? %))]
+               ["window-focus" #(do (js-invoke cl (if % "remove" "add") "is-window-unfocused")
+                                    (state/set-state! :electron/window-focused? (boolean %)))]
+               ["native-theme-updated" #(state/sync-system-theme! (boolean %))]
+               ["theme-mode-updated" #(when-let [payload (js->clj % :keywordize-keys true)]
+                                        (state/apply-external-theme-mode! payload))]
+               ["desktop-env-updated" #(when-let [env (normalize-desktop-env (js->clj % :keywordize-keys true))]
+                                         (state/set-state! :electron/desktop-env env))]]]
         (.on js/window.apis event function))
 
-      (p/then (ipc/ipc :getAppBaseInfo) #(let [{:keys [isFullScreen isMaximized]} (js->clj % :keywordize-keys true)]
-                                           (when isFullScreen
-                                             (.add cl "is-fullscreen")
-                                             (state/set-state! :electron/window-fullscreen? true))
-                                           (when isMaximized (state/set-state! :electron/window-maximized? true)))))))
+      (p/then (ipc/ipc :getAppBaseInfo)
+              #(when %
+                 (let [{:keys [isFullScreen isMaximized isFocused csdRoundingMode shouldUseDarkColors desktopEnv]}
+                       (js->clj % :keywordize-keys true)
+                       rounding-mode (keyword (or csdRoundingMode "none"))]
+                   (when isFullScreen
+                     (.add cl "is-fullscreen")
+                     (state/set-state! :electron/window-fullscreen? true))
+                   (when isMaximized
+                     (.add cl "is-maximized")
+                     (state/set-state! :electron/window-maximized? true))
+                   (state/set-state! :electron/csd-rounding-mode rounding-mode)
+                   (when (= :css-transparent rounding-mode)
+                     (.add cl "is-csd-transparent"))
+                   (when (false? isFocused)
+                     (.add cl "is-window-unfocused")
+                     (state/set-state! :electron/window-focused? false))
+                   (when-let [env (normalize-desktop-env desktopEnv)]
+                     (state/set-state! :electron/desktop-env env))
+                   (let [snapshot (rfx/snapshot)]
+                     (if (:ui/system-theme? snapshot)
+                       (when (boolean? shouldUseDarkColors)
+                         (state/sync-system-theme! shouldUseDarkColors))
+                       (when-let [theme (:ui/theme snapshot)]
+                         (ipc/ipc :setNativeThemeSource theme))))))))))
 
 (defn inject-dynamic-style-node!
   []

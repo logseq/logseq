@@ -40,7 +40,8 @@
 
 (hsx/defc ^:large-vars/cleanup-todo container
   [{:keys [route theme accent-color editor-font on-click current-repo db-restoring?
-           settings-open? sidebar-open? system-theme? sidebar-blocks-len preferred-language]} child]
+           settings-open? sidebar-open? system-theme? sidebar-blocks-len preferred-language
+           platform-style native-titlebar? csd-rounding-mode desktop-env]} child]
   (let [mounted-fn (hooks/use-mounted)
         [restored-sidebar? set-restored-sidebar?] (hooks/use-state false)
         db-worker-ready? (hooks/use-atom-value state/db-worker-ready?)]
@@ -139,6 +140,15 @@
      #(when system-theme?
         (ui/setup-system-theme-effect!))
      [system-theme?])
+
+    (hooks/use-effect!
+     #(ui/apply-platform-style! {:platform-style platform-style
+                                 :native-titlebar? native-titlebar?
+                                 :csd-rounding-mode csd-rounding-mode
+                                 :desktop-env desktop-env
+                                 :theme theme
+                                 :accent-color accent-color})
+     [platform-style native-titlebar? csd-rounding-mode desktop-env theme accent-color])
 
     (hooks/use-effect!
      (fn []

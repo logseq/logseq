@@ -355,6 +355,32 @@
    [:svg.icon {:width size :height size :viewBox "0 0 16 16" :fill "currentColor"}
     [:path {:fill-rule "evenodd" :clip-rule "evenodd" :d "M7.116 8l-4.558 4.558.884.884L8 8.884l4.558 4.558.884-.884L8.884 8l4.558-4.558-.884-.884L8 7.116 3.442 2.558l-.884.884L7.116 8z"}]]))
 
+;; GNOME / Adwaita symbolic window control icons
+(defn adwaita-window-minimize
+  ([] (adwaita-window-minimize 14))
+  ([size]
+   [:svg.icon {:width size :height size :viewBox "0 0 16 16" :fill "none" :stroke "currentColor" :stroke-width "1.6" :stroke-linecap "round"}
+    [:path {:d "M4 10.5h8"}]]))
+
+(defn adwaita-window-maximize
+  ([] (adwaita-window-maximize 14))
+  ([size]
+   [:svg.icon {:width size :height size :viewBox "0 0 16 16" :fill "none" :stroke "currentColor" :stroke-width "1.5" :stroke-linejoin "round"}
+    [:rect {:x "4.25" :y "4.25" :width "7.5" :height "7.5" :rx "0.75"}]]))
+
+(defn adwaita-window-restore
+  ([] (adwaita-window-restore 14))
+  ([size]
+   [:svg.icon {:width size :height size :viewBox "0 0 16 16" :fill "none" :stroke "currentColor" :stroke-width "1.5" :stroke-linejoin "round"}
+    [:rect {:x "3.75" :y "5.75" :width "6.5" :height "6.5" :rx "0.75"}]
+    [:path {:d "M6.25 5.75V4.5c0-.41.34-.75.75-.75h4.5c.41 0 .75.34.75.75V9c0 .41-.34.75-.75.75h-1.25"}]]))
+
+(defn adwaita-window-close
+  ([] (adwaita-window-close 14))
+  ([size]
+   [:svg.icon {:width size :height size :viewBox "0 0 16 16" :fill "none" :stroke "currentColor" :stroke-width "1.6" :stroke-linecap "round"}
+    [:path {:d "M4.5 4.5l7 7M11.5 4.5l-7 7"}]]))
+
 (comment
   (defn audio-lines
     ([] (audio-lines 16))
