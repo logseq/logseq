@@ -24,7 +24,7 @@
 
 (deftest publish-open-dialog-does-not-steal-mac-minimize
   (testing "publish default binding keeps Command+M free on macOS only"
-    (is (= (if util/mac? false "mod+m")
+    (is (= (if util/mac? [] "mod+m")
            (get-in shortcut-config/all-built-in-keyboard-shortcuts
                    [:publish/open-dialog :binding])))))
 

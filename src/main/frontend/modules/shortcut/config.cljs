@@ -379,8 +379,9 @@
                                              :inactive (not (util/electron?))
                                              :binding "mod+s"}
 
-   ;; Command+M minimizes the window on macOS; leave it unbound for publish
-   :publish/open-dialog                     {:binding (if mac? false "mod+m")
+   ;; Command+M minimizes the window on macOS. Use [] (unset), not false
+   ;; (disabled), so a custom binding still appears in keybind search.
+   :publish/open-dialog                     {:binding (if mac? [] "mod+m")
                                              :inactive config/publishing?
                                              :fn      #(state/pub-event! [:publish/open-dialog])}
 
