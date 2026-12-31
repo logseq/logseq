@@ -1029,12 +1029,15 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   // The rows of the journal stay on screen until the page has loaded.
   await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
   // Use the same URL as the split search result, including the page UUID.
-  const path = '#/page/' + (await send('state')).page.uuid;
+  const { uuid } = (await send('state')).page;
+  const path = '#/page/' + uuid;
   await send('navigate', { path });
   await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
-  const add = await waitFor('empty page', 5000, async () => (await visible()).find(n => n.parentBlockUuid));
+  const add = await waitFor('Contents placeholder', 5000, async () =>
+    (await visible()).find(n => n.parentBlockUuid === uuid));
   await send('click', { target: { id: add.id } });
   for (const text of ['one', 'two']) {
+    await waitFor('empty editor before ' + text, 5000, async () => (await send('state')).editing?.text === '');
     await send('type', { text });
     await waitFor(`typed ${text}`, 5000, async () => (await send('state')).editing?.text === text);
     await key('Return');
