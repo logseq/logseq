@@ -3742,6 +3742,48 @@ let () =
       expect_parse_error_code "missing cardinality" "invalid-options"
         [| "upsert"; "property"; "--id"; "42"; "--cardinality" |]);
 
+  test "upsert property rejects malformed or missing type" (fun () ->
+      expect_parse_error_code "colon type" "invalid-options"
+        [| "upsert"; "property"; "--name"; "Score"; "--type"; ":number" |];
+      expect_parse_error_code "empty type" "invalid-options"
+        [| "upsert"; "property"; "--id"; "42"; "--type=" |];
+      expect_parse_error_code "missing type" "invalid-options"
+        [| "upsert"; "property"; "--name"; "Score"; "--type" |]);
+
+  test "upsert property preserves extensible types and first duplicate"
+    (fun () ->
+      let kind_of argv =
+        match (expect_parse_ok "property type" argv).command with
+        | Cli_request.Upsert (Upsert.Parsed_property opts) -> opts.kind
+        | _ ->
+            fail_test "expected upsert property";
+            assert false
+      in
+      let custom =
+        kind_of
+          [|
+            "upsert"; "property"; "--name"; "Due"; "-t"; "user.property/custom";
+          |]
+      in
+      expect_bool "custom namespace type" true
+        (custom
+        = Some (Property.Other (Edn_util.keyword_t "user.property/custom")));
+      expect_bool "first duplicate wins" true
+        (kind_of
+           [|
+             "upsert";
+             "property";
+             "--id";
+             "42";
+             "--type";
+             "number";
+             "--type";
+             ":bad";
+           |]
+        = Some Property.Number);
+      expect_none "omitted type"
+        (kind_of [| "upsert"; "property"; "--id"; "42" |]));
+
   test "upsert property visibility accepts bare and valid booleans" (fun () ->
       let property_of name argv =
         match (expect_parse_ok name argv).command with

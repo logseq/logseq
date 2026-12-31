@@ -674,6 +674,13 @@ let validate_option_values path options =
       else if path2 path "upsert" "property" then
         let ( let* ) = Error.bind in
         let* () =
+          match Vec.assoc_opt "type" options with
+          | Some None -> Error (Error.invalid_options "--type requires a value")
+          | Some (Some value) when String.trim value = "" ->
+              Error (invalid_value "type" value "Expected a property type")
+          | _ -> Ok ()
+        in
+        let* () =
           match Vec.assoc_opt "ui-position" options with
           | Some None ->
               Error (Error.invalid_options "--ui-position requires a value")
@@ -1152,9 +1159,18 @@ let parse ?stdin argv =
              | None -> Error (Error.invalid_options "Missing batch input"))
         | _ -> Error (Error.invalid_options "Provide exactly one of --file or --stdin"))
     | [| "upsert"; kind |] -> (
-        match parsed_upsert_command options kind with
-        | Some command -> make [| "upsert"; kind |] command
-        | None ->
+        let parsed =
+          try Ok (parsed_upsert_command options kind)
+          with Melange_edn_melange.Parse_error _ when kind = "property" ->
+            Error
+              (invalid_value "type"
+                 (Option.value (option_value "type" options) ~default:"")
+                 "Expected a property type")
+        in
+        match parsed with
+        | Error err -> Error err
+        | Ok (Some command) -> make [| "upsert"; kind |] command
+        | Ok None ->
             Error (Error.unknown_command ("unknown command: upsert " ^ kind)))
     | [| "search"; "block" |] ->
         make [| "search"; "block" |]
