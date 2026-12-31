@@ -9,6 +9,7 @@ type environment = { home : string option; cli_dir : string }
 type outcome =
   [ `Installed of string
   | `Bundle_missing
+  | `App_translocated
   | `Conflict of string
   | `Write_failed of string ]
 
@@ -57,6 +58,31 @@ let validate_bundle cli_dir =
     if is_regular entry && is_regular worker && is_regular manifest then
       try Some (Unix.realpath entry) with Unix.Unix_error _ -> None
     else None
+
+let is_hex_digit = function
+  | '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true
+  | _ -> false
+
+let is_canonical_hex_uuid value =
+  String.length value = 36
+  &&
+  let rec loop index =
+    if index = 36 then true
+    else if index = 8 || index = 13 || index = 18 || index = 23 then
+      value.[index] = '-' && loop (index + 1)
+    else is_hex_digit value.[index] && loop (index + 1)
+  in
+  loop 0
+
+(* macOS runs translocated apps from AppTranslocation/<uuid>/d. Launchers that
+   record that entry path break once the temporary mount goes away. *)
+let is_app_translocated_entry path =
+  let rec matches = function
+    | "AppTranslocation" :: uuid :: "d" :: _ :: _ when is_canonical_hex_uuid uuid -> true
+    | _ :: rest -> matches rest
+    | [] -> false
+  in
+  matches (String.split_on_char '/' path)
 
 let ensure_dir path =
   match Unix.stat path with
@@ -117,6 +143,8 @@ let install ~platform { home; cli_dir } =
   let display = display_path platform in
   match validate_bundle cli_dir with
   | None -> `Bundle_missing
+  | Some entry when platform = Macos && is_app_translocated_entry entry ->
+      `App_translocated
   | Some entry -> (
       match home_dir home with
       | None -> `Write_failed display

@@ -2090,6 +2090,7 @@
  :settings.advanced/install-cli-desc-macos "安装 ~/.local/bin/logseq。需要 Node.js >=22.20.0，且 PATH 中包含 ~/.local/bin。"
  :settings.advanced/install-cli-desc-windows "安装 %USERPROFILE%\\.local\\bin\\logseq.cmd。需要 Node.js >=22.20.0，且 PATH 中包含该目录。"
  :settings.advanced/install-cli-success "CLI 已安装到 {1}。请在 Node.js >=22.20.0 且 PATH 包含该目录的终端中运行。"
+ :settings.advanced/install-cli-translocated-error "无法安装 CLI，因为 Logseq 正在从临时位置运行。请将 Logseq 移到“应用程序”文件夹，重新打开后重试。"
  :settings.advanced/install-cli-write-error "无法写入位于 {1} 的 CLI 启动器。请检查该目录是否可写，然后重试。"
  :settings.advanced/network-proxy "网络代理"
  :settings.advanced/server-url-warning "你的 Logseq 身份验证令牌会发送到该服务器，因此只应使用可信的 URL。"

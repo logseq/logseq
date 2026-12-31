@@ -17,6 +17,7 @@ type cli_platform = Macos | Linux | Windows
 type cli_install_result =
   [ `Installed of string
   | `Bundle_missing
+  | `App_translocated
   | `Conflict of string
   | `Write_failed of string ]
 type cli_installer = {

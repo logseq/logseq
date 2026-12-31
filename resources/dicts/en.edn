@@ -2105,6 +2105,7 @@
  :settings.advanced/install-cli-desc-macos "Installs ~/.local/bin/logseq. Needs Node.js >=22.20.0 and ~/.local/bin on PATH."
  :settings.advanced/install-cli-desc-windows "Installs %USERPROFILE%\\.local\\bin\\logseq.cmd. Needs Node.js >=22.20.0 and that directory on PATH."
  :settings.advanced/install-cli-success "CLI installed at {1}. Run it with Node.js >=22.20.0 and that directory on PATH."
+ :settings.advanced/install-cli-translocated-error "Cannot install the CLI because Logseq is running from a temporary location. Move Logseq to Applications, reopen it, and try again."
  :settings.advanced/install-cli-write-error "Could not write the CLI launcher at {1}. Check that the directory is writable and try again."
  :settings.advanced/network-proxy "Network proxy"
  :settings.advanced/server-url-warning "Only use a server you trust. Logseq sends your authentication tokens to this server."
