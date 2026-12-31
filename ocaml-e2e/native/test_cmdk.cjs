@@ -429,7 +429,7 @@ test('native tab history preserves search anchors and survives graph switches', 
         && (path !== '/page/Task' || current.page?.title === 'Task');
     });
     // An unresolved block anchor can keep the host painting after the page has loaded.
-    if (path !== '/page/Task') await send('wait');
+    if (!(await state()).routeAnchor) await send('wait');
   };
   const navigate = async path => {
     await send('navigate', { path: '#' + path });
@@ -455,6 +455,7 @@ test('native tab history preserves search anchors and survives graph switches', 
   await send('type', { text: 'TabGraph' });
   await clickText('Submit');
   await waitFor('a second graph', 15000, async () => (await state()).repo === 'logseq_db_TabGraph');
+  await send('wait');
   await navigate('/all-pages');
   await navigate('/page/Task');
   await click('nav-back');
