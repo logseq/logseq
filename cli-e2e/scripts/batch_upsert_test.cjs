@@ -27,6 +27,7 @@ function graph(t) {
 test('batch upserts use earlier IDs, keep literal content and preflight malformed references', t => {
   const { cli, run } = graph(t)
   const batch = items => JSON.parse(run(['upsert', 'batch', '--stdin'], 'json', JSON.stringify(items))).data
+  const batchEdn = text => JSON.parse(run(['upsert', 'batch', '--stdin'], 'json', text)).data
   const rows = batch([
     { op: 'page', page: 'Imports', as: 'p' },
     { op: 'tag', name: 'Backlog' },
@@ -60,6 +61,82 @@ test('batch upserts use earlier IDs, keep literal content and preflight malforme
   assert.equal(batch([tree])[0].result.length, 2)
   batch([{op: 'task', id, 'no-deadline': true}])
   assert.equal(cli('show', '--id', id).root['logseq.property/deadline'], undefined)
+  const alice = cli('upsert', 'page', '--page', 'Alice').result[0]
+  const newTask = title => cli('upsert', 'task', '--target-page', 'Imports',
+    '--content', title, '--status', 'todo', '--deadline', '2027-02-02',
+    '--repeat', '+1w', '--assignee', 'Alice').result[0]
+  const taskState = taskId => {
+    const root = cli('show', '--id', taskId).root
+    return {
+      title: root['block/title'],
+      repeat: root['logseq.property.repeat/repeated?'],
+      assignee: (root['logseq.property/assignee'] || []).map(row => row['db/id']),
+      deadline: root['logseq.property/deadline'],
+      status: root['logseq.property/status']['db/ident']
+    }
+  }
+  const withoutTitle = ({ title, ...rest }) => rest
+  const initial = {
+    repeat: true,
+    assignee: [alice],
+    deadline: Date.parse('2027-02-02'),
+    status: 'logseq.property/status.todo'
+  }
+  for (const [label, format, option] of [
+    ['JSON no-repeat', 'json', 'no-repeat'],
+    ['EDN no-repeat', 'edn', 'no-repeat'],
+    ['JSON no-assignee', 'json', 'no-assignee'],
+    ['EDN no-assignee', 'edn', 'no-assignee']
+  ]) {
+    const task = newTask(label)
+    const control = newTask(`${label} control`)
+    const before = taskState(task)
+    assert.deepEqual(before, { title: label, ...initial })
+    assert.deepEqual(withoutTitle(taskState(control)), withoutTitle(before))
+    const result = format === 'edn'
+      ? batchEdn(`[{:op :task :id ${task} :${option} true}]`)
+      : batch([{ op: 'task', id: task, [option]: true }])
+    assert.deepEqual(result, [{ result: [task] }])
+    assert.deepEqual(cli('upsert', 'task', '--id', control, `--${option}`, 'true').result, [control])
+    const after = option === 'no-repeat'
+      ? { ...initial, repeat: false, assignee: [alice] }
+      : { ...initial, repeat: true, assignee: [] }
+    const afterBatch = taskState(task)
+    const afterControl = taskState(control)
+    assert.deepEqual(withoutTitle(afterBatch), after)
+    assert.deepEqual(withoutTitle(afterControl), after)
+    assert.equal(afterBatch.title, label)
+    assert.equal(afterControl.title, `${label} control`)
+  }
+  const keep = newTask('Keep flags')
+  const keepInitial = taskState(keep)
+  assert.deepEqual(keepInitial, { title: 'Keep flags', ...initial })
+  assert.deepEqual(batch([{ op: 'task', id: keep, 'no-repeat': false, 'no-assignee': false, status: 'doing' }]), [{ result: [keep] }])
+  assert.deepEqual(taskState(keep), { ...keepInitial, status: 'logseq.property/status.doing' })
+  assert.deepEqual(batchEdn(`[{:op :task :id ${keep} :no-repeat false :no-assignee false :status "todo"}]`), [{ result: [keep] }])
+  assert.deepEqual(taskState(keep), keepInitial)
+  const unchanged = taskState(keep)
+  for (const [option, value] of [['no-repeat', 'true'], ['no-assignee', 1]]) {
+    assert.throws(() => batch([
+      { op: 'page', page: 'Bad Type Sentinel' },
+      { op: 'task', id: keep, [option]: value }
+    ]), new RegExp(`Batch item 2: ${option} must be a boolean`))
+    assert.throws(() => cli('show', '--page', 'Bad Type Sentinel'), /page not found/)
+  }
+  assert.throws(() => batchEdn(`[{:op :page :page "Bad EDN Sentinel"} {:op :task :id ${keep} :no-repeat "true"}]`),
+    /Batch item 2: no-repeat must be a boolean/)
+  assert.throws(() => cli('show', '--page', 'Bad EDN Sentinel'), /page not found/)
+  for (const [label, conflict, message] of [
+    ['repeat', { repeat: '+1w', 'no-repeat': true }, '--no-repeat conflicts with repeat settings'],
+    ['assignee', { assignee: 'Alice', 'no-assignee': true }, '--assignee and --no-assignee are mutually exclusive']
+  ]) {
+    assert.throws(() => batch([
+      { op: 'page', page: `Conflict ${label}` },
+      { op: 'task', id: keep, ...conflict }
+    ]), new RegExp(`Batch item 2: ${message}`))
+    assert.throws(() => cli('show', '--page', `Conflict ${label}`), /page not found/)
+  }
+  assert.deepEqual(taskState(keep), unchanged)
   const { writeFileSync } = require('node:fs')
   const dir = mkdtempSync(join(tmpdir(), 'logseq-ops-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
