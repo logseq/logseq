@@ -906,10 +906,13 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
           let generation = Wire.map_get_string options "generation" in
-          let base, _ = ensure_attached ?generation repo in
+          let base, spawned = ensure_attached ?generation repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
-              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]))
+              resolve
+                (Wire.Map
+                   [ Wire.kw "base-url", Wire.String base
+                   ; Wire.kw "spawned?", Wire.Bool (Option.is_some spawned) ]))
       | [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] ->
           let key = attachment_key repo in
           Mutex.protect attach_mu (fun () -> detach key);
@@ -1445,11 +1448,16 @@ let flush_pending (t : transport) : unit Js.Promise.t =
   in
   loop ()
 
-let runtime_base repo options =
+let runtime_base_with_spawn repo options =
   let* runtime = ipc [ Wire.String "db-worker-runtime"; Wire.String repo; options ] in
   match Wire.map_get_string runtime "base-url" with
-  | Some base when base <> "" -> Js.Promise.resolve base
+  | Some base when base <> "" ->
+      Js.Promise.resolve (base, Wire.get runtime "spawned?" = Some (Wire.Bool true))
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
+
+let runtime_base repo options =
+  let* base, _ = runtime_base_with_spawn repo options in
+  Js.Promise.resolve base
 
 let attach_staging_worker repo =
   let complete, resolve, reject = Js.Promise.pending () in
@@ -1904,8 +1912,20 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-remote-graph-deleted", Wire.String repo :: _
     when not (Graph_dir.same_repo t.repo repo) ->
       let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
-      let* base = runtime_base repo background in
+      let release spawned () =
+        if spawned && not (Graph_dir.same_repo t.repo repo)
+           && not (Hashtbl.mem t.opening repo)
+        then
+          ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ]
+          |> Js.Promise.catch (fun _ -> Js.Promise.resolve Wire.Nil)
+        else Js.Promise.resolve Wire.Nil
+      in
+      let* base, spawned = runtime_base_with_spawn repo background in
       post_invoke base name args
+      |> Js.Promise.then_ (fun result ->
+          Js.Promise.then_ (fun _ -> Js.Promise.resolve result) (release spawned ()))
+      |> Js.Promise.catch (fun error ->
+          Js.Promise.then_ (fun _ -> Js.Promise.reject error) (release spawned ()))
   | _ ->
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;
