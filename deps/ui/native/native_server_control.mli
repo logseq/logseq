@@ -16,5 +16,5 @@ val set_config : control -> Ui_services.server_config_patch -> (unit, string) re
 val get_state : control -> Ui_services.server_state
 
 (** Register an in-memory loopback MCP grant. Revoke on disable or server stop. *)
-val register_agent : live:bool Atomic.t -> requests:Native_mcp_transport.requests -> Mcp_kit.Server.t ->
+val register_agent : live:bool Atomic.t -> create_transport:(host:string -> port:int -> Native_mcp_backend.transport) ->
   (string * (unit -> unit), string) result

@@ -10,11 +10,11 @@ module Sidebar : Plugin_api.Sidebar = struct
 end
 
 let overlay = Flashcards_plugin.overlay
-let observe_layout = Chats_pane.observe_layout
-let shutdown = Chats_pane.shutdown
+let observe_layout = Chats_pane_host.observe_layout
+let shutdown = Chats_pane_host.shutdown
 
 let install () =
   Sidebar.register ();
   Flashcards_plugin.register ();
   Pane_plugins.register Chats ~icon:"messages"
-    ~create:(fun () -> Core_plugins.chats) Chats_pane.view
+    ~create:(fun () -> Core_plugins.chats) Chats_pane_host.view

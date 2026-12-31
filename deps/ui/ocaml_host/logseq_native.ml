@@ -1608,6 +1608,8 @@ let () =
     (if Host_platform.is_macos then Unix.realpath Sys.executable_name
      else Sys.executable_name) in
   Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
+  Native_chats_backend.set_loader (fun () -> Chats_loader.load ~exe_dir);
+  Native_mcp_backend.set_loader (fun () -> Mcp_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
   let accessory = capture_window || Settings_window.accessory in
@@ -1752,12 +1754,14 @@ let () =
       match Lui_metal.init_window (Sdl.unsafe_ptr_of_window !win) with
       | Ok m -> Some m
       | Error _ ->
-        (* Metal needs no GL context; if init failed the window was
-           still created without one — retry as GL below. *)
-        Sdl.destroy_window !win;
-        win :=
-          sdl_ok
-            (Sdl.create_window app_name ~w:width ~h:height (flags true));
+        if not Host_platform.is_macos then begin
+          (* Metal needs no GL context; if init failed the window was
+             still created without one — retry as GL below. *)
+          Sdl.destroy_window !win;
+          win :=
+            sdl_ok
+              (Sdl.create_window app_name ~w:width ~h:height (flags true))
+        end;
         None
     end else None
   in
@@ -1986,7 +1990,7 @@ let () =
     loop 0
   in
   let software_gl_renderer () =
-    match Tgl3.Gl.get_string Tgl3.Gl.renderer with
+    match Host_gl.renderer_string () with
     | Some renderer ->
       let renderer = String.lowercase_ascii renderer in
       List.exists (contains_substring renderer)
@@ -2046,7 +2050,10 @@ let () =
           (cocoa_renderer (Option.get cocoa_tiles),false,None)
         else if use_cpu then
           create_cpu_renderer ()
-        else
+        else if Host_platform.is_macos then begin
+          log "renderer: lui_raster+sdl-cpu (macOS fallback)";
+          create_cpu_renderer ()
+        end else
           match gctx with
           | None ->
             unavailable_renderer "No OpenGL context"
@@ -2054,24 +2061,13 @@ let () =
             log "renderer: lui_raster+sdl-cpu (software OpenGL fallback)";
             create_cpu_renderer ()
           | Some _ -> (
-              match Lui_gl.init () with
-              | Ok gl ->
+              match Host_gl.init () with
+              | Ok render_gl ->
                 log "renderer: Lui_gl";
                 ( { Lui_host.name = "lui_gl";
                     Lui_host.render =
                       (fun s ->
-                         Lui_gl.render gl s;
-                         let w, h, dark = !caption_pixels in
-                         if w > 0 then begin
-                           let module Gl = Tgl3.Gl in
-                           Gl.enable Gl.scissor_test;
-                           Gl.scissor (s.width - w) (s.height - h) w h;
-                           if dark then Gl.color_mask false false false true;
-                           Gl.clear_color 0. 0. 0. 0.;
-                           Gl.clear Gl.color_buffer_bit;
-                           if dark then Gl.color_mask true true true true;
-                           Gl.disable Gl.scissor_test
-                         end;
+                         render_gl s ~caption_pixels:!caption_pixels;
                          Bytes.empty) }
                 , true, None )
               | Error m ->
@@ -4462,12 +4458,12 @@ let () =
         match paths with
         | _ :: _ ->
             Host.enqueue (fun () ->
-              Chats_host.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
+              Native_chats_backend.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
             true
         | [] ->
             let files = if Host_platform.is_macos then clipboard_files ()
               else Option.to_list (Host_requests.clipboard_image ()) in
-            if files <> [] then Host.enqueue (fun () -> Chats_host.deliver id files);
+            if files <> [] then Host.enqueue (fun () -> Native_chats_backend.deliver id files);
             files <> []
   in
   let rec apply_action = function
@@ -4621,8 +4617,8 @@ let () =
       if not (paste_to_chat ()) then (match Lui_shell.clipboard_read () with
        | Some s ->
          (match Option.bind (chat_draft ()) (fun id ->
-           Option.map (fun file -> id, file) (Chats_draft.pasted s)) with
-          | Some (id, file) -> Host.enqueue (fun () -> Chats_host.deliver_files id [file])
+           Option.map (fun file -> id, file) (Native_chats_backend.pasted s)) with
+          | Some (id, file) -> Host.enqueue (fun () -> Native_chats_backend.deliver_files id [file])
           | None -> apply_actions (handle_input (Input.Paste s)))
        | None -> ())
     | Resize_host _ ->
@@ -7101,7 +7097,7 @@ let () =
                if paths <> [] then
                  (match List.find_map (fun node -> Option.bind
                     (Lui_query.data_attr store node "data-chat-pane") int_of_string_opt) path with
-                 | Some id -> Host.enqueue (fun () -> Chats_host.deliver id (chat_paths paths))
+                 | Some id -> Host.enqueue (fun () -> Native_chats_backend.deliver id (chat_paths paths))
                  | None -> Native_embed.enqueue_platform_event "file-drop"
                    (Js.Json.JObject
                      [ "paths", Js.Json.JArray
@@ -10043,7 +10039,14 @@ let () =
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
                 Text_engine.Int_tbl.reset text_engine.flow_bodies;
+                Text_engine.Int_tbl.reset text_engine.flow_placements;
+                Text_engine.Int_tbl.reset text_engine.foreground_memo;
+                Text_engine.Int_tbl.reset text_engine.editing_layouts;
                 Text_engine.Int_tbl.reset measure_memo;
+                Hashtbl.reset text_engine.slot_buckets;
+                text_engine.slot_total <- 0;
+                text_engine.last_slot_bucket <- None;
+                Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true

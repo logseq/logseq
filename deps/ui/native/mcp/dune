@@ -1,0 +1,22 @@
+(library
+ (name logseq_native_mcp_runtime)
+ (wrapped false)
+ (modules native_mcp_tools native_mcp_transport native_mcp_runtime)
+ (libraries logseq_ui_native mcp-kit digestif uri yojson unix threads.posix))
+
+(executable
+ (name logseq_mcp_plugin)
+ (modules logseq_mcp_plugin)
+ (enabled_if (= %{system} macosx))
+ (modes (native plugin))
+ (link_flags (:standard -cclib -Wl,-fixup_chains))
+ (libraries logseq_native_mcp_runtime)
+ (embed_in_plugin_libraries
+   idna.intranges
+   idna.tables
+   idna
+   ecma-regex
+   mcp-kit.jsonschema-core
+   mcp-kit.jsonschema-validation
+   mcp-kit
+   logseq_native_mcp_runtime))

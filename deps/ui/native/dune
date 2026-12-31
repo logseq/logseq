@@ -692,7 +692,7 @@
    threads.posix
    mirage-crypto-rng.unix
    base64 bigstringaf httpun httpun-ws
-   digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
+   digestif str markup mtime.clock.os logseq-native-http)
  (preprocess
   (pps lui.ppx)))
 
@@ -723,5 +723,5 @@
  (modes native)
  (modules installed_plugins native_plugins chrome view layout_view)
  (libraries (re_export logseq_ui_host_native) logseq_plugin_api_native
-   core_layout_native core_sidebar_native core_flashcards_native core_chats_native core_browser_native core_terminal_native)
+   core_layout_native core_sidebar_native core_flashcards_native core_browser_native core_terminal_native)
  (preprocess (pps lui.ppx)))

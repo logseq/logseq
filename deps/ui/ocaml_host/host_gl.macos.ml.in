@@ -1,0 +1,2 @@
+let renderer_string () = None
+let init () = Error "OpenGL renderer is not linked on macOS"

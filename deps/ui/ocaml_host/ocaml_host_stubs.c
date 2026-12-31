@@ -61,6 +61,7 @@
 #endif
 #if defined(__APPLE__)
 #include <Carbon/Carbon.h>
+#include <malloc/malloc.h>
 #include <limits.h>
 #include <objc/objc.h>
 #include <objc/message.h>
@@ -72,6 +73,9 @@
 CAMLprim value logseq_native_malloc_trim(value unit) {
 #if defined(__GLIBC__)
   return Val_bool(malloc_trim(0) != 0);
+#elif defined(__APPLE__)
+  malloc_zone_pressure_relief(NULL, 0);
+  return Val_true;
 #else
   return Val_false;
 #endif

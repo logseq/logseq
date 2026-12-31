@@ -128,6 +128,38 @@
  (enabled_if (= %{system} macosx)))
 
 (library
+ (name logseq_native_mcp_dynlink)
+ (wrapped false)
+ (modules native_mcp_dynlink)
+ (libraries dynlink ipaddr yojson)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_native_mcp_loader)
+ (wrapped false)
+ (modules mcp_loader)
+ (libraries
+  (select mcp_loader.ml from
+   (logseq_native_mcp_dynlink -> mcp_loader.macos.ml)
+   (logseq_native_mcp_runtime -> mcp_loader.static.ml))))
+
+(library
+ (name logseq_native_chats_dynlink)
+ (wrapped false)
+ (modules native_chats_dynlink)
+ (libraries dynlink domain-name ipaddr logseq_plugin_api_native)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_native_chats_loader)
+ (wrapped false)
+ (modules chats_loader)
+ (libraries
+  (select chats_loader.ml from
+   (logseq_native_chats_dynlink -> chats_loader.macos.ml)
+   (core_chats_native logseq_ui_native -> chats_loader.static.ml))))
+
+(library
  (name logseq_native_code_loader)
  (wrapped false)
  (modules code_editor_loader)
@@ -143,13 +175,42 @@
   (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
    %{dep:capture_listener.c} -o %{target})))
 
+(rule
+ (target host_gl.ml)
+ (enabled_if (= %{system} macosx))
+ (action (copy host_gl.macos.ml.in %{target})))
+
+(rule
+ (target host_gl.ml)
+ (enabled_if (or (= %{system} linux) (= %{os_type} Win32)))
+ (action (copy host_gl.other.ml.in %{target})))
+
+(library
+ (name logseq_ocaml_host_gl)
+ (wrapped false)
+ (modules host_gl)
+ (libraries lui.scene)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_ocaml_host_gl)
+ (wrapped false)
+ (modules host_gl)
+ (libraries tgls.tgl3 lui.gl lui.scene)
+ (enabled_if (or (= %{system} linux) (= %{os_type} Win32))))
+
 (executable
  (name logseq_native)
  (modules logseq_native theme_scene settings_window capture_service capture_login
    host_deep_link host_quick_capture pane_driver_host)
- (libraries core_sidebar_native mtime.clock.os tgls.tgl3 ctypes core_browser_native core_chats_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
+ (libraries core_sidebar_native mtime.clock.os logseq_ocaml_host_gl ctypes core_browser_native core_terminal_native lui.ax_linux lui.input lui.media lui.plugin_fetch lui.resource_loaders lui.webview
    core_terminal_renderer logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
+   logseq_native_chats_loader
+   logseq_native_mcp_loader
+   domain-name
+   macaddr
+   ipaddr
    lui
    lui.store
    lui.scene
@@ -158,14 +219,11 @@
    lui.window
    lui.layout
    lui.shell
-   lui.shell_linux
    lui.a11y
    lui.ax
    lui.ax_windows
    lui.ime
    lui.text
-   lui.text_pango
-   lui.gl
    lui.metal
    lui.raster
    lui.blit
@@ -178,7 +236,7 @@
    yojson
    unix
    threads.posix)
- (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files LogseqCapture))
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files ../core_plugins/chats/plugin/logseq_chats_plugin.cmxs) (glob_files ../native/mcp/logseq_mcp_plugin.cmxs) (glob_files LogseqCapture))
  (modes native (native shared_object))
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
@@ -227,7 +285,7 @@
   (run python3 -c
    "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-server-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
    %{exe:native_desktop_server_test.exe}))
- (libraries unicode_samples logseq_ui_native mcp-kit str unix threads.posix yojson))
+ (libraries unicode_samples logseq_ui_native core_chats_native logseq_native_mcp_runtime mcp-kit str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)

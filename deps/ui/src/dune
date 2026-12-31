@@ -14,7 +14,7 @@
 
 (library
  (name logseq_ui_host_web)
- (modules (:standard \ installed_plugins chrome view layout_view pane_driver_web))
+ (modules (:standard \ installed_plugins chats_pane_host chrome view layout_view pane_driver_web))
  (wrapped false)
  (modes melange)
  (libraries moji-melange lui lui.web.dom melange-webapi melange.dom
@@ -44,7 +44,7 @@
  (name logseq_ui)
  (wrapped false)
  (modes melange)
- (modules installed_plugins chrome view layout_view pane_driver_web)
+ (modules installed_plugins chats_pane_host chrome view layout_view pane_driver_web)
  (libraries (re_export logseq_ui_host_web) logseq_plugin_api_web
    core_layout_web core_sidebar_web core_flashcards_web core_chats_web)
  (preprocess (pps melange.ppx lui.ppx)))

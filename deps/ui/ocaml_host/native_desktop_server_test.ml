@@ -1,3 +1,16 @@
+let () =
+  Native_chats_backend.register
+    { view = Chats_pane.view
+    ; observe_layout = Chats_pane.observe_layout
+    ; shutdown = Chats_pane.shutdown
+    ; loopback = Chats_endpoint.create
+    ; deliver_files = Chats_host.deliver_files
+    ; deliver = Chats_host.deliver
+    ; confirm_paths = Chats_host.confirm_paths
+    ; pasted = Chats_draft.pasted }
+
+let () = Native_mcp_runtime.install ()
+
 let check condition fmt =
   Printf.ksprintf (fun message -> if not condition then failwith message) fmt
 
@@ -822,8 +835,12 @@ let test_scoped_server () =
   Fun.protect ~finally:(fun () -> D.stop server) (fun () ->
     let grant () =
       let live = Atomic.make true in
-      let token, revoke = D.register_agent server ~live ~requests:(Native_mcp_transport.requests ())
-        (Mcp_kit.Server.create ~name:"Test" ~version:"1" ()) |> Result.get_ok in
+      let requests = Native_mcp_transport.requests () in
+      let scoped_server = Mcp_kit.Server.create ~name:"Test" ~version:"1" () in
+      let create_transport ~host ~port =
+        Native_mcp_runtime.wrap_transport (Native_mcp_transport.scoped ~requests ~server:scoped_server ~host ~port)
+      in
+      let token, revoke = D.register_agent server ~live ~create_transport |> Result.get_ok in
       token, live, revoke in
     let post ?session ?(path="/mcp") token body =
       let headers = ["Authorization", "Bearer " ^ token; "Content-Type","application/json";
