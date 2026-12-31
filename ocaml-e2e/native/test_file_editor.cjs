@@ -18,7 +18,7 @@ test('Escape leaves the native file editor and saves its draft', () => withHost(
   await waitFor('file editor', 5000, editor);
   await send('click', { target });
   await send('key', { key: 'a', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
-  const draft = '{:start-of-week 6}' + (process.env.E2E_UNICODE === '1' ? fixtureText(' ; ') : '');
+  const draft = fixtureText('{:start-of-week 6} ; ');
   await send('type', { text: draft });
   await waitFor('focused draft', 5000, async () => {
     const field = await editor();

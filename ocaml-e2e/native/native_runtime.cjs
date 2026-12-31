@@ -319,7 +319,7 @@ async function withHost(run, { prepare } = {}) {
 }
 
 function fixtureText(text) {
-  return process.env.E2E_UNICODE === '1' ? text + require('../../test/fixtures/unicode.json').app_native : text;
+  return text + require('../../test/fixtures/unicode.json').app_native;
 }
 
 module.exports = {

@@ -1,13 +1,9 @@
 (** Shared constants, mirroring clj-e2e's [const.clj]. *)
 
-(* Run the same scenarios twice, in separate processes, so shared graphs
-   and counters never leak between the original and Unicode fixtures. *)
-let unicode = Config.env_opt "E2E_UNICODE" = Some "1"
-
-let text s = if unicode then s ^ Unicode_samples.app_rich else s
+let text s = s ^ Unicode_samples.app_rich
 
 (* Keep titles short enough for search result rows and single-token tags. *)
-let name s = if unicode then s ^ Unicode_samples.app_title else s
+let name s = s ^ Unicode_samples.app_title
 
 let page_counter = ref 0
 
