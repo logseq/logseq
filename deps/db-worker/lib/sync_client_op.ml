@@ -694,6 +694,17 @@ let discard_retired_creation repo ~graph_id =
               run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
           | _ -> ()))
 
+(* Discard only after deletion of this exact target is authoritative for the
+   graph owner. This mirrors remote deletion cleanup: publication metadata is
+   cleared and rows frozen into the attempted snapshot become ordinary
+   pending edits again, so a later explicit upload can reserve a fresh graph. *)
+let discard_deleted_snapshot_publication repo ~graph_id =
+  match snapshot_publication repo with
+  | Some { graph_id = target; _ } when target = graph_id ->
+      detach_remote_sync_state repo;
+      true
+  | _ -> false
+
 let finish_empty_graph_creation repo ~graph_id =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->

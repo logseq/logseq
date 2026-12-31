@@ -586,7 +586,21 @@ and connect repo (client : Sync_state.client) (url : string)
         ~graph_id:(Option.value client.graph_id ~default:"") ~is_current
       >>= fun graph_ready ->
       Sync_state.with_graph_access (fun () ->
+          let setup_abandoned =
+            match client.graph_id with
+            | Some graph_id when graph_id <> "" ->
+                Sync_upload.snapshot_publication_abandoned repo graph_id
+            | _ -> false
+          in
           if not (is_current ()) then Db_worker_effect.pure client
+          else if setup_abandoned then begin
+            Worker_log.info "db-sync/graph-setup-abandoned" [ "repo", repo ];
+            (match !Sync_state.db_sync_client with
+             | Some current when current == client -> Sync_state.db_sync_client := None
+             | _ -> ());
+            stop_client client;
+            Db_worker_effect.pure client
+          end
           else if not graph_ready then begin
             schedule_reconnect repo client url "graph-setup";
             Db_worker_effect.pure client

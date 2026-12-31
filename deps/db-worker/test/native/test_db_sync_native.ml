@@ -21268,6 +21268,62 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
                     (title display = Some "Edited during staging"
                      && Sync_client_op.get_pending_local_tx_ids test_repo () = !pending_after_capture)))))
 
+let test_deleted_snapshot_publication_can_be_retried () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let graph_ids = ref [] in
+      let edit conn title =
+        ignore (Db_transact.transact conn
+          [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ])
+      in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array [] ])
+              else
+                let id, graph = snapshot_test_create_response body in
+                graph_ids := id :: !graph_ids;
+                Db_worker_effect.pure graph
+            else if meth = "POST" then begin
+              check "snapshot upload targets a reserved graph"
+                (List.exists (fun id -> contains_sub url ("/sync/" ^ id)) !graph_ids);
+              if List.length !graph_ids = 1 then
+                Db_worker_effect.error
+                  (Sync_util.ex_info "db-sync request failed"
+                     [ Wire.keyword "status", Wire.Int 403
+                     ; Wire.keyword "body", wire_map [ "error", Wire.String "forbidden" ] ])
+              else
+                Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end else Db_worker_effect.error (Failure "Unexpected upload request"));
+      with_journal_files (fun reopen ->
+          reopen (fun sql _ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some _ops) (fun () ->
+                  edit conn "Captured before remote deletion";
+                  let captured = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "deleting the staged remote clears the publication"
+                    (Sync_client_op.snapshot_publication test_repo = None);
+                  check "captured edits become ordinary pending edits again"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = captured);
+                  let result = await_task (Sync_upload.upload_graph ~graph_e2ee:false test_repo) in
+                  check "an explicit retry reserves a fresh remote graph"
+                    (List.length !graph_ids = 2
+                     && List.hd !graph_ids <> List.nth !graph_ids 1
+                     && Wire.get "graph-id" result = Some (Wire.String (List.hd !graph_ids)));
+                  check "the retry clears the preserved outbox"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = [])))))
+
 let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -22844,6 +22900,8 @@ let () =
             (test_reopen_during_snapshot_staging ~via_reconnect:false)
         ; Alcotest.test_case "reconnect finishes a staged snapshot before opening the journal" `Quick
             (test_reopen_during_snapshot_staging ~via_reconnect:true)
+        ; Alcotest.test_case "explicit retry replaces a snapshot deleted during upload" `Quick
+            test_deleted_snapshot_publication_can_be_retried
         ; Alcotest.test_case "reopen retries graph creation after losing its response" `Quick
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
         ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
