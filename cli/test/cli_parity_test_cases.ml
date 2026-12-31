@@ -1981,6 +1981,71 @@ let () =
       preserve "remove asset --id 42";
       ignore (expect_parse_ok "show id stdin" [| "show"; "--id" |]));
 
+  test "CLI parity parse consumes stdin lazily after validation" (fun () ->
+      let parse_with_reader calls argv =
+        Cli_parse.parse
+          ~stdin_reader:(fun () ->
+            incr calls;
+            "42\n")
+          (Vec.of_array argv)
+      in
+      List.iter
+        (fun argv ->
+          let calls = ref 0 in
+          let label = String.concat " " (Array.to_list argv) in
+          expect_error_code ("lazy reject " ^ label) "invalid-options"
+            (parse_with_reader calls argv);
+          expect_int ("lazy reject reads " ^ label) 0 !calls)
+        [
+          [| "show"; "--id"; "--bogus" |];
+          [| "show"; "--id"; "--level"; "nope" |];
+          [| "show"; "--id"; "--level"; "0" |];
+          [| "upsert"; "batch"; "--stdin"; "--bogus" |];
+          [| "upsert"; "batch"; "--stdin"; "--output"; "yaml" |];
+          [| "show"; "--id"; "--graph"; "a"; "--graph"; "b" |];
+        ];
+      let show_calls = ref 0 in
+      (match parse_with_reader show_calls [| "show"; "--id" |] with
+      | Ok { command = Cli_request.Show (Show.Parsed_show opts); _ } ->
+          expect_int "show stdin reader calls" 1 !show_calls;
+          expect_equal "show stdin reader value" "42\n"
+            (expect_some "show stdin id" opts.stdin_id)
+      | Ok _ ->
+          fail_test "expected show request";
+          assert false
+      | Error err ->
+          fail_test ("show stdin: " ^ err.Error.message);
+          assert false);
+      let batch_calls = ref 0 in
+      (match parse_with_reader batch_calls [| "upsert"; "batch"; "--stdin" |] with
+      | Ok { command = Cli_request.Batch text; _ } ->
+          expect_int "batch stdin reader calls" 1 !batch_calls;
+          expect_equal "batch stdin reader value" "42\n" text
+      | Ok _ ->
+          fail_test "expected batch request";
+          assert false
+      | Error err ->
+          fail_test ("batch stdin: " ^ err.Error.message);
+          assert false);
+      let preloaded_calls = ref 0 in
+      (match
+         Cli_parse.parse ~stdin:"preloaded"
+           ~stdin_reader:(fun () ->
+             incr preloaded_calls;
+             "reader")
+           (Vec.of_array [| "show"; "--id" |])
+       with
+      | Ok { command = Cli_request.Show (Show.Parsed_show opts); _ } ->
+          expect_int "preloaded reader calls" 0 !preloaded_calls;
+          expect_equal "preloaded value" "preloaded"
+            (expect_some "preloaded id" opts.stdin_id)
+      | Ok _ ->
+          fail_test "expected preloaded show request";
+          assert false
+      | Error err ->
+          fail_test ("preloaded show: " ^ err.Error.message);
+          assert false));
+
   test "CLI parity parse supports list tag property task node and asset options"
     (fun () ->
       let tag =
