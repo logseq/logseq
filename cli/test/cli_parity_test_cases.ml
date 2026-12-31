@@ -4411,6 +4411,37 @@ let () =
            { base_opts with blocks_file = Some "/nonexistent/blocks.md" }
            Vec.empty
            (Cli_primitive.create_repo ("demo" ^ suffix)));
+      List.iter
+        (fun (label, blocks_markdown) ->
+          expect_error_code label "invalid-blocks"
+            (Add.build_add_block_action
+               {
+                 base_opts with
+                 content = None;
+                 blocks_markdown = Some blocks_markdown;
+               }
+               Vec.empty
+               (Cli_primitive.create_repo ("demo" ^ suffix))))
+        [
+          ("blank empty inline blocks", "");
+          ("blank whitespace inline blocks", " \t\r\n");
+        ];
+      let inline_markdown = " \t\r\n- Parent\n  - Child\r\n" in
+      let inline_action =
+        expect_ok "inline blocks with leading whitespace"
+          (Add.build_add_block_action
+             {
+               base_opts with
+               content = None;
+               blocks_markdown = Some inline_markdown;
+             }
+             Vec.empty
+             (Cli_primitive.create_repo ("demo" ^ suffix)))
+      in
+      expect_equal "inline markdown preserved" inline_markdown
+        (expect_some "inline markdown" inline_action.markdown_blocks);
+      expect_int "inline markdown has no prebuilt blocks" 0
+        (Vec.length inline_action.blocks);
       expect_error_code "invalid status" "invalid-options"
         (Add.build_add_block_action
            { base_opts with status = Some "wat" }
