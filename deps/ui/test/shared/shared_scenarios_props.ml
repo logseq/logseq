@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Property behavior scenarios — drive the shared properties
    implementation (Properties_data / Properties_value / Properties_select)
    in both runtimes.
@@ -219,6 +221,11 @@ let ordering h =
     (List.length vis = 1 && List.length hid = 1);
   (* search filtering: substring match + exact/prefix ranking *)
   let items = [ "alpha", "Alpha"; "beta", "Beta"; "alphabet", "Alphabet" ] in
+  List.iter (fun query ->
+    let title = "Before " ^ query ^ " after" in
+    h.check ("Unicode property filter: " ^ query)
+      (h.filter_items (("before " ^ query ^ " after", title) :: items) query = [title]))
+    [(U.han ^ U.yosh); U.woman_technologist_medium; U.hebrew; U.devanagari];
   h.check "filter matches substring"
     (h.filter_items items "eta" = [ "Beta" ]);
   h.check "filter is case-insensitive"

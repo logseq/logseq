@@ -4,12 +4,26 @@ module U = Unicode_samples
 
 let pass_count = ref 0
 
-let check_decode name json expected_ok =
+let check_one name json expected_ok =
   match Plugin_ui.decode json, expected_ok with
   | Ok _, true -> incr pass_count; Printf.printf "PASS %s\n%!" name
   | Error error, false -> incr pass_count; Printf.printf "PASS %s (%s)\n%!" name (Plugin_ui.error_name error)
   | Ok _, false -> failwith (name ^ ": decode should have failed")
   | Error error, true -> failwith (name ^ ": " ^ Plugin_ui.error_name error)
+
+let check_decode name json expected_ok =
+  check_one name json expected_ok;
+  let rec extend = function
+    | Json.Object fields ->
+        Json.Object (List.map (function
+          | (("content" | "label" | "placeholder" | "value") as key), Json.String value ->
+              key, Json.String (value ^ (" " ^ U.e_nfd ^ U.yosh ^ " " ^ U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.woman_technologist_medium ^ U.un_flag))
+          | key, value -> key, extend value) fields)
+    | Json.Array items -> Json.Array (Array.map extend items)
+    | value -> value
+  in
+  let variant = extend json in
+  if variant <> json then check_one (name ^ " with Unicode") variant expected_ok
 
 let obj kvs = Json.Object kvs
 let str s = Json.String s

@@ -2,7 +2,7 @@
  (name logseq_ui_scenarios)
  (wrapped false)
  (modes melange)
- (libraries lui logseq_ui_contracts_web))
+ (libraries unicode_samples lui logseq_ui_contracts_web))
 
 (subdir native
  (copy_files ../*.ml)
@@ -10,4 +10,4 @@
   (name logseq_ui_scenarios_native)
   (wrapped false)
   (modes byte native)
-  (libraries lui logseq_ui_contracts)))
+  (libraries unicode_samples lui logseq_ui_contracts)))
