@@ -1319,9 +1319,12 @@ let revision_owner_ids (report : tx_report) : entity_id list =
 
 (* ---------- reference/revision tail ---------- *)
 
-let reference_revision_txs ?(current_refs = false) (report : tx_report) =
+let reference_revision_txs ?(current_refs = false) ?(rebuild_refs = true)
+    (report : tx_report) =
   let tx_meta = report.tx_meta in
-  let blocks, _pages = Ds_report.get_blocks_and_pages report in
+  let blocks =
+    if rebuild_refs then fst (Ds_report.get_blocks_and_pages report) else []
+  in
   let deleted_blocks =
     Outliner_pipeline.filter_deleted_blocks report.tx_data
   in
@@ -1336,7 +1339,7 @@ let reference_revision_txs ?(current_refs = false) (report : tx_report) =
       blocks
   in
   let block_refs =
-    if Db_tx.pipeline_rebuilds_refs tx_meta && surviving_blocks <> []
+    if rebuild_refs && Db_tx.pipeline_rebuilds_refs tx_meta && surviving_blocks <> []
     then
       let basis =
         if current_refs then { report with db_before = report.db_after }
@@ -1428,7 +1431,10 @@ let cleanup_reference_tail (db : db) tx_meta ops =
 
 let transact_pipeline (tx_report : tx_report) : tx_report =
   let tx_meta = tx_report.tx_meta in
-  let derive_extra_data = Db_tx.pipeline_derives_extra_data tx_meta in
+  let replayed_tx_data = Db_tx.tx_meta_flag tx_meta "db-sync/replayed-tx-data?" in
+  let derive_extra_data =
+    Db_tx.pipeline_derives_extra_data tx_meta && not replayed_tx_data
+  in
   if derive_extra_data && not (rtc_tx_or_download_graph tx_meta) then
     ensure_journal_page_protected_attrs_not_updated tx_report;
   let extra_tx_data =
@@ -1453,7 +1459,12 @@ let transact_pipeline (tx_report : tx_report) : tx_report =
       ; db_after = result.db_after }
     else tx_report
   in
-  let block_refs_tx_id_data = reference_revision_txs tx_report' in
+  (* Replayed normalized tx-data already carries the original pipeline's
+     derived datoms. Only local tx-id stamps are omitted from sync payloads,
+     so restamp revisions without recomputing refs. *)
+  let block_refs_tx_id_data =
+    reference_revision_txs ~rebuild_refs:(not replayed_tx_data) tx_report'
+  in
   let replace_tx_report =
     if block_refs_tx_id_data <> [] then
       Some
