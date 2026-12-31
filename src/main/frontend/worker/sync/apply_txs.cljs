@@ -340,10 +340,11 @@
             :pending? true
             :failed? false
             :outliner-op outliner-op
-            :undo-redo (cond
-                         (:undo? tx-meta) :undo
-                         (:redo? tx-meta) :redo
-                         :else :none)
+            :undo-redo (or (:db-sync/undo-redo tx-meta)
+                           (cond
+                             (:undo? tx-meta) :undo
+                             (:redo? tx-meta) :redo
+                             :else :none))
             :forward-outliner-ops forward-outliner-ops
             :inverse-outliner-ops inverse-outliner-ops
             :inferred-outliner-ops? inferred-outliner-ops?'
@@ -848,7 +849,7 @@
                                  (fn [conn]
                                    (reverse-local-txs! conn rejected-and-after)
                                    (reset! *rebase-results
-                                           (rebase-local-txs! repo conn rebase-txs rebase-db-before)))
+                                           (rebase-local-txs! nil conn rebase-txs rebase-db-before)))
                                  {:listen-db
                                   (fn [{:keys [tx-meta tx-data] :as tx-report}]
                                     (when (and (= :rebase (:outliner-op tx-meta))
@@ -1671,27 +1672,31 @@
                            tx-data)]
     (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
 
-(defn- restore-rebased-block-creators!
+(defn- restore-rebased-block-metadata!
   [conn db-before-replay tx-data]
   (let [db @conn
         temp-id->uuid (tx-temp-id->uuid tx-data)
-        creators (keep (fn [[op block attr creator]]
-                         (when (and (= :db/add op)
-                                    (= :logseq.property/created-by-ref attr))
-                           (when-let [block-uuid (get temp-id->uuid block)]
-                             (let [block-ref [:block/uuid block-uuid]
-                                   creator-uuid (tx-entity-uuid db temp-id->uuid creator)
-                                   creator-ref [:block/uuid creator-uuid]]
-                               (when (and (nil? (d/entity db-before-replay block-ref))
-                                          (d/entity db block-ref)
-                                          creator-uuid
-                                          (d/entity db creator-ref))
-                                 [:db/add block-ref attr creator-ref])))))
-                       tx-data)]
-    ;; Semantic insert ops omit authorship. Preserve the original creator
-    ;; from the pending transaction when replay recreates the block.
-    (when (seq creators)
-      (ldb/transact! conn creators))))
+        metadata
+        (keep (fn [[op block attr value]]
+                (when (and (= :db/add op)
+                           (contains? #{:block/created-at :logseq.property/created-by-ref} attr))
+                  (when-let [block-uuid (get temp-id->uuid block)]
+                    (let [ref [:block/uuid block-uuid]
+                          prior (d/entity db-before-replay ref)]
+                      (when (d/entity db ref)
+                        (if (= attr :block/created-at)
+                          ;; A lost ACK can cause a second insert of a live block.
+                          ;; Keep its server timestamp, or the original offline time for a new block.
+                          (when-let [created (if prior (:block/created-at prior) value)]
+                            [:db/add ref attr created])
+                          (when-not prior
+                            (when-let [creator (tx-entity-uuid db temp-id->uuid value)]
+                              (let [creator-ref [:block/uuid creator]]
+                                (when (d/entity db creator-ref)
+                                  [:db/add ref attr creator-ref]))))))))))
+              tx-data)]
+    (when (seq metadata)
+      (ldb/transact! conn metadata))))
 
 (defn- skip-existing-journal-template-defaults
   [db tx-data]
@@ -1710,8 +1715,68 @@
               tx-data)
       tx-data)))
 
+(defn- block-delete-state
+  [db eid]
+  ;; Reversal can allocate different entity IDs and regenerate timestamps
+  ;; and order keys. Compare stable content, placement and property values.
+  (let [identity-of (fn [id]
+                      (let [target (d/entity db id)]
+                        (or (:block/uuid target) (:db/ident target) id)))
+        entity (d/entity db eid)
+        content (into #{}
+                      (keep (fn [{:keys [a v]}]
+                              (when-not (contains? #{:block/tx-id :block/updated-at :block/created-at
+                                                     :block/order :block/refs :block/page} a)
+                                [a (if (ref-attr? db a) (identity-of v) v)])))
+                      (d/datoms db :eavt eid))]
+    ;; A new link can keep a value alive without changing the value itself.
+    (if (:logseq.property/created-from-property entity)
+      (into content (map (fn [{:keys [e a]}] [:incoming a (identity-of e)]))
+            (outliner-property/value-block-references db entity))
+      content)))
+
+(defn- delete-snapshots
+  [local-txs reversals]
+  ;; Undoing each delete restores the tree as seen at that step, including
+  ;; earlier offline edits. Keep only the restored rows, not every database.
+  (into {}
+        (keep (fn [[tx {:keys [db-after tx-data]}]]
+                ;; Clearing a property can retract its value block through a
+                ;; raw transaction. Its reversal restores the value's owner
+                ;; attribute even when there is no semantic delete operation.
+                (let [restored (for [{:keys [e a v added]} tx-data
+                                     :when (and added (= :block/uuid a))]
+                                 [e v])]
+                  (when (or (some #(= :delete-blocks (first %)) (:forward-outliner-ops tx))
+                            (some (fn [[e]] (:logseq.property/created-from-property (d/entity db-after e)))
+                                  restored))
+                    [(:tx-id tx)
+                     (into {} (for [[e uuid] restored]
+                                [uuid (block-delete-state db-after e)]))]))))
+        (map vector (reverse local-txs) reversals)))
+
+(defn- check-replayed-deletes!
+  [original current datoms]
+  ;; Inspect the actual cascade before committing the temporary transaction.
+  ;; A child that moved away or was promoted by a merge is not retracted.
+  (doseq [{:keys [a v added]} datoms
+          :when (and (= :block/uuid a) (not added))
+          :let [eid (d/entid current [:block/uuid v])]
+          :when (and eid (not= (get original v) (block-delete-state current eid)))]
+    (invalid-rebase-op! :delete-blocks {:reason :remote-change :block/uuid v})))
+
+(defn- missing-restore-blocks
+  [db [op [blocks] :as entry]]
+  ;; An undo can follow a blocked delete, or only part of the original tree
+  ;; may have been removed. Never reinsert a live block from an old snapshot.
+  (if (= op :insert-blocks)
+    (let [missing (filterv #(not (d/entid db [:block/uuid (:block/uuid %)])) blocks)]
+      (when (seq missing)
+        (assoc-in entry [1 0] missing)))
+    entry))
+
 (defn- rebase-local-op!
-  [_repo conn local-tx rebase-db-before]
+  [delete-bases conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
   (if (and (= :fix (:outliner-op local-tx))
            (empty? (:reversed-tx local-tx)))
@@ -1723,6 +1788,8 @@
           tx-meta (cond-> {:outliner-op :rebase
                            :original-outliner-op (:outliner-op local-tx)
                            :db-sync/rebased-local? true
+                           ;; A second pull can arrive before the rebased queue uploads.
+                           :db-sync/undo-redo (:db-sync/undo-redo local-tx)
                            ;; Keep stable tx-id across rebases so one logical pending op
                            ;; doesn't fan out into duplicated pending rows.
                            :db-sync/tx-id (:tx-id local-tx)
@@ -1749,10 +1816,15 @@
                  (if order-repair?
                    (reapply-order-repair! conn (:tx local-tx))
                    (let [db-before-replay @conn]
-                     (doseq [op forward-ops']
+                     (doseq [op (if (and (= :undo (:db-sync/undo-redo local-tx))
+                                         (some #(= :delete-blocks (first %)) inverse-ops))
+                                  (keep (partial missing-restore-blocks db-before-replay) forward-ops')
+                                  forward-ops')]
                        (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when-let [original (get delete-bases (:tx-id local-tx))]
+                       (check-replayed-deletes! original db-before-replay @*datoms))
                      (when (seq forward-ops)
-                       (restore-rebased-block-creators! conn db-before-replay (:tx local-tx)))
+                       (restore-rebased-block-metadata! conn db-before-replay (:tx local-tx)))
                      (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
                        (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
@@ -1770,9 +1842,9 @@
              :status :failed}))))))
 
 (defn- rebase-local-txs!
-  [repo conn local-txs rebase-db-before]
+  [delete-bases conn local-txs rebase-db-before]
   (mapv (fn [local-tx]
-          (rebase-local-op! repo conn local-tx rebase-db-before))
+          (rebase-local-op! delete-bases conn local-tx rebase-db-before))
         local-txs))
 
 (defn- fix-tx!
@@ -1836,14 +1908,12 @@
                        conn
                        tx-meta
                        (fn [conn]
-                         (reverse-local-txs! conn local-txs)
-
-                         (reset! *remote-tx-results
-                                 (transact-remote-txs! conn remote-txs
-                                                       :db-before-local-reversal rebase-db-before))
-
-                         (reset! *rebase-results
-                                 (rebase-local-txs! repo conn local-txs rebase-db-before)))
+                         (let [delete-bases (delete-snapshots local-txs (reverse-local-txs! conn local-txs))]
+                           (reset! *remote-tx-results
+                                   (transact-remote-txs! conn remote-txs
+                                                         :db-before-local-reversal rebase-db-before))
+                           (reset! *rebase-results
+                                   (rebase-local-txs! delete-bases conn local-txs rebase-db-before))))
 
                        {:listen-db (fn [{:keys [tx-meta tx-data] :as tx-report}]
                                      (when (and (= :rebase (:outliner-op tx-meta))

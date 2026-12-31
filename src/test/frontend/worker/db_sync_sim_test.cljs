@@ -1,20 +1,25 @@
 (ns frontend.worker.db-sync-sim-test
-  (:require [cljs.test :refer [deftest is testing use-fixtures]]
+  (:require [cljs.test :refer [async deftest is testing use-fixtures]]
             [clojure.data :as data]
             [clojure.set :as set]
             [clojure.string :as string]
             [datascript.core :as d]
+            [frontend.common.crypt :as crypt]
             [frontend.db.conn :as db-conn]
             [frontend.state :as state]
             [frontend.test.noise :as test-noise]
             [frontend.worker.handler.page :as worker-page]
+            [frontend.worker.pipeline :as worker-pipeline]
             [frontend.worker.state :as worker-state]
             [frontend.worker.sync :as db-sync]
             [frontend.worker.sync.apply-txs :as sync-apply]
             [frontend.worker.sync.client-op :as client-op]
+            [frontend.worker.sync.crypt :as sync-crypt]
             [frontend.worker.undo-redo :as undo-redo]
             [logseq.db :as ldb]
             [logseq.db-sync.checksum :as sync-checksum]
+            [logseq.db-sync.node.storage :as sync-node-storage]
+            [logseq.db-sync.storage :as sync-storage]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
             [logseq.db.common.normalize :as db-normalize]
             [logseq.db.sqlite.util :as sqlite-util]
@@ -140,6 +145,19 @@
         (finally
           (restore))))))
 
+(defn- listen-sim! [repo conn]
+  (let [key (keyword "db-sync-sim" repo)]
+    (d/listen! conn key
+               (fn [tx-report]
+                 (let [tx-report' (-> tx-report
+                                      (assoc-in [:tx-meta :client-id] (:client-id (state/get-state)))
+                                      (update-in [:tx-meta :local-tx?]
+                                                 (fn [local-tx?]
+                                                   (if (nil? local-tx?)
+                                                     true
+                                                     local-tx?))))]
+                   (db-sync/enqueue-local-tx! repo tx-report'))))))
+
 (defn- with-test-repos
   [repo->conns f]
   (let [worker-db-prev @worker-state/*datascript-conns
@@ -162,16 +180,7 @@
     (doseq [[repo {:keys [conn ops-conn]}] repo->conns]
       (when ops-conn
         (let [key (keyword "db-sync-sim" repo)]
-          (d/listen! conn key
-                     (fn [tx-report]
-                       (let [tx-report' (-> tx-report
-                                            (assoc-in [:tx-meta :client-id] (:client-id (state/get-state)))
-                                            (update-in [:tx-meta :local-tx?]
-                                                       (fn [local-tx?]
-                                                         (if (nil? local-tx?)
-                                                           true
-                                                           local-tx?))))]
-                         (db-sync/enqueue-local-tx! repo tx-report'))))
+          (listen-sim! repo conn)
           (swap! listeners conj [conn key]))))
     (try
       (f)
@@ -179,7 +188,7 @@
         (doseq [[conn key] @listeners]
           (d/unlisten! conn key))
         (doseq [[_ {:keys [ops-conn]}] repo->conns]
-          (when (fn? (some-> ops-conn .-close))
+          (when (and (fn? (some-> ops-conn .-close)) (.-open ops-conn))
             (.close ops-conn)))
         (reset! worker-state/*datascript-conns worker-db-prev)
         (reset! worker-state/*client-ops-conns ops-prev)
@@ -373,6 +382,25 @@
   (let [{:keys [txs]} @server]
     (->> (filter (fn [{:keys [t]}] (> t since)) txs)
          (mapv :tx))))
+
+;; Apply the same sanitization as the sync worker and capture the resulting
+;; journal, including repairs made on the server.
+(defn- worker-upload! [server t-before entries]
+  (let [{:keys [t conn]} @server]
+    (if (not= t-before t)
+      {:accepted? false :t t}
+      (do
+        (d/listen! conn ::worker-journal
+                   (fn [{:keys [db-before db-after tx-data]}]
+                     (let [tx (vec (db-normalize/normalize-tx-data db-after db-before tx-data))
+                           next-t (inc (:t @server))]
+                       (swap! server #(-> % (assoc :t next-t) (update :txs conj {:t next-t :tx tx}))))))
+        (try
+          (doseq [{:keys [tx-data outliner-op]} entries]
+            (#'sync-handler/apply-tx-entry!
+             conn {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}))
+          (finally (d/unlisten! conn ::worker-journal)))
+        {:accepted? true :t (:t @server)}))))
 
 (defn- server-upload! [server t-before tx-entries]
   (let [accepted? (atom false)]
@@ -1346,6 +1374,67 @@
                :target target-uuid
                :children (mapv :block/uuid direct-children)})))))))
 
+;; Keep the editor's transaction boundaries. Separate move and delete uploads
+;; cannot expose deletion of a child reparented by the same transaction.
+(defn- op-editor! [action rng conn state gen-uuid]
+  (let [candidates (existing-blocks @conn (:blocks @state))
+        eligible? (fn [b]
+                    (let [children (ldb/get-children b)]
+                      (case action
+                        :editor-paste (not (string/blank? (:block/title b)))
+                        :editor-split (and (empty? children) (some-> (:block/title b) (string/includes? "-")))
+                        :editor-promote (and (string/blank? (:block/title b)) (seq children)
+                                             (empty? (ldb/get-children (first children))))
+                        (when-let [prev (ldb/get-left-sibling b)]
+                          (and (seq children) (empty? (ldb/get-children prev))
+                               (not (string/blank? (:block/title prev)))
+                               (not (string/blank? (:block/title b))))))))
+        block (rand-nth! rng (vec (filter eligible? candidates)))]
+    (when block
+      (let [id (:block/uuid block)
+            children (mapv :block/uuid (ldb/get-children block))
+            save (fn [u title] [:save-block [{:block/uuid u :block/title title} {}]])
+            move (fn [ids target sibling?] [:move-blocks [ids target {:sibling? sibling?}]])
+            delete [:delete-blocks [[id] {}]]]
+        (case action
+          :editor-paste
+          (let [fresh (or gen-uuid random-uuid)
+                parent (fresh)
+                child (fresh)]
+            (apply-ops! conn [[:insert-blocks [[{:block/uuid parent :block/title "pasted"}
+                                                {:block/uuid child :block/title "nested"
+                                                 :block/parent [:block/uuid parent]}]
+                                               id {:sibling? true :keep-uuid? true :outliner-op :paste}]]]
+                        {:outliner-op :paste})
+            (swap! state update :blocks conj parent child))
+
+          :editor-split
+          (let [new-id ((or gen-uuid random-uuid))
+                title (:block/title block)
+                offset (inc (string/index-of title "-"))]
+            (apply-ops! conn [(save id (subs title 0 offset))
+                              [:insert-blocks [[{:block/uuid new-id :block/title (subs title offset)}]
+                                               id {:sibling? true :keep-uuid? true}]]]
+                        {:outliner-op :insert-blocks})
+            (swap! state update :blocks conj new-id))
+
+          :editor-promote
+          (let [[next-id & rest-ids] children]
+            (apply-ops! conn (cond-> []
+                               (seq rest-ids) (conj (move (vec rest-ids) next-id false))
+                               true (conj (move [next-id] id true) delete))
+                        {:outliner-op :delete-blocks}))
+
+          (:editor-backspace :editor-forward-delete)
+          (let [prev (ldb/get-left-sibling block)
+                target (:block/uuid prev)]
+            (apply-ops! conn [(move children target false) delete
+                              (save target (str (:block/title prev) (:block/title block)))]
+                        {:outliner-op :delete-blocks})))
+        (when-not (#{:editor-split :editor-paste} action)
+          (swap! state update :blocks disj id))
+        {:op action :uuid id :children children}))))
+
 (defn- op-undo! [_rng repo]
   (when repo
     (let [result (undo-redo/undo repo)]
@@ -1357,6 +1446,23 @@
     (let [result (undo-redo/redo repo)]
       (when (not= :frontend.worker.undo-redo/empty-redo-stack result)
         {:op :redo}))))
+
+(defn- op-toggle-fold! [rng conn state]
+  (when-let [block (rand-nth! rng (filterv #(seq (ldb/get-children %))
+                                          (existing-blocks @conn (:blocks @state))))]
+    (let [id (:block/uuid block)
+          folded? (not (:block/collapsed? block))]
+      (apply-ops! conn [[:collapse-expand-blocks [[{:block/uuid id :block/collapsed? folded?}] {}]]] {})
+      {:op :collapse-expand-blocks :uuid id :collapsed? folded?})))
+
+(defn- op-toggle-tag! [rng conn state]
+  (when-let [block (rand-nth! rng (vec (existing-blocks @conn (:blocks @state))))]
+    (let [tag (ensure-class! rng conn)
+          id (:block/uuid block)
+          tagged? (some #(= (:db/id tag) (:db/id %)) (:block/tags block))
+          op (if tagged? :delete-property-value :set-block-property)]
+      (apply-ops! conn [[op [id :block/tags (:db/id tag)]]] {})
+      {:op :toggle-tag :uuid id :tag (:block/uuid tag)})))
 
 (def ^:private op-table
   [{:name :create-page :weight 6 :f op-create-page!}
@@ -1390,6 +1496,13 @@
    {:name :copy-paste-block-tree-into-empty-target :weight 4 :f op-copy-paste-block-tree-into-empty-target!}
    {:name :cut-paste-block-with-child :weight 4 :f op-cut-paste-block-with-child!}
    {:name :delete-block :weight 4 :f op-delete-block!}
+   {:name :editor-backspace :weight 1 :f op-editor!}
+   {:name :editor-forward-delete :weight 1 :f op-editor!}
+   {:name :editor-promote :weight 1 :f op-editor!}
+   {:name :editor-split :weight 1 :f op-editor!}
+   {:name :editor-paste :weight 1 :f op-editor!}
+   {:name :collapse-expand-blocks :weight 2 :f op-toggle-fold!}
+   {:name :toggle-tag :weight 2 :f op-toggle-tag!}
    {:name :update-title :weight 8 :f op-update-title!}])
 
 (def ^:private required-core-outliner-op-names
@@ -1642,12 +1755,867 @@
                    :move-block (f rng conn state base-uuid)
                    :copy-paste-block-tree-into-empty-target (f rng conn state base-uuid)
                    :cut-paste-block-with-child (f rng conn state base-uuid)
+                   (:collapse-expand-blocks :toggle-tag) (f rng conn state)
+                   (:editor-backspace :editor-forward-delete :editor-promote :editor-split :editor-paste)
+                   (f name rng conn state gen-uuid)
                    :delete-block (f rng conn state)
                    (f rng conn))]
       (when result
         (swap! history conj (cond-> (assoc result :type :op :step step)
                               repo (assoc :repo repo)
                               context (assoc :context context)))))))
+
+;; Build the oracle from the input tree and the user's edit, independently
+;; of both the server sanitizer and the uploading client's resulting DB.
+(defn- editor-tree [db]
+  (into {} (keep (fn [[id block]]
+                   (when-not (:block/page? block)
+                     [id [(:block/title block) (:block/parent block) (:block/page block)]])))
+        (block-attr-map db)))
+
+(defn- upload-editor-batch! [server from to]
+  (let [journal (atom [])
+        pending (sync-apply/pending-txs (:repo from))
+        {:keys [tx-entries drop-tx-ids]} (build-upload-plan (:conn from) pending)]
+    (is (seq tx-entries))
+    (is (empty? drop-tx-ids))
+    (d/listen! server ::editor-journal
+               (fn [{:keys [db-before db-after tx-data tx-meta]}]
+                 (swap! journal conj
+                        {:tx-data (vec (db-normalize/normalize-tx-data db-after db-before tx-data))
+                         :outliner-op (:outliner-op tx-meta)})))
+    (try
+      (doseq [{:keys [tx-data outliner-op]} tx-entries]
+        (#'sync-handler/apply-tx-entry!
+         server {:tx (sqlite-util/write-transit-str tx-data) :outliner-op outliner-op}))
+      (finally (d/unlisten! server ::editor-journal)))
+    (sync-apply/mark-pending-txs-false! (:repo from) (mapv :tx-id tx-entries))
+    (sync-apply/apply-remote-txs! (:repo to) (:client to) @journal)))
+
+(defn- sync-editor-edit! [server from to]
+  ;; A pull can enqueue a repair for duplicate order keys or rebase a
+  ;; concurrent edit. Publish it before checking the final user data.
+  (loop [writer from reader to remaining 8]
+    (when (zero? remaining)
+      (throw (ex-info "Editor sync did not settle" {:repo (:repo writer)})))
+    (upload-editor-batch! server writer reader)
+    (when (seq (sync-apply/pending-txs (:repo reader)))
+      (recur reader writer (dec remaining))))
+  (doseq [repo [repo-a repo-b]]
+    (is (empty? (sync-apply/pending-txs repo)))
+    (is (zero? (client-op/get-failed-local-tx-count repo)))))
+
+(defn- annotate-subtree! [conn child linked]
+  (let [property (ensure-property! conn "Related node" {:logseq.property/type :node
+                                                       :db/cardinality :db.cardinality/one})
+        eid #(d/entid @conn [:block/uuid %])]
+    (apply-ops! conn [[:save-block [{:block/uuid child :block/title (str "child [[" linked "]]")
+                                    :block/refs [{:block/uuid linked}]} {}]]
+                      [:set-block-property [(eid child) (:db/ident property) (eid linked)]]
+                      [:collapse-expand-blocks [[{:block/uuid child :block/collapsed? true}] {}]]]
+                {})
+    (:db/ident property)))
+
+(defn- editor-fixture! [rng action]
+  (let [conn (db-test/create-conn)
+        gen #(rng-uuid rng)
+        page (gen)
+        _ (ensure-base-page! conn page)
+        add (fn [parent title]
+              (let [id (gen)]
+                (create-block! conn (d/entity @conn [:block/uuid parent]) title id)
+                id))
+        destination (if (= action :editor-paste)
+                      (second (worker-page/create! conn "Jan 15th, 2026" :journal? true))
+                      (let [id (gen)] (create-page! conn "Destination" id) id))
+        root (add page "untouched")
+        promote? (= action :editor-promote)
+        cut? (= action :cut-paste-block-with-child)
+        b (add root (if promote? "" "B"))
+        a (add root "A-tail")
+        target (when cut? (add a ""))
+        child (add b "child")
+        leaf (reduce (fn [parent i] (add parent (str "depth-" i)))
+                     child (range (inc (rand-int! rng 4))))
+        _ (dotimes [i (rand-int! rng 4)] (add b (str "sibling-" i)))
+        promoted (when promote? (add b "next"))
+        linked (gen)
+        _ (create-page! conn "Linked page" linked)
+        property (annotate-subtree! conn child linked)
+        split (gen)
+        nested (gen)
+        before (editor-tree @conn)
+        original-order (mapv :block/uuid (ldb/get-children (d/entity @conn [:block/uuid b])))
+        [parent order] (case action
+                         (:editor-split :editor-paste) [root [a split b]]
+                         :editor-promote [promoted (subvec original-order 1)]
+                         :cut-paste-block-with-child [b original-order]
+                         [a original-order])
+        reparent (fn [tree parent]
+                   (reduce-kv (fn [acc id [_ p]]
+                                (if (= p b) (assoc-in acc [id 1] parent) acc))
+                              (dissoc tree b) tree))
+        expected (case action
+                   :editor-paste (assoc before split ["pasted" root page] nested ["nested" split page])
+                   :editor-split (assoc before a ["A-" root page] split ["tail" root page])
+                   :editor-promote (assoc (reparent before promoted) promoted ["next" root page])
+                   :cut-paste-block-with-child (assoc-in (dissoc before target) [b 1] a)
+                   (assoc-in (reparent before a) [a 0] "A-tailB"))
+        candidates (case action
+                     (:editor-paste :editor-split) #{a}
+                     :cut-paste-block-with-child #{b target}
+                     #{b})]
+    {:conn conn :page page :before before :expected expected :candidates candidates :ids [split nested]
+     :parent parent :order order :leaf leaf :child child :destination destination :property property :linked linked}))
+
+(defn- editor-case! [rng action]
+  (let [{:keys [conn page before expected candidates ids parent order leaf child destination property linked]}
+        (editor-fixture! rng action)
+        fresh (atom ids)
+        verify (fn [replica model label]
+                 (let [ent (d/entity @replica [:block/uuid child])]
+                   (is (= model (editor-tree @replica)) label)
+                   (is (= linked (:block/uuid (get ent property))) "preserve page property")
+                   (is (some #{linked} (map :block/uuid (:block/refs ent))) "preserve backlink")
+                   (is (true? (:block/collapsed? ent)) "preserve folded state")))
+        peer (d/conn-from-db @conn)
+        server (d/conn-from-db @conn)
+        from {:repo repo-a :conn conn :client (make-client repo-a)
+              :state (atom {:pages #{page} :blocks candidates}) :gen-uuid #(ffirst (swap-vals! fresh next))}
+        to {:repo repo-b :conn peer :client (make-client repo-b)}
+        history (atom [])]
+    (with-test-repos {repo-a {:conn conn :ops-conn (new-client-ops-db)}
+                      repo-b {:conn peer :ops-conn (new-client-ops-db)}}
+      (fn []
+        (verify conn before "fixture")
+        (run-ops! rng from 1 history :pick-op-opts {:enable-ops #{action}})
+        (is (= [action] (mapv :op @history)))
+        (verify conn expected "local edit")
+        (sync-editor-edit! server from to)
+        (doseq [replica [conn server peer]]
+          (verify replica expected "preserve UUIDs, titles, parents and pages")
+          (is (= order (mapv :block/uuid (ldb/get-children (d/entity @replica [:block/uuid parent]))))
+              "preserve sibling order"))
+        (when-not (= action :cut-paste-block-with-child)
+          (doseq [[operation model] [[undo-redo/undo before] [undo-redo/redo expected]]]
+            (operation repo-a)
+            (verify conn model "local undo or redo")
+            (sync-editor-edit! server from to)
+            (doseq [replica [conn server peer]]
+              (verify replica model "synced undo or redo"))))
+        (update-title! peer leaf "edited on peer")
+        (sync-editor-edit! server to from)
+        (doseq [replica [conn server peer]]
+          (verify replica (assoc-in expected [leaf 0] "edited on peer") "deep descendant remains editable"))
+        ;; Move the subtree while the peer edits its deepest descendant offline.
+        (let [source (d/entity @conn [:block/uuid child])
+              moving (block-and-descendant-uuids @conn source)
+              moved (reduce (fn [tree id] (assoc-in tree [id 2] destination))
+                            (-> expected
+                                (assoc-in [leaf 0] "offline final")
+                                (assoc-in [child 1] destination))
+                            moving)]
+          (move-block! conn source (d/entity @conn [:block/uuid destination]))
+          (update-title! peer leaf "offline draft")
+          (update-title! peer leaf "offline final")
+          (if (zero? (rand-int! rng 2))
+            (sync-editor-edit! server to from)
+            (sync-editor-edit! server from to))
+          (doseq [replica [conn server peer]]
+            (verify replica moved "independent move and edit survive reconnect"))
+          (when (= action :editor-forward-delete)
+            (delete-page! conn destination)
+            (sync-editor-edit! server from to)
+            (doseq [replica [conn server peer]]
+              (is (ldb/recycled? (d/entity @replica [:block/uuid destination]))))
+            (apply-ops! peer [[:restore-recycled [destination]]] {})
+            (sync-editor-edit! server to from)
+            (doseq [replica [conn server peer]]
+              (is (not (ldb/recycled? (d/entity @replica [:block/uuid destination]))))
+              (verify replica moved "restore the page from the peer's recycle bin"))))))))
+
+(deftest editor-subtree-preservation-property-test
+  (let [seed (or (env-seed) default-seed)
+        rng (make-rng seed)]
+    (doseq [action [:editor-backspace :editor-forward-delete :editor-promote
+                    :editor-split :editor-paste :cut-paste-block-with-child]]
+      (testing (str "seed=" seed " action=" action)
+        (editor-case! rng action)))))
+
+(defn- with-merge-pipeline [f]
+  (let [previous @ldb/*transact-pipeline-fn]
+    (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+    (try (f) (finally (reset! ldb/*transact-pipeline-fn previous)))))
+
+(deftest merge-node-reference-test
+  (doseq [action [:editor-backspace :editor-forward-delete]
+          linked? [false true]]
+    (testing (str action " linked? " linked?)
+      (let [rng (make-rng 453124065)
+            gen #(rng-uuid rng)
+            conn (db-test/create-conn)
+            page (gen)
+            left (gen)
+            right (gen)
+            child (gen)
+            entity (fn [c id] (d/entity @c [:block/uuid id]))]
+        (with-merge-pipeline
+          (fn []
+            (ensure-base-page! conn page)
+            (create-block! conn (entity conn page) "Beta" right)
+            (create-block! conn (entity conn page) "Alpha-" left)
+            (create-block! conn (entity conn right) "note" child)
+            (let [tag (ensure-class! rng conn)
+                  property (ensure-property! conn "Related" {:logseq.property/type :node
+                                                             :db/cardinality :db.cardinality/one})]
+              (apply-ops! conn [[:batch-set-property [[right] :block/tags (:db/id tag) {}]]] {})
+              (when linked?
+                (apply-ops! conn [[:set-block-property [left (:db/ident property)
+                                                        (:db/id (entity conn right))]]] {})))))
+        (is (= linked? (contains? (set (map :block/uuid (:block/refs (entity conn left)))) right)))
+        (let [server (d/conn-from-db @conn)
+              peer (d/conn-from-db @conn)
+              from {:repo repo-a :conn conn :client (make-client repo-a)}
+              to {:repo repo-b :conn peer :client (make-client repo-b)}]
+          (with-test-repos {repo-a {:conn conn :ops-conn (new-client-ops-db)}
+                            repo-b {:conn peer :ops-conn (new-client-ops-db)}}
+            (fn []
+              (with-merge-pipeline
+                #(op-editor! action rng conn (atom {:pages #{page} :blocks #{right}}) gen))
+              (is (= "Alpha-Beta" (:block/title (entity conn left))) "local merge")
+              (sync-editor-edit! server from to)
+              (doseq [[label c] [["server" server] ["peer" peer] ["writer" conn]]]
+                (is (= "Alpha-Beta" (:block/title (entity c left))) label)
+                (is (= left (-> (entity c child) :block/parent :block/uuid)) label)
+                (is (nil? (entity c right)) label)))))))))
+
+;; Snapshot the user's data before the server has a chance to rewrite it.
+;; An offline burst has one writer, so no competing change can explain loss.
+(defn- user-facts [db]
+  (into {}
+        (map (fn [id]
+               (let [entity (d/entity db [:block/uuid id])]
+                 ;; Order repairs can change keys without changing visible order.
+                 [id (into #{[:children (->> (ldb/get-children entity)
+                                             (remove :logseq.property/created-from-property)
+                                             (mapv :block/uuid))]}
+                           (keep (fn [{:keys [a v]}]
+                                   (when-not (contains? #{:block/tx-id :block/updated-at :block/order} a)
+                                     [a (if (#'sync-apply/ref-attr? db a)
+                                          (let [target (d/entity db v)]
+                                            (or (:block/uuid target) (:db/ident target)
+                                                (throw (ex-info "Unresolved reference" {:attr a :id v}))))
+                                          v)])))
+                           (d/datoms db :eavt (:db/id entity)))])))
+        (active-block-uuids db)))
+
+(defn- serial-edit-batches! [seed]
+  (let [rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        server (db-test/create-conn)
+        _ (ensure-base-page! server page)
+        state (atom {:pages #{page} :blocks #{}})
+        history (atom [])
+        clients (mapv (fn [repo]
+                        {:repo repo :conn (d/conn-from-db @server) :client (make-client repo)
+                         :gen-uuid gen :state state :base-uuid page})
+                      [repo-a repo-b])]
+    (with-test-repos (into {} (map (fn [{:keys [repo conn]}]
+                                     [repo {:conn conn :ops-conn (new-client-ops-db)}]) clients))
+      (fn []
+        (dotimes [batch 12]
+          (let [i (rand-int! rng 2)
+                writer (clients i)
+                peer (clients (- 1 i))
+                target (+ (count @history) 1 (rand-int! rng 8))]
+            ;; Operations without an eligible target do not count as edits.
+            (loop [attempts 32]
+              (when (< (count @history) target)
+                (when (zero? attempts)
+                  (throw (ex-info "No eligible operations" {:seed seed :batch batch})))
+                (run-ops! rng writer (- target (count @history)) history)
+                (recur (dec attempts))))
+            (testing (str "seed=" seed " batch=" batch " ops=" (mapv :op @history))
+              (let [expected (user-facts @(:conn writer))]
+                (when (seq (sync-apply/pending-txs (:repo writer)))
+                  (sync-editor-edit! server writer peer))
+                (doseq [conn [server (:conn peer) (:conn writer)]]
+                  (is (= expected (user-facts @conn))))))))))))
+
+(deftest serial-edit-batches-property-test
+  (serial-edit-batches! (or (env-seed) default-seed)))
+
+(deftest undo-restores-sibling-order-across-sync-test
+  (serial-edit-batches! 1527630022))
+
+(defn- fault-log! [& fields]
+  (when (env-seed)
+    (.write (.-stdout js/process) (str (string/join " " fields) "\n"))))
+
+;; Three writers own disjoint rows on the same page. Record each accepted
+;; branch before networking so unanimous loss cannot pass as convergence.
+(defn- fault-edit! [{:keys [repo conn root]} seed destination]
+  (let [rng (make-rng seed)
+        gen #(rng-uuid rng)
+        entity #(d/entity @conn [:block/uuid %])
+        text #(str "**离线** 📝 é " repo "-" % " [file](../assets/note.pdf)")
+        size (if (zero? (rand-int! rng 12)) 64 (+ 4 (rand-int! rng 9)))
+        ids (vec (repeatedly size gen))
+        rows (mapv (fn [i id] {:block/uuid id :block/title (text i)}) (range) ids)
+        extra (gen)
+        anchor (gen)]
+    (apply-ops! conn [[:insert-blocks [rows root {:keep-uuid? true :sibling? false :outliner-op :paste}]]]
+                {:outliner-op :paste})
+    (doseq [id ids] (is (some? (entity id)) (str "pasted " id)))
+    (create-block! conn (entity destination) (str repo "-target") anchor)
+    (create-block! conn (entity (first ids)) (text "child") extra)
+    (move-block! conn (entity (first ids)) (entity anchor))
+    (apply-ops! conn [[:save-block [{:block/uuid anchor
+                                    :block/title (str (text "links") " [[" root "]] [[" extra "]]")
+                                    :block/refs [{:block/uuid root} {:block/uuid extra}]} {}]]] {})
+    (let [live (atom (subvec ids 1))
+          count-ops (if (= size 64) 64 (+ 8 (rand-int! rng 13)))]
+      (dotimes [i count-ops]
+        (let [id (rand-nth! rng @live)
+              parent (rand-nth! rng [root anchor])
+              kind (rand-int! rng 5)]
+          (case kind
+            0 (let [fresh (gen)]
+                (create-block! conn (entity parent) (text fresh) fresh)
+                (swap! live conj fresh))
+            1 (move-block! conn (entity id) (entity parent))
+            2 (when (> (count @live) 2)
+                (delete-block! conn id)
+                (swap! live #(filterv (partial not= id) %)))
+            3 (apply-ops! conn [[:collapse-expand-blocks
+                                 [[{:block/uuid id :block/collapsed? (even? i)}] {}]]] {})
+            4 (update-title! conn id (text i)))))
+      ;; Exercise consecutive history operations without crossing into another writer.
+      (let [before (editor-tree @conn)]
+        (doseq [s ["draft" "final"]] (update-title! conn extra (text s)))
+        (dotimes [_ 2] (undo-redo/undo repo))
+        (is (= before (editor-tree @conn)) (str repo " undo"))
+        (dotimes [_ 2] (undo-redo/redo repo))
+        (is (= (text "final") (:block/title (entity extra))) (str repo " redo")))
+      (fault-log! "stream" repo seed size count-ops)
+      (into [root anchor (first ids) extra] @live))))
+
+(defn- fault-client [dir repo root db]
+  (let [Database (js/require "better-sqlite3")
+        path (str dir "/" repo)
+        sql (#'sync-node-storage/wrap-db (new Database (str path ".db")))
+        ops (new Database (str path ".ops"))]
+    (client-op/ensure-sqlite-schema! ops)
+    (sync-storage/init-schema! sql)
+    {:repo repo :root root :sql sql :ops-conn ops :online? true :client (make-client repo)
+     :conn (if db
+             (d/conn-from-datoms (d/datoms db :eavt) (d/schema db)
+                                 {:storage (sync-storage/new-sqlite-storage sql)})
+             (ldb/restore-storage-conn (sync-storage/new-sqlite-storage sql)))}))
+
+(defn- reopen-fault-client! [dir {:keys [repo conn root sql ops-conn]}]
+  (let [before (editor-tree @conn)
+        pending (sync-apply/pending-txs repo)
+        cursor (client-op/get-local-tx repo)]
+    (d/unlisten! conn (keyword "db-sync-sim" repo))
+    (.close sql)
+    (.close ops-conn)
+    (swap! client-op/*repo->pending-local-tx-count dissoc repo)
+    (undo-redo/clear-history! repo)
+    (let [{:keys [conn ops-conn] :as reopened} (fault-client dir repo root nil)]
+      (swap! db-conn/conns assoc repo conn)
+      (swap! worker-state/*datascript-conns assoc repo conn)
+      (swap! worker-state/*client-ops-conns assoc repo ops-conn)
+      (listen-sim! repo conn)
+      (is (= cursor (client-op/get-local-tx repo)) (str repo " restart cursor"))
+      (is (= pending (sync-apply/pending-txs repo)) (str repo " restart queue"))
+      (is (= before (editor-tree @conn)) (str repo " restart graph"))
+      reopened)))
+
+(defn- fault-sync! [server clients rng restart!]
+  (let [first-index (rand-int! rng 3)
+        second-index (mod (+ first-index 1 (rand-int! rng 2)) 3)
+        order [first-index second-index (- 3 first-index second-index)]
+        at #(get @clients %)
+        plan (fn [{:keys [repo conn]}]
+               (:tx-entries (build-upload-plan conn (sync-apply/pending-txs repo))))
+        before (:t @server)
+        delayed (plan (at second-index))
+        entries (plan (at first-index))
+        prefix (inc (rand-int! rng (count entries)))
+        pre (rand-int! rng 3)]
+    (fault-log! "network" order "restart" pre "lost-ack" prefix)
+    (restart! pre)
+    ;; Commit a random prefix of the upload, then
+    ;; lose its ACK. A delayed upload and a duplicate arrive with stale cursors.
+    (is (seq delayed))
+    (is (:accepted? (server-upload! server before (subvec entries 0 prefix))))
+    (restart! first-index)
+    (let [confirmed (:t @server)]
+      (doseq [batch [delayed entries]]
+        (is (false? (:accepted? (server-upload! server before batch))))
+        (is (= confirmed (:t @server)))))
+    (dotimes [_ (+ 2 (rand-int! rng 6))]
+      (let [i (rand-int! rng 3)]
+        (case (rand-int! rng 4)
+          0 (restart! i)
+          1 (let [{:keys [repo]} (at i)
+                  cursor (client-op/get-local-tx repo)]
+              ;; Drop the pull response. The next reconnect must request it again.
+              (server-pull server cursor)
+              (is (= cursor (client-op/get-local-tx repo))))
+          (sync-client! server (at i)))))
+    (sync-loop! server (mapv at order))))
+
+(defn- check-fault-replicas! [server clients expected]
+  (doseq [{:keys [repo conn]} (conj clients {:conn (:conn @server)})]
+    (when repo
+      (is (empty? (sync-apply/pending-txs repo)) (str repo " pending"))
+      (is (= (:t @server) (client-op/get-local-tx repo)) (str repo " cursor"))
+      (is (zero? (client-op/get-failed-local-tx-count repo)) (str repo " failed writes")))
+    (let [facts (user-facts @conn)]
+      (is (= (user-facts @(:conn @server)) facts) (str repo " replica agreement"))
+      (is (= (set (keys expected)) (set (keys facts))) (str repo " live rows"))
+      (doseq [[id attrs] expected]
+        (is (= attrs (get facts id)) (str repo " preserved " id))))))
+
+(defn- run-faults! [seed]
+  (let [rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        dest (gen)
+        roots (vec (repeatedly 3 gen))
+        server (make-server)
+        db (:conn @server)
+        _ (ensure-base-page! db page)
+        _ (create-page! db "Destination" dest)
+        _ (doseq [id roots] (create-block! db (d/entity @db [:block/uuid page]) (str id) id))
+        base @db
+        fs (js/require "node:fs")
+        dir (.mkdtempSync fs (str (.tmpdir (js/require "node:os")) "/sync-fault-"))
+        clients (atom (mapv #(fault-client dir %1 %2 @db) [repo-a repo-b repo-c] roots))
+        restart! (fn [i] (swap! clients update i (partial reopen-fault-client! dir)))]
+    (try
+      (with-test-repos (into {} (map (juxt :repo identity) @clients))
+        (fn []
+          (doseq [{:keys [repo]} @clients] (client-op/update-local-tx repo 0))
+          (let [expected (reduce (fn [acc {:keys [conn] :as client}]
+                                   (let [ids (fault-edit! client (inc (rand-int! rng 2147483646)) dest)
+                                         facts (user-facts @conn)]
+                                     (is (every? (partial contains? facts) ids) "all local survivors exist")
+                                     (merge acc (select-keys facts ids))))
+                                 {} @clients)]
+            (with-redefs [server-upload! worker-upload!]
+              (fault-sync! server clients rng restart!))
+            ;; Destination contains independently inserted siblings. Their relative
+            ;; order is determined by the merge, not by a single writer.
+            (let [final (user-facts @db)
+                  children #(set (:children (into {} (get final %))))
+                  created #(get (into {} %) :block/created-at)]
+              (is (= (set roots) (children page)))
+              (is (= (set (keep (fn [[id attrs]]
+                                  (when (= dest (:block/parent (into {} attrs))) id)) expected))
+                     (children dest)))
+              (fault-log! "creation-time-changes"
+                          (count (filter (fn [[id attrs]] (not= (created attrs) (created (get final id))))
+                                         expected)))
+              (check-fault-replicas! server @clients
+                                     (merge (select-keys final [page dest]) expected)))
+            [base (mapv :tx (:txs @server)) (user-facts @db)])))
+      (finally
+        (doseq [{:keys [sql ops-conn]} @clients]
+          (.close sql)
+          (when (.-open ops-conn) (.close ops-conn)))
+        (.rmSync fs dir #js {:recursive true :force true})))))
+
+(defn- offline-clients [db]
+  (mapv (fn [repo]
+          {:repo repo :conn (d/conn-from-db db) :online? true
+           :client (make-client repo) :ops-conn (new-client-ops-db)})
+        [repo-a repo-b repo-c]))
+
+(deftest offline-delete-with-escaped-subtree-test
+  (let [rng (make-rng (or (env-seed) default-seed))
+        gen #(rng-uuid rng)
+        page (gen)
+        dest (gen)
+        chain (vec (repeatedly (+ 4 (rand-int! rng 6)) gen))
+        index (inc (rand-int! rng (- (count chain) 2)))
+        moved (nth chain index)
+        leaf (peek chain)
+        added (gen)
+        server (make-server)
+        db (:conn @server)
+        block #(d/entity @%1 [:block/uuid %2])]
+    (ensure-base-page! db page)
+    (create-page! db "Escape" dest)
+    (doseq [[parent id] (map vector (cons page chain) chain)]
+      (create-block! db (block db parent) (str id) id))
+    (let [[a b c :as clients] (offline-clients @db)
+          order (if (zero? (rand-int! rng 2)) [b c a] [c b a])]
+      (fault-log! "escape" (count chain) index (:repo (first order)))
+      (with-test-repos (into {} (map (juxt :repo identity) clients))
+        (fn []
+          (doseq [{:keys [repo]} clients] (client-op/update-local-tx repo 0))
+          (apply-ops! (:conn a) [[:delete-blocks [[(first chain)] {}]]] {:outliner-op :delete-blocks})
+          (move-block! (:conn b) (block (:conn b) moved) (block (:conn b) dest))
+          (update-title! (:conn c) leaf "edited offline")
+          (create-block! (:conn c) (block (:conn c) leaf) "added offline" added)
+          ;; Publish the move and edit before replaying the stale ancestor delete.
+          (with-redefs [server-upload! worker-upload!]
+            (sync-loop! server (subvec order 0 2)))
+          (let [survivors (conj (subvec chain index) added)
+                expected (select-keys (user-facts @db) survivors)]
+            (is (= (count survivors) (count expected)))
+            (is (= dest (:block/uuid (:block/parent (block db moved)))))
+            (is (= "edited offline" (:block/title (block db leaf))))
+            (is (= "added offline" (:block/title (block db added))))
+            (with-redefs [server-upload! worker-upload!]
+              (sync-loop! server order))
+            (fault-log! "survivors" (count survivors) (count (select-keys (user-facts @db) survivors))
+                        "stored" (count (filter #(block db %) survivors))
+                        "trashed" (count (filter #(:logseq.property/deleted-at (block db %)) survivors)))
+            (doseq [conn (cons db (map :conn clients))]
+              (is (nil? (block conn (first chain))) "ancestor was deleted")
+              (is (= expected (select-keys (user-facts @conn) survivors))
+                  "stale delete preserves the moved subtree"))
+            (doseq [{:keys [repo]} clients]
+              (is (empty? (sync-apply/pending-txs repo)))
+              (is (= (:t @server) (client-op/get-local-tx repo))))))))))
+
+(defn- pull-before-disconnect! [server client]
+  ;; The client receives a pull but loses the connection before its upload.
+  (let [repo (:repo client)
+        history #(mapv (juxt :tx-id :db-sync/undo-redo) (sync-apply/pending-txs repo))
+        before (history)]
+    (is (seq before))
+    (with-redefs [server-upload! (constantly {:accepted? false})]
+      (is (sync-client! server client)))
+    (is (= (:t @server) (client-op/get-local-tx repo)))
+    (is (= before (history)) "replaying a pending action preserves its identity and direction")))
+
+(defn- exercise-stale-delete! [seed kind]
+  (let [rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        chain (vec (repeatedly (+ 4 (rand-int! rng 6)) gen))
+        leaf (peek chain)
+        added (gen)
+        other (gen)
+        later (gen)
+        server (make-server)
+        db (:conn @server)
+        block #(d/entity @%1 [:block/uuid %2])]
+    (ensure-base-page! db page)
+    (doseq [[parent id] (map vector (cons page chain) chain)]
+      (create-block! db (block db parent) (str id) id))
+    (create-block! db (block db page) "other root" other)
+    (let [[a b c :as clients] (offline-clients @db)
+          order (if (zero? (rand-int! rng 2)) [b c a] [c b a])
+          history (rand-int! rng 3)
+          interrupted? (zero? (rand-int! rng 2))
+          roots (cond-> [(first chain)] (= kind :both) (conj other))]
+      (fault-log! "stale-delete" seed kind (count chain) (:repo (first order)) history interrupted?)
+      (with-test-repos (into {} (map (juxt :repo identity) clients))
+        (fn []
+          (doseq [{:keys [repo]} clients] (client-op/update-local-tx repo 0))
+          (apply-ops! (:conn a) [[:delete-blocks [roots {}]]] {:outliner-op :delete-blocks})
+          (is (nil? (block (:conn a) leaf)))
+          (when (pos? history)
+            (undo-redo/undo repo-a)
+            (is (some? (block (:conn a) leaf))))
+          (when (= history 2)
+            (undo-redo/redo repo-a)
+            (is (nil? (block (:conn a) leaf))))
+          (create-block! (:conn a) (block (:conn a) page) "after delete" later)
+          (when interrupted?
+            (create-block! (:conn b) (block (:conn b) page) "unrelated" (gen))
+            (with-redefs [server-upload! worker-upload!] (sync-loop! server [b]))
+            (pull-before-disconnect! server a))
+          (when (not= kind :insert) (update-title! (:conn b) leaf "edited offline"))
+          (when (not= kind :edit)
+            (create-block! (:conn c) (block (:conn c) leaf) "added offline" added))
+          (with-redefs [server-upload! worker-upload!]
+            (sync-loop! server (subvec order 0 2))
+            (let [ids (cond-> (conj chain other) (not= kind :edit) (conj added))
+                  expected (select-keys (user-facts @db) ids)]
+              (is (= (count ids) (count expected)))
+              (when (not= kind :insert) (is (= "edited offline" (:block/title (block db leaf)))))
+              (when (not= kind :edit) (is (= "added offline" (:block/title (block db added)))))
+              (sync-loop! server order)
+              (doseq [conn (cons db (map :conn clients))]
+                (is (= expected (select-keys (user-facts @conn) ids)) "preserve the complete branch")
+                (is (= "after delete" (:block/title (block conn later))) "independent write succeeds"))
+              (doseq [{:keys [repo]} clients]
+                (is (= (if (= repo repo-a) (max 1 history) 0) (client-op/get-failed-local-tx-count repo)))
+                (is (empty? (sync-apply/pending-txs repo)))
+                (is (= (:t @server) (client-op/get-local-tx repo)))))))))))
+
+(deftest offline-delete-protects-remote-descendants-test
+  (let [seed (or (env-seed) default-seed)]
+    (doseq [kind [:edit :insert :both]]
+      (testing (str "seed=" seed " " kind)
+        (exercise-stale-delete! seed kind)))))
+
+(deftest local-subtree-delete-undo-redo-test
+  (let [seed (or (env-seed) default-seed)
+        rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        chain (vec (repeatedly (+ 4 (rand-int! rng 6)) gen))
+        leaf (peek chain)
+        extra (gen)
+        sibling (gen)
+        index (rand-int! rng (dec (count chain)))
+        conn (db-test/create-conn)
+        block #(d/entity @conn [:block/uuid %])]
+    (ensure-base-page! conn page)
+    (create-block! conn (block page) "unrelated" sibling)
+    (doseq [[parent id] (map vector (cons page chain) chain)]
+      (create-block! conn (block parent) (str id) id))
+    (with-test-repos {repo-a {:conn conn :ops-conn (new-client-ops-db)}}
+      (fn []
+        (let [before (editor-tree @conn)]
+          (update-title! conn leaf (str "local edit 📝 " seed))
+          (create-block! conn (block leaf) "new child" extra)
+          (let [edited (editor-tree @conn)
+                removed (apply dissoc edited (conj (subvec chain index) extra))]
+            (delete-block! conn (nth chain index))
+            (is (= removed (editor-tree @conn)))
+            (undo-redo/undo repo-a)
+            (is (= edited (editor-tree @conn)) "undo restores the edited branch")
+            (dotimes [_ 2] (undo-redo/undo repo-a))
+            (is (= before (editor-tree @conn)) "undo restores the initial tree")
+            (dotimes [_ 2] (undo-redo/redo repo-a))
+            (is (= edited (editor-tree @conn)))
+            (undo-redo/redo repo-a)
+            (is (= removed (editor-tree @conn)) "redo removes only the selected branch")))))))
+
+(defn- remote-subtree-change! [conn kind leaf sibling]
+  (let [block #(d/entity @conn [:block/uuid %])
+        child (block leaf)
+        other (block sibling)]
+    (case kind
+      :local (update-title! conn sibling "unrelated")
+      :edit (update-title! conn leaf "remote edit")
+      :insert (create-block! conn child "remote child" (random-uuid))
+      :moved-in (move-block! conn other child)
+      :moved-out (do (move-block! conn child other)
+                     (update-title! conn leaf "moved and edited"))
+      :fold (apply-ops! conn [[:collapse-expand-blocks [[{:block/uuid leaf :block/collapsed? true}] {}]]] {})
+      :property (let [p (ensure-property! conn sim-default-property-title sim-default-property-schema)]
+                  (apply-ops! conn [[:set-block-property [(:db/id child) (:db/ident p) "remote value"]]] {}))
+      :tag (let [tag (ensure-class! (make-rng 1337) conn)]
+             (apply-ops! conn [[:set-block-property [leaf :block/tags (:db/id tag)]]] {})))))
+
+(defn- with-delete-clients [f]
+  (let [[page root leaf sibling] (repeatedly 4 random-uuid)
+        server (make-server)
+        db (:conn @server)
+        block #(d/entity @%1 [:block/uuid %2])
+        _ (ensure-base-page! db page)
+        _ (create-block! db (block db page) "parent" root)
+        _ (create-block! db (block db root) "leaf" leaf)
+        _ (create-block! db (block db page) "sibling" sibling)
+        fs (js/require "node:fs")
+        dir (.mkdtempSync fs (str (.tmpdir (js/require "node:os")) "/local-delete-"))
+        a (atom (fault-client dir repo-a root @db))
+        b {:repo repo-b :conn (d/conn-from-db @db) :online? true
+           :client (make-client repo-b) :ops-conn (new-client-ops-db)}]
+    (try
+      (with-test-repos {repo-a @a repo-b b}
+        (fn []
+          (doseq [repo [repo-a repo-b]] (client-op/update-local-tx repo 0))
+          (with-redefs [server-upload! worker-upload!]
+            (f {:server server :db db :a a :b b :block block :root root :leaf leaf :sibling sibling
+                :restart! #(swap! a (partial reopen-fault-client! dir))}))))
+      (finally
+        (.close (:sql @a))
+        (when (.-open (:ops-conn @a)) (.close (:ops-conn @a)))
+        (.rmSync fs dir #js {:recursive true :force true})))))
+
+(defn- exercise-delete-history! [kind history interrupted? {:keys [server db a b block root leaf sibling restart!]}]
+  (let [blocked? (not (#{:local :moved-out} kind))
+        retained? (or blocked? (= history :undo))
+        failed (if blocked? (if (= history :redo) 2 1) 0)]
+    (when (= kind :local) (update-title! (:conn @a) leaf "my draft"))
+    (delete-block! (:conn @a) root)
+    (is (nil? (block (:conn @a) leaf)))
+    (when (#{:undo :redo} history)
+      (undo-redo/undo repo-a)
+      (is (some? (block (:conn @a) leaf))))
+    (when (= history :redo)
+      (undo-redo/redo repo-a)
+      (is (nil? (block (:conn @a) root))))
+    (when interrupted?
+      (update-title! (:conn b) sibling "first pull")
+      (sync-loop! server [b])
+      (pull-before-disconnect! server @a))
+    (restart!)
+    (let [initial (user-facts @db)]
+      (remote-subtree-change! (:conn b) kind leaf sibling)
+      (sync-loop! server [b])
+      (let [expected (user-facts @db)]
+        (is (not= (get initial (if (= kind :local) sibling leaf))
+                  (get expected (if (= kind :local) sibling leaf))) "remote change was committed")
+        (sync-loop! server [b @a])
+        (restart!)
+        (doseq [conn [db (:conn @a) (:conn b)]]
+          (is (= retained? (some? (block conn root))))
+          (is (= (or retained? (= kind :moved-out)) (some? (block conn leaf))))
+          (case kind
+            :local (do (is (= "unrelated" (:block/title (block conn sibling))))
+                       (when retained? (is (= "my draft" (:block/title (block conn leaf))))))
+            :moved-out (is (= (get expected leaf) (get (user-facts @conn) leaf)))
+            (is (= expected (user-facts @conn)) "stale history cannot replace accepted edits")))))
+    (is (= failed (client-op/get-failed-local-tx-count repo-a)))
+    (update-title! (:conn @a) sibling "after restart")
+    (sync-loop! server [@a b])
+    (is (= "after restart" (:block/title (block (:conn b) sibling))))
+    (is (= failed (client-op/get-failed-local-tx-count repo-a)))
+    (doseq [repo [repo-a repo-b]]
+      (is (empty? (sync-apply/pending-txs repo)))
+      (is (= (:t @server) (client-op/get-local-tx repo))))))
+
+(deftest offline-delete-local-history-and-restart-test
+  (doseq [kind [:local :edit :insert :moved-in :moved-out :fold :property :tag]
+          history [:delete :undo :redo]
+          interrupted? [false true]]
+    (testing (str kind " " history " interrupted=" interrupted?)
+      (with-delete-clients (partial exercise-delete-history! kind history interrupted?)))))
+
+(deftest committed-delete-keeps-offline-writes-in-failed-history-test
+  (doseq [kind [:edit :insert]
+          interrupted? [false true]]
+    (testing (str kind " interrupted=" interrupted?)
+      (with-delete-clients
+        (fn [{:keys [server db a b block root leaf sibling restart!]}]
+          (remote-subtree-change! (:conn @a) kind leaf sibling)
+          (let [[pending] (sync-apply/pending-txs repo-a)
+                title (if (= kind :edit) "remote edit" "remote child")
+                changed (if (= kind :edit)
+                          leaf
+                          (:block/uuid (first (ldb/get-children (block (:conn @a) leaf)))))]
+            (is (seq (:tx pending)))
+            (is (uuid? changed))
+            (is (= title (:block/title (block (:conn @a) changed))))
+            (when interrupted?
+              (update-title! (:conn b) sibling "first pull")
+              (sync-loop! server [b])
+              (pull-before-disconnect! server @a))
+            (restart!)
+            (delete-block! (:conn b) root)
+            (sync-loop! server [b])
+            (is (nil? (block db root)))
+            (let [queued (client-op/get-local-tx-entry repo-a (:tx-id pending))]
+              (is (some (fn [[operation _ attr value]]
+                          (and (= operation :db/add) (= attr :block/title) (= value title)))
+                        (:tx queued)))
+              (sync-loop! server [b @a])
+              (restart!)
+              (update-title! (:conn @a) sibling "after restart")
+              (sync-loop! server [@a b])
+              (is (= 1 (client-op/get-failed-local-tx-count repo-a)))
+              (is (= queued (client-op/get-local-tx-entry repo-a (:tx-id pending))))
+              (doseq [repo [repo-a repo-b]]
+                (is (empty? (sync-apply/pending-txs repo)))
+                (is (= (:t @server) (client-op/get-local-tx repo))))
+              (doseq [conn [db (:conn @a) (:conn b)]]
+                (is (nil? (block conn root)))
+                (is (nil? (block conn leaf)))
+                (is (nil? (block conn changed)))
+                (is (= "after restart" (:block/title (block conn sibling))))))))))))
+
+(defn- exercise-property-clear! [batch? kind interrupted? {:keys [server db a b block leaf root sibling restart!]}]
+  (let [conn (:conn @a)
+        property (:db/ident (ensure-property! conn sim-default-property-title sim-default-property-schema))
+        link (:db/ident (ensure-property! conn "Link Test" {:logseq.property/type :node
+                                                              :db/cardinality :db.cardinality/one}))
+        value (random-uuid)
+        other (random-uuid)
+        note (random-uuid)
+        conflict? (contains? #{:edit :insert :direct :wrapped} kind)
+        owners (if batch? [[leaf value] [root other]] [[leaf value]])
+        linked #(-> (block %1 %2) (get property) :block/uuid)]
+    (doseq [[owner id] owners]
+      (apply-ops! conn [[:create-property-text-block [owner property "text value" {:new-block-id id}]]] {}))
+    (when (= :existing-child kind)
+      (create-block! conn (block conn value) "old note" note))
+    (sync-loop! server [@a b])
+    (doseq [[owner id] owners]
+      (is (= id (linked db owner))))
+    (if batch?
+      (apply-ops! conn [[:batch-remove-property [[leaf root] property]]] {:outliner-op :batch-remove-property})
+      (apply-ops! conn [[:remove-block-property [leaf property]]] {:outliner-op :remove-block-property}))
+    (doseq [[owner _] owners]
+      (is (nil? (linked conn owner))))
+    (when interrupted?
+      (update-title! (:conn b) sibling "first pull")
+      (sync-loop! server [b])
+      (pull-before-disconnect! server @a))
+    (restart!)
+    (case kind
+      :edit (update-title! (:conn b) value "peer edit")
+      :insert (create-block! (:conn b) (block (:conn b) value) "peer note" note)
+      :direct (apply-ops! (:conn b) [[:set-block-property [sibling link (:db/id (block (:conn b) value))]]] {})
+      :wrapped (apply-ops! (:conn b) [[:set-block-property [sibling link (str value)]]] {})
+      :plain (update-title! (:conn b) sibling (str value))
+      (update-title! (:conn b) sibling "unrelated"))
+    (sync-loop! server [b])
+    (when (#{:direct :wrapped} kind)
+      (is (= (if (= :direct kind) value (str value))
+             (get (get (block db sibling) link) (if (= :direct kind) :block/uuid :block/title)))))
+    (when (#{:edit :insert} kind)
+      (is (= (if (= :edit kind) "peer edit" "peer note")
+             (:block/title (block db (if (= :edit kind) value note))))))
+    (sync-loop! server [@a b])
+    (restart!)
+    (update-title! (:conn @a) root "after restart")
+    (sync-loop! server [@a b])
+    (is (= (if conflict? 1 0) (client-op/get-failed-local-tx-count repo-a)))
+    (is (empty? (sync-apply/pending-txs repo-a)))
+    (doseq [replica [db (:conn @a) (:conn b)]]
+      (is (= "after restart" (:block/title (block replica root))))
+      (case kind
+        :direct (is (= value (:block/uuid (get (block replica sibling) link))))
+        :wrapped (is (= (str value) (:block/title (get (block replica sibling) link))))
+        :plain (is (= (str value) (:block/title (block replica sibling))))
+        nil)
+      (doseq [[owner id] owners]
+        (is (= (when conflict? id) (linked replica owner)))
+        (if (or conflict? (and (= id value) (= :existing-child kind)))
+          (is (= (if (and (= id value) (= :edit kind)) "peer edit" "text value")
+                 (:block/title (block replica id))))
+          (is (nil? (block replica id)))))
+      (when (#{:insert :existing-child} kind)
+        (is (= (if (= :insert kind) "peer note" "old note") (:block/title (block replica note))))
+        (is (= value (:block/uuid (:block/parent (block replica note)))))))))
+
+(deftest offline-property-clear-preserves-remote-work-test
+  (doseq [batch? [false true]
+          kind [:edit :insert :direct :wrapped :plain :unrelated :existing-child]
+          interrupted? [false true]]
+    (testing (str "batch=" batch? " " kind " interrupted=" interrupted?)
+      (with-delete-clients (partial exercise-property-clear! batch? kind interrupted?)))))
+
+(deftest independent-clients-faults-test
+  (let [seed (or (env-seed) default-seed)]
+    (fault-log! "fault seed" seed)
+    (async done
+      (let [[base journal expected] (run-faults! seed)
+            receiver (d/conn-from-db base)]
+        (-> (p/let [key (crypt/<generate-aes-key)
+                    sealed (p/all (mapv #(sync-crypt/<encrypt-tx-data key %) journal))
+                    wire (sqlite-util/write-transit-str sealed)
+                    opened (p/all (mapv #(sync-crypt/<decrypt-tx-data key %)
+                                        (sqlite-util/read-transit-str wire)))]
+              (is (not (string/includes? wire "离线")) "no plaintext titles")
+              (is (= journal opened) "encrypted journal")
+              (doseq [tx opened] (ldb/transact! receiver tx {:op :apply-client-tx}))
+              (is (= expected (user-facts @receiver)) "encrypted replay"))
+            (p/catch (fn [error] (is false (str "seed=" seed " " error))))
+            (p/finally done))))))
 
 (deftest ^:long two-clients-online-offline-sim-test
   (testing "db-sync convergence with online/offline client and random ops"

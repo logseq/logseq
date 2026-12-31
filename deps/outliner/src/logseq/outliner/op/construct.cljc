@@ -422,8 +422,7 @@
                                                      (>= (count item) 2))
                                                 (second item)
 
-                                                ;; d/with-style datom maps after retractEntity
-                                                ;; can be used to recover deleted entity ids.
+                                                ;; Recover retracted UUIDs from d/with datom maps.
                                                 (and (map? item)
                                                      (false? (:added item))
                                                      (= :block/uuid (:a item)))
@@ -435,8 +434,7 @@
                                                      (= :block/uuid (:a item)))
                                                 (:e item)
 
-                                                :else
-                                                nil)))
+                                                :else nil)))
                                       distinct
                                       vec)
         ids-from-tx-data' (some->> deleted-ids-from-tx-data
@@ -453,10 +451,16 @@
                                                         (nil? (d/entity db id))))
                                                  ids'))]
     (cond
-      ;; Prefer the delete ids directly observed in tx-data to avoid carrying stale
-      ;; UI selection ids that weren't actually retracted in this transaction.
+      ;; Ignore stale selections, but do not turn a cascading retraction into
+      ;; an explicit delete of each child. A child may move away before replay.
       (seq ids-from-tx-data')
-      ids-from-tx-data'
+      (let [selected (set ids')
+            retracted (set ids-from-tx-data')]
+        (filterv (fn [id]
+                   (let [parent (when (vector? id) (:block/uuid (:block/parent (d/entity db id))))]
+                     (or (contains? selected id)
+                         (not (contains? retracted [:block/uuid parent])))))
+                 ids-from-tx-data'))
 
       unresolved-created-lookups?
       (mapv (fn [block-uuid] [:block/uuid block-uuid]) created-uuids)
@@ -574,8 +578,11 @@
          block-with-new-id (fn [block block-uuid]
                              (assoc block
                                     :block/uuid block-uuid
-                                    :block/parent (let [parent (:block/parent (d/entity db [:block/uuid block-uuid]))]
-                                                    [:block/uuid (:block/uuid parent)])))
+                                    ;; A subsequent offline delete can hide the entire pasted
+                                    ;; branch. Its recorded parent still describes the insert.
+                                    :block/parent (if-let [parent (:block/parent (d/entity db [:block/uuid block-uuid]))]
+                                                    [:block/uuid (:block/uuid parent)]
+                                                    (:block/parent block))))
          blocks* (if (or replaced-target? (seq created-uuids))
                    (if (or replaced-target?
                            (and (:replace-empty-target? opts)
@@ -1466,7 +1473,7 @@
     (or normalized op-entry)))
 
 (defn- canonicalize-explicit-outliner-op-groups
-  [db tx-data ops]
+  [delete-db db tx-data ops]
   (let [ops' (normalize-op-entries ops)]
     (cond
       (nil? ops')
@@ -1477,7 +1484,8 @@
            (mapv (fn [op]
                    (let [canonicalized-op (if (contains? #{:insert-blocks :apply-template} (first op))
                                             op
-                                            (canonicalize-semantic-outliner-op db tx-data op))]
+                                            (canonicalize-semantic-outliner-op
+                                             (if (= :delete-blocks (first op)) delete-db db) tx-data op))]
                      (if (and (sequential? canonicalized-op)
                               (sequential? (first canonicalized-op))
                               (keyword? (ffirst canonicalized-op)))
@@ -1490,7 +1498,7 @@
 
 (defn- canonicalize-explicit-outliner-ops
   [db tx-data ops]
-  (some->> (canonicalize-explicit-outliner-op-groups db tx-data ops)
+  (some->> (canonicalize-explicit-outliner-op-groups db db tx-data ops)
            (mapcat identity)
            vec))
 
@@ -1525,27 +1533,16 @@
               inverse-op))
           inverse-outliner-ops)))
 
-(defn- patch-forward-delete-block-op-ids
-  [db-before outliner-ops]
-  (some->> outliner-ops
-           (mapv (fn [[op args :as op-entry]]
-                   (if (= :delete-blocks op)
-                     (let [[ids opts] args]
-                       [:delete-blocks [(stable-id-coll db-before ids) opts]])
-                     op-entry)))
-           seq
-           vec))
-
 (defn- canonicalize-outliner-op-groups
-  [db tx-meta tx-data]
+  [db-before db tx-meta tx-data]
   (let [explicit-forward-ops (normalize-op-entries (:db-sync/forward-outliner-ops tx-meta))
         outliner-ops (normalize-op-entries (:outliner-ops tx-meta))]
     (cond
       (seq explicit-forward-ops)
-      (canonicalize-explicit-outliner-op-groups db tx-data explicit-forward-ops)
+      (canonicalize-explicit-outliner-op-groups db-before db tx-data explicit-forward-ops)
 
       (seq outliner-ops)
-      (canonicalize-explicit-outliner-op-groups db tx-data outliner-ops)
+      (canonicalize-explicit-outliner-op-groups db-before db tx-data outliner-ops)
 
       :else
       nil)))
@@ -1665,10 +1662,9 @@
 (defn derive-history-outliner-ops
   [db-before db-after tx-data tx-meta]
   (let [canonical-forward-outliner-op-groups
-        (some->> (canonicalize-outliner-op-groups db-after tx-meta tx-data)
+        (some->> (canonicalize-outliner-op-groups db-before db-after tx-meta tx-data)
                  (mapv (fn [group]
-                         (->> (patch-forward-delete-block-op-ids db-before group)
-                              (mapv #(normalize-op-entry-ids db-after %))))))
+                         (mapv #(normalize-op-entry-ids db-after %) group))))
         canonical-forward-outliner-ops (some->> canonical-forward-outliner-op-groups
                                                 (mapcat identity)
                                                 seq

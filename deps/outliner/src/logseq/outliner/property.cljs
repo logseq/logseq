@@ -691,26 +691,25 @@
                  blocks)]
         (ldb/transact! conn txs tx-meta)))))
 
+(defn ^:api value-block-references
+  "Incoming datoms that keep a property value alive, including node
+  property wrappers that store the target UUID in their title."
+  [db value]
+  (concat (mapcat #(d/datoms db :avet % (:db/id value))
+                  (get-in db [:rschema :db.type/ref]))
+          (filter #(= :node (:logseq.property/type
+                             (:logseq.property/created-from-property (d/entity db (:e %)))))
+                  (d/datoms db :avet :block/title (str (:block/uuid value))))))
+
 (defn- retract-value-blocks-tx
   "Only retract leaves with no other incoming references. A text value can
   contain user notes or be the target of a different node property."
   [db values releasing-attr releasing-ids]
-  (let [ref-attrs (get-in db [:rschema :db.type/ref])
-        referenced? (fn [id]
-                      (some (fn [attr]
-                              (let [refs (d/datoms db :avet attr id)]
-                                (if (= attr releasing-attr)
-                                  (some #(not (contains? releasing-ids (:e %))) refs)
-                                  (seq refs))))
-                            ref-attrs))]
+  (let [released? (fn [{:keys [e a]}]
+                    (and (= a releasing-attr) (contains? releasing-ids e)))]
     (keep (fn [value]
-            (let [id (:db/id value)]
-              ;; A node property's wrapper stores its target UUID as its title.
-              (when-not (or (referenced? id)
-                            (some #(= :node (:logseq.property/type
-                                             (:logseq.property/created-from-property (d/entity db (:e %)))))
-                                  (d/datoms db :avet :block/title (str (:block/uuid value)))))
-                [:db/retractEntity id])))
+            (when (every? released? (value-block-references db value))
+              [:db/retractEntity (:db/id value)]))
           values)))
 
 (defn- released-value-blocks-tx
