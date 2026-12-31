@@ -18,10 +18,10 @@ case "${1:-}" in
         files=("$outliner"/veil/*.lean)
         ;;
       ci-db-sync|ci-outliner)
-        # Fill idle slots beside the long outliner checks with a fifth of the sync models.
+        # Leave CPU for the longest outliner check while sharing some sync models.
         LC_COLLATE=C
         models=("$rtc"/veil/*.lean)
-        split=$(( ${#models[@]} / 5 ))
+        split=$(( ${#models[@]} / 10 ))
         if [[ $3 == ci-outliner ]]; then
           files=("$outliner"/veil/*.lean "${models[@]:0:split}")
         else
