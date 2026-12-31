@@ -645,6 +645,13 @@ let validate_option_values path options =
             Error
               (Error.invalid_options "Specify one --id or --uuid with a value")
       else if path2 path "graph" "export" then Ok ()
+      else if path3 path "graph" "backup" "create" then
+        if
+          Vec.exists
+            (fun (key, value) -> key = "name" && Option.is_none value)
+            options
+        then Error (Error.invalid_options "--name requires a value")
+        else Ok ()
       else if path2 path "list" "page" then
         Error.bind (validate_list_common_values list_page_sort_values options)
           (fun () ->
