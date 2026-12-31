@@ -342,6 +342,15 @@ let update_graph_uuid repo graph_uuid =
 
 let get_graph_uuid repo = get_meta (store repo) "graph-uuid"
 
+let sync_user_key = "sync-user"
+
+let update_sync_user repo user =
+  if get_meta (store repo) sync_user_key <> Some user then
+    Sync_journal_store.with_durable_write (store repo) (fun () ->
+        set_meta (store repo) sync_user_key user)
+
+let get_sync_user repo = get_meta (store repo) sync_user_key
+
 let get_local_tx repo : int option =
   match get_meta (store repo) "local-tx" with
   | Some s -> Common_util.parse_long ~radix:10 s

@@ -237,6 +237,12 @@ let handle_tx_reject repo (client : Sync_state.client)
 let handle_hello repo (client : Sync_state.client) local_tx remote_tx_n
     remote_checksum =
   Sync_state.clear_journal_request client;
+  (* A hello proves that the current account can still see this graph. The
+     durable account identity lets a later offline absence probe distinguish
+     deletion from merely signing into a different account. *)
+  (match get_user_uuid () with
+   | Some user -> Sync_client_op.update_sync_user repo user
+   | None -> ());
   verify_sync_checksum repo client (Option.value local_tx ~default:0)
     remote_tx_n remote_checksum (context ~repo ~typ:"hello" ());
   broadcast_rtc_state client;

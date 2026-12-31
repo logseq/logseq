@@ -294,6 +294,11 @@ let jwt_payload_field token name =
        | _ -> None)
   | None -> None
 
+let auth_user_uuid () =
+  match auth_token () with
+  | Some token -> jwt_payload_field token "sub"
+  | None -> None
+
 let jwt_exp token : float option =
   match !parse_jwt_fn token with
   | Some payload ->

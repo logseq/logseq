@@ -404,7 +404,12 @@ let set_graph_sync_metadata repo graph_id graph_e2ee =
       write display_conn
 
 let ensure_client_graph_uuid repo graph_id =
-  if graph_id <> "" then Sync_client_op.update_graph_uuid repo (Some graph_id)
+  if graph_id <> "" then begin
+    Sync_client_op.update_graph_uuid repo (Some graph_id);
+    match Sync_util.auth_user_uuid () with
+    | Some user -> Sync_client_op.update_sync_user repo user
+    | None -> ()
+  end
 
 let persist_upload_graph_identity repo ~mode graph_id graph_e2ee =
   let graph_id = Unicode.trim graph_id in

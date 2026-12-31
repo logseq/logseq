@@ -421,9 +421,18 @@ and probe_remote_absence (client : Sync_state.client) graph_id : unit =
                 (fun graph -> Wire.get "graph-id" graph = Some (Wire.String graph_id))
                 graphs
             in
+            let account_matches =
+              match Sync_client_op.get_sync_user client.repo, Sync_util.auth_user_uuid () with
+              | Some synced_user, Some current_user -> synced_user = current_user
+              | _ -> false
+            in
             if remote_absence_probe_identity () <> identity || graph_present then
               Db_worker_effect.pure ()
-            else begin
+            else if not account_matches then begin
+              Worker_log.info "db-sync/remote-absence-account-unverified"
+                [ "repo", client.repo; "graph-id", graph_id ];
+              Db_worker_effect.pure ()
+            end else begin
               Worker_log.info "db-sync/remote-graph-absent"
                 [ "repo", client.repo; "graph-id", graph_id ];
               Sync_state.with_graph_access (fun () ->
