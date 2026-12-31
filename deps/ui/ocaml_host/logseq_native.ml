@@ -1387,12 +1387,11 @@ let () =
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   if Host_platform.platform_code = 4 then
     Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
-  (* Synchronous page mounts allocate short-lived layout and paint data.
-     Give them room to die before the next minor collection. *)
-  let gc = Gc.get () in
+  (* Keep desktop heap slack small while collecting incrementally.
+     OCaml 5 allocates minor heaps and per-domain remembered-set tables
+     proportionally to minor_heap_size across every spawned domain. *)
   let normal_overhead = 20 in
-  Gc.set { gc with space_overhead = normal_overhead;
-                   minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
+  Gc.set { (Gc.get ()) with space_overhead = normal_overhead };
   let allocation_profile = ref None in
   let allocation_done = ref false in
   let allocation_trigger_mtime = ref 0. in
@@ -8878,7 +8877,6 @@ let () =
   let last_compacted_heap_words = ref 0 in
   let idle_paint_trimmed = ref false in
   let last_idle_heap_check = ref (Float.neg_infinity, false) in
-  let code_editor_warmed = ref false in
   let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
   let idle_heap_pressure = 48 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
@@ -10010,20 +10008,6 @@ let () =
              | Host_test_control.Invoke _ -> test_invoke := None
              | Host_test_control.Rtc _ -> test_rtc := None
              | _ -> ()));
-    (* Pre-link the code editor plugin once during the first quiet window
-       after boot so scrolling past the first code block never stalls. *)
-    if not !code_editor_warmed && not (dirty || present_interaction || pane_motion)
-       && not !fast_scroll && !frame >= 2 && now -. !last_busy >= 0.08 then begin
-      let ready = Native_embed.with_entry_lock (fun () ->
-        Option.exists (fun app ->
-          let model : Model.t = Lui_app.model app in
-          model.phase = Model.Ready && Option.is_some model.repo)
-          !Native_embed.current_app) in
-      if ready then begin
-        code_editor_warmed := true;
-        ignore (Native_code_backend.load ())
-      end
-    end;
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction || pane_motion) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
