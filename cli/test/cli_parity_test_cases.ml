@@ -7663,6 +7663,26 @@ let () =
               (false, [| "logseq"; "--"; "li" |], 2, "");
               (false, [| "logseq"; "li"; "--" |], 1, "list");
               (true, [| "logseq"; "--output"; "j"; "--" |], 2, "json");
+              ( false,
+                [| "logseq"; "upsert"; "block"; "'--'"; "--output"; "j" |],
+                5,
+                "" );
+              ( true,
+                [| "logseq"; "upsert"; "block"; "'--'"; "--output=j" |],
+                4,
+                "" );
+              ( false,
+                [| "logseq"; "upsert"; "block"; "-'-'"; "--output"; "j" |],
+                5,
+                "" );
+              ( true,
+                [| "logseq"; "upsert"; "block"; "'\\--'"; "--output"; "j" |],
+                5,
+                "json" );
+              ( false,
+                [| "logseq"; "upsert"; "block"; "'---'"; "--output"; "j" |],
+                5,
+                "json" );
             ];
           remove_tree directory
         with exn ->
