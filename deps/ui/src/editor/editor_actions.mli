@@ -160,10 +160,11 @@ val delete_selection_from_block_menu : unit -> unit
 type block_drag = {
   source : string;
   scope : string;
-  origin : string * Model.route;
+  origin : string * Model.route option;
   selected : S.String_set.t;
   roots : string list;
 }
+val block_drag_context : scope:string -> string * Model.route option
 val is_descendant : String.t -> S.String_set.elt -> bool
 val begin_block_drag : scope:string -> S.String_set.elt -> unit
 val end_block_drag : unit -> unit

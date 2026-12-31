@@ -6764,6 +6764,39 @@ let test_drag_selection_state (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_native_drag_pane_scope_survives_route_focus (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () in
+  let source_scope = "pane-2" and target_scope = "pane-3" in
+  let target = Test_check.block "pane-drag-target" "target" in
+  let source = Test_check.block "pane-drag-source" "source" in
+  let blocks = [ target; source ] in
+  stage_page h blocks;
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  let unregister_source = S.register_block_source ~scope:source_scope ~kind:S.Outliner
+      (fun () -> blocks) in
+  let unregister_target = S.register_block_source ~scope:target_scope ~kind:S.Outliner
+      (fun () -> blocks) in
+  install_worker ~repo:h.repo h;
+  Editor_keys.arm_drag (native_drag_event ~scope:source_scope ~uuid:"pane-drag-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  h.restore { (h.snapshot ()) with Model.route = Model.Block_zoom "elsewhere" };
+  let move = native_drag_event ~scope:target_scope ~uuid:"pane-drag-target"
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:20. in
+  Editor_keys.on_native_pointermove move;
+  check "pane drag preview survives route focus synchronization"
+    (drag_target_is target_scope "pane-drag-target" Block_drag.Sibling);
+  let* () = finish_native_drop h move in
+  check "pane drag drop survives route focus synchronization"
+    (!ops = [ Ops.move_blocks [ "pane-drag-source" ] "pane-drag-target" ~sibling:true ]);
+  unregister_source ();
+  unregister_target ();
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_drop_top_owner (h : host) =
   let saved = h.snapshot () in
   let rec run = function
@@ -8304,6 +8337,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_native_drag_embed_top_alt_targets_structural_host h in
   let* () = test_alt_drag_appends_after_last_child h in
   let* () = test_drag_selection_state h in
+  let* () = test_native_drag_pane_scope_survives_route_focus h in
   let* () = test_drop_top_owner h in
   test_settings_shortcuts h;
   let* () = test_zoom_out_origin h in
