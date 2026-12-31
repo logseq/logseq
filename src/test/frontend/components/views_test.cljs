@@ -1510,4 +1510,174 @@
                        (set! state/pub-event! original-pub-event!)
                        (done)))))))
 
+(deftest view-collapsed-helpers-test
+  (let [view-uuid (random-uuid)
+        collapsed-view {:block/uuid view-uuid
+                        :logseq.property.view/collapsed? true}
+        expanded-view {:block/uuid view-uuid}]
+    (is (false? (#'views/view-collapsed? expanded-view)))
+    (is (true? (#'views/view-collapsed? collapsed-view)))
+    (is (true? (#'views/view-start-active? {} expanded-view)))
+    (is (false? (#'views/view-start-active? {} collapsed-view)))
+    (is (false? (#'views/view-start-active? {:defer-resource? true} expanded-view))
+        "Unlinked references still start deferred even when expanded.")
+    (is (false? (#'views/view-start-active? {:defer-resource? true} collapsed-view)))
+    (is (= [view-uuid]
+           (#'views/view-resource-uuids {:uuids [view-uuid] :collapsed-uuids #{view-uuid}})))
+    (is (= [view-uuid]
+           (#'views/view-resource-uuids [view-uuid]))
+        "Legacy UUID vectors from tests keep working.")
+    (is (= #{view-uuid}
+           (#'views/view-resource-collapsed-uuids
+            {:uuids [view-uuid] :collapsed-uuids #{view-uuid}})))
+    (is (= #{}
+           (#'views/view-resource-collapsed-uuids [view-uuid])))
+    (is (= {:block/uuid view-uuid
+            :logseq.property.view/collapsed? true}
+           (#'views/pending-view-entity view-uuid #{view-uuid})))
+    (is (= {:block/uuid view-uuid}
+           (#'views/pending-view-entity view-uuid #{})))))
+
+(deftest set-view-collapsed-persists-true-and-clears-on-expand-test
+  (let [view-uuid (random-uuid)
+        view-entity {:block/uuid view-uuid :db/id 42}
+        calls (atom [])]
+    (with-redefs [property-handler/set-block-property!
+                  (fn [id property-ident value]
+                    (swap! calls conj [id property-ident value]))]
+      (#'views/set-view-collapsed! view-entity true)
+      (#'views/set-view-collapsed! view-entity false)
+      (#'views/set-view-collapsed! {:block/uuid view-uuid} true)
+      (is (= [[42 :logseq.property.view/collapsed? true]
+              [42 :logseq.property.view/collapsed? nil]
+              [view-uuid :logseq.property.view/collapsed? true]]
+             @calls)
+          "Collapse writes true; expand retracts the property; pending views can persist by UUID."))))
+
+(deftest persisted-collapsed-view-does-not-query-or-render-rows-test
+  (let [view-uuid (random-uuid)
+        view-entity {:block/uuid view-uuid
+                     :logseq.property.view/collapsed? true}
+        resource-calls (atom [])]
+    (with-redefs [db-hooks/use-resource
+                  (fn [resource-key]
+                    (swap! resource-calls conj resource-key)
+                    nil)
+                  db-hooks/use-resource-snapshot
+                  (fn [resource-key]
+                    (swap! resource-calls conj resource-key)
+                    {:status :loading})
+                  db-hooks/use-block (constantly nil)]
+      (let [markup (render-static
+                    (views/view-aux view-entity
+                                    {:view-feature-type :class-objects
+                                     :view-uuids [view-uuid]
+                                     :set-current-view-uuid! identity}))]
+        (is (empty? (filter (fn [key]
+                              (and (vector? key)
+                                   (= :view-data (first key))))
+                            @resource-calls))
+            "A persisted-collapsed view must not subscribe to view-data.")
+        (is (not (string/includes? markup "ls-view-body"))
+            "Collapsed views skip rendering rows until expanded.")))))
+
+(deftest expanded-view-aux-requests-view-data-test
+  (let [view-uuid (random-uuid)
+        view-entity {:block/uuid view-uuid}
+        resource-calls (atom [])]
+    (with-redefs [db-hooks/use-resource
+                  (fn [resource-key]
+                    (swap! resource-calls conj resource-key)
+                    nil)
+                  db-hooks/use-resource-snapshot
+                  (fn [resource-key]
+                    (swap! resource-calls conj resource-key)
+                    {:status :loading})
+                  db-hooks/use-block (constantly nil)
+                  util/app-scroll-container-node (constantly nil)]
+      (try
+        (render-static
+         (views/view-aux view-entity
+                         {:view-feature-type :class-objects
+                          :view-uuids [view-uuid]
+                          :set-current-view-uuid! identity}))
+        (catch :default _))
+      (is (seq (filter (fn [key]
+                         (and (vector? key)
+                              (= :view-data (first key))))
+                       @resource-calls))
+          "An expanded view still loads rows."))))
+
+(deftest selected-view-applies-persisted-collapsed-before-hydration-test
+  (let [owner-uuid (random-uuid)
+        view-uuid (random-uuid)
+        rendered (atom nil)]
+    (with-redefs [db-hooks/use-resource
+                  (fn [_resource-key]
+                    {:uuids [view-uuid]
+                     :collapsed-uuids #{view-uuid}})
+                  db-hooks/use-block
+                  (fn [_requested-uuid]
+                    nil)
+                  views/view-aux
+                  (fn [view option]
+                    (reset! rendered [view option])
+                    [:span "view"])]
+      (render-static
+       (views/view {:view-parent-uuid owner-uuid
+                    :view-feature-type :class-objects}))
+      (is (= {:block/uuid view-uuid
+              :logseq.property.view/collapsed? true}
+             (first @rendered))
+          "Collapsed state from :views is on the pending entity before use-block.")
+      (is (false? (#'views/view-start-active? {} (first @rendered)))))))
+
+(deftest option-after-placeholder-expand-overrides-default-collapsed-test
+  (is (= {:foldable-options {:default-collapsed? false}}
+         (#'views/option-after-placeholder-expand {})))
+  (is (= {:foldable-options {:default-collapsed? false
+                             :title-trigger? false}}
+         (#'views/option-after-placeholder-expand
+          {:foldable-options {:default-collapsed? true
+                              :title-trigger? false}}))
+      "Linked References settings must not re-collapse the foldable after an explicit expand."))
+
+(deftest collapsed-placeholder-resolves-view-parent-for-new-tabs-test
+  (let [owner-uuid (random-uuid)
+        view-uuid (random-uuid)
+        owner {:db/id 99 :block/uuid owner-uuid}
+        captured (atom nil)]
+    (with-redefs [db-hooks/use-block (fn [uuid]
+                                       (when (= uuid owner-uuid) owner))
+                  views/views-tab (fn [view-parent _current _opts]
+                                    (reset! captured view-parent)
+                                    [:div.views "tabs"])]
+      (render-static
+       (views/view-aux {:block/uuid view-uuid
+                        :logseq.property.view/collapsed? true}
+                       {:view-feature-type :class-objects
+                        :view-parent-uuid owner-uuid
+                        :view-uuids [view-uuid]
+                        :set-current-view-uuid! identity}))
+      (is (= owner @captured)
+          "A collapsed revisit must resolve the tag owner so Add new view can insert a tab."))))
+
+(deftest query-result-honors-collapsed-view-uuids-before-mount-test
+  (let [view-uuid (random-uuid)
+        rendered (atom nil)]
+    (with-redefs [db-hooks/use-resource (constantly nil)
+                  db-hooks/use-block (constantly nil)
+                  views/view-aux (fn [view option]
+                                   (reset! rendered [view option])
+                                   [:span "view"])]
+      (render-static
+       (views/view {:view-uuid view-uuid
+                    :view-feature-type :query-result
+                    :collapsed-view-uuids #{view-uuid}}))
+      (is (= {:block/uuid view-uuid
+              :logseq.property.view/collapsed? true}
+             (first @rendered))
+          "Query results pass persisted collapse in before view-aux mounts.")
+      (is (false? (#'views/view-start-active? {} (first @rendered)))))))
+
 

@@ -509,6 +509,12 @@
                                               :properties {:logseq.property/scalar-default-value true}
                                               :rtc property-ignore-rtc}
 
+     :logseq.property.view/collapsed? {:title "View collapsed?"
+                                       :schema
+                                       {:type :checkbox
+                                        :hide? true
+                                        :public? false}}
+
      :logseq.property.table/sorting {:title "View sorting"
                                      :schema
                                      {:type :coll

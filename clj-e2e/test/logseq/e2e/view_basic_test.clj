@@ -116,6 +116,52 @@
     (w/click (loc/filter ".ui__dialog-content button" :has-text "Cancel"))
     (assert/assert-is-hidden ".ui__dialog-content")))
 
+(defn- click-objects-view-fold!
+  []
+  (w/click (.first (.locator (w/get-page)
+                             ".ls-foldable-header:has(.views) .ls-foldable-title-control"))))
+
+(deftest tag-objects-view-collapse-persists-across-navigation-and-reload-test
+  (let [tag-name "collapse-persist-tag"
+        container-page (page/get-page-name)
+        object-title "collapse persist object"]
+    (ls-api-call! :editor.createTag tag-name)
+    (ls-api-call! :editor.insertBlock
+                  container-page
+                  (str object-title " #" tag-name))
+    (page/goto-page tag-name)
+    (assert/assert-is-visible
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title))
+
+    (click-objects-view-fold!)
+    (assert/assert-have-count
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title)
+     0)
+
+    (page/goto-page container-page)
+    (page/goto-page tag-name)
+    (assert/assert-have-count
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title)
+     0)
+
+    (util/refresh-until-graph-loaded)
+    (assert/assert-have-count
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title)
+     0)
+
+    (click-objects-view-fold!)
+    (assert/assert-is-visible
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title))
+
+    (page/goto-page container-page)
+    (page/goto-page tag-name)
+    (assert/assert-is-visible
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title))
+
+    (util/refresh-until-graph-loaded)
+    (assert/assert-is-visible
+     (loc/filter ".ls-view-body .ls-table-row" :has-text object-title))))
+
 (deftest view-lifecycle-and-display-type-persistence-test
   (let [tag-name "view-lifecycle"
         container-page (page/get-page-name)

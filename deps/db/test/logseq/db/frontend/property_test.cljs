@@ -64,6 +64,14 @@
       (is (db-property/logseq-property? :logseq.property.reaction/emoji-id))
       (is (db-property/logseq-property? :logseq.property.reaction/target)))))
 
+(deftest view-collapsed-built-in-property
+  (let [property (get db-property/built-in-properties :logseq.property.view/collapsed?)]
+    (is (= "View collapsed?" (:title property)))
+    (is (= :checkbox (get-in property [:schema :type])))
+    (is (= false (get-in property [:schema :public?])))
+    (is (= true (get-in property [:schema :hide?])))
+    (is (db-property/logseq-property? :logseq.property.view/collapsed?))))
+
 (deftest comments-built-in-properties
   (let [props db-property/built-in-properties
         property :logseq.property.comments/blocks]

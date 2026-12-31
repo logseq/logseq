@@ -39,12 +39,20 @@
         owner-uuid (common/entity-uuid! db (:db/id owner))]
     (when-not (keyword? feature-type)
       (common/fail! "Invalid view feature type" {:feature-type feature-type}))
-    [#{[:views owner-uuid feature-type]}
-     (->> (d/q view-eids-query db (:db/id owner) feature-type)
-          (map #(d/entity db %))
-          ldb/sort-by-order
-          (mapv (fn [view]
-                  (common/entity-uuid! db (:db/id view)))))]))
+    (let [view-ents (->> (d/q view-eids-query db (:db/id owner) feature-type)
+                         (map #(d/entity db %))
+                         ldb/sort-by-order)
+          uuids (mapv (fn [view]
+                        (common/entity-uuid! db (:db/id view)))
+                      view-ents)
+          collapsed-uuids (into #{}
+                                (keep (fn [view]
+                                        (when (true? (:logseq.property.view/collapsed? view))
+                                          (common/entity-uuid! db (:db/id view))))
+                                      view-ents))]
+      [#{[:views owner-uuid feature-type]}
+       {:uuids uuids
+        :collapsed-uuids collapsed-uuids}])))
 
 (defn- scope-uuids
   [db eids]

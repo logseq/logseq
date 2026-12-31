@@ -545,6 +545,20 @@
       (is (= (set (keys file-attrs))
              (set (get-in result [:upgrade-result-coll 0 :migrate-updates :delete-properties]))))
       (is (nil? (db-migrate/migrate conn :target-version {:major 65 :minor 35}))))))
+
+(deftest migrate-65-41-adds-view-collapsed-property
+  (let [conn (d/create-conn db-schema/schema)
+        property-ident :logseq.property.view/collapsed?]
+    (d/transact! conn [{:db/ident :logseq.kv/schema-version
+                        :kv/value {:major 65 :minor 40}}])
+    (is (nil? (d/entity @conn property-ident)))
+    (db-migrate/migrate conn :target-version {:major 65 :minor 41})
+    (is (= {:major 65 :minor 41}
+           (:kv/value (d/entity @conn :logseq.kv/schema-version))))
+    (is (some? (d/entity @conn property-ident)))
+    (is (= :checkbox
+           (:logseq.property/type (d/entity @conn property-ident))))))
+
 (deftest upgrade-version-skips-existing-property
   (let [conn (d/create-conn db-schema/schema)
         property-ident :logseq.property/assignee

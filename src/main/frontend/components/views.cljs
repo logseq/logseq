@@ -767,7 +767,48 @@
 
 (defn- set-view-property!
   [view-entity property-ident value]
-  (property-handler/set-block-property! (:db/id view-entity) property-ident value))
+  (when-let [id (or (:db/id view-entity) (:block/uuid view-entity))]
+    (property-handler/set-block-property! id property-ident value)))
+
+(defn- view-collapsed?
+  [view-entity]
+  (true? (:logseq.property.view/collapsed? view-entity)))
+
+(defn- view-start-active?
+  [{:keys [defer-resource?]} view-entity]
+  (and (not defer-resource?)
+       (not (view-collapsed? view-entity))))
+
+(defn- set-view-collapsed!
+  [view-entity collapsed?]
+  (set-view-property! view-entity
+                      :logseq.property.view/collapsed?
+                      (when collapsed? true)))
+
+(defn- view-resource-uuids
+  [view-resource]
+  (cond
+    (nil? view-resource) nil
+    (map? view-resource) (:uuids view-resource)
+    :else view-resource))
+
+(defn- view-resource-collapsed-uuids
+  [view-resource]
+  (if (map? view-resource)
+    (set (:collapsed-uuids view-resource))
+    #{}))
+
+(defn- pending-view-entity
+  [view-uuid collapsed-uuids]
+  (cond-> {:block/uuid view-uuid}
+    (contains? collapsed-uuids view-uuid)
+    (assoc :logseq.property.view/collapsed? true)))
+
+(defn- option-after-placeholder-expand
+  "Placeholder expand is an explicit user open. Do not reapply
+  :default-collapsed? from Linked References settings on the replacement foldable."
+  [option]
+  (update option :foldable-options assoc :default-collapsed? false))
 
 (defn- <property-ident->id
   [property-ident]
@@ -3538,10 +3579,12 @@
        :variant :text
        :size :sm
        :title (t :view/add-new-view)
+       :disabled (nil? (:db/id view-parent))
        :class (str "!px-1 -ml-1 text-muted-foreground hover:text-foreground transition-opacity ease-in duration-300 " opacity)
        :on-click (fn []
-                   (p/let [view (create-view! view-parent view-feature-type {:auto-triggered? false})]
-                     (set-current-view-uuid! (:block/uuid view))))}
+                   (when-let [parent (when (:db/id view-parent) view-parent)]
+                     (p/let [view (create-view! parent view-feature-type {:auto-triggered? false})]
+                       (set-current-view-uuid! (:block/uuid view)))))}
       (ui/icon "plus" {:size 15}))])))
 
 (hsx/defc view-head
@@ -4005,7 +4048,7 @@
 
 (hsx/defc ^:large-vars/cleanup-todo loaded-view-aux
   [view-entity {:keys [config view-feature-type query-row-uuids
-                       deactivate-deferred-view!] :as option}]
+                       deactivate-view!] :as option}]
   (let [[input set-input!] (hooks/use-state "")
         group-by-property (:logseq.property.view/group-by-property view-entity)
         display-type (view-display-type view-entity view-feature-type)
@@ -4078,21 +4121,25 @@
                             (:row-previews offset-data))
         query? (= view-feature-type :query-result)
         properties (:properties view-data)
-        option (cond-> (assoc option
-                              :view-parent (:logseq.property/view-for view-entity))
-                 query?
-                 (assoc :columns (get-query-columns config view-entity properties))
+        option (let [option (cond-> (assoc option
+                                           :view-parent (:logseq.property/view-for view-entity))
+                              query?
+                              (assoc :columns (get-query-columns config view-entity properties))
 
-                 deactivate-deferred-view!
-                 (assoc :foldable-options
-                        {:default-collapsed? false
-                         :on-pointer-down
-                         (fn [collapsed?]
-                           (when collapsed?
-                             (deactivate-deferred-view!)))})
-
-                 (seq row-previews)
-                 (assoc :row-previews row-previews))]
+                              (seq row-previews)
+                              (assoc :row-previews row-previews))
+                     existing-foldable (:foldable-options option)]
+                 (assoc option
+                        :foldable-options
+                        (merge {:title-trigger? false}
+                               existing-foldable
+                               {:on-pointer-down
+                                (fn [collapsed?]
+                                  (when-let [f (:on-pointer-down existing-foldable)]
+                                    (f collapsed?))
+                                  (set-view-collapsed! view-entity collapsed?)
+                                  (when (and collapsed? deactivate-view!)
+                                    (deactivate-view!)))})))]
     (hooks/use-effect!
      (fn []
        (when window-or-full-data
@@ -4188,36 +4235,52 @@
                                             :display-type display-type))]))))
 
 (hsx/defc deferred-view-placeholder
-  [view-entity {:keys [view-uuids set-current-view-uuid! view-feature-type]
+  [view-entity {:keys [view-uuids set-current-view-uuid! view-feature-type
+                       view-parent-uuid title-key]
                 :as option}
    activate!]
-  (ui/foldable
-   (views-tab (:logseq.property/view-for view-entity)
-              (:block/uuid view-entity)
-              (assoc option
-                     :view-uuids view-uuids
-                     :set-current-view-uuid! set-current-view-uuid!
-                     :view-feature-type view-feature-type
-                     :references? true
-                     :data []
-                     :items-count 0))
-   (fn [] nil)
-   {:title-trigger? false
-    :default-collapsed? true
-    :on-pointer-down (fn [collapsed?]
-                       (when-not collapsed?
-                         (activate!)))}))
+  (let [owner-from-entity (:logseq.property/view-for view-entity)
+        owner-from-parent (db-hooks/use-block (when-not (:db/id owner-from-entity)
+                                                view-parent-uuid))
+        view-parent (or (when (:db/id owner-from-entity) owner-from-entity)
+                        owner-from-parent)
+        query? (= view-feature-type :query-result)
+        references? (contains? #{:linked-references :unlinked-references} view-feature-type)
+        header (if query?
+                 [:div.font-medium.opacity-50.text-sm
+                  (t (or title-key :view.table/live-query-title) 0)]
+                 (views-tab view-parent
+                            (:block/uuid view-entity)
+                            (assoc option
+                                   :view-uuids view-uuids
+                                   :set-current-view-uuid! set-current-view-uuid!
+                                   :view-feature-type view-feature-type
+                                   :references? references?
+                                   :data []
+                                   :items-count 0)))]
+    (ui/foldable
+     header
+     (fn [] nil)
+     {:title-trigger? false
+      :default-collapsed? true
+      :on-pointer-down (fn [collapsed?]
+                         (when-not collapsed?
+                           (set-view-collapsed! view-entity false)
+                           (activate!)))})))
 
 (hsx/defc view-aux
-  [view-entity {:keys [defer-resource?] :as option}]
-  (let [[active? set-active!] (hooks/use-state (not defer-resource?))]
+  [view-entity option]
+  (let [[active? set-active!] (hooks/use-state (view-start-active? option view-entity))
+        [activated-from-placeholder? set-activated-from-placeholder!] (hooks/use-state false)]
     (if active?
       (loaded-view-aux view-entity
-                       (cond-> option
-                         defer-resource?
-                         (assoc :deactivate-deferred-view!
-                                #(set-active! false))))
-      (deferred-view-placeholder view-entity option #(set-active! true)))))
+                       (cond-> (assoc option :deactivate-view! #(set-active! false))
+                         activated-from-placeholder?
+                         option-after-placeholder-expand))
+      (deferred-view-placeholder view-entity option
+                                 (fn []
+                                   (set-activated-from-placeholder! true)
+                                   (set-active! true))))))
 
 (hsx/defc sub-view
   [view-entity option]
@@ -4244,7 +4307,8 @@
         selected-view-uuid (if (some #{requested-view-uuid} view-uuids)
                              requested-view-uuid
                              (first view-uuids))
-        pending-view {:block/uuid selected-view-uuid}
+        pending-view (pending-view-entity selected-view-uuid
+                                          (:collapsed-view-uuids option))
         view-entity (first-paint-view-entity hydrated-entity pending-view first-paint-done?)]
     [:<>
      [selected-view-hydrate selected-view-uuid first-paint-done? set-hydrated-entity!]
@@ -4291,15 +4355,22 @@
     nil))
 
 (hsx/defc view-root
-  [{:keys [view-parent-uuid view-feature-type view-uuid] :as option}]
+  [{:keys [view-parent-uuid view-feature-type view-uuid collapsed-view-uuids] :as option}]
   (let [query-result? (= :query-result view-feature-type)
-        view-uuids (when-not query-result?
-                     (db-hooks/use-resource
-                      [:views view-parent-uuid view-feature-type]))
-        selected-view-uuids (if query-result? [view-uuid] view-uuids)]
+        view-resource (when-not query-result?
+                        (db-hooks/use-resource
+                         [:views view-parent-uuid view-feature-type]))
+        view-uuids (if query-result?
+                     [view-uuid]
+                     (view-resource-uuids view-resource))]
     (cond
-      (seq selected-view-uuids)
-      (selected-view selected-view-uuids option)
+      (seq view-uuids)
+      (selected-view view-uuids
+                     (assoc option
+                            :collapsed-view-uuids
+                            (if query-result?
+                              collapsed-view-uuids
+                              (view-resource-collapsed-uuids view-resource))))
 
       (and (not query-result?) (some? view-uuids))
       (missing-view view-parent-uuid view-feature-type))))
