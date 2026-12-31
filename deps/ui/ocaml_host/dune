@@ -147,7 +147,7 @@
  (name logseq_native_chats_dynlink)
  (wrapped false)
  (modules native_chats_dynlink)
- (libraries dynlink domain-name ipaddr)
+ (libraries dynlink domain-name ipaddr logseq_plugin_api_native)
  (enabled_if (= %{system} macosx)))
 
 (library

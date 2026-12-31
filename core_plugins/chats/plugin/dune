@@ -10,7 +10,7 @@
    fmt
    ptime.clock
    ptime.clock.os
-   mirage-ptime
+   mirage-ptime.unix
    zarith
    gmap
    ohex
@@ -25,8 +25,8 @@
    tls.unix
    xmlm
    mldoc
-   logseq_plugin_api_native
+   ppx_deriving.runtime
    ppx_deriving_yojson.runtime
-   mirage-ptime
+   mirage-ptime.unix
    logseq_chats
    core_chats_native))
