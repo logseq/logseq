@@ -729,6 +729,9 @@ let validate_options path options =
   let is_boolean_option key =
     boolean_option key
     || (path2 path "upsert" "property" && (key = "hide" || key = "public"))
+    || path2 path "upsert" "task"
+       && (key = "no-status" || key = "no-priority" || key = "no-scheduled"
+         || key = "no-deadline")
   in
   let* () = validate_boolean_option_values is_boolean_option options in
   let* () = validate_global_values options in
@@ -866,10 +869,13 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 priority = option_value "priority" options;
                 scheduled = time_option "scheduled" options;
                 deadline = time_option "deadline" options;
-                no_status = option_present "no-status" options;
-                no_priority = option_present "no-priority" options;
-                no_scheduled = option_present "no-scheduled" options;
-                no_deadline = option_present "no-deadline" options;
+                no_status = bool_option_value "no-status" options = Some true;
+                no_priority =
+                  bool_option_value "no-priority" options = Some true;
+                no_scheduled =
+                  bool_option_value "no-scheduled" options = Some true;
+                no_deadline =
+                  bool_option_value "no-deadline" options = Some true;
                 repeat = option_value "repeat" options;
                 repeat_when = option_value "repeat-when" options;
                 no_repeat = bool_option_value "no-repeat" options = Some true;
