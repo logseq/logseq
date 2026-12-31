@@ -528,11 +528,32 @@ let validate_list_common_values sort_values options =
                 (fun () ->
                   validate_csv_member_option "fields" sort_values options))))
 
+let validate_required_global_values options =
+  let required key =
+    match key with
+    | "graph" | "root-dir" | "config" | "timeout-ms" | "output" -> true
+    | _ -> false
+  in
+  match
+    Vec.find_map
+      (function
+        | key, None when required key && option_value key options = None ->
+            Some key
+        | _ -> None)
+      options
+  with
+  | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires a value"))
+  | None -> Ok ()
+
 let validate_global_values options =
-  Error.bind (validate_integer_option "timeout-ms" options) (fun () ->
-      validate_member_option "output"
-        (Vec.of_array [| "human"; "json"; "edn" |])
-        options)
+  Error.bind
+    (if option_present "version" options then Ok ()
+     else validate_required_global_values options)
+    (fun () ->
+      Error.bind (validate_integer_option "timeout-ms" options) (fun () ->
+          validate_member_option "output"
+            (Vec.of_array [| "human"; "json"; "edn" |])
+            options))
 
 let parse_graph_export_edn_options options =
   match option_value "edn-options" options with
