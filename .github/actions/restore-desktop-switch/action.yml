@@ -81,7 +81,10 @@ runs:
           _opam
         key: ${{ inputs.key }}
     - id: pair
-      if: inputs.tree-artifact
+      # Cold Intel builds can overlap pnpm with the switch download alone.
+      if: >-
+        inputs.tree-artifact ||
+        (runner.os == 'macOS' && runner.arch == 'X64' && inputs.base != '' && steps.find.outputs.artifact)
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

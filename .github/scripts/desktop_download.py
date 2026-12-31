@@ -1,4 +1,4 @@
-"""Fetch the already selected Intel build tree and OCaml switch concurrently."""
+"""Fetch the selected Intel artifacts while JavaScript dependencies install."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -45,7 +45,9 @@ def restore_tree(temp):
 def main():
     temp = Path(os.environ["RUNNER_TEMP"])
     with ThreadPoolExecutor(max_workers=2) as pool, open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        jobs = {"tree": pool.submit(restore_tree, temp)}
+        jobs = {}
+        if os.environ["TREE_ARTIFACT"]:
+            jobs["tree"] = pool.submit(restore_tree, temp)
         switch = os.environ["SWITCH_ARTIFACT"]
         if switch:
             jobs["switch"] = pool.submit(download, switch, temp / "desktop-switch",

@@ -21,6 +21,23 @@ let lit s =
   Buffer.add_char b '"';
   Buffer.contents b
 
+let kebab name =
+  let b = Buffer.create (String.length name + 4) in
+  let prev_dash = ref true in
+  String.iter
+    (fun c ->
+      if c = ' ' || c = '_' || c = '-' then (
+        if not !prev_dash then Buffer.add_char b '-';
+        prev_dash := true)
+      else (
+        (if c >= 'A' && c <= 'Z' then (
+           if not !prev_dash then Buffer.add_char b '-';
+           Buffer.add_char b (Char.lowercase_ascii c))
+         else Buffer.add_char b c);
+        prev_dash := false))
+    name;
+  Buffer.contents b
+
 let () =
   match Array.to_list Sys.argv with
   | [ _; src; dst ] -> (
@@ -49,6 +66,24 @@ let () =
         (fun (d, k) ->
           if k <> "" then Printf.fprintf oc "  (%s, %s);\n" (lit d) (lit k))
         pairs;
+      Printf.fprintf oc "|]\n\n";
+      let aliases = Hashtbl.create 1024 in
+      List.iter
+        (fun (d, k) ->
+          if k <> "" then
+            let id = String.concat "" (String.split_on_char ' ' d) in
+            if kebab id <> k then Hashtbl.replace aliases id k
+            else Hashtbl.remove aliases id)
+        pairs;
+      let sorted =
+        Hashtbl.fold (fun id k acc -> (id, k) :: acc) aliases []
+        |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+      in
+      Printf.fprintf oc "let id_aliases : (string * string) array = [|\n";
+      List.iter
+        (fun (id, k) ->
+          Printf.fprintf oc "  (%s, %s);\n" (lit id) (lit k))
+        sorted;
       Printf.fprintf oc "|]\n";
       close_out oc)
   | _ -> die "usage: icon_names_gen.exe ICON_NAMES_JSON OUT_ML"

@@ -82,6 +82,24 @@ class IntelDownloadTest(unittest.TestCase):
                 expected = {name + "=true" for name in ("tree", "switch") if name != failing}
                 self.assertEqual(set(output.read_text().splitlines()), expected)
 
+    def test_switch_without_build_tree(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
+                with patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output),
+                                TREE_ARTIFACT="", SWITCH_ARTIFACT="42"), \
+                     patch.object(desktop_download, "restore_tree") as tree, \
+                     patch.object(desktop_download, "download") as download, \
+                     patch("sys.stdout", io.StringIO()) as log:
+                    if failed:
+                        download.side_effect = ValueError("bad digest")
+                    desktop_download.main()
+                tree.assert_not_called()
+                download.assert_called_once_with("42", Path(tmp, "desktop-switch"),
+                                                 ["root.tar.zst", "switch.tar.zst"])
+                self.assertEqual(output.read_text(), "" if failed else "switch=true\n")
+                self.assertEqual("Could not restore switch" in log.getvalue(), failed)
+
     def test_verify_archive_before_publishing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REPOSITORY=REPO):
             destination = Path(tmp, "switch")
