@@ -376,6 +376,41 @@ let read_binary_file path =
   try Node.Fs.readFileSync path `latin1
   with exn -> raise_error "read" path exn
 
+external open_read_fd : string -> string -> int = "openSync" [@@mel.module "fs"]
+
+external read_fd : int -> Node.Buffer.t -> int -> int -> int -> int = "readSync"
+[@@mel.module "fs"]
+
+external close_fd : int -> unit = "closeSync" [@@mel.module "fs"]
+
+let read_binary_prefix path count =
+  run_unit "read" path (fun () ->
+      let fd = open_read_fd path "r" in
+      let result =
+        try
+          let buffer = Node.Buffer.fromString (String.make count '\000') in
+          let rec fill offset =
+            if offset = count then count
+            else
+              let read = read_fd fd buffer offset (count - offset) offset in
+              if read <= 0 then offset else fill (offset + read)
+          in
+          let length = fill 0 in
+          let text = Node.Buffer.toString ~encoding:`latin1 buffer in
+          let prefix =
+            if length = count then text else String.sub text 0 length
+          in
+          Ok prefix
+        with exn -> Error exn
+      in
+      match result with
+      | Ok prefix ->
+          close_fd fd;
+          prefix
+      | Error exn ->
+          (try close_fd fd with _ -> ());
+          raise exn)
+
 let copy_file source destination =
   run_unit "copy" source (fun () -> Fs.copy_file_sync source destination)
 
