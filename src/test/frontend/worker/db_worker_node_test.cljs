@@ -1768,11 +1768,42 @@
                               (-> (stop!) (p/finally (fn [] (done))))
                               (done))))))))
 
-(deftest db-worker-node-opening-graph-does-not-run-maintenance
+(deftest db-worker-node-opening-graph-skips-kvs-gc-when-recent
   (async done
          (let [daemon (atom nil)
-               data-dir (node-helper/create-tmp-dir "db-worker-no-startup-maintenance")
-               repo (str "logseq_db_no_startup_maintenance_" (subs (str (random-uuid)) 0 8))]
+               data-dir (node-helper/create-tmp-dir "db-worker-skip-startup-gc")
+               repo (str "logseq_db_skip_startup_gc_" (subs (str (random-uuid)) 0 8))
+               recent 4102444800000]
+           (-> (p/let [{first-host :host first-port :port first-stop! :stop!}
+                       (start-daemon! {:root-dir data-dir :repo repo})
+                       _ (invoke first-host first-port
+                                 "thread-api/create-or-open-db" [repo {}])
+                       _ (invoke first-host first-port
+                                 "thread-api/transact"
+                                 [repo
+                                  [{:db/ident :logseq.kv/graph-last-gc-at
+                                    :kv/value recent}]
+                                  {}
+                                  nil])
+                       _ (first-stop!)
+                       {host :host port :port second-stop! :stop!}
+                       (start-daemon! {:root-dir data-dir :repo repo})
+                       _ (reset! daemon {:stop! second-stop!})
+                       last-gc-at (invoke host port "thread-api/get-key-value"
+                                          [repo :logseq.kv/graph-last-gc-at])]
+                 (is (= recent last-gc-at)))
+               (p/catch (fn [e]
+                          (is false (str "unexpected error: " e))))
+               (p/finally (fn []
+                            (if-let [stop! (:stop! @daemon)]
+                              (-> (stop!) (p/finally (fn [] (done))))
+                              (done))))))))
+
+(deftest db-worker-node-opening-graph-runs-kvs-gc-when-stale
+  (async done
+         (let [daemon (atom nil)
+               data-dir (node-helper/create-tmp-dir "db-worker-startup-gc")
+               repo (str "logseq_db_startup_gc_" (subs (str (random-uuid)) 0 8))]
            (-> (p/let [{first-host :host first-port :port first-stop! :stop!}
                        (start-daemon! {:root-dir data-dir :repo repo})
                        _ (invoke first-host first-port
@@ -1790,7 +1821,9 @@
                        _ (reset! daemon {:stop! second-stop!})
                        last-gc-at (invoke host port "thread-api/get-key-value"
                                           [repo :logseq.kv/graph-last-gc-at])]
-                 (is (= 0 last-gc-at)))
+                 (is (number? last-gc-at))
+                 (is (pos? last-gc-at))
+                 (is (not= 0 last-gc-at)))
                (p/catch (fn [e]
                           (is false (str "unexpected error: " e))))
                (p/finally (fn []

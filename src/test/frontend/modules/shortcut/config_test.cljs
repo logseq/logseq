@@ -21,6 +21,13 @@
         (is (= [[:graph/db-save-shortcut]]
                @events*))))))
 
+(deftest gc-graph-command-is-active-without-developer-mode
+  (testing "Graph GC is a normal maintenance command, not load-time developer-mode gated"
+    (is (nil? (get-in shortcut-config/all-built-in-keyboard-shortcuts [:dev/gc-graph :inactive])))
+    (is (contains? (get @shortcut-config/*config :shortcut.handler/global-non-editing-only)
+                   :dev/gc-graph)
+        "Command palette can invoke GC without restarting after enabling Developer mode")))
+
 (deftest task-property-shortcuts-use-keyword-idents
   (testing "status, priority, and deadline shortcuts seed built-in property idents"
     (is (= :logseq.property/status

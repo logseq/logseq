@@ -61,6 +61,12 @@ logseq.db.sqlite.gc/gc-kvs-table-node-version!
 ;; API
 logseq.db.sqlite.gc/ensure-no-garbage
 ;; API
+logseq.db.sqlite.gc/due-for-gc?
+;; API
+logseq.db.sqlite.gc/should-vacuum?
+;; API
+logseq.db.sqlite.gc/unused-addresses
+;; API
 logseq.db.frontend.entity-util/entity->map
 ;; documenting keywords
 logseq.db.frontend.kv-entity/kv-entities

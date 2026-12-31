@@ -304,6 +304,8 @@
 
  :command.command-palette/toggle "切换命令面板"
 
+ :command.dev/gc-graph "清理图谱中未使用的 SQLite 数据"
+
  :command.editor/add-comment "添加评论"
  :command.editor/add-property "添加属性"
  :command.editor/add-property-deadline "添加截止日期属性"

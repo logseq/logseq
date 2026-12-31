@@ -304,6 +304,8 @@
 
  :command.command-palette/toggle "Search commands"
 
+ :command.dev/gc-graph "Garbage collect graph (remove unused SQLite data)"
+
  :command.editor/add-comment "Add comment"
  :command.editor/add-property "Add property"
  :command.editor/add-property-deadline "Add task deadline to selected block"

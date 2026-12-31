@@ -154,13 +154,11 @@
         ;; GC on client-ops db: kvs table is empty because client-ops db
         ;; does not store Datascript data. gc-kvs-table! expects a valid
         ;; Datascript schema at kvs addr 0, which doesn't exist here.
-        ;; This causes transit-js to throw "Expected first argument to be
-        ;; a string" because it receives undefined instead of a transit
-        ;; string. This is why gc-sqlite-dbs! must NOT include client-ops db.
-        (testing "gc-kvs-table! crashes on client-ops db with empty kvs table"
+        ;; This is why graph GC must NOT include client-ops db.
+        (testing "gc-kvs-table! fails on client-ops db with empty kvs table"
           (is (thrown-with-msg?
                js/Error
-               #"Expected first argument to be a string"
+               #"kvs addr 0 is missing"
                (sqlite-gc/gc-kvs-table! db {:full-gc? false}))))
 
         ;; After GC, local-tx should still be intact
