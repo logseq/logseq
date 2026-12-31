@@ -1,0 +1,5 @@
+; Emit shared dependencies once and keep each worker in its own library.
+(melange.emit
+ (target js)
+ (module_systems esm)
+ (libraries logseq_layout_worker logseq_sidebar_worker logseq_flashcards_worker))

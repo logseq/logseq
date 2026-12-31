@@ -1,12 +1,6 @@
 (copy_files ../../web/sdk_json.ml*)
 (copy_files ../../plugin_api/logseq.ml)
-
-(melange.emit
- (target js)
- (modules (:standard \ core_bundle web_bundle))
- (module_systems esm)
- (libraries logseq_ui_contracts_web melange.js)
- (preprocess (pps melange.ppx)))
+(alias (name melange) (deps (alias ../melange)))
 
 (copy_files ../../plugin_api/LSPlugin.workspace.ts)
 (rule

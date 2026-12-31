@@ -1,10 +1,9 @@
 name: Windows caption controls
 
 on:
+  workflow_dispatch:
   push:
-    paths:
-      - 'deps/ui/ocaml_host/windows_caption*'
-      - '.github/workflows/windows-caption.yml'
+    branches: ['ci/lui-platforms/**']
 
 permissions:
   contents: read

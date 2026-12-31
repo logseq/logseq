@@ -429,7 +429,7 @@ test('native tab history preserves search anchors and survives graph switches', 
         && (path !== '/page/Task' || current.page?.title === 'Task');
     });
     // An unresolved block anchor can keep the host painting after the page has loaded.
-    if (path !== '/page/Task') await send('wait');
+    if (!(await state()).routeAnchor) await send('wait');
   };
   const navigate = async path => {
     await send('navigate', { path: '#' + path });
@@ -455,6 +455,7 @@ test('native tab history preserves search anchors and survives graph switches', 
   await send('type', { text: 'TabGraph' });
   await clickText('Submit');
   await waitFor('a second graph', 15000, async () => (await state()).repo === 'logseq_db_TabGraph');
+  await send('wait');
   await navigate('/all-pages');
   await navigate('/page/Task');
   await click('nav-back');
@@ -1029,14 +1030,17 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   // The rows of the journal stay on screen until the page has loaded.
   await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
   // Use the same URL as the split search result, including the page UUID.
-  const path = '#/page/' + (await send('state')).page.uuid;
-  await send('navigate', { path });
+  const { uuid } = (await send('state')).page;
+  const path = '#/page/' + uuid;
+  const navigation = await send('navigate', { path });
+  await send('wait', { afterFrame: navigation.frame });
   await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
-  const add = await waitFor('empty page', 5000, async () => (await visible()).find(n => n.parentBlockUuid));
-  await send('click', { target: { id: add.id } });
+  const add = await waitFor('Contents placeholder', 5000, async () =>
+    (await visible()).find(n => n.parentBlockUuid === uuid));
+  const click = await send('click', { target: { id: add.id } });
+  await send('wait', { afterFrame: click.frame });
   for (const text of ['one', 'two']) {
-    await send('type', { text });
-    await waitFor(`typed ${text}`, 5000, async () => (await send('state')).editing?.text === text);
+    await typeInEmptyRow(send, visible, text);
     await key('Return');
   }
   await key('Escape');
@@ -1069,8 +1073,10 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     const { editing } = await send('state');
     return editing?.scope === 'pane-2' && editing;
   });
-  await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
+  const { frame } = await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
   await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  // State changes before the new pane's hit targets have been rendered.
+  await send('wait', { afterFrame: frame });
   const right = (await visible()).find(n => n.text === 'one' && n.rect.x >= left.rect.x + left.rect.width);
   await send('click', { target: { id: right.id } });
   await waitFor('same block on the right', 5000, async () => {

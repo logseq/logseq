@@ -32,22 +32,24 @@ let name_ref_flip_h name : Lui_elements.icon =
 (* Only retain ids whose display spelling does not round-trip through
    kebab, such as "24Hours" -> "hours-24". The last entry wins even
    when a later spelling no longer needs an alias. *)
-let app_ref_of_id =
-  let aliases =
-    lazy
-      (let t = Hashtbl.create 1024 in
-       Array.iter
-         (fun (display, kebab_name) ->
-           let id = String.concat "" (String.split_on_char ' ' display) in
-           if kebab id <> kebab_name then Hashtbl.replace t id kebab_name
-           else Hashtbl.remove t id)
-         (Icon_picker_names.items ());
-       t)
+let find_alias id =
+  let aliases = Icon_picker_names.id_aliases in
+  let rec loop lo hi =
+    if lo > hi then None
+    else
+      let mid = lo + ((hi - lo) lsr 1) in
+      let k, v = aliases.(mid) in
+      let c = String.compare id k in
+      if c = 0 then Some v
+      else if c < 0 then loop lo (mid - 1)
+      else loop (mid + 1) hi
   in
-  fun id : Lui_elements.icon ->
-    match Hashtbl.find_opt (Lazy.force aliases) id with
-    | Some kebab_name -> `app kebab_name
-    | None -> name_ref id
+  loop 0 (Array.length aliases - 1)
+
+let app_ref_of_id id : Lui_elements.icon =
+  match find_alias id with
+  | Some kebab_name -> `app kebab_name
+  | None -> name_ref id
 
 (* extension-pack icon names — the imperative icon path in web_dom.ml
    still falls back to `tie tie-*` font classes for these *)
