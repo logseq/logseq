@@ -3171,9 +3171,9 @@ let metadata () =
                 '{:block/link 194}'";
                "logseq upsert block --graph my-graph --id 123 --target-page \
                 Home";
-               "logseq upsert block --graph my-graph --target-page Meeting \
-                Notes --content \"AI summary of the discussion\" --update-tags \
-                '[\"AI-GENERATED\"]'";
+               "logseq upsert block --graph my-graph --target-page \"Meeting \
+                Notes\" --content \"AI summary of the discussion\" \
+                --update-tags '[\"AI-GENERATED\"]'";
                "logseq upsert block --graph my-graph --target-page Home \
                 --blocks '- Parent'";
                "logseq upsert block --graph my-graph --target-page Home \
@@ -3187,6 +3187,8 @@ let metadata () =
                "logseq upsert page --graph my-graph --page Home --update-tags \
                 '[\"project\"]'";
                "logseq upsert page --graph my-graph --page Home --rename \"New \
+                Home\"";
+               "logseq upsert page --graph my-graph --id 999 --rename \"New \
                 Home\"";
                "logseq upsert page --graph my-graph --id 999 \
                 --update-properties '{:logseq.property/description \
