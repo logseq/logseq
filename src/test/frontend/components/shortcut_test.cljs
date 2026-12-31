@@ -16,6 +16,15 @@
              (persisted-binding-value :editor/undo
                                       [(if util/mac? "meta+y" "ctrl+y")]))))))
 
+(deftest test-classify-shortcut-unset-vs-disabled
+  (let [classify-shortcut #'shortcut/classify-shortcut]
+    (testing "empty default is Unset, so a custom binding is Custom and searchable"
+      (is (= #{:Unset} (classify-shortcut {:binding [] :user-binding nil})))
+      (is (= #{:Custom} (classify-shortcut {:binding [] :user-binding ["mod+shift+y"]}))))
+    (testing "false default stays Disabled even after a custom binding"
+      (is (contains? (classify-shortcut {:binding false :user-binding ["mod+shift+y"]})
+                     :Disabled)))))
+
 (deftest test-customizable-shortcut-row?
   (let [customizable-shortcut-row? #'shortcut/customizable-shortcut-row?]
     (testing "rows with an action id stay editable even when currently disabled"
