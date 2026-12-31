@@ -448,6 +448,33 @@ test("classifies concurrent volatile tag delete as a race outcome", () => {
   }
 });
 
+test("classifies duplicate-page chaos conflicts as race outcomes", () => {
+  assert.equal(
+    classifyCliResult(
+      { code: 1 },
+      {
+        status: "error",
+        error: { code: "ambiguous-page-name", message: "multiple pages match name" },
+      },
+      { op: "page-delete-restore", phase: "delete" },
+    ).outcome,
+    "race-conflict",
+  );
+  assert.equal(
+    classifyHttpResult(
+      { ok: false, status: 400 },
+      {
+        error: {
+          code: "validation-error",
+          message: 'Another page named "CLI Concurrent Stress page 2" already exists.',
+        },
+      },
+      { op: "http-rename-page", phase: "rename-back" },
+    ).outcome,
+    "race-conflict",
+  );
+});
+
 test("classifies stale raw outliner block property failures as race outcomes", () => {
   assert.equal(
     classifyHttpResult(

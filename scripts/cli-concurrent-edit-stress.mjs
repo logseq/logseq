@@ -450,7 +450,10 @@ function expectedCliRace(parsed, context = {}, result = {}) {
       (parsed?.error?.code === "property-not-found" || parsed?.error?.code === "ambiguous-property-name")) ||
     (context.op === "tag-delete-recreate" &&
       context.phase === "delete" &&
-      (parsed?.error?.code === "tag-not-found" || parsed?.error?.code === "ambiguous-tag-name"))
+      (parsed?.error?.code === "tag-not-found" || parsed?.error?.code === "ambiguous-tag-name")) ||
+    (context.op === "page-delete-restore" &&
+      context.phase === "delete" &&
+      parsed?.error?.code === "ambiguous-page-name")
   );
 }
 
@@ -601,6 +604,10 @@ function expectedHttpRace(parsed, context = {}) {
       message === "Set block property failed: block or property doesn't exist") ||
     missingRandomEntity ||
     randomPositionRace ||
+    (context.op === "http-rename-page" &&
+      context.phase === "rename-back" &&
+      parsed?.error?.code === "validation-error" &&
+      message.includes("already exists")) ||
     message === "page is recycled"
   );
 }
