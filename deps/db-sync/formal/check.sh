@@ -17,11 +17,22 @@ case "${1:-}" in
       outliner)
         files=("$outliner"/veil/*.lean)
         ;;
+      ci-db-sync|ci-outliner)
+        # Fill idle slots beside the long outliner checks with a fifth of the sync models.
+        LC_COLLATE=C
+        models=("$rtc"/veil/*.lean)
+        split=$(( ${#models[@]} / 5 ))
+        if [[ $3 == ci-outliner ]]; then
+          files=("$outliner"/veil/*.lean "${models[@]:0:split}")
+        else
+          files=("${models[@]:split}")
+        fi
+        ;;
       "")
         files=("$rtc"/veil/*.lean "$outliner"/veil/*.lean)
         ;;
       *)
-        echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner]" >&2
+        echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner|ci-db-sync|ci-outliner]" >&2
         exit 2
         ;;
     esac
@@ -30,7 +41,7 @@ case "${1:-}" in
     run=(lake env)
     ;;
   *)
-    echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner]" >&2
+    echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner|ci-db-sync|ci-outliner]" >&2
     exit 2
     ;;
 esac

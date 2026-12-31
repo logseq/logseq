@@ -57,4 +57,4 @@ jobs:
           key: veil-${{ runner.os }}-${{ runner.arch }}-${{ steps.veil.outputs.revision }}
 
       - name: Run Veil ${{ matrix.target }} checks
-        run: bash deps/db-sync/formal/check.sh Veil "$RUNNER_TEMP/veil" ${{ matrix.target }}
+        run: bash deps/db-sync/formal/check.sh Veil "$RUNNER_TEMP/veil" "ci-${{ matrix.target }}"
