@@ -560,6 +560,30 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use ~reservation
            [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "field", Wire.Keyword "http-base" ])
 
+type remote_graph_access =
+  | Remote_accessible
+  | Remote_deleted
+  | Remote_access_unknown
+
+let remote_graph_access graph_id : remote_graph_access Db_worker_effect.t =
+  match http_base () with
+  | Some base when base <> "" && graph_id <> "" ->
+      (try
+         Sync_util.require_auth_token
+           (Wire.Map [ (Wire.Keyword "op", Wire.Keyword "graph-access") ]);
+         Db_worker_effect.catch
+           (Sync_util.fetch_json
+              (base ^ "/graphs/" ^ Sync_transport.uri_encode graph_id ^ "/access")
+              ~response_schema:"graphs/access" ()
+            >>= fun _ -> Db_worker_effect.pure Remote_accessible)
+           (fun error ->
+             if Wire.get "status" (Sync_util.ex_data error) = Some (Wire.Int 410) then
+               Db_worker_effect.pure Remote_deleted
+             else
+               Db_worker_effect.pure Remote_access_unknown)
+       with error -> Db_worker_effect.error error)
+  | _ -> Db_worker_effect.pure Remote_access_unknown
+
 let list_remote_graphs () : Wire.t list Db_worker_effect.t =
   match http_base () with
   | Some base when base <> "" ->

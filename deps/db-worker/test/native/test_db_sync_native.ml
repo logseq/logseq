@@ -11680,6 +11680,67 @@ let test_remote_absence_probe_requires_sync_account () =
           check "another account leaves no deletion marker"
             (Sync_client_op.remote_deleted_graph_id test_repo = None)))
 
+let test_remote_absence_probe_uses_deletion_tombstone_without_sync_account () =
+  with_remote_upload (fun _display _confirmed _server client _sent _parent _child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let requested_urls = ref [] in
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+      Worker_state.merge_state
+        (wire_map [ "auth/id-token", Wire.String (jwt_with_sub "user-a") ]);
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      Native_test_hooks.install_http
+        ~send:(fun (request : Native_test_hooks.http_req) ->
+          requested_urls := request.url :: !requested_urls;
+          if String.length request.url >= String.length "/access"
+             && String.sub request.url
+                  (String.length request.url - String.length "/access")
+                  (String.length "/access")
+                = "/access"
+          then
+            Db_worker_effect.pure
+              { Native_test_hooks.status = 410; headers = []
+              ; body = {|{"error":"graph deleted"}|} }
+          else
+            Db_worker_effect.pure
+              { Native_test_hooks.status = 200; headers = []
+              ; body = {|{"graphs":[]}|} })
+        ~send_binary:(fun _ -> Db_worker_effect.pure "");
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ();
+          Native_test_hooks.restore_http ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          client.ws <- None;
+          ignore
+            (Sync_client.connect test_repo client "wss://sync.test/graph"
+               (Some (jwt_with_sub "user-a")));
+          client.ws <- Some (fake_ws ());
+          let receive = Option.get !on_event in
+          receive Web_socket.Open;
+          receive (Web_socket.Close (1006, ""));
+          check "legacy deletion probes the graph access endpoint"
+            (List.exists
+               (fun url ->
+                  String.length url >= String.length "/access"
+                  && String.sub url
+                       (String.length url - String.length "/access")
+                       (String.length "/access")
+                     = "/access")
+               !requested_urls);
+          check "a deletion tombstone converts a legacy graph"
+            (Sync_util.get_graph_id test_repo = None
+             && Sync_state.server_conn test_repo = None)))
+
 let test_hello_watchdog_and_journal_admission () =
   with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -23000,6 +23061,8 @@ let () =
             test_remote_absence_probe_converts_graph_to_local
         ; Alcotest.test_case "remote-absence-probe-requires-sync-account" `Quick
             test_remote_absence_probe_requires_sync_account
+        ; Alcotest.test_case "remote-absence-probe-uses-deletion-tombstone" `Quick
+            test_remote_absence_probe_uses_deletion_tombstone_without_sync_account
         ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick

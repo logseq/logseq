@@ -426,19 +426,36 @@ and probe_remote_absence (client : Sync_state.client) graph_id : unit =
               | Some synced_user, Some current_user -> synced_user = current_user
               | _ -> false
             in
+            let retire_confirmed () =
+              if remote_absence_probe_identity () <> identity then
+                Db_worker_effect.pure ()
+              else begin
+                Worker_log.info "db-sync/remote-graph-absent"
+                  [ "repo", client.repo; "graph-id", graph_id ];
+                Sync_state.with_graph_access (fun () ->
+                    retire_deleted_remote_client client (Some graph_id));
+                Db_worker_effect.pure ()
+              end
+            in
             if remote_absence_probe_identity () <> identity || graph_present then
               Db_worker_effect.pure ()
-            else if not account_matches then begin
-              Worker_log.info "db-sync/remote-absence-account-unverified"
-                [ "repo", client.repo; "graph-id", graph_id ];
-              Db_worker_effect.pure ()
-            end else begin
-              Worker_log.info "db-sync/remote-graph-absent"
-                [ "repo", client.repo; "graph-id", graph_id ];
-              Sync_state.with_graph_access (fun () ->
-                  retire_deleted_remote_client client (Some graph_id));
-              Db_worker_effect.pure ()
-            end)
+            else if account_matches then
+              retire_confirmed ()
+            else
+              (try Sync_upload.remote_graph_access graph_id
+               with error -> Db_worker_effect.error error)
+              >>= fun access ->
+              (match access with
+               | Sync_upload.Remote_deleted ->
+                   Worker_log.info "db-sync/remote-graph-tombstone"
+                     [ "repo", client.repo; "graph-id", graph_id ];
+                   retire_confirmed ()
+               | Sync_upload.Remote_accessible ->
+                   Db_worker_effect.pure ()
+               | Sync_upload.Remote_access_unknown ->
+                   Worker_log.info "db-sync/remote-absence-account-unverified"
+                     [ "repo", client.repo; "graph-id", graph_id ];
+                   Db_worker_effect.pure ()))
            (fun error ->
               client.remote_absence_probe_inflight := false;
               Worker_log.warn "db-sync/remote-absence-probe-failed"
