@@ -150,7 +150,7 @@ let dispatch kind payload =
       | _ -> ())
   | "remote-graph-gone" ->
       (* cljs :rtc/remote-graph-gone: refresh remote graph list *)
-      !Runtime.remote_graph_gone ()
+      !Runtime.remote_graph_gone (Wire.map_get_string payload "repo")
   | "local-graph-gone" -> (
       (* unsafe-unlink-db removes the shared database for every attached
          window; the initiating window suppresses this echo and runs its

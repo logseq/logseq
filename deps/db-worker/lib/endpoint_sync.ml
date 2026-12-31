@@ -68,6 +68,21 @@ let register_db_sync_stop () =
   Dispatcher.register "thread-api/db-sync-stop" (fun _ ->
        Sync_client.stop () >>= fun () -> pure_nil)
 
+let register_db_sync_remote_graph_deleted () =
+  Dispatcher.register "thread-api/db-sync-remote-graph-deleted" (fun args ->
+       let repo = arg_str args 0 in
+       let graph_id = arg_str args 1 in
+       if repo = "" || graph_id = "" then
+         invalid_arg "db-sync-remote-graph-deleted: expected repo and graph id";
+       let prepared =
+         if Sqlite.pooled_runtime () then
+           Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
+         else Db_worker_effect.pure ()
+       in
+       prepared >>= fun () ->
+       Sync_client.remote_graph_deleted repo graph_id;
+       pure_nil)
+
 (* Compare and invalidate in one worker turn, before yielding to another
    login. A non-match is an acknowledged no-op, including on retry. *)
 let register_db_sync_logout () =
@@ -322,6 +337,7 @@ let init () =
   register_get_db_sync_config ();
   register_db_sync_status ();
   register_db_sync_stop ();
+  register_db_sync_remote_graph_deleted ();
   register_db_sync_logout ();
   register_db_sync_update_presence ();
   register_db_sync_request_asset_download ();

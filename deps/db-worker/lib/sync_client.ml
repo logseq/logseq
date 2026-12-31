@@ -353,7 +353,94 @@ and close_stale_ws_loop ?(response_timeout_ms = journal_response_timeout_ms)
   in
   client.stale_kill_timer := Some timer
 
-and connection_closed (client : Sync_state.client) (url : string) (reason : string) : unit =
+and detach_deleted_remote_graph repo deleted_graph_id : unit =
+  (* The client-ops store is opened lazily, so the marker can also be
+     persisted when this endpoint learns about a graph that is currently
+     closed. Only a successful projection collapse may clear the remote
+     metadata; otherwise the marker remains for the next graph open. *)
+  Sync_client_op.mark_remote_graph_deleted repo
+    (Option.value ~default:"" deleted_graph_id);
+  if Sync_replay.collapse_remote_projection_to_local repo then
+    Sync_client_op.detach_remote_sync_state repo;
+  Broadcast.to_clients ~kind:"remote-graph-gone"
+    ~transit_payload:
+      (Transit_codec.to_string
+         (Wire.Array
+            [ Wire.keyword "remote-graph-gone"
+            ; Wire.Map
+                [ Wire.keyword "repo", Wire.String repo
+                ; ( Wire.keyword "graph-id"
+                  , match deleted_graph_id with
+                    | Some id -> Wire.String id
+                    | None -> Wire.Nil ) ] ]))
+
+and retire_deleted_remote_client (client : Sync_state.client) deleted_graph_id : unit =
+  let repo = client.repo in
+  clear_reconnect_timer client.reconnect;
+  clear_repair_retry_timer client;
+  detach_deleted_remote_graph repo deleted_graph_id;
+  (match !Sync_state.db_sync_client with
+   | Some current when current == client ->
+       Sync_state.db_sync_client := None;
+       Sync_assets.stop_download_retries repo;
+       Sync_assets.clear_upload_retry_timers repo
+   | _ -> ());
+  stop_client client
+
+(* A deleted graph cannot always deliver its terminal close frame: a client
+   that was offline or restarted learns about the deletion as an immediate
+   websocket failure instead. Only a successful graph-list response can
+   confirm absence; HTTP failure leaves the ordinary reconnect loop intact. *)
+and remote_absence_probe_identity () =
+  let refresh = Sync_auth.state_string "auth/refresh-token" in
+  let fallback_pair =
+    match refresh with
+    | Some _ -> None
+    | None ->
+        Some
+          ( Sync_auth.state_string "auth/id-token"
+          , Sync_auth.state_string "auth/access-token" )
+  in
+  ( refresh
+  , Sync_auth.state_string "auth/oauth-domain"
+  , Sync_auth.state_string "auth/oauth-client-id"
+  , fallback_pair )
+
+and probe_remote_absence (client : Sync_state.client) graph_id : unit =
+  if graph_id <> "" && not !(client.remote_absence_probe_inflight) then begin
+    client.remote_absence_probe_inflight := true;
+    let identity = remote_absence_probe_identity () in
+    Db_worker_effect.async (fun () ->
+         Db_worker_effect.catch
+           ((try Sync_upload.list_remote_graphs ()
+             with error -> Db_worker_effect.error error)
+            >>= fun graphs ->
+            client.remote_absence_probe_inflight := false;
+            let graph_present =
+              List.exists
+                (fun graph -> Wire.get "graph-id" graph = Some (Wire.String graph_id))
+                graphs
+            in
+            if remote_absence_probe_identity () <> identity || graph_present then
+              Db_worker_effect.pure ()
+            else begin
+              Worker_log.info "db-sync/remote-graph-absent"
+                [ "repo", client.repo; "graph-id", graph_id ];
+              Sync_state.with_graph_access (fun () ->
+                  retire_deleted_remote_client client (Some graph_id));
+              Db_worker_effect.pure ()
+            end)
+           (fun error ->
+              client.remote_absence_probe_inflight := false;
+              Worker_log.warn "db-sync/remote-absence-probe-failed"
+                [ "repo", client.repo
+                ; "graph-id", graph_id
+                ; "error", Printexc.to_string error ];
+              Db_worker_effect.pure ()))
+  end
+
+and connection_closed ?(remote_deleted = false) ?(probe_absence = false) (client : Sync_state.client) (url : string) (reason : string) : unit =
+  let handshake_pending = Sync_state.awaiting_hello client in
   next_connection_generation client;
   clear_stale_ws_loop_timer client;
   Sync_state.clear_journal_request client;
@@ -362,7 +449,29 @@ and connection_closed (client : Sync_state.client) (url : string) (reason : stri
   client.ws <- None;
   update_online_users client [];
   set_ws_state client Sync_state.Ws_closed;
-  schedule_reconnect client.repo client url reason
+  if remote_deleted then begin
+    let repo = client.repo in
+    let deleted_graph_id =
+      match client.graph_id with
+      | Some id when id <> "" -> Some id
+      | _ -> Sync_util.get_graph_id repo
+    in
+    retire_deleted_remote_client client deleted_graph_id
+  end
+  else begin
+    schedule_reconnect client.repo client url reason;
+    let graph_id =
+      match client.graph_id with
+      | Some id when id <> "" -> Some id
+      | _ -> Sync_util.get_graph_id client.repo
+    in
+    (* Once hello succeeded the server had already accepted this graph on
+       the live socket; ordinary network drops there must not pay for or
+       act on an absence probe. A deleted graph is instead discovered by
+       its terminal close or by the next handshake rejection. *)
+    if probe_absence && handshake_pending then
+      Option.iter (probe_remote_absence client) graph_id
+  end
 
 and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
@@ -441,7 +550,10 @@ and connect repo (client : Sync_state.client) (url : string)
                    [ "repo", repo
                    ; "code", string_of_int code
                    ; "reason", reason ];
-                 connection_closed client url "close")
+                 connection_closed
+                   ~remote_deleted:(code = 1000 && reason = "graph deleted")
+                   ~probe_absence:(code <> 1000)
+                   client url "close")
       in
       Db_worker_effect.pure () >>= fun () ->
       Sync_upload.resume_graph_setup repo
@@ -475,7 +587,7 @@ and connect repo (client : Sync_state.client) (url : string)
                      if is_current () && client_is_active client then begin
                        Worker_log.warn "db-sync/ws-connect-failed"
                          [ "repo", repo; "error", Printexc.to_string error ];
-                       connection_closed client url "connect-failed"
+                       connection_closed ~probe_absence:true client url "connect-failed"
                      end);
                  Db_worker_effect.pure client)
           end)
@@ -504,6 +616,14 @@ let stop_for_repo repo =
 let cancel_sync () =
   start_inflight_target := None;
   stop_current ()
+
+(* Explicit deletion can win the race with the server close frame. Convert
+   through the same idempotent path before stopping the socket; a later
+   close event then has nothing left to do. *)
+let remote_graph_deleted repo graph_id =
+  Sync_state.with_graph_access (fun () ->
+      detach_deleted_remote_graph repo (Some graph_id));
+  stop_for_repo repo
 
 let stop () : unit Db_worker_effect.t =
   cancel_sync ();

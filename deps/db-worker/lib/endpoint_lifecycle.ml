@@ -647,6 +647,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
              (* Run local migrations on the display projection and enqueue the
                 reports before attaching its normal transaction listener. *)
              Sync_replay.split_off_server_if_remote ~listen:false repo;
+             Sync_replay.recover_deleted_remote_graph repo;
              match Worker_state.datascript_conn repo with
              | Some conn ->
                  (* Sync downloads open an empty store for the snapshot importer. *)

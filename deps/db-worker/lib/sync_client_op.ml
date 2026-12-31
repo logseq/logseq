@@ -455,6 +455,37 @@ let reset_detached_graph_state repo =
   drop_conflicts_cache db;
   Worker_state.drop_pending_local_tx_count repo
 
+let remote_deleted_graph_key = "remote-deleted-graph-id"
+
+(* Record the terminal server close before mutating either local store. A
+   restart can then finish the detach even if the process dies between the
+   graph publish and this metadata cleanup. *)
+let mark_remote_graph_deleted repo graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      set_meta db remote_deleted_graph_key graph_id)
+
+let remote_deleted_graph_id repo =
+  get_meta (store repo) remote_deleted_graph_key
+
+(* Detaching a deleted remote graph preserves the operation rows: confirmed
+   rows remain undo history and pending rows are exactly the local edits a
+   later explicit upload must stage. Remote receipts, fragments, conflicts,
+   and journal metadata belong to the deleted graph, so they cannot survive
+   into the new local identity. Rows frozen by an interrupted publication
+   become ordinary pending rows again. *)
+let detach_remote_sync_state repo =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          run db "update client_ops set pending = 1 where kind = 'tx' and pending = 2" [];
+          List.iter
+            (fun table -> run db ("delete from " ^ table) [])
+            [ "history_receipts"; "sync_upload_fragments"; "sync_conflicts"
+            ; "sync_meta" ]));
+  drop_conflicts_cache db;
+  Worker_state.drop_pending_local_tx_count repo
+
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
    to the client-ops sqlite file, separate from the graph store, so

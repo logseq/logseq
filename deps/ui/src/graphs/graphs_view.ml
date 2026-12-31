@@ -210,8 +210,10 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} as graph : Graphs_ops.rem
     @ (if role = "manager" then
          [ ( "delete-remote-graph-menu-item", T.t "graph/delete-server-action"
            , false
-           , fun () -> Graphs_ops.ask_delete_remote ~name ~uuid
-               ~refresh:(fun () -> ignore (refresh_remote ())) ) ]
+           , fun () ->
+               Graphs_ops.ask_delete_remote ~name ~uuid
+                 ~repo:(if local then Some local_repo else None)
+                 ~refresh:(fun () -> ignore (refresh_remote ())) ) ]
        else leave_item)
   in
   let last_opened =

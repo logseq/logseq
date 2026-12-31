@@ -117,6 +117,7 @@ type client =
   ; conn_gen : int ref (* connection generation — bumped on stop/connect;
                           ws event handlers ignore events from an older
                           generation (cljs detach-ws-handlers! before close) *)
+  ; remote_absence_probe_inflight : bool ref
   }
 
 (* A snapshot is the endpoint and generation captured when an asynchronous
@@ -145,6 +146,7 @@ let new_client repo : client =
   ; online_users = ref []
   ; ws_state = ref Ws_closed
   ; conn_gen = ref 0
+  ; remote_absence_probe_inflight = ref false
   }
 
 let capture_connection_snapshot (client : client) : connection_snapshot =
