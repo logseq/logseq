@@ -199,10 +199,10 @@ let () =
   Fest.Promise.test "flashcards-plus-and-switching-test" (fun () ->
     let* env = env in
     let* () = Util.goto_journals env in
-    let tag_a = "fc-tag-a" in
-    let tag_b = "fc-tag-b" in
-    let card_a = "Card A" in
-    let card_b = "Card B" in
+    let tag_a = Const.name "fc-tag-a" in
+    let tag_b = Const.name "fc-tag-b" in
+    let card_a = Const.name "Card A" in
+    let card_b = Const.name "Card B" in
     let query_a = "[[" ^ tag_a ^ "]]" in
     let query_b = "[[" ^ tag_b ^ "]]" in
     let* page_name = get_page_name env in
@@ -256,8 +256,8 @@ let () =
   Fest.Promise.test
     "flashcards-untitled-cards-block-lists-by-query-page-names-test" (fun () ->
     let* env = env in
-    let tag_a = "fc-tag-a" in
-    let card_a = "Card A" in
+    let tag_a = Const.name "fc-tag-a" in
+    let card_a = Const.name "Card A" in
     let query_a = "[[" ^ tag_a ^ "]]" in
     let* () = Keyboard.esc env in
     let* _ = E2e_assert.is_hidden env "#cards-modal" in

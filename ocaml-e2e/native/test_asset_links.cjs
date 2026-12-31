@@ -4,7 +4,7 @@ const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
 const { copyFileSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, existsSync } = require('node:fs');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
   const send = (op, fields) => request(fixture, op, fields);
@@ -51,7 +51,7 @@ test('Markdown links open the full URL through nested parentheses',
       const { nodes, input, add, finish } = await journalEditor(fixture);
       const url = 'http://127.0.0.1:' + server.address().port + path;
       await add();
-      await input('type', { text: '[Field notes](' + url + ')' });
+      await input('type', { text: '[' + fixtureText('Field notes') + '](' + url + ')' });
       await finish();
       const link = await waitFor('link', 5000, async () =>
         (await nodes()).find(n => n.identifier?.startsWith('link-hover-')));
@@ -104,18 +104,18 @@ test('an image selected from autocomplete has a menu and an editable reference',
   await input('click', { target: { id: content.id } });
   await checkEditing();
   await input('key', { key: 'End' });
-  await input('type', { text: ' caption' });
-  assert.equal((await state()).editing.text, reference + ' caption');
+  await input('type', { text: fixtureText(' caption') });
+  assert.equal((await state()).editing.text, reference + fixtureText(' caption'));
   await finish();
   await waitFor('saved mixed reference with image actions', 5000, async () => {
     const { blocks } = (await state()).journals[0];
-    return blocks.find(b => b.uuid === owner)?.title === reference + ' caption'
+    return blocks.find(b => b.uuid === owner)?.title === reference + fixtureText(' caption')
       && blocks.find(b => b.uuid === asset.uuid)?.title === 'Lake'
       && (await nodes()).filter(n => n.identifier === 'asset-menu-btn-' + asset.uuid).length === 2;
   });
   const saved = await nodes();
   const preview = saved.filter(n => n.identifier === 'asset-img-' + asset.uuid)[1];
-  const added = saved.find(n => n.text?.trim() === 'caption');
+  const added = saved.find(n => n.text?.trim() === fixtureText('caption'));
   assert.ok(added?.rect?.y >= preview.rect.y + preview.rect.height, 'following text is below the image');
   assert.equal(saved.filter(n => n.text === 'Lake').length, 1,
     'adjacent text must not make the reference repeat the asset caption');
@@ -220,7 +220,7 @@ for (const [subject, pdf, local] of [
       if (pdf) await remotePdf(fixture, repo, journal, url, uuid);
       else {
         await add();
-        await input('type', { text: '[Website](' + url + ')' });
+        await input('type', { text: '[' + fixtureText('Website') + '](' + url + ')' });
         await finish();
       }
       const link = await waitFor(subject, 5000, async () =>

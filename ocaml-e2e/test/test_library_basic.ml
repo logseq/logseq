@@ -75,40 +75,40 @@ let () =
 
   test "library-hides-normal-blocks-and-collapses-child-pages" (fun env ->
     let* () = library env in
-    let* () = nest env "Outline Parent" "Outline Child" in
-    let* child = get_page env "Outline Child" in
-    let* _ = append env child "hello" in
-    let* _ = append env child "world" in
-    let* () = row env "Outline Parent" in
-    let* () = row env "Outline Child" in
+    let* () = nest env (Const.name "Outline Parent") (Const.name "Outline Child") in
+    let* child = get_page env (Const.name "Outline Child") in
+    let* _ = append env child (Const.name "hello") in
+    let* _ = append env child (Const.name "world") in
+    let* () = row env (Const.name "Outline Parent") in
+    let* () = row env (Const.name "Outline Child") in
     let* () = E2e_assert.have_count env (main ^ ".block-title-wrap") 2 in
     let* () = Pw.click env (main ^ "#dot-" ^ (uuid child)) in
-    let* () = row env "hello" in
-    let* () = row env "world" in
-    let* parent = get_page env "Outline Parent" in
+    let* () = row env (Const.name "hello") in
+    let* () = row env (Const.name "world") in
+    let* parent = get_page env (Const.name "Outline Parent") in
     let* () = visit env parent in
-    let* () = row env "Outline Child" in
+    let* () = row env (Const.name "Outline Child") in
     let* () = E2e_assert.have_count env (main ^ ".block-title-wrap") 1 in
     E2e_assert.have_count env (main ^ ".ls-new-property") 0);
 
   test "library-enter-on-page-creates-sibling" (fun env ->
     let* () = library env in
-    let* () = nest env "Enter Parent" "Enter Nested" in
-    let* () = Pw.click env (main ^ title "Enter Parent") in
+    let* () = nest env (Const.name "Enter Parent") (Const.name "Enter Nested") in
+    let* () = Pw.click env (main ^ title (Const.name "Enter Parent")) in
     let* () = Pw.press_all env ["End"; "Enter"] in
-    let* () = type_title env "Enter Sibling" in
+    let* () = type_title env (Const.name "Enter Sibling") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = row env "Enter Sibling" in
+    let* () = row env (Const.name "Enter Sibling") in
     let* root = get_page env "Library" in
-    let* parent = get_page env "Enter Parent" in
-    let* nested = get_page env "Enter Nested" in
-    let* sibling = get_page env "Enter Sibling" in
+    let* parent = get_page env (Const.name "Enter Parent") in
+    let* nested = get_page env (Const.name "Enter Nested") in
+    let* sibling = get_page env (Const.name "Enter Sibling") in
     let* nested_parent = parent_id env nested in
     let* sibling_parent = parent_id env sibling in
     Fest.equal nested_parent (Api.get_int parent "id") Fest.expect;
     Fest.equal sibling_parent (Api.get_int root "id") Fest.expect;
     let* titles = Pw.all_text env (main ^ ".block-title-wrap") in
-    Fest.deep_equal (Array.to_list titles) ["Enter Parent"; "Enter Nested"; "Enter Sibling"] Fest.expect;
+    Fest.deep_equal (Array.to_list titles) [(Const.name "Enter Parent"); (Const.name "Enter Nested"); (Const.name "Enter Sibling")] Fest.expect;
     let* (indented : bool) = Pw.eval_js env {js|(() => {
       const [parent, child, sibling] = Array.from(
         document.querySelectorAll('#left-container .page-blocks-inner .block-title-wrap'),
@@ -134,14 +134,14 @@ let () =
     let* () = discard main "Enter" in
     let* () = Pw.click env "#library-new-page" in
     let* () = discard main "Escape" in
-    let* () = add env "Anchor" in
-    let* anchor = get_page env "Anchor" in
+    let* () = add env (Const.name "Anchor") in
+    let* anchor = get_page env (Const.name "Anchor") in
     let* notes = create env "Notes" in
     let* () = visit env notes in
     let* root = get_page env "Library" in
     let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
     let pane_draft key =
-      let* () = Pw.click env (side ^ title "Anchor") in
+      let* () = Pw.click env (side ^ title (Const.name "Anchor")) in
       let* () = Pw.press_all env ["End"; "Enter"] in
       let* () = Pw.wait_for env (side ^ "[data-testid='block editor']:focus:not(#edit-block-" ^ uuid anchor ^ ")") in
       discard side key in
@@ -150,18 +150,18 @@ let () =
 
   test "library-backspace-removes-only-the-new-blank-page" (fun env ->
     let* () = library env in
-    let* () = add env "Anchor" in
-    let* anchor = get_page env "Anchor" in
+    let* () = add env (Const.name "Anchor") in
+    let* anchor = get_page env (Const.name "Anchor") in
     let* root = get_page env "Library" in
     let discard_blank container =
       let editor = "#edit-block-" ^ uuid anchor in
-      let* () = Pw.click env (container ^ title "Anchor") in
+      let* () = Pw.click env (container ^ title (Const.name "Anchor")) in
       let* () = Pw.press_all env ["End"; "Enter"] in
       let* () = Pw.wait_for env (container ^ "[data-testid='block editor']:focus:not(" ^ editor ^ ")") in
       let* () = Pw.press env "Backspace" in
       let* () = Pw.wait_for env ~timeout:5000. (container ^ editor ^ ":focus") in
       let* () = Pw.press_all env ["Escape"; "Escape"] in
-      let* () = Pw.wait_for env (container ^ title "Anchor") in
+      let* () = Pw.wait_for env (container ^ title (Const.name "Anchor")) in
       let* tree = Api.ls_api_call env "editor.getPageBlocksTree" [|Api.str "Library"|] in
       let pages = Option.get (Js.Json.decodeArray tree) in
       Fest.deep_equal (List.map uuid (Array.to_list pages)) [uuid anchor] Fest.expect;
@@ -172,7 +172,7 @@ let () =
     let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
     let* () = discard_blank side in
     let* () = library env in
-    let* () = row env "Anchor" in
+    let* () = row env (Const.name "Anchor") in
     E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1);
 
   test "library-backspace-and-delete-remove-blanks-on-either-side-of-a-bracketed-title" (fun env ->
@@ -207,32 +207,32 @@ let () =
 
   test "library-boundaries-preserve-page-identity-and-children" (fun env ->
     let* () = library env in
-    let* () = add env "First page" in
-    let* () = add env "Next page" in
-    let* first = get_page env "First page" in
-    let* next = get_page env "Next page" in
-    let* content = append env next "Body of next page" in
-    let* () = Pw.click env (main ^ title "First page") in
+    let* () = add env (Const.name "First page") in
+    let* () = add env (Const.name "Next page") in
+    let* first = get_page env (Const.name "First page") in
+    let* next = get_page env (Const.name "Next page") in
+    let* content = append env next (Const.name "Body of next page") in
+    let* () = Pw.click env (main ^ title (Const.name "First page")) in
     let* () = Pw.press_all env ["End"; "Delete"] in
     (* Forward Delete commits on the next task. Escape before then cancels it. *)
     let* () = Pw.eval_js env "new Promise(resolve => setTimeout(resolve, 0))" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = row env "Next page" in
-    let* () = Pw.click env (main ^ title "Next page") in
+    let* () = row env (Const.name "Next page") in
+    let* () = Pw.click env (main ^ title (Const.name "Next page")) in
     let* () = Pw.press_all env ["Home"; "Backspace"; "Escape"; "Escape"] in
-    let* () = row env "First page" in
-    let* () = row env "Next page" in
-    let* current = get_page env "First page" in
-    let* second = get_page env "Next page" in
+    let* () = row env (Const.name "First page") in
+    let* () = row env (Const.name "Next page") in
+    let* current = get_page env (Const.name "First page") in
+    let* second = get_page env (Const.name "Next page") in
     let* owner = parent_id env content in
     Fest.equal (uuid current) (uuid first) Fest.expect;
     Fest.equal (uuid second) (uuid next) Fest.expect;
     Fest.equal owner (Api.get_int next "id") Fest.expect;
-    let* () = E2e_assert.have_count env (main ^ title "Body of next page") 0 in
+    let* () = E2e_assert.have_count env (main ^ title (Const.name "Body of next page")) 0 in
     let* () = Pw.refresh env in
-    let* () = row env "First page" in
-    let* () = row env "Next page" in
-    E2e_assert.have_count env (main ^ title "Body of next page") 0);
+    let* () = row env (Const.name "First page") in
+    let* () = row env (Const.name "Next page") in
+    E2e_assert.have_count env (main ^ title (Const.name "Body of next page")) 0);
 
   test "library-page-picker-keeps-parent-until-applied" (fun env ->
     let* parent = create env "Original parent" in
@@ -292,9 +292,9 @@ let () =
     Pw.wait_for env "button[aria-label$='Notes [[Field Notes]] / Nested entry']");
 
   test "library-picker-moves-a-parent-and-child-together" (fun env ->
-    let* hub = create env "Main hub" in
-    let* parent = create env "Project Atlas" in
-    let* child = create env "Project Brief" in
+    let* hub = create env (Const.name "Main hub") in
+    let* parent = create env (Const.name "Project Atlas") in
+    let* child = create env (Const.name "Project Brief") in
     let move page into =
       Api.ls_api_call env "editor.moveBlock"
         [| Api.str (uuid page); Api.str (uuid into); Api.obj ["children", Api.bool true] |] in
@@ -320,7 +320,7 @@ let () =
     let* () = library env in
     let* () = add env "Keep contents" in
     let* page = get_page env "Keep contents" in
-    let* content = append env page "Still here" in
+    let* content = append env page (Const.name "Still here") in
     let link = main ^ "a[aria-label='Open Keep contents']" in
     let* () = Pw.click_right env link in
     let* () = Pw.click_l (Pw.get_by_text env ~exact:true "Remove from Library") in
@@ -331,19 +331,20 @@ let () =
     Fest.equal owner (Api.get_int page "id") Fest.expect;
     let* () = Block.undo env in
     let* () = row env "Keep contents" in
-    let* () = E2e_assert.have_count env (main ^ title "Still here") 0 in
+    let* () = E2e_assert.have_count env (main ^ title (Const.name "Still here")) 0 in
     let* () = Playwright.focus (Pw.q env link) in
     let* () = Pw.press env "Enter" in
-    row env "Still here");
+    row env (Const.name "Still here"));
 
   test "library-picker-toggles-in-place-and-reaches-confirmation" (fun env ->
-    let* _ = create env "Maple A" in
-    let* _ = create env "Maple B" in
-    let* _ = create env "Maple C" in
+    let* _ = create env (Const.name "Maple A") in
+    let* _ = create env (Const.name "Maple B") in
+    let last = Const.name "Maple C" in
+    let* _ = create env last in
     let* () = library env in
     let* () = Pw.click env "#library-add-pages" in
     let* () = Pw.fill env "input[placeholder='Search pages']" "Maple" in
-    let* () = Pw.wait_for env ".ls-property-select-compact :text-is('Maple C')" in
+    let* () = Pw.wait_for env (Printf.sprintf ".ls-property-select-compact :text-is('%s')" last) in
     let* () = Pw.press_all env ["ArrowDown"; "Enter"; "Enter"] in
     let* () = E2e_assert.have_count env "button[aria-label^='Deselect ']" 0 in
     let* () = Pw.press_all env ["Enter"; "ArrowDown"; "Enter"] in
@@ -358,7 +359,7 @@ let () =
     let* () = Pw.press env "Enter" in
     let* () = E2e_assert.have_count env (main ^ ".block-title-wrap") 2 in
     let* titles = Pw.all_text env (main ^ ".block-title-wrap") in
-    Fest.deep_equal (Array.to_list titles) ["Maple B"; "Maple C"] Fest.expect;
+    Fest.deep_equal (Array.to_list titles) [ Const.name "Maple B"; last ] Fest.expect;
     Js.Promise.resolve ());
 
   test "library-long-picker-keeps-the-last-row-and-restores-focus" (fun env ->
@@ -412,10 +413,10 @@ let () =
 
   test "library-paste-keeps-conflicting-pages-and-their-notes-reachable" (fun env ->
     let* original = create env "Field Notes" in
-    let* _ = append env original "Original note" in
+    let* _ = append env original (Const.name "Original note") in
     let* () = library env in
-    let* () = nest env "Project Atlas" "Project Brief" in
-    let* () = Pw.click env (main ^ title "Project Brief") in
+    let* () = nest env (Const.name "Project Atlas") (Const.name "Project Brief") in
+    let* () = Pw.click env (main ^ title (Const.name "Project Brief")) in
     let* () = paste env "- Field Notes\n  - Note child\n- Field Notes\n  - Another note" in
     let* () = row env "Field Notes (2)" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
@@ -423,7 +424,7 @@ let () =
     let* () = Pw.refresh env in
     let* () = row env "Field Notes (2)" in
     let* () = row env "Field Notes (3)" in
-    let* parent = get_page env "Project Atlas" in
+    let* parent = get_page env (Const.name "Project Atlas") in
     let check name note =
       let* page = get_page env name in
       let* owner = parent_id env page in
@@ -433,13 +434,13 @@ let () =
     let* () = check "Field Notes (2)" "Note child" in
     let* () = check "Field Notes (3)" "Another note" in
     let* () = visit env original in
-    let* () = row env "Original note" in
+    let* () = row env (Const.name "Original note") in
     E2e_assert.have_count env (main ^ ".block-title-wrap") 1);
 
   test "library-paste-resolves-references-to-pages-in-the-same-batch" (fun env ->
     let* () = library env in
-    let* () = nest env "Hub" "Anchor" in
-    let* () = Pw.click env (main ^ title "Anchor") in
+    let* () = nest env (Const.name "Hub") (Const.name "Anchor") in
+    let* () = Pw.click env (main ^ title (Const.name "Anchor")) in
     let* () = paste env
       "- First topic\n  - See [[First topic]] and [[Later topic]]\n- Later topic\n  - See [[First topic]]" in
     let* () = row env "First topic" in
@@ -513,26 +514,27 @@ let () =
 
   test "library-paste-keeps-multibyte-titles-and-notes-intact" (fun env ->
     let* () = library env in
-    let* () = add env "Paste target" in
-    let* () = Pw.click env (main ^ title "Paste target") in
-    let* () = paste env {js|- 书籍📗
+    let* () = add env (Const.name "Paste target") in
+    let* () = Pw.click env (main ^ title (Const.name "Paste target")) in
+    let books = Unicode_samples.app_books in
+    let* () = paste env ("- " ^ books ^ {js|
   - 阅读笔记
 - 第二页
-  - Another note|js} in
-    let* () = row env {js|书籍📗|js} in
+  - Another note|js}) in
+    let* () = row env books in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* () = row env {js|第二页|js} in
-    let* page = get_page env {js|书籍📗|js} in
+    let* page = get_page env books in
     let* () = visit env page in
     row env {js|阅读笔记|js});
 
   test "library-paste-respects-the-pane-and-keeps-nested-content" (fun env ->
-    let* notes = create env "Paste notes" in
-    let* _ = append env notes "Plain block" in
+    let* notes = create env (Const.name "Paste notes") in
+    let* _ = append env notes (Const.name "Plain block") in
     let* () = library env in
-    let* () = add env "Paste anchor" in
+    let* () = add env (Const.name "Paste anchor") in
     let* { Panes.side; main = _ } = Panes.open_beside env (uuid notes) in
-    let* () = Pw.click env (side ^ title "Plain block") in
+    let* () = Pw.click env (side ^ title (Const.name "Plain block")) in
     let* () = paste env "- Plain first\n- Plain last" in
     let* () = Pw.wait_for env (side ^ title "Plain first") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
@@ -542,7 +544,7 @@ let () =
     let* () = Panes.close_all env in
     let* () = visit env notes in
     let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
-    let* () = Pw.click env (side ^ title "Paste anchor") in
+    let* () = Pw.click env (side ^ title (Const.name "Paste anchor")) in
     let* () = paste env "- Pasted parent\n  - Nested note\n- Pasted sibling" in
     let* () = Pw.wait_for env (side ^ title "Pasted parent") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
@@ -557,10 +559,10 @@ let () =
     row env "Nested note");
 
   test "pane-enter-uses-the-owner-of-the-editing-outline" (fun env ->
-    let* notes = create env "Pane notes" in
+    let* notes = create env (Const.name "Pane notes") in
     let* block = append env notes "Regular note" in
     let* () = library env in
-    let* () = add env "Library sibling" in
+    let* () = add env (Const.name "Library sibling") in
     let* { Panes.side; main = library_pane } = Panes.open_beside env (uuid notes) in
     let* () = Pw.click env (side ^ "#block-content-" ^ uuid block) in
     let* () = Pw.press_all env ["End"; "Enter"] in
@@ -582,9 +584,9 @@ let () =
     let* () = Panes.close_all env in
     let* () = visit env notes in
     let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
-    let* () = Pw.click env (side ^ title "Library sibling") in
+    let* () = Pw.click env (side ^ title (Const.name "Library sibling")) in
     let* () = Pw.press_all env ["End"; "Enter"] in
-    let* () = type_title env "New pane page" in
+    let* () = type_title env (Const.name "New pane page") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* () = library env in
-    row env "New pane page")
+    row env (Const.name "New pane page"))

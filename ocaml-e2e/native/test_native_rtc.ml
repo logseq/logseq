@@ -165,8 +165,8 @@ let rename_current_page fixture driver new_name =
   let page = Driver.require "current page" (Driver.optional snapshot "page") in
   let uuid = Driver.require "current page uuid" (Driver.uuid page) in
   let* () = click_identifier fixture ("block-content-" ^ uuid) in
-  let* () = driver.E2e_driver.press_key "End" in
-  let* () = driver.E2e_driver.press_key "Shift+Home" in
+  (* Home and End only span one visual line when the title wraps. *)
+  let* () = driver.E2e_driver.press_key "ControlOrMeta+a" in
   let* _ = request fixture "type" [ "text", Js.Json.string new_name ] in
   let* _ = request fixture "wait" [] in
   let* () = driver.E2e_driver.press_key "Enter" in

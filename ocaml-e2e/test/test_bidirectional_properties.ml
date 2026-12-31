@@ -12,7 +12,7 @@ let () =
     let person_tag = "Person" in
     let project_tag = "Project" in
     let target = "Bob" in
-    let container_page = "Bidirectional Props" in
+    let container_page = Const.name "Bidirectional Props" in
     let* _ =
       Api.ls_api_call env "editor.createTag"
         [| Api.str person_tag

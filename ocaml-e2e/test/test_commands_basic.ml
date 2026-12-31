@@ -171,7 +171,7 @@ let () =
   Fest.Promise.test "slash-command-group-headings-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "slash-headings" in
+    let* () = Block.new_block env (Const.text "slash-headings") in
     let* () = Util.press_seq env " /" in
     let* () =
       Pw.wait_for env "a.menu-link.chosen:has-text('Node reference')"
@@ -216,7 +216,7 @@ let () =
   Fest.Promise.test "slash-command-arrow-scroll-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "slash-scroll" in
+    let* () = Block.new_block env (Const.text "slash-scroll") in
     let* () = Util.press_seq env " /" in
     let* () =
       Pw.wait_for env "a.menu-link.chosen:has-text('Node reference')"
@@ -255,7 +255,7 @@ let () =
   Fest.Promise.test "page-reference-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_blocks env [ "b1"; "" ] in
+    let* () = Block.new_blocks env [ (Const.name "b1"); "" ] in
     let* () = Util.input_command env "Node reference" in
     let* () = Util.press_seq env "Another page" in
     let* () = Keyboard.enter env in
@@ -270,9 +270,9 @@ let () =
   Fest.Promise.test "block-reference-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_blocks env [ "block test"; "" ] in
+    let* () = Block.new_blocks env [ (Const.text "block test"); "" ] in
     let* () = Util.input_command env "Node reference" in
-    let* () = Util.press_seq env "block test" in
+    let* () = Util.press_seq env (Const.text "block test") in
     let* () = Util.wait_timeout env 300. in
     let* () = Keyboard.enter env in
     let* content = Util.get_edit_content env in
@@ -283,7 +283,7 @@ let () =
       true Fest.expect;
     let* () = Util.exit_edit env in
     let* t = Util.get_text env "a.page-ref" in
-    Fest.deep_equal t "block test" Fest.expect;
+    Fest.deep_equal t (Const.text "block test") Fest.expect;
     Fixtures.validate_graph env)
 
 let assert_command_input_arrow_navigation env command url expected =
@@ -414,7 +414,7 @@ let () =
   Fest.Promise.test "quote-heading-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "Property quote heading" in
+    let* () = Block.new_block env (Const.name "Property quote heading") in
     let* () = Util.input_command env "quote" in
     let* () = Util.input_command env "h1" in
     let* () = Util.exit_edit env in
@@ -434,7 +434,7 @@ let () =
     let* content = Util.get_edit_content env in
     Fest.deep_equal content (Some "Markdown quote heading") Fest.expect;
     let* () = Util.exit_edit env in
-    let* () = Block.new_block env "Plain quote" in
+    let* () = Block.new_block env (Const.name "Plain quote") in
     let* () = Util.input_command env "quote" in
     let* () = Util.exit_edit env in
     let* _ =
@@ -467,14 +467,14 @@ let () =
   Fest.Promise.test "clear-heading-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "clear heading test" in
+    let* () = Block.new_block env (Const.name "clear heading test") in
     let* () = Util.input_command env "h1" in
     let* () = Util.exit_edit env in
     let* () =
       Pw.wait_for env
         "h1.block-title-wrap.as-heading:has-text('clear heading test')"
     in
-    let* () = Block.jump_to_block env "clear heading test" in
+    let* () = Block.jump_to_block env (Const.name "clear heading test") in
     let* () = Util.input_command env "Clear heading" in
     let* () = Util.exit_edit env in
     let* _ =
@@ -485,7 +485,7 @@ let () =
       E2e_assert.is_visible env
         "span.block-title-wrap:has-text('clear heading test')"
     in
-    let* () = Block.new_block env "normal block" in
+    let* () = Block.new_block env (Const.text "normal block") in
     let* () = Util.press_seq env " /clear" in
     let* () = Pw.wait_for env ".ui__popover-content" in
     let* _ =
@@ -593,7 +593,7 @@ let () =
   Fest.Promise.test "date-picker-month-select-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "date picker month select test" in
+    let* () = Block.new_block env (Const.text "date picker month select test") in
     let* () = Util.input_command env "date picker" in
     let* () = Pw.wait_for env date_picker_day_selector in
     let* () = Pw.wait_for env ".ls-date-month-select" in
@@ -685,7 +685,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      Block.new_blocks env [ "[[foo]] block"; "[[foo]] another"; "" ]
+      Block.new_blocks env [ (Const.name "[[foo]] block"); (Const.name "[[foo]] another"); "" ]
     in
     let* () = Util.input_command env "query" in
     let* () = Pw.click_l (Util.query_last env "button:text('filter')") in
@@ -702,8 +702,8 @@ let () =
   Fest.Promise.test "query-view-membership-updates-live" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let tag = "live-query-membership" in
-    let candidate_title = "query membership candidate" in
+    let tag = Const.name "live-query-membership" in
+    let candidate_title = Const.name "query membership candidate" in
     let* () =
       Block.new_blocks env
         [ Printf.sprintf "[[%s]] query seed" tag; candidate_title; "" ]
@@ -751,7 +751,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      Block.new_blocks env [ "[[bar]] block"; "[[bar]] another"; "" ]
+      Block.new_blocks env [ (Const.name "[[bar]] block"); (Const.name "[[bar]] another"); "" ]
     in
     let* () = Util.input_command env "advanced query" in
     let* () = Pw.click env ".ls-query-setting" in
@@ -791,16 +791,16 @@ let () =
   Fest.Promise.test "template-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_block env "template 1" in
+    let* () = Block.new_block env (Const.name "template 1") in
     let* () = Util.set_tag env ~hidden:true "Template" in
-    let* () = Block.new_blocks env [ "block 1"; "block 2"; "block 3"; "test" ] in
+    let* () = Block.new_blocks env [ (Const.name "block 1"); (Const.name "block 2"); (Const.name "block 3"); "test" ] in
     let* () = Keyboard.arrow_up env in
     let* () = Pw.wait_for env "textarea:text('block 3')" in
     let* () = Util.repeat_keyboard env 3 "Shift+ArrowUp" in
     let* () = Keyboard.tab env in
     let* () = Block.jump_to_block env "test" in
     let* () = Util.input_command env "template" in
-    let* () = Util.input env "template 1" in
+    let* () = Util.input env (Const.name "template 1") in
     let* () =
       Pw.wait_for env "a.menu-link.chosen:has-text('template 1')"
     in
@@ -818,7 +818,7 @@ let () =
           in
           go rest
     in
-    let* () = go [ "block 1"; "block 2"; "block 3" ] in
+    let* () = go [ (Const.name "block 1"); (Const.name "block 2"); (Const.name "block 3") ] in
     Fixtures.validate_graph env)
 
 let () =

@@ -54,7 +54,7 @@ let open_left_sidebar env =
 let block_bullet = "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
 
 let open_block_context_menu env =
-  let* () = B.new_blocks env [ "hover target" ] in
+  let* () = B.new_blocks env [ (Const.text "hover target") ] in
   let* () = Util.exit_edit env in
   let* () = Pw.click_right env block_bullet in
   Pw.wait_for env ".ls-context-menu-content"
@@ -678,7 +678,7 @@ let submit_quick_add env =
   Pw.wait_for_hidden env ".ls-dialog-quick-add"
 
 let new_editor_test_page env =
-  let name = "editor-test-" ^ Util.random_uuid () in
+  let name = Const.name ("editor-test-" ^ Util.random_uuid ()) in
   let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
   let page_uuid = Option.value ~default:"" (Api.get_uuid page ()) in
   let* first =
@@ -1035,8 +1035,8 @@ let () =
     let* env = env in
     let* () = new_editor_test_page env in
     let suffix = Util.random_uuid () in
-    let page_name = "sample-title-" ^ suffix in
-    let other_page = "another-title-" ^ suffix in
+    let page_name = Const.name ("sample-title-" ^ suffix) in
+    let other_page = Const.name ("another-title-" ^ suffix) in
     let toast = Loc.filter env "[role='dialog'].warning" ~has_text:"Page name can't include" in
     let* () = Page.new_page env page_name in
     let* () = Pw.click env "div[data-testid='page title'] .block-title-wrap" in
@@ -1070,7 +1070,7 @@ let () =
   if Util.is_main "test_editor_basic.js" then (
     t "restore-page-from-recycled-route-test" (fun env ->
         iter_seq (fun from_menu ->
-            let name = "trip-" ^ Util.random_uuid () in
+            let name = Const.name ("trip-" ^ Util.random_uuid ()) in
             let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
             let uuid = Option.get (Api.get_uuid page ()) in
             let* _ = Api.ls_api_call env "editor.appendBlockInPage"
@@ -1097,7 +1097,7 @@ let () =
           [false; true]);
 
     t "recycle-restore-removes-row-immediately-test" (fun env ->
-        let page_name = "recycle-restore-" ^ Util.random_uuid () in
+        let page_name = Const.name ("recycle-restore-" ^ Util.random_uuid ()) in
         let* () = Page.new_page env page_name in
         let* () = Page.delete_page env page_name in
         let* () = open_recycle env in
@@ -1111,7 +1111,7 @@ let () =
           (Loc.filter env ".ui__toast.success" ~has_text:page_name));
 
     t "recycle-delete-removes-row-and-recent-entry-test" (fun env ->
-        let page_name = "recycle-delete-" ^ Util.random_uuid () in
+        let page_name = Const.name ("recycle-delete-" ^ Util.random_uuid ()) in
         let recent_item =
           Loc.filter env ".recent .recent-item" ~has_text:page_name
         in
@@ -1213,14 +1213,14 @@ let () =
         Assert.have_count env block_bullet 1);
 
     t "remove-icon-from-selected-page-title" (fun env ->
-        let* () = B.new_blocks env [ "plain block" ] in
+        let* () = B.new_blocks env [ (Const.name "plain block") ] in
         let* () = Util.exit_edit env in
         let* title = Pw.attr env ".ls-page-title .ls-block" "data-blockid" in
         let* _ = Api.ls_api_call env "editor.setBlockIcon"
           [| Api.str (Option.get title); Api.str "emoji"; Api.str "books" |] in
         let icon = ".ls-page-icon em-emoji[id='books']" in
         let* () = Pw.wait_for env icon in
-        let* () = Pw.click env ".block-title-wrap:text-is('plain block')" in
+        let* () = Pw.click env (Printf.sprintf ".block-title-wrap:text-is('%s')" (Const.name "plain block")) in
         let* () = K.esc env in
         let* () = K.shift_arrow_up env in
         let* () = Assert.have_count env ".ls-page-title .ls-block.selected" 1 in
@@ -1233,7 +1233,7 @@ let () =
         let* () = Pw.click env remove in
         let* () = Assert.have_count env icon 0 in
         let* _ = Assert.is_visible env ".ls-page-title .ls-block" in
-        Assert.is_visible env ".block-title-wrap:text-is('plain block')");
+        Assert.is_visible env (Printf.sprintf ".block-title-wrap:text-is('%s')" (Const.name "plain block")));
 
     let remove_from_mixed_selection via env =
       let* () = B.new_blocks env [ "first"; "second" ] in
@@ -1355,7 +1355,7 @@ let () =
         Pw.wait_for_hidden_l toast);
 
     t "favorites-and-recents-load-after-refresh-test" (fun env ->
-        let page_name = "sidebar-startup-" ^ Util.random_uuid () in
+        let page_name = Const.name ("sidebar-startup-" ^ Util.random_uuid ()) in
         let favorite_item =
           Loc.filter env ".favorites .favorite-item" ~has_text:page_name
         in
@@ -1374,8 +1374,8 @@ let () =
         Js.Promise.resolve ());
 
     t "favorite-menu-and-sidebar-follow-page-updates-test" (fun env ->
-        let page_name = "favorite-reactivity-" ^ Util.random_uuid () in
-        let renamed_page = "renamed-favorite-" ^ Util.random_uuid () in
+        let page_name = Const.name ("favorite-reactivity-" ^ Util.random_uuid ()) in
+        let renamed_page = Const.name ("renamed-favorite-" ^ Util.random_uuid ()) in
         let favorite_item name =
           Loc.filter env ".favorites .favorite-item" ~has_text:name
         in
@@ -1407,8 +1407,8 @@ let () =
 
     t "page-alias-can-be-added-and-removed-from-the-property-picker-test"
       (fun env ->
-        let target_page = "alias-target-" ^ Util.random_uuid () in
-        let source_page = "alias-source-" ^ Util.random_uuid () in
+        let target_page = Const.name ("alias-target-" ^ Util.random_uuid ()) in
+        let source_page = Const.name ("alias-source-" ^ Util.random_uuid ()) in
         let target_result =
           Printf.sprintf ".lui-list-item :text-is('%s')" target_page
         in
@@ -1500,7 +1500,7 @@ let () =
         Js.Promise.resolve ());
 
     t "click-rendered-block-focuses-editor" (fun env ->
-        let title = "click rendered block focuses editor" in
+        let title = Const.name "click rendered block focuses editor" in
         let* () = insert_current_page_blocks env [| title |] in
         let* () =
           Pw.click env
@@ -1782,7 +1782,7 @@ let () =
 
     t "consecutive-enter-keeps-text-and-cursor-on-the-new-block"
       (fun env ->
-        let* () = B.new_block env "rapid enter start" in
+        let* () = B.new_block env (Const.text "rapid enter start") in
         let* () = Keyboard.enter_in_editor env in
         let* () = Keyboard.type_in_editor env "rapid enter alpha" in
         let* () = Keyboard.enter_in_editor env in
@@ -1813,7 +1813,7 @@ let () =
 
     t "enter-delete-keeps-text-and-cursor-on-the-previous-block"
       (fun env ->
-        let* () = B.new_block env "rapid delete start" in
+        let* () = B.new_block env (Const.name "rapid delete start") in
         let* () = Keyboard.enter_in_editor env in
         let* () = K.backspace env in
         (* element-targeted typing — the post-Backspace refocus can lag, and
@@ -1823,7 +1823,7 @@ let () =
            dispatched mid-remount land on the dying textarea (observed:
            leading space dropped, "starttail"). Read back and retype the
            full expected value until it converges. *)
-        let want = "rapid delete start tail" in
+        let want = (Const.name "rapid delete start" ^ " tail") in
         let rec ensure_value n =
           let deadline = Js.Date.now () +. 2000. in
           let rec poll () =
@@ -1853,7 +1853,7 @@ let () =
         let value =
           Option.value ~default:"" (Api.get_string st "value")
         in
-        Fest.deep_equal value "rapid delete start tail" Fest.expect;
+        Fest.deep_equal value (Const.name "rapid delete start" ^ " tail") Fest.expect;
         Fest.deep_equal (Api.get_bool st "focused") (Some true)
           Fest.expect;
         let* () = Util.exit_edit env in
@@ -1865,16 +1865,16 @@ let () =
           | None -> []
         in
         Fest.deep_equal
-          (List.mem "rapid delete start tail" block_titles)
+          (List.mem (Const.name "rapid delete start" ^ " tail") block_titles)
           true Fest.expect;
         Js.Promise.resolve ());
 
     t "parent-and-child-rapid-edits-keep-the-latest-child-title"
       (fun env ->
-        let* () = Page.new_page env "parent child pending edits" in
+        let* () = Page.new_page env (Const.name "parent child pending edits") in
         let* page =
           Api.ls_api_call env "editor.getBlock"
-            [| Api.str "parent child pending edits" |]
+            [| Api.str (Const.name "parent child pending edits") |]
         in
         let page_uuid = Api.get_raw page "uuid" in
         let* (inserted : Js.Json.t) =
@@ -2124,7 +2124,7 @@ let () =
              asset_title));
 
     t "toggle-between-page-and-block" (fun env ->
-        let* () = B.new_block env "b1" in
+        let* () = B.new_block env (Const.name "b1") in
         let* () = Util.set_tag ~hidden:true env "Page" in
         let* _ =
           Assert.is_visible env ".ls-page-blocks .ls-block .ls-icon-file"
@@ -2133,7 +2133,7 @@ let () =
         Assert.is_hidden env ".ls-page-blocks .ls-block .ls-icon-file");
 
     t "toggle-between-page-and-block-for-selected-blocks" (fun env ->
-        let* () = B.new_blocks env [ "b1"; "b2"; "b3" ] in
+        let* () = B.new_blocks env [ (Const.name "b1"); (Const.name "b2"); (Const.name "b3") ] in
         let* () = B.select_blocks env 3 in
         let* () = B.toggle_property env "Tags" "Page" in
         let* _ =
@@ -2160,22 +2160,22 @@ let () =
         Util.exit_edit env);
 
     t "move-blocks-mod+shift+m" (fun env ->
-        let* () = Page.new_page env "Target page" in
-        let* () = Page.new_page env "Source page" in
-        let* () = B.new_blocks env [ "b1"; "b2"; "b3" ] in
+        let* () = Page.new_page env (Const.name "Target page") in
+        let* () = Page.new_page env (Const.name "Source page") in
+        let* () = B.new_blocks env [ (Const.name "b1"); (Const.name "b2"); (Const.name "b3") ] in
         let* () = B.select_blocks env 3 in
         let* () = K.press env "ControlOrMeta+Shift+m" in
-        let* () = choose_move_target env "Target page" in
+        let* () = choose_move_target env (Const.name "Target page") in
         Assert.have_count env
           ".ls-page-blocks .page-blocks-inner .ls-block:not(.block-add-button)"
           0);
 
     t "move-blocks-cmdk" (fun env ->
-        let target_page = "Target page " ^ Util.random_uuid () in
-        let source_page = "Source page " ^ Util.random_uuid () in
+        let target_page = Const.name ("Target page " ^ Util.random_uuid ()) in
+        let source_page = Const.name ("Source page " ^ Util.random_uuid ()) in
         let* () = Page.new_page env target_page in
         let* () = Page.new_page env source_page in
-        let* () = B.new_blocks env [ "b1"; "b2"; "b3" ] in
+        let* () = B.new_blocks env [ (Const.name "b1"); (Const.name "b2"); (Const.name "b3") ] in
         let* () = B.select_blocks env 3 in
         let* () = Util.search_and_click env "Move blocks to" in
         let* () = choose_move_target env target_page in
@@ -2184,11 +2184,11 @@ let () =
           0);
 
     t "move-editing-block-cmdk" (fun env ->
-        let target_page = "Editing block target " ^ Util.random_uuid () in
-        let source_page = "Editing block source " ^ Util.random_uuid () in
+        let target_page = Const.name ("Editing block target " ^ Util.random_uuid ()) in
+        let source_page = Const.name ("Editing block source " ^ Util.random_uuid ()) in
         let* () = Page.new_page env target_page in
         let* () = Page.new_page env source_page in
-        let* () = B.new_blocks env [ "editing block" ] in
+        let* () = B.new_blocks env [ (Const.name "editing block") ] in
         let* () = Util.search_and_click env "Move blocks to" in
         let* () = choose_move_target env target_page in
         let* _ =
@@ -2201,7 +2201,7 @@ let () =
           Pw.wait_for env ".ls-page-blocks .ls-block:has-text('editing block')"
         in
         let* contents = Util.get_page_blocks_contents env in
-        Fest.deep_equal (Array.to_list contents |> List.mem "editing block")
+        Fest.deep_equal (Array.to_list contents |> List.mem (Const.name "editing block"))
           true Fest.expect;
         Js.Promise.resolve ());
 
@@ -2226,7 +2226,7 @@ let () =
 
     t "cmdk-block-results-render-breadcrumbs-test" (fun env ->
         let* page_name = Page.get_page_name env in
-        let title = "cmdk breadcrumb target " ^ Util.random_uuid () in
+        let title = Const.name ("cmdk breadcrumb target " ^ Util.random_uuid ()) in
         let* () = B.new_block env title in
         let* () = Util.exit_edit env in
         let* () = Util.search env title in
@@ -2237,8 +2237,8 @@ let () =
             Util.search env title));
 
     t "comments-update-and-static-title" (fun env ->
-        let* () = Page.new_page env "Comments reactivity" in
-        let* () = B.new_blocks env [ "comment target" ] in
+        let* () = Page.new_page env (Const.name "Comments reactivity") in
+        let* () = B.new_blocks env [ (Const.text "comment target") ] in
         let* () = Util.search_and_click env "Add comment" in
         let* _ = Assert.is_visible env ".ls-comments-area" in
         let* _ =
@@ -2261,8 +2261,8 @@ let () =
         Assert.is_hidden env ":text('Something went wrong')");
 
     t "first-comment-actions-stay-inside-scroll-container" (fun env ->
-        let* () = Page.new_page env "Comment actions clipping" in
-        let* () = B.new_blocks env [ "comment target" ] in
+        let* () = Page.new_page env (Const.name "Comment actions clipping") in
+        let* () = B.new_blocks env [ (Const.text "comment target") ] in
         let* () = Util.search_and_click env "Add comment" in
         let* () =
           Pw.fill env ".ls-comment-add textarea" "first comment"
@@ -2284,8 +2284,8 @@ let () =
 
     t "move-pages-to-library" (fun env ->
         let* () = Page.goto_page env "Library" in
-        let* () = Page.new_page env "test page" in
-        let* () = B.new_blocks env [ "block1"; "block2"; "block3" ] in
+        let* () = Page.new_page env (Const.name "test page") in
+        let* () = B.new_blocks env [ (Const.name "block1"); (Const.name "block2"); (Const.name "block3") ] in
         let* () = B.select_blocks env 3 in
         let* () = B.toggle_property env "Tags" "Page" in
         let* _ =
@@ -2301,34 +2301,34 @@ let () =
         let* () = Pw.click_l (Pw.get_by_test_id env "Library") in
         let* _ =
           Assert.have_count_l
-            (Loc.filter env ".ls-page-blocks .ls-block" ~has_text:"block1")
+            (Loc.filter env ".ls-page-blocks .ls-block" ~has_text:(Const.name "block1"))
             0
         in
         let* () = Page.goto_page env "Library" in
         let* _ =
           Assert.is_visible_l
             (Loc.filter env ".page-blocks-inner .block-title-wrap"
-               ~has_text:"block1")
+               ~has_text:(Const.name "block1"))
         in
         let* contents = Util.get_page_blocks_contents env in
         let missing =
           List.filter
             (fun b ->
               not (List.mem b (Array.to_list contents)))
-            [ "block1"; "block2"; "block3" ]
+            [ (Const.name "block1"); (Const.name "block2"); (Const.name "block3") ]
         in
         Fest.deep_equal missing [] Fest.expect;
         Js.Promise.resolve ());
 
     t "create-nested-pages-in-library" (fun env ->
         let* () = Page.goto_page env "Library" in
-        let* () = B.new_blocks env [ "page parent"; "page child" ] in
+        let* () = B.new_blocks env [ (Const.text "page parent"); (Const.text "page child") ] in
         let* () = B.indent env in
-        let* () = B.new_block env "another nested child" in
+        let* () = B.new_block env (Const.text "another nested child") in
         B.indent env);
 
     t "page-icon-in-library" (fun env ->
-        let* () = B.new_block env "library icon source" in
+        let* () = B.new_block env (Const.name "library icon source") in
         let* () = Util.set_tag ~hidden:true env "Page" in
         let* _ =
           Assert.is_visible env ".ls-page-blocks .ls-block .ls-icon-file"
@@ -2340,7 +2340,7 @@ let () =
                ".ls-page-blocks .ls-block:has-text('library icon source')")
             0
         in
-        let* () = Page.goto_page env "library icon source" in
+        let* () = Page.goto_page env (Const.name "library icon source") in
         let* () = Pw.click env "button:text('Add icon')" in
         let* () =
           Pw.fill env ".cp__emoji-icon-picker input" "books"
@@ -2355,11 +2355,7 @@ let () =
              env ".ls-page-blocks .ls-block:has-text('library icon source')"));
 
     t "editor-exit-and-unicode-persistence-test" (fun env ->
-        (* Non-ASCII literals must use JS unicode escapes: melange emits
-           UTF-8 bytes as \xNN escapes which JS decodes as latin1. *)
-        let content : string =
-          [%raw "\"\\u4e2d\\u6587\\ud83d\\ude42 e\\u0301 editor persistence\""]
-        in
+        let content = Unicode_samples.editor_persistence in
         let* page_name = Page.get_page_name env in
         let* () = B.new_block env content in
         let* container = Util.get_edit_block_container env in
@@ -2374,7 +2370,7 @@ let () =
         let* _ =
           Assert.have_count env ".ui__popover-content, .autocomplete" 0
         in
-        let* () = Page.new_page env "editor exit destination" in
+        let* () = Page.new_page env (Const.name "editor exit destination") in
         let* () = Page.goto_page env page_name in
         let* _ =
           Assert.is_visible_l
@@ -2421,7 +2417,7 @@ let () =
                (Array.to_list contents))
         in
         Fest.deep_equal n_first 1 Fest.expect;
-        let* () = B.new_blocks env [ "empty parent"; "" ] in
+        let* () = B.new_blocks env [ (Const.text "empty parent"); "" ] in
         let* () = B.indent env in
         let* before_count = Util.page_blocks_count env in
         let* ed = Util.get_editor env in
@@ -2602,7 +2598,7 @@ let () =
              ~has_text:"longwordwithoutbreak"));
 
     t "escape-save-never-paints-stale-block-content-test" (fun env ->
-        let title = "escape-save-frame-" ^ Util.random_uuid () in
+        let title = Const.name ("escape-save-frame-" ^ Util.random_uuid ()) in
         let* () = B.new_block env "" in
         let* () = Pw.fill env Util.editor_q title in
         let* () = start_edit_exit_frame_capture env in
@@ -2619,7 +2615,7 @@ let () =
 
     t "new-page-reference-renders-on-the-first-frame-after-save-test"
       (fun env ->
-        let page_title = "reference-first-frame-" ^ Util.random_uuid () in
+        let page_title = Const.name ("reference-first-frame-" ^ Util.random_uuid ()) in
         let* () = B.new_block env "" in
         let* () =
           Pw.fill env Util.editor_q ("[[" ^ page_title ^ "]]")
@@ -2637,7 +2633,7 @@ let () =
         Js.Promise.resolve ());
 
     t "saved-page-reference-reopens-with-page-title-test" (fun env ->
-        let page_title = "reference-reedit-" ^ Util.random_uuid () in
+        let page_title = Const.name ("reference-reedit-" ^ Util.random_uuid ()) in
         let source = "[[" ^ page_title ^ "]]" in
         let* () = B.new_block env "" in
         let* () = Pw.fill env Util.editor_q source in
@@ -2655,7 +2651,7 @@ let () =
 
     t "page-and-tag-autocomplete-test" (fun env ->
         let* () = Page.new_page env "autocomplete existing page" in
-        let* () = Page.new_page env "autocomplete host" in
+        let* () = Page.new_page env (Const.name "autocomplete host") in
         let* () = B.new_block env "" in
         let* () = Util.press_seq env "[[autocomplete existing page" in
         let* _ =
@@ -2692,7 +2688,7 @@ let () =
         in
         let* name = click_until_landed 3 in
         Fest.deep_equal name "autocomplete existing page" Fest.expect;
-        let* () = Page.goto_page env "autocomplete host" in
+        let* () = Page.goto_page env (Const.name "autocomplete host") in
         let* () = B.new_block env "" in
         (* element-targeted typing + Enter — under -j8 the popover's chosen
            item is computed from the editor text; a swallowed char or a
@@ -2727,11 +2723,11 @@ let () =
         Assert.is_visible env ".ui__popover-content");
 
     t "task-date-and-priority-slash-lifecycle-test" (fun env ->
-        let* () = B.new_block env "sample task" in
+        let* () = B.new_block env (Const.text "sample task") in
         let* () = Util.input_command env "TODO" in
         let* () = Util.exit_edit env in
         let block =
-          Loc.filter env ".ls-page-blocks .ls-block" ~has_text:"sample task"
+          Loc.filter env ".ls-page-blocks .ls-block" ~has_text:(Const.text "sample task")
         in
         let* uuid = Pw.attr_l block "blockid" in
         let uuid = Option.value ~default:"" uuid in
@@ -2744,7 +2740,7 @@ let () =
         let* () =
           Pw.click_l
             (Loc.filter env (block_selector ^ " .block-title-wrap")
-               ~has_text:"sample task")
+               ~has_text:(Const.text "sample task"))
         in
         let* () = Util.move_cursor_to_end env in
         let* () = Util.input_command env "Priority High" in
@@ -2764,7 +2760,7 @@ let () =
         let* () =
           Pw.click_l
             (Loc.filter env (block_selector ^ " .block-title-wrap")
-               ~has_text:"sample task")
+               ~has_text:(Const.text "sample task"))
         in
         let* () = Util.move_cursor_to_end env in
         let* () = Util.input_command env "Scheduled" in
@@ -2780,7 +2776,7 @@ let () =
         let* () =
           Pw.click_l
             (Loc.filter env (block_selector ^ " .block-title-wrap")
-               ~has_text:"sample task")
+               ~has_text:(Const.text "sample task"))
         in
         let* () = Util.move_cursor_to_end env in
         let* () = Util.input_command env "No priority" in
@@ -3120,9 +3116,9 @@ let () =
         Assert.have_count env ".page-blocks-inner .ls-block.selected" 4);
 
     t "structured-and-plain-text-copy-test" (fun env ->
-        let target_page = "copy target" in
+        let target_page = Const.name "copy target" in
         let* () =
-          B.new_blocks env [ "copy parent"; "copy child"; "copy sibling" ]
+          B.new_blocks env [ (Const.text "copy parent"); (Const.text "copy child"); (Const.text "copy sibling") ]
         in
         (* arrow keys go to *:focus and can be eaten by a remount —
            verify the editing block actually moved before indenting,
@@ -3144,9 +3140,9 @@ let () =
             let* () = Util.wait_timeout env 150. in
             move_to_block key target (tries - 1)
         in
-        let* () = move_to_block K.arrow_up "copy child" 3 in
+        let* () = move_to_block K.arrow_up (Const.text "copy child") 3 in
         let* () = B.indent env in
-        let* () = move_to_block K.arrow_down "copy sibling" 3 in
+        let* () = move_to_block K.arrow_down (Const.text "copy sibling") 3 in
         let* () = B.select_blocks env 3 in
         let* () = B.copy env in
         let* () = Page.new_page env target_page in
@@ -3166,7 +3162,7 @@ let () =
         in
         Fest.deep_equal
           (List.map contents_of tree_arr)
-          [ "copy parent"; "copy sibling" ]
+          [ (Const.text "copy parent"); (Const.text "copy sibling") ]
           Fest.expect;
         let first_children =
           match tree_arr with
@@ -3176,16 +3172,16 @@ let () =
               | None -> [])
           | [] -> []
         in
-        Fest.deep_equal first_children [ "copy child" ] Fest.expect;
+        Fest.deep_equal first_children [ (Const.text "copy child") ] Fest.expect;
         let* () =
           Pw.click_l
-            (Loc.filter env ".block-title-wrap" ~has_text:"copy sibling")
+            (Loc.filter env ".block-title-wrap" ~has_text:(Const.text "copy sibling"))
         in
         let* () = B.select_blocks env 3 in
         let* () = K.press env "ControlOrMeta+Shift+c" in
         let* _len, missing =
           wait_for_copied_blocks env
-            [ "copy parent"; "copy child" ]
+            [ (Const.text "copy parent"); (Const.text "copy child") ]
         in
         Fest.deep_equal missing [] Fest.expect;
         Js.Promise.resolve ());
@@ -3371,7 +3367,7 @@ let () =
           (Js.Nullable.toOption (Api.nullable blk) = None)
           true Fest.expect;
         let* _ = Assert.is_hidden env ".ui__loading, .loading-graph" in
-        let* () = B.new_block env "worker recovery target" in
+        let* () = B.new_block env (Const.text "worker recovery target") in
         let* container = Util.get_edit_block_container env in
         let* uuid = Pw.attr_l container "blockid" in
         let* () = Util.exit_edit env in
@@ -3381,7 +3377,7 @@ let () =
             [| Api.str (Option.value ~default:"" uuid) |]
         in
         Fest.deep_equal (Api.get_string blk "content")
-          (Some "worker recovery target") Fest.expect;
+          (Some (Const.text "worker recovery target")) Fest.expect;
         Js.Promise.resolve ());
 
     t "enter-splits-block-at-cursor-test" (fun env ->
@@ -3405,7 +3401,7 @@ let () =
 
     t "node-reference-autocomplete-test" (fun env ->
         let* source_page = Page.get_page_name env in
-        let* () = B.new_block env "reference autocomplete unique target" in
+        let* () = B.new_block env (Const.text "reference autocomplete unique target") in
         let* target_uuid = Util.wait_editing_uuid env in
         let* () = B.new_block env "" in
         let* () =
@@ -3421,26 +3417,26 @@ let () =
           Pw.click_l
             (Playwright.locator_first
                (Loc.filter env ".ui__popover-content a"
-                  ~has_text:"reference autocomplete unique target"))
+                  ~has_text:(Const.text "reference autocomplete unique target")))
         in
         let* () = Util.exit_edit env in
         let* _ =
           Assert.is_visible_l
             (Loc.filter env ".page-reference"
-               ~has_text:"reference autocomplete unique target")
+               ~has_text:(Const.text "reference autocomplete unique target"))
         in
         let* () =
-          B.jump_to_block env "reference autocomplete unique target"
+          B.jump_to_block env (Const.text "reference autocomplete unique target")
         in
         let* () = K.press env "ControlOrMeta+a" in
         let* () =
-          Util.press_seq env "reference autocomplete updated target"
+          Util.press_seq env (Const.name "reference autocomplete updated target")
         in
         let* () = Util.exit_edit env in
         let* _ =
           Assert.is_visible_l
             (Loc.filter env ".page-reference"
-               ~has_text:"reference autocomplete updated target")
+               ~has_text:(Const.name "reference autocomplete updated target"))
         in
         let* name = Page.get_page_name env in
         Fest.deep_equal name source_page Fest.expect;
@@ -3448,35 +3444,35 @@ let () =
           Pw.click_l
             (Playwright.locator_first
                (Loc.filter env ".page-reference .page-ref"
-                  ~has_text:"reference autocomplete updated target"))
+                  ~has_text:(Const.name "reference autocomplete updated target")))
         in
         let uuid = Option.get target_uuid in
         let* () = Playwright.page_wait_for_url (Env.page env)
           ("**" ^ uuid ^ "**") [%mel.obj { timeout = 5000 }] in
         Assert.is_visible_l
           (Loc.filter env ".page-blocks-inner .block-title-wrap"
-             ~has_text:"reference autocomplete updated target"));
+             ~has_text:(Const.name "reference autocomplete updated target")));
 
     t "quick-add-moves-all-blocks-to-today-test" (fun env ->
         let* () = open_quick_add env in
         let* () =
-          B.new_blocks env [ "quick add first"; "quick add second" ]
+          B.new_blocks env [ (Const.text "quick add first"); (Const.text "quick add second") ]
         in
         let* () = submit_quick_add env in
         let* () = Util.goto_journals env in
         let* _ =
           Assert.have_count_l
             (Loc.filter env "#journals .block-title-wrap"
-               ~has_text:"quick add first")
+               ~has_text:(Const.text "quick add first"))
             1
         in
         Assert.have_count_l
           (Loc.filter env "#journals .block-title-wrap"
-             ~has_text:"quick add second")
+             ~has_text:(Const.text "quick add second"))
           1);
 
     t "quick-add-submission-releases-moved-selection" (fun env ->
-        let title = "Review the sprint plan" in
+        let title = Const.name "Review the sprint plan" in
         let* _ = Api.ls_api_call env "editor.appendBlockInPage"
           [| Api.str "Quick add"; Api.str title |] in
         let* _ = Api.ls_api_call env "app.pushState"
@@ -3512,14 +3508,14 @@ let () =
         let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
         let* () = Assert.have_count env footer 1 in
         let* () = open_quick_add env in
-        let* () = Util.press_seq env "Make a plan" in
+        let* () = Util.press_seq env (Const.name "Make a plan") in
         let* () = submit_quick_add env in
         let* _ = Assert.is_visible env "#journals .block-title-wrap:text('Make a plan')" in
         let* () = Assert.have_count env footer 0 in
         Fixtures.validate_graph env));
 
     t "external-property-update-preserves-edit-buffer-test" (fun env ->
-        let* () = B.new_block env "active editor text" in
+        let* () = B.new_block env (Const.name "active editor text") in
         let* container = Util.get_edit_block_container env in
         let* uuid = Pw.attr_l container "blockid" in
         let* () = Util.move_cursor_to_end env in
@@ -3539,7 +3535,7 @@ let () =
             |]
         in
         let* c = Util.edit_content env in
-        Fest.deep_equal c "active editor text local draft" Fest.expect;
+        Fest.deep_equal c (Const.name "active editor text" ^ " local draft") Fest.expect;
         let* _ =
           Assert.is_visible_l
             (Loc.filter env ".property-pair" ~has_text:"external-property")
@@ -3648,7 +3644,7 @@ let () =
           Fest.deep_equal actual expected Fest.expect;
           Js.Promise.resolve ()
         in
-        let target = "popup click target" in
+        let target = Const.name "popup click target" in
         let source = "Before [[Alpha]] then [[Beta]]" in
         let* () = B.new_block env target in
         let* () = B.new_block env "" in
@@ -3677,8 +3673,8 @@ let () =
         Js.Promise.resolve ());
 
     t "page-ref-navigate-persists-unsaved-edit-buffer-test" (fun env ->
-        let target_page = "pageref-flush-target-" ^ Util.random_uuid () in
-        let marker = "pageref-flush-marker-" ^ Util.random_uuid () in
+        let target_page = Const.name ("pageref-flush-target-" ^ Util.random_uuid ()) in
+        let marker = Const.text ("pageref-flush-marker-" ^ Util.random_uuid ()) in
         let* host_page = Page.get_page_name env in
         let* () = Page.new_page env target_page in
         let* () = Page.goto_page env host_page in
@@ -3714,7 +3710,7 @@ let () =
         Js.Promise.resolve ());
 
     t "shift-click-select-persists-unsaved-edit-buffer-test" (fun env ->
-        let marker = "shift-flush-marker-" ^ Util.random_uuid () in
+        let marker = Const.text ("shift-flush-marker-" ^ Util.random_uuid ()) in
         let shift_click text =
           Pw.click_l ~modifiers:[| "Shift" |]
             (Playwright.locator_first
@@ -3722,15 +3718,15 @@ let () =
                   ".ls-page-blocks .ls-block .block-content"
                   ~has_text:text))
         in
-        let* () = B.new_block env "shift flush target one" in
-        let* () = B.new_block env "shift flush target two" in
+        let* () = B.new_block env (Const.text "shift flush target one") in
+        let* () = B.new_block env (Const.text "shift flush target two") in
         let* () = Util.exit_edit env in
         let* () = B.new_block env "" in
         let* () = Pw.fill env Util.editor_q marker in
         let* c = Util.edit_content env in
         Fest.deep_equal c marker Fest.expect;
-        let* () = shift_click "shift flush target one" in
-        let* () = shift_click "shift flush target two" in
+        let* () = shift_click (Const.text "shift flush target one") in
+        let* () = shift_click (Const.text "shift flush target two") in
         let* _ =
           Assert.is_visible_l
             (Loc.filter env ".page-blocks-inner .block-title-wrap"
@@ -3743,8 +3739,8 @@ let () =
 
     t "page-ref-navigate-persists-edit-buffer-with-open-popup-test"
       (fun env ->
-        let target_page = "pageref-popup-target-" ^ Util.random_uuid () in
-        let marker = "pageref-popup-marker-" ^ Util.random_uuid () in
+        let target_page = Const.name ("pageref-popup-target-" ^ Util.random_uuid ()) in
+        let marker = Const.text ("pageref-popup-marker-" ^ Util.random_uuid ()) in
         let* host_page = Page.get_page_name env in
         let* () = Page.new_page env target_page in
         let* () = Page.goto_page env host_page in

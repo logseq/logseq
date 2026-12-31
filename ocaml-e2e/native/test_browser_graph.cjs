@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
   { skip: process.platform !== 'darwin' }, async t => {
+    const secondGraph = fixtureText('TabGraph');
     const hits = new Map();
     const server = createServer((req, res) => {
       hits.set(req.url, (hits.get(req.url) ?? 0) + 1);
@@ -43,10 +44,10 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
       await loaded('Demo', '/one');
       await send('navigate', { path: '#/graphs' });
       await choose('Create a new graph');
-      await send('type', { text: 'TabGraph' });
+      await send('type', { text: secondGraph });
       await choose('Submit');
-      await loaded('TabGraph', '/two');
-      for (const [graph, path] of [['Demo', '/one'], ['TabGraph', '/two']]) {
+      await loaded(secondGraph, '/two');
+      for (const [graph, path] of [['Demo', '/one'], [secondGraph, '/two']]) {
         const previous = hits.get(path);
         await choose('graph-selector');
         await choose(graph);
@@ -61,21 +62,21 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });
       await send('type', { text: 'three' });
       await send('key', { key: 'Return' });
-      await loaded('TabGraph', '/three');
+      await loaded(secondGraph, '/three');
       const saved = graph => {
         const values = JSON.parse(readFileSync(prefs, 'utf8'));
         return JSON.parse(values[storage(graph)]).workspaces[0].root.split.b.leaf.payload[1];
       };
-      await waitFor('commit new URL', 5000, () => saved('TabGraph') === base + '/three');
+      await waitFor('commit new URL', 5000, () => saved(secondGraph) === base + '/three');
       await choose('browser-3-back');
-      await loaded('TabGraph', '/two');
-      await waitFor('commit history', 5000, () => saved('TabGraph') === base + '/two');
+      await loaded(secondGraph, '/two');
+      await waitFor('commit history', 5000, () => saved(secondGraph) === base + '/two');
       assert.equal(saved('Demo'), base + '/one');
     }, { prepare: async dir => {
       prefs = join(dir, 'state/ui-state.json');
       writeFileSync(prefs, JSON.stringify({
         'ls-left-sidebar-open?': 'true', 'ls-left-sidebar-width-px': '260',
-        [storage('Demo')]: layout('/one'), [storage('TabGraph')]: layout('/two'),
+        [storage('Demo')]: layout('/one'), [storage(secondGraph)]: layout('/two'),
       }));
       return { LOGSEQ_WIDTH: '1380', LOGSEQ_HEIGHT: '800', LUI_GPU: 'cocoa' };
     } });

@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function tableFixture(fixture) {
   const send = (op, args) => request(fixture, op, args);
@@ -28,7 +28,7 @@ test('yesterday’s deadline and scheduled times survive reopening the graph', (
   const { nodes, kw, invoke, insert } = await tableFixture(fixture);
   const task = { uuid: randomUUID() };
   await insert([{ map: [
-    [kw('block/uuid'), task], [kw('block/title'), 'Prepare the field report'],
+    [kw('block/uuid'), task], [kw('block/title'), fixtureText('Prepare the field report')],
     [kw('block/tags'), [kw('logseq.class/Task')]],
   ] }]);
   const yesterday = new Date();
@@ -67,7 +67,7 @@ test('native task table shows one line for a multiline logbook and edits the ful
   await send('click', { target: { id: (await row()).id } });
   await waitFor('original multiline title', 5000, async () =>
     (await send('state')).editing?.text === source);
-  const suffix = ' reviewed';
+  const suffix = fixtureText(' reviewed');
   await send('type', { text: suffix });
   await send('key', { key: 'Return' });
   await waitFor('saved multiline title', 5000, async () =>

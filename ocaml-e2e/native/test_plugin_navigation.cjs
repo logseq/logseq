@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 const { install, toggleTheme } = require('./plugin_preview.cjs');
 
@@ -114,9 +114,9 @@ test('search results preserve the field across empty and populated states', () =
     await click(input);
     await request(fixture, 'type', { text: 'swallows' });
     await text('A pair of swallows returned to the barn on April 2.');
-    await request(fixture, 'type', { text: 'zz' });
+    await request(fixture, 'type', { text: fixtureText('zz') });
     await text('No matching notes');
-    await find('original input', n => n.id === input.id && n.focused && n.text === 'swallowszz');
+    await find('original input', n => n.id === input.id && n.focused && n.text === fixtureText('swallowszz'));
     await request(fixture, 'key', { key: 'Escape' });
     await text('Bird migration, navigation and memory.');
     await find('restored input', n => n.id === input.id && n.focused && !n.text);
@@ -322,9 +322,9 @@ test('workspace IDs expire on a graph switch even when both graphs have a single
     await send('navigate', { path: '#/graphs' });
     await click('Create a new graph');
     await send('wait');
-    await send('type', { text: 'SDKGraph' });
+    await send('type', { text: fixtureText('SDKGraph') });
     await click('Submit');
-    await waitFor('second graph', 15000, async () => (await send('state')).repo === 'logseq_db_SDKGraph');
+    await waitFor('second graph', 15000, async () => (await send('state')).repo === 'logseq_db_' + fixtureText('SDKGraph'));
     await find('Workspace changed');
     await click('Use previous tab');
     await find('Previous tab expired');
