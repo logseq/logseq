@@ -150,22 +150,14 @@ let zsh_option_spec (option : Command_registry.option_meta) =
     in
     exclusion ^ "{" ^ alternatives ^ "}'" ^ desc ^ arg ^ "'"
 
-let global_option_named name =
-  Command_registry.global_options
-  |> Vec.find_opt (fun (option : Command_registry.option_meta) ->
-      Vec.mem name option.names)
-
-let zsh_global_specs names =
-  names |> Vec.filter_map global_option_named |> Vec.map zsh_option_spec
-
+let zsh_global_specs = Vec.map zsh_option_spec Command_registry.global_options
 let zsh_spec_lines specs = "    " ^ Vec.string_concat " \\\n    " specs
 
 let zsh_leaf_function command =
   let func_name = "_logseq_" ^ join_words command.Command_registry.path in
   let func_name = String.map (function ' ' -> '_' | c -> c) func_name in
   let specs =
-    Vec.append
-      (zsh_global_specs (Vec.of_array [| "--help"; "--graph"; "--output" |]))
+    Vec.append zsh_global_specs
       (Vec.map zsh_option_spec command.Command_registry.options)
   in
   String.concat "\n"
@@ -178,9 +170,7 @@ let zsh_group_specs registry path =
     | None -> Vec.empty
   in
   Vec.append
-    (Vec.append
-       (zsh_global_specs (Vec.of_array [| "--help"; "--graph" |]))
-       own_option_specs)
+    (Vec.append zsh_global_specs own_option_specs)
     (Vec.of_array [| "'(-)1:subcommand:->subcmd'"; "'(-)*::args:->args'" |])
 
 let zsh_subgroup_function registry parent subgroup =
@@ -347,10 +337,8 @@ let generate_zsh_completion registry =
       "  typeset -A opt_args";
       "  _arguments -C \\";
       zsh_spec_lines
-        (Vec.append
-           (Vec.map zsh_option_spec Command_registry.global_options)
-           (Vec.of_array
-              [| "'(-)1:command:->cmds'"; "'(-)*::args:->args'" |]));
+        (Vec.append zsh_global_specs
+           (Vec.of_array [| "'(-)1:command:->cmds'"; "'(-)*::args:->args'" |]));
       "  case $state in";
       "    cmds)";
       "      local -a cmds";
