@@ -21,6 +21,7 @@
             [lambdaisland.glogi :as log]
             [logseq.common.util :as common-util]
             [logseq.common.util.block-ref :as block-ref]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [promesa.core :as p]))
@@ -147,6 +148,17 @@
     (when (= (set (map :block/uuid blocks)) recent-cut-block-ids)
       (seq revert-tx))))
 
+(defn- html-changes-outline-refs?
+  [text html-text]
+  ;; Rich clipboard spans can split a reference and put emphasis inside its brackets.
+  (when (and html-text
+             (string/includes? text page-ref/left-brackets)
+             (markdown-blocks? text)
+             ;; A copied code example may look like an outline only in plain text.
+             (not (re-find #"(?m)^\s*```" html-text)))
+    (when-let [refs (re-seq page-ref/page-ref-without-nested-re text)]
+      (not= refs (re-seq page-ref/page-ref-without-nested-re html-text)))))
+
 (defn- paste-copied-text
   [input *text html]
   (let [replace-text-f (fn [text]
@@ -185,7 +197,7 @@
                                          (log/error :exception e)
                                          nil)))]
                         (if (string/blank? result) nil result))
-            text' (or html-text
+            text' (or (when-not (html-changes-outline-refs? text html-text) html-text)
                       (when (common-util/url? text)
                         (wrap-macro-url text))
                       text)
