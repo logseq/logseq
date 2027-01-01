@@ -646,7 +646,7 @@ let block_title_cell inst item (c : V.column) : t =
                       ~value:(reactive (fun title -> pdf_annotation_title ~title annotation)
                          annotation_title)
                       [] ]
-              ; row ~width:28 ~min_width:28 ~height:24 [] ] ))
+              ; row ~width:16 ~min_width:16 ~height:24 [] ] ))
       pdf_sig item
   in
   let expansion_control =
