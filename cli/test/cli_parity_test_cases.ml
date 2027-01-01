@@ -7587,11 +7587,13 @@ let () =
         try
           let script = Node.Path.join [| directory; "completion.bash" |] in
           write_file script bash;
-          let run words cword =
+          let run ?(noeq = false) words cword =
             let command =
-              "source \"$1\" || exit 90; cword=$2; shift 2; \
-               COMP_WORDS=(\"$@\"); COMP_CWORD=$cword; COMPREPLY=(); _logseq; \
-               printf 'R\\t%s\\n' \"${COMPREPLY[*]}\""
+              "source \"$1\" || exit 90; cword=$2; shift 2; "
+              ^ (if noeq then "COMP_WORDBREAKS=\"${COMP_WORDBREAKS//=}\"; "
+                 else "")
+              ^ "COMP_WORDS=(\"$@\"); COMP_CWORD=$cword; COMPREPLY=(); \
+                 _logseq; printf 'R\\t%s\\n' \"${COMPREPLY[*]}\""
             in
             let result =
               spawn_sync "bash"
@@ -7638,6 +7640,29 @@ let () =
               ([| "logseq"; "-o"; "="; "edn"; "list"; "" |], 5, children);
               ([| "logseq"; "--output"; ""; "show" |], 2, output);
               ([| "logseq"; "--graph"; "demo"; "li" |], 3, "list");
+            ];
+          let ub = [| "logseq"; "upsert"; "block"; "--" |] in
+          List.iter
+            (fun (noeq, words, cword, expected) ->
+              expect_equal "bash completion" expected (run ~noeq words cword))
+            [
+              (true, [| "logseq"; "--output=j" |], 1, "--output=json");
+              (true, [| "logseq"; "list"; "--output=j" |], 2, "--output=json");
+              (true, [| "logseq"; "show"; "-o=e" |], 2, "-o=edn");
+              (true, [| "logseq"; "--output"; "=j" |], 2, "=json");
+              (false, [| "logseq"; "--output"; "\"j" |], 2, "json");
+              (true, [| "logseq"; "--output"; "'j" |], 2, "json");
+              (true, [| "logseq"; "--output=\"j" |], 1, "json");
+              (false, [| "logseq"; "--output='j" |], 1, "json");
+              (true, [| "logseq"; "-o='e" |], 1, "edn");
+              (true, Array.append ub [| "--output"; "j" |], 5, "");
+              (false, Array.append ub [| "--output=j" |], 4, "");
+              (true, Array.append ub [| "--output=j" |], 4, "");
+              (false, Array.append ub [| "-o"; "e" |], 5, "");
+              (false, Array.append ub [| "--o" |], 4, "");
+              (false, [| "logseq"; "--"; "li" |], 2, "");
+              (false, [| "logseq"; "li"; "--" |], 1, "list");
+              (true, [| "logseq"; "--output"; "j"; "--" |], 2, "json");
             ];
           remove_tree directory
         with exn ->
