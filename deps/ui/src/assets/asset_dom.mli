@@ -20,7 +20,7 @@ val preview_dimensions : Model.block -> (int * int) option
 val plugin_media_element :
   is_video:bool ->
   source:string -> width:int -> height:int -> Lui_elements.t
-val content_view : ?captioned:bool -> string -> Model.block -> Lui_elements.t
+val content_view : ?captioned:bool -> ?width:int -> ?height:int -> string -> Model.block -> Lui_elements.t
 val whiteboard_plugin : string -> string option
 val whiteboard_plugin_lookup : (string -> string option) ref
 val upload_files :
