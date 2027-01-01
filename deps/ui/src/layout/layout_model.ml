@@ -292,11 +292,22 @@ let balanced_split s a b =
   let ca = h_cols a and cb = h_cols b in
   Split { s with a; b; ratio = float ca /. float (ca + cb) }
 
-let rec edit_split ~balance id edit = function
-  | Leaf l when l.leaf_id = id -> edit l
+let is_stack = function Split { dir = V; _ } -> true | _ -> false
+let holds id node = Option.is_some (find_leaf id node)
+
+(* Whether the pane shares its column with others. *)
+let rec stacked id = function
+  | Leaf _ -> false
+  | Split s as node -> if is_stack node then holds id node else stacked id s.a || stacked id s.b
+
+(* [columns] edits the whole column of the leaf, a stack included. *)
+let rec edit_split ?(columns = false) ~balance id edit = function
+  | Leaf l as node when l.leaf_id = id -> edit node
   | Leaf _ as node -> node
+  | Split _ as node when columns && is_stack node ->
+      if holds id node then edit node else node
   | Split s as node ->
-      let visit = edit_split ~balance id edit in
+      let visit = edit_split ~columns ~balance id edit in
       let a = visit s.a and b = visit s.b in
       if a == s.a && b == s.b then node
       else if balance && s.dir = H then balanced_split s a b
@@ -304,9 +315,9 @@ let rec edit_split ~balance id edit = function
 
 let insert_leaf ~balance st leaf_id dir ratio right =
   let split_id, st = fresh st in
-  let insert l = Split { split_id; dir; ratio; a = Leaf l; b = Leaf right } in
+  let insert node = Split { split_id; dir; ratio; a = node; b = Leaf right } in
   map_active st (fun w ->
-    { w with root = edit_split ~balance:(balance && dir = H) leaf_id insert w.root;
+    { w with root = edit_split ~columns:(dir = H) ~balance:(balance && dir = H) leaf_id insert w.root;
              focus = right.leaf_id })
 
 let split_leaf ?(initial_ratio = 0.5) ?(balance = true) st leaf_id dir payload =
@@ -317,10 +328,13 @@ let split_leaf ?(initial_ratio = 0.5) ?(balance = true) st leaf_id dir payload =
       insert_leaf ~balance st leaf_id dir initial_ratio (mk_leaf id payload)
 
 (* A preview only divides its source leaf. On acceptance rebalance the
-   same ancestors as a direct split, preserving leaf IDs and visits. *)
+   same ancestors as a direct split, preserving leaf IDs and visits. A
+   preview inside a stack added no column, so the widths stay. *)
 let accept_split st id payload =
   map_active st (fun w ->
-    let root = edit_split ~balance:true id (fun l -> Leaf { l with payload }) w.root in
+    let balance = not (stacked id w.root) in
+    let root = edit_split ~balance id (function
+      | Leaf l -> Leaf { l with payload } | Split _ as node -> node) w.root in
     if root == w.root then w else { w with root; focus = id })
 
 (* Keep the current siblings, including edits or scrolls made while the
@@ -448,24 +462,32 @@ let focus_leaf st leaf_id =
 
 (* ---------- columns ----------
 
-   The workspace shows one row of panes. Widths come from the tree's
-   ratios, so a document saved with nested splits still opens. *)
+   The workspace shows one row of columns. A column is a pane or a stack of
+   panes. Widths and heights come from the tree's ratios. *)
 
-let rec fractions = function
-  | Leaf l -> [ l, 1. ]
-  | Split s ->
-      let part share node = List.map (fun (l, f) -> l, f *. share) (fractions node) in
-      part s.ratio s.a @ part (1. -. s.ratio) s.b
+let shares_along dir node =
+  let rec go share = function
+    | Split s when s.dir = dir -> go (share *. s.ratio) s.a @ go (share *. (1. -. s.ratio)) s.b
+    | node -> [ node, share ] in
+  go 1. node
+
+let fractions = shares_along H
+
+(* The panes of a column from top to bottom, with their share of its height. *)
+let rows column =
+  List.concat_map (fun (node, share) ->
+    let panes = leaves node in
+    List.map (fun l -> l, share /. float (List.length panes)) panes) (shares_along V column)
 
 let with_columns st columns =
   let total = List.fold_left (fun sum (_, f) -> sum +. f) 0. in
   let rec build st = function
     | [] -> invalid_arg "A workspace needs a pane"
-    | [ leaf, _ ] -> st, Leaf leaf
-    | ((leaf, share) :: rest) as all ->
+    | [ column, _ ] -> st, column
+    | ((column, share) :: rest) as all ->
         let split_id, st = fresh st in
         let st, b = build st rest in
-        st, Split { split_id; dir = H; ratio = share /. total all; a = Leaf leaf; b }
+        st, Split { split_id; dir = H; ratio = share /. total all; a = column; b }
   in
   let st, root = build st columns in
   map_active st (fun w ->
@@ -482,17 +504,40 @@ let insert_columns st index inserted =
   let current = fractions (active st).root in
   let share = 1. /. float (List.length current + List.length inserted) in
   let rest = 1. -. share *. float (List.length inserted) in
-  let current = List.map (fun (l, f) -> l, f *. rest) current in
+  let current = List.map (fun (column, f) -> column, f *. rest) current in
   let index = max 0 (min index (List.length current)) in
   with_columns st (List.take index current
-    @ List.map (fun l -> l, share) inserted @ List.drop index current)
+    @ List.map (fun column -> column, share) inserted @ List.drop index current)
 
 let column_index st leaf_id =
-  List.find_index (fun l -> l.leaf_id = leaf_id) (all_leaves st)
+  List.find_index (fun (column, _) -> holds leaf_id column) (fractions (active st).root)
+
+let column_count st = List.length (fractions (active st).root)
+let is_stacked st leaf_id = stacked leaf_id (active st).root
+
+(* A pane leaves its stack without changing any width. *)
+let unstack st leaf_id =
+  let w = active st in
+  match List.find_opt (fun (column, _) -> is_stack column && holds leaf_id column)
+          (fractions w.root) with
+  | None -> None
+  | Some (column, _) ->
+      let leaf = Option.get (find_leaf leaf_id column) in
+      let focus =
+        if w.focus <> leaf_id then w.focus
+        else (List.find (fun l -> l.leaf_id <> leaf_id) (leaves column)).leaf_id in
+      match remove_leaf leaf_id w.root with
+      | `node root -> Some (leaf, map_active st (fun w -> { w with root; focus; tiled = true }))
+      | _ -> assert false
 
 let move_leaf st leaf_id index =
+  match unstack st leaf_id with
+  | Some (leaf, rest) ->
+      let moved = insert_columns rest index [ Leaf leaf ] in
+      if (active st).focus = leaf_id then focus_leaf moved leaf_id else moved
+  | None ->
   let columns = fractions (active st).root in
-  match List.partition (fun (l, _) -> l.leaf_id = leaf_id) columns with
+  match List.partition (fun (column, _) -> holds leaf_id column) columns with
   | [ item ], (_ :: _ as others) when column_index st leaf_id <> Some index ->
       with_columns st (insert_nth index item others)
   | _ -> st
@@ -500,7 +545,7 @@ let move_leaf st leaf_id index =
 let equalize st =
   match (active st).root with
   | Leaf _ -> st
-  | Split _ as root -> with_columns st (List.map (fun (l, _) -> l, 1.) (fractions root))
+  | Split _ as root -> with_columns st (List.map (fun (column, _) -> column, 1.) (fractions root))
 
 let even columns =
   let share = 1. /. float (List.length columns) in
@@ -510,9 +555,10 @@ let even columns =
    width to one neighbor so restoring can undo the transfer. *)
 let take_column ~detach st leaf_id =
   let columns = fractions (active st).root in
-  match List.find_index (fun (l, _) -> l.leaf_id = leaf_id) columns with
-  | Some index when List.length columns > 1 ->
-      let leaf, share = List.nth columns index in
+  match List.find_index (function Leaf l, _ -> l.leaf_id = leaf_id | _ -> false) columns,
+        find_leaf leaf_id (active st).root with
+  | Some index, Some leaf when List.length columns > 1 ->
+      let share = snd (List.nth columns index) in
       let rest = List.filteri (fun i _ -> i <> index) columns in
       let heir = min index (List.length rest - 1) in
       let balance = detach && even columns in
@@ -520,7 +566,7 @@ let take_column ~detach st leaf_id =
       let st = with_columns st (List.mapi (fun i (l, f) ->
         l, if balance then 1. else if i = heir then f +. share else f) rest) in
       let st = if not focused then st else
-        focus_leaf st (fst (List.nth rest heir)).leaf_id in
+        focus_leaf st (List.hd (leaves (fst (List.nth rest heir)))).leaf_id in
       Some ({ column = index; share; pane = leaf }, st)
   | _ -> None
 
@@ -537,7 +583,7 @@ let restore_column item columns =
   let share = if item.share < room then item.share else room /. 2. in
   List.mapi (fun i (leaf, width) ->
     leaf, if i = neighbor then width -. share else width) columns
-  |> insert_nth item.column (item.pane, share)
+  |> insert_nth item.column (Leaf item.pane, share)
 
 let restore_leaf st leaf_id =
   let w = active st in
@@ -553,12 +599,25 @@ let restore_leaf st leaf_id =
       focus_leaf st leaf_id
 
 let focus_offset st offset =
-  match column_index st (active st).focus with
+  let panes = all_leaves st in
+  match List.find_index (fun l -> l.leaf_id = (active st).focus) panes with
   | None -> st
   | Some index ->
-      let panes = all_leaves st in
       let n = List.length panes in
       focus_leaf st (List.nth panes ((index + offset + n) mod n)).leaf_id
+
+(* The split whose upper part ends with this pane, and its share of the
+   column. Its ratio places the divider under the pane. *)
+let row_split st leaf_id =
+  let rec last = function Leaf l -> l.leaf_id | Split s -> last s.b in
+  let rec go share = function
+    | Split ({ dir = V; _ } as s) when last s.a = leaf_id -> Some (s, share)
+    | Split ({ dir = V; _ } as s) ->
+        if holds leaf_id s.a then go (share *. s.ratio) s.a
+        else go (share *. (1. -. s.ratio)) s.b
+    | Split _ | Leaf _ -> None in
+  Option.bind (List.find_opt (fun (column, _) -> holds leaf_id column) (fractions (active st).root))
+    (fun (column, _) -> go 1. column)
 
 let set_ratio st split_id ratio =
   let ratio = Float.max 0.1 (Float.min 0.9 ratio) in
@@ -722,7 +781,7 @@ let join_workspace ?index st ws_id =
         let index = match index with
           | Some index -> index
           | None -> Option.fold ~none:0 ~some:succ (column_index st (active st).focus) in
-        let joined = insert_columns st index (leaves source.root) in
+        let joined = insert_columns st index (List.map fst (fractions source.root)) in
         let joined = map_active joined (fun w ->
           { w with focus = source.focus; minimized = w.minimized @ source.minimized }) in
         close_workspace joined ws_id
@@ -733,9 +792,11 @@ let extract_leaf ?before st leaf_id =
   let source = active st in
   let leaf, rest = match List.partition (fun m -> m.pane.leaf_id = leaf_id) source.minimized with
     | [ m ], minimized -> Some m.pane, map_active st (fun w -> { w with minimized; tiled = true })
-    | _ -> match take_column ~detach:true st leaf_id with
-      | Some (item, st) -> Some item.pane, st
-      | None -> None, st in
+    | _ -> match unstack st leaf_id with
+      | Some (leaf, st) -> Some leaf, st
+      | None -> match take_column ~detach:true st leaf_id with
+        | Some (item, st) -> Some item.pane, st
+        | None -> None, st in
   match leaf with
   | None -> st
   | Some leaf ->

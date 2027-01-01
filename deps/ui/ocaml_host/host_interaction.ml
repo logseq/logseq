@@ -863,6 +863,8 @@ let pointer_cursor ?(shift=false) ui store rects node =
       else if shift && (kind = "link" || shift_target id) then "e-resize"
       else if kind = "row" && Lui_query.data_attr store id "role" = Some "separator"
               && Lui_query.data_attr store id "aria-orientation" = Some "vertical" then "col-resize"
+      else if kind = "row" && Lui_query.data_attr store id "role" = Some "separator"
+              && Lui_query.data_attr store id "aria-orientation" = Some "horizontal" then "row-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c

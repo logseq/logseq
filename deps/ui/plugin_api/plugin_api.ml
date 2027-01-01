@@ -36,13 +36,18 @@ end
 
 module Layout_model = struct
   include Layout_types
+  let column_count = Layout_model.column_count
   let column_index = Layout_model.column_index
+  let fractions = Layout_model.fractions
+  let is_stacked = Layout_model.is_stacked
   let replace_payload = Layout_model.replace_payload
   let active = Layout_model.active
   let all_leaves = Layout_model.all_leaves
   let find_leaf = Layout_model.find_leaf
   let find_leaf_in = Layout_model.find_leaf_in
   let leaf_count = Layout_model.leaf_count
+  let row_split = Layout_model.row_split
+  let rows = Layout_model.rows
   let stable_pane_ids = Layout_model.stable_pane_ids
   let switch_workspace = Layout_model.switch_workspace
   let tiled = Layout_model.tiled
@@ -58,10 +63,13 @@ module Layout_state = struct
   let preview (st : t) = Signal.value st.preview
   let generation (st : t) = Signal.value st.gen
   let canvas_width (st : t) = Signal.value st.canvas_width
+  let canvas_height (st : t) = Signal.value st.canvas_height
   let width (st : t) = Runtime.signal_get st.canvas_width
-  let measure (st : t) width =
-    if width > 0 && width <> Signal.get_state st.canvas_width then
-      Signal.set st.canvas_width width
+  let measure (st : t) ~width ~height =
+    let update state size =
+      if size > 0 && size <> Signal.get_state state then Signal.set state size in
+    update st.canvas_width width;
+    update st.canvas_height height
   let repo (st : t) = st.repo
   let enabled (st : t) = st.enabled
   let replace_payload (st : t) id payload =
@@ -69,7 +77,9 @@ module Layout_state = struct
     Layout_state.flush_persist st
 
   let current () = !Layout_state.st_ref
+  let can_minimize = Layout_state.can_minimize
   let can_split = Layout_state.can_split
+  let can_split_down = Layout_state.can_split_down
   let close_leaf = Layout_state.close_leaf
   let close_workspace = Layout_state.close_workspace
   let columns = Layout_state.columns
@@ -96,10 +106,13 @@ module Layout_state = struct
   let restore_leaf = Layout_state.restore_leaf
   let reveal_pane = Layout_state.reveal_pane
   let separate_workspace = Layout_state.separate_workspace
+  let set_ratio = Layout_state.set_ratio
   let set_widths = Layout_state.set_widths
   let shift_leaf = Layout_state.shift_leaf
   let single_pane = Layout_state.single_pane
+  let split_down = Layout_state.split_down
   let switch_workspace = Layout_state.switch_workspace
+  let workspace_height = Layout_state.workspace_height
 end
 
 module Layout_plugin = struct

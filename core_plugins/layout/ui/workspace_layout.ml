@@ -29,17 +29,20 @@ let surface = "var(--ls-primary-background-color, hsl(var(--background)))"
 let pane_menu st id =
   let layout = Layout_state.snapshot st in
   let item key action = Views_popup.MItem (t key, action) in
-  let count = L.leaf_count layout in
+  let count = L.column_count layout and stacked = L.is_stacked layout id in
   match L.column_index layout id, Ui_services.dom_by_id (Printf.sprintf "pane-%d-grip" id) with
   | Some index, Some anchor ->
       let when_ condition item = if condition then [ item ] else [] in
       Views_popup.show_menu ~anchor
-        (when_ (index > 0) (item "ui/move-pane-left" (fun () -> Layout_state.shift_leaf st id (-1)))
-        @ when_ (index < count - 1)
+        (when_ (stacked || index > 0) (item "ui/move-pane-left" (fun () -> Layout_state.shift_leaf st id (-1)))
+        @ when_ (stacked || index < count - 1)
             (item "ui/move-pane-right" (fun () -> Layout_state.shift_leaf st id 1))
-        @ [ item "ui/move-pane-to-tab" (fun () -> Layout_state.extract_leaf st id)
-          ; item "ui/minimize-pane" (fun () -> Layout_state.minimize_leaf st id)
-          ; Views_popup.MSep
+        @ [ item "ui/move-pane-to-tab" (fun () -> Layout_state.extract_leaf st id) ]
+        @ when_ (Layout_state.can_split_down st id)
+            (item "ui/split-down" (fun () -> Layout_state.split_down st id))
+        @ when_ (Layout_state.can_minimize layout id)
+            (item "ui/minimize-pane" (fun () -> Layout_state.minimize_leaf st id))
+        @ [ Views_popup.MSep
           ; item "ui/close-pane" (fun () -> Layout_state.close_leaf st id) ])
   | _ -> ()
 
@@ -107,12 +110,15 @@ let pane_header ?(solo=false) st id toolbar =
                   ~font_size:"0.75rem" ~font_weight:500 ~min_width:0
                   ~truncate:true ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ]))
       ; if solo then Logseq_el.nothing else row ~key:"tail" ~cross:`center ~gap:2 ~shrink:0. ~style_class:"ls-pane-tail"
-          [ control "minimize" "ui/minimize-pane" "minus" (fun () -> Layout_state.minimize_leaf st id)
+          [ control ~disabled:(Logseq_el.own ctx (Signal.cutoff Bool.equal (Logseq_el.own ctx
+              (Signal.map (fun l -> not (Layout_state.can_minimize l id)) layout))))
+              "minimize" "ui/minimize-pane" "minus" (fun () -> Layout_state.minimize_leaf st id)
           ; control "close" "ui/close-pane" "x" (fun () -> Layout_state.close_leaf st id) ] ])
 
 (* ---------- canvas ---------- *)
 
-type geometry = { width : int; places : (L.id * (int * int)) list }
+type place = { x : int; w : int; top : int; bottom : int; column : int (* height *) }
+type geometry = { width : int; columns : (int * int) list; places : (L.id * place) list }
 
 (* Round shared edges, so neighbors keep one even gap. *)
 let alone = Layout_state.single_pane
@@ -126,41 +132,54 @@ let header_background ctx =
 
 let inset layout = if alone layout then 0 else 2 * Pane_motion.workspace_inset
 
-let geometry_input (layout, preview) width =
-  max 0 (width - inset layout), Layout_state.columns layout preview
+let geometry_input st (layout, preview) width =
+  max 0 (width - inset layout), Layout_state.workspace_height st layout,
+  Layout_state.columns layout preview
 
-let arrange (width, columns) =
+(* A provider places the columns. The host stacks the panes inside them. *)
+let arrange (width, height, columns) =
   let rectangles = Workspace.Layout.arrange ~width (List.map snd columns) in
-  let places = List.map2 (fun (id, _) rect -> id, rect) columns rectangles in
-  let right = List.fold_left (fun edge (_, (x, w)) -> max edge (x + w)) 0 places in
-  { width = max width right; places }
+  let stack (rows, _) (x, w) =
+    let round v = int_of_float (Float.round v) in
+    let last = List.length rows - 1 in
+    Pane_motion.positions (Pane_motion.heights ~height:(float height) (List.map snd rows))
+    |> List.map2 (fun (id, _) row -> id, row) rows
+    |> List.mapi (fun i (id, (y, h)) ->
+      id, { x; w; top = round y; column = height;
+            bottom = if i = last then 0 else max 0 (height - round (y +. h)) }) in
+  let places = List.concat (List.map2 stack columns rectangles) in
+  let right = List.fold_left (fun edge (x, w) -> max edge (x + w)) 0 rectangles in
+  { width = max width right; columns = rectangles; places }
 
-let geometry state width = arrange (geometry_input state width)
+let geometry st state width = arrange (geometry_input st state width)
 
 let geometry_signal ctx st =
   let own s = Logseq_el.own ctx s in
   (* Scroll, navigation history and content changes leave geometry intact. *)
-  let inputs = own (Signal.cutoff ( = ) (own (Signal.map2 geometry_input
+  let inputs = own (Signal.cutoff ( = ) (own (Signal.map2 (fun state (w, _) ->
+      geometry_input st state w)
     (own (Signal.map2 (fun l p -> l, p)
       (Layout_state.layout st) (Layout_state.preview st)))
-    (Layout_state.canvas_width st)))) in
+    (own (Signal.map2 (fun w h -> w, h)
+      (Layout_state.canvas_width st) (Layout_state.canvas_height st)))))) in
   own (Signal.map2 (fun input _ -> arrange input) inputs
     (Workspace.Layout.revision ctx))
 
 let measure_canvas st (frame : frame) =
   let width = int_of_float frame.width in
-  Layout_state.measure st width
+  Layout_state.measure st ~width ~height:(int_of_float frame.height)
 
 let at_place id pick places element =
-  let find g = match List.assoc_opt id g.places with Some p -> pick p | None -> 0, 0 in
-  let element = Ui_components.with_props
-      [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.inset_top 0.
-      ; Ui_components.Prop.inset_bottom 0. ] element in
-  let element = Ui_parts.int_prop Lui_protocol.WidthValue
-      ~value:(reactive (fun g -> snd (find g)) places) element in
-  Ui_parts.float_prop Lui_protocol.InsetLeft
-    ~value:(reactive (fun g -> float (fst (find g))) places) element
+  let find g = match List.assoc_opt id g.places with
+    | Some p -> pick p | None -> { x = 0; w = 0; top = 0; bottom = 0; column = 0 } in
+  let inset prop edge element = Ui_parts.float_prop prop
+      ~value:(reactive (fun g -> float (edge (find g))) places) element in
+  Ui_components.with_props [ Ui_components.Prop.position `absolute ] element
+  |> inset Lui_protocol.InsetTop (fun p -> p.top)
+  |> inset Lui_protocol.InsetBottom (fun p -> p.bottom)
+  |> inset Lui_protocol.InsetLeft (fun p -> p.x)
+  |> fun element -> Ui_parts.int_prop Lui_protocol.WidthValue
+       ~value:(reactive (fun g -> (find g).w) places) element
 
 let standalone_toolbar controls =
   row ~height:header_height ~cross:`center ~padding_horizontal:8 [controls]
@@ -213,18 +232,17 @@ let divider_reach = 3
 
 let pane_divider st ~places id =
   let gap = int_of_float Pane_motion.gap in
-  let sizes () = List.map (fun (_, (_, w)) -> float w)
-      (geometry (Layout_state.snapshot st, None)
-        (Layout_state.width st)).places in
+  let sizes () = List.map (fun (_, w) -> float w)
+      (geometry st (Layout_state.snapshot st, None) (Layout_state.width st)).columns in
   let index () = L.column_index (Layout_state.snapshot st) id in
   let grab = ref None in
   let resize sizes index delta =
     match Pane_motion.resize sizes index delta with
     | Pane_motion.Sizes sizes -> Layout_state.set_widths st sizes
     | Collapse column ->
-        grab := None;
-        Option.iter (fun (leaf : L.leaf) -> Layout_state.minimize_leaf st leaf.leaf_id)
-          (List.nth_opt (L.all_leaves (Layout_state.snapshot st)) column) in
+        (match List.nth_opt (L.fractions (L.active (Layout_state.snapshot st)).root) column with
+         | Some (L.Leaf leaf, _) -> grab := None; Layout_state.minimize_leaf st leaf.leaf_id
+         | _ -> ()) in
   let nudge delta = Option.iter (fun index ->
     let sizes = sizes () in
     let pair = List.nth sizes index +. List.nth sizes (index + 1) in
@@ -232,7 +250,7 @@ let pane_divider st ~places id =
     let wanted = Pane_motion.clamp Pane_motion.min_pane (pair -. Pane_motion.min_pane)
         (a +. delta *. pair) in
     resize sizes index (wanted -. a)) (index ()) in
-  row ~key:(Printf.sprintf "divider-%d" id) ~style_class:"ls-pane-divider"
+  row ~key:(Printf.sprintf "divider-%d" id) ~style_class:"ls-pane-divider ls-pane-column-divider"
     ~accessibility_identifier:(Printf.sprintf "pane-divider-%d" id)
     ~data_attrs:["role", "separator"; "aria-orientation", "vertical"; "tabindex", "0";
                  "aria-label", t "ui/resize-panes"; "aria-controls", Printf.sprintf "leaf-%d" id]
@@ -255,7 +273,42 @@ let pane_divider st ~places id =
   |> Ui_components.with_props
       [ Ui_components.Prop.z_index 1
       ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))" ]
-  |> at_place id (fun (x, w) -> x + w - divider_reach, gap + 2 * divider_reach) places
+  |> at_place id (fun p -> { p with x = p.x + p.w - divider_reach; w = gap + 2 * divider_reach;
+                              top = 0; bottom = 0 }) places
+
+(* The gap under a stacked pane. It moves the split and never folds a pane. *)
+let row_divider st ~places id =
+  let gap = int_of_float Pane_motion.gap in
+  let grab = ref None in
+  let split () = L.row_split (Layout_state.snapshot st) id in
+  let resize ((s : L.split), share) delta =
+    let height = Layout_state.workspace_height st (Layout_state.snapshot st) in
+    let room = Float.max 1. (share *. (float height +. Pane_motion.gap)) in
+    Layout_state.set_ratio st s.split_id
+      (Pane_motion.row_ratio ~room ~above:(L.rows s.a) ~below:(L.rows s.b) (s.ratio +. delta /. room)) in
+  let nudge delta = Option.iter (fun (((s : L.split), _) as target) ->
+    resize ({ s with ratio = s.ratio +. delta }, snd target) 0.) (split ()) in
+  row ~key:(Printf.sprintf "row-divider-%d" id) ~style_class:"ls-pane-divider ls-pane-row-divider"
+    ~accessibility_identifier:(Printf.sprintf "pane-row-divider-%d" id)
+    ~data_attrs:["role", "separator"; "aria-orientation", "horizontal"; "tabindex", "0";
+                 "aria-label", t "ui/resize-panes"; "aria-controls", Printf.sprintf "leaf-%d" id]
+    ~pointer_capture:true
+    ~on_navigation_key:(fun (event : navigation_key) -> match event.key with
+      | "ArrowUp" -> nudge (-0.05)
+      | "ArrowDown" -> nudge 0.05
+      | _ -> ())
+    ~on_pointer_down:(fun (d : pointer_detail) ->
+      if d.button = 0 then grab := Option.map (fun target -> d.y, target) (split ()))
+    ~on_pointer_move:(fun (d : pointer_detail) ->
+      Option.iter (fun (y, target) -> resize target (d.y -. y)) !grab)
+    ~on_pointer_up:(fun _ -> grab := None)
+    ~on_pointer_cancel:(fun _ -> grab := None) []
+  |> Ui_parts.string_prop Lui_protocol.AccessibilityLabel ~value:(t "ui/resize-panes")
+  |> Ui_components.with_props
+      [ Ui_components.Prop.z_index 1
+      ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))" ]
+  |> at_place id (fun p -> { p with
+      top = p.column - p.bottom - divider_reach; bottom = p.bottom - gap - divider_reach }) places
 
 (* Moving frames go under the panes. Documents that a remount replaced play
    out their motion above them. *)
@@ -421,12 +474,16 @@ let split_canvas ~model st canvas =
     let layout = Layout_state.layout st in
     let places = geometry_signal ctx st in
     let ids f = own (Signal.cutoff ( = ) (own (Signal.map f layout))) in
-    let leaf_ids l = List.map (fun (leaf : L.leaf) -> leaf.leaf_id) (L.all_leaves l) in
+    let columns l = List.map (fun (column, _) ->
+      List.map (fun ((leaf : L.leaf), _) -> leaf.leaf_id) (L.rows column))
+      (L.fractions (L.active l).root) in
+    let all_but_last = function [] -> [] | ids -> List.rev (List.tl (List.rev ids)) in
     (* Mount in creation order. Moving a node would drop its scroll offset. *)
     let panes = ids L.stable_pane_ids in
-    let dividers = ids (fun l -> match List.rev (leaf_ids l) with
-      | _ :: rest -> List.sort Int.compare rest
-      | [] -> []) in
+    let dividers = ids (fun l ->
+      List.sort Int.compare (all_but_last (List.map List.hd (columns l)))) in
+    let row_dividers = ids (fun l ->
+      List.sort Int.compare (List.concat_map all_but_last (columns l))) in
     (* The window can shrink around the canvas, and a new pane can grow it. *)
     let reveal_on_resize () =
       let previous = ref 0. in
@@ -439,7 +496,7 @@ let split_canvas ~model st canvas =
     Pane_drag.listen_for_escape ~scope:ctx.ui_scope st;
     Layout_state.persist_when_hidden ~scope:ctx.ui_scope st;
     Ui_services.dom_subscribe_document_event ~scope:ctx.ui_scope "dblclick" (fun event ->
-      if Option.is_some (Option.bind event.target (fun el -> el.closest ".ls-pane-divider")) then
+      if Option.is_some (Option.bind event.target (fun el -> el.closest ".ls-pane-column-divider")) then
         Layout_state.equalize st);
     (* The panes sit directly under the header. *)
     Ui_parts.int_prop Lui_protocol.PaddingBottom ~value:(reactive (fun l -> inset l / 2) layout)
@@ -460,6 +517,8 @@ let split_canvas ~model st canvas =
                     ~mount:(fun id -> pane_view st canvas ~places (Signal.get id))
                 ; keyed ~source:dividers ~key:Fun.id ~cmp:Int.compare
                     ~mount:(fun id -> pane_divider st ~places (Signal.get id))
+                ; keyed ~source:row_dividers ~key:Fun.id ~cmp:Int.compare
+                    ~mount:(fun id -> row_divider st ~places (Signal.get id))
                 ; actors ])) ]
       ; folds st
       ; Selection_bar.view ~panes:true ~model () ]))))
@@ -481,8 +540,8 @@ let single_canvas st canvas =
     let layout = Layout_state.layout st in
     let slot before =
       let width g = match g.places with
-        | [ id, (_, w); _ ] when before && id = Layout_state.incoming -> w + 5
-        | [ _; id, (_, w) ] when not before && id = Layout_state.incoming -> w + 5
+        | [ id, { w; _ }; _ ] when before && id = Layout_state.incoming -> w + 5
+        | [ _; id, { w; _ } ] when not before && id = Layout_state.incoming -> w + 5
         | _ -> 0 in
       Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width places)
         (row ~key:(if before then "slot-left" else "slot-right") ~shrink:0.
@@ -684,6 +743,8 @@ let open_workspace_menu st ws_id =
         let split =
           if active && Layout_state.can_split w then
             [item "ui/split-right" (fun () -> Layout_state.pick_split st)]
+            @ (if Layout_state.can_split_down st w.focus then
+                 [item "ui/split-down" (fun () -> Layout_state.split_down st w.focus)] else [])
           else if Layout_state.joinable layout ws_id then
             [item "ui/open-as-split" (fun () -> Layout_state.join_workspace st ws_id)]
           else [] in

@@ -24,6 +24,7 @@ type t = {
   preview : preview option Signal.state;
   (* Survives a remount, so a tab switch has its geometry on the first frame. *)
   canvas_width : int Signal.state;
+  canvas_height : int Signal.state;
   (* content generation: bumped when async item loads land, so views
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
@@ -619,6 +620,26 @@ let open_beside ?(edit = false) uuid =
 
 let pick_split st = open_split st Core_plugins.picker
 
+let workspace_height st layout =
+  let height = Runtime.signal_get st.canvas_height in
+  max 0 (if single_pane layout then height else height - Pane_motion.workspace_inset)
+
+(* A pane splits downward while both halves stay usable. *)
+let can_split_down st id =
+  let layout = Runtime.signal_get st.layout in
+  let root = (L.active layout).root in
+  let height = float (workspace_height st layout) in
+  Option.exists splittable (L.find_leaf id root) &&
+  List.exists (fun (column, _) ->
+    let rows = L.rows column in
+    List.exists2 (fun ((leaf : L.leaf), _) h ->
+      leaf.leaf_id = id && h >= 2. *. Pane_motion.min_row +. Pane_motion.gap)
+      rows (Pane_motion.heights ~height (List.map snd rows))) (L.fractions root)
+
+let split_down st id =
+  if st.enabled && can_split_down st id then
+    arrange st (fun l -> L.split_leaf l id L.V Core_plugins.picker)
+
 let finish_split st id destination =
   let change layout =
     match L.find_leaf_in layout id with
@@ -655,10 +676,14 @@ let extract_leaf ?before st id =
 
 let with_widths layout sizes =
   L.with_columns layout
-    (List.map2 (fun leaf w -> leaf, w +. Pane_motion.gap) (L.all_leaves layout) sizes)
+    (List.map2 (fun column w -> column, w +. Pane_motion.gap) (List.map fst (L.fractions (L.active layout).root)) sizes)
+
+(* A minimized pane remembers a column, so a stacked pane stays in place. *)
+let can_minimize layout id =
+  L.column_count layout > 1 && not (L.is_stacked layout id)
 
 let minimize_leaf st id =
-  if L.leaf_count (Runtime.signal_get st.layout) > 1 then
+  if can_minimize (Runtime.signal_get st.layout) id then
     arrange ~move:(Pane_driver.Minimize id) ~focus:main_focus st (fun layout ->
       (* A pane at its minimum already takes more than its saved share.
          Transfer its displayed width, just as a divider drag would. *)
@@ -680,8 +705,10 @@ let move_leaf st id index = arrange st (fun l -> L.move_leaf l id index)
 let shift_leaf st id offset =
   let layout = Runtime.signal_get st.layout in
   Option.iter (fun index ->
-    let target = index + offset in
-    if target >= 0 && target < L.leaf_count layout then move_leaf st id target)
+    (* A stacked pane leaves its stack for a new column beside it. *)
+    let stacked = L.is_stacked layout id in
+    let target = if stacked then max index (index + offset) else index + offset in
+    if stacked || target >= 0 && target < L.column_count layout then move_leaf st id target)
     (L.column_index layout id)
 
 let close_leaf st leaf_id =
@@ -731,28 +758,31 @@ let focus_pane_offset st offset ~switch =
 (* Direct manipulation follows the pointer without motion. *)
 let set_widths st sizes =
   let layout = Runtime.signal_get st.layout in
-  if L.leaf_count layout = List.length sizes then begin
+  if L.column_count layout = List.length sizes then begin
     Runtime.signal_set st.layout (with_widths layout sizes);
     persist st
   end
+
+let set_ratio st split_id ratio =
+  Runtime.signal_set st.layout (L.set_ratio (Runtime.signal_get st.layout) split_id ratio);
+  persist st
 
 (* The columns on screen, with a stand-in for a tab that hovers over them. *)
 let incoming = -1
 
 let columns (layout : L.t) preview =
-  let columns = List.map (fun ((l : L.leaf), share) -> l.leaf_id, share)
+  let view layout = List.map (fun (column, share) ->
+      List.map (fun ((l : L.leaf), row) -> l.leaf_id, row) (L.rows column), share)
       (L.fractions (L.active layout).root) in
   let insert index item list = List.take index list @ (item :: List.drop index list) in
   match preview with
-  | None -> columns
-  | Some { carried = Some id; index } ->
-      (match List.partition (fun (other, _) -> other = id) columns with
-       | [ item ], others -> insert index item others
-       | _ -> columns)
+  | None -> view layout
+  | Some { carried = Some id; index } -> view (L.move_leaf layout id index)
   | Some { carried = None; index } ->
+      let columns = view layout in
       let share = 1. /. float (List.length columns + 1) in
-      insert index (incoming, share)
-        (List.map (fun (id, f) -> id, f *. (1. -. share)) columns)
+      insert index ([ incoming, 1. ], share)
+        (List.map (fun (rows, f) -> rows, f *. (1. -. share)) columns)
 
 let show_preview st preview =
   if Runtime.signal_get st.preview <> preview then
@@ -953,6 +983,7 @@ let init (ms : Model.t Signal.signal) : t =
           layout = Signal.state owner initial;
           preview = Signal.state owner None;
           canvas_width = Signal.state owner (int_of_float (Ui_services.dom_viewport_width ()));
+          canvas_height = Signal.state owner 0;
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
@@ -973,6 +1004,8 @@ let init (ms : Model.t Signal.signal) : t =
         let layout = Runtime.signal_get st.layout in
         if L.tiled (L.active layout) then Some (editing_scope (main_leaf_id layout)) else None);
       Cmdk_state.pane_split_hook := (fun () -> pick_split st);
+      Cmdk_state.pane_split_down_hook := (fun () ->
+        split_down st (main_leaf_id (Runtime.signal_get st.layout)));
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
       (* wheel scrolling itself is not a layout mutation, so reload would
          otherwise persist the stale offset from the most recent structural

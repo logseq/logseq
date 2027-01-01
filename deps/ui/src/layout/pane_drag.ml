@@ -36,9 +36,9 @@ let drag_target st d =
   | Some canvas when d.y < canvas.y -> Some `Strip
   | Some canvas ->
       let layout = Runtime.signal_get st.Layout_state.layout in
-      let panes = L.leaf_count layout in
+      let panes = L.column_count layout in
       let count, carried = match d.cargo with
-        | Pane id -> panes, Some id
+        | Pane id -> (if L.is_stacked layout id then panes + 1 else panes), Some id
         | Tab _ -> panes + 1, None in
       let columns = float count in
       let width = Float.max canvas.w
@@ -72,7 +72,7 @@ let rec start st ~cargo ~leaf ~title ~return_to ~partner ~reveal ~x ~y =
     | Pane _ -> None
     | Tab _ ->
         let panes = match List.find_opt (fun (w : L.workspace) -> w.ws_id = partner) layout.workspaces with
-          | Some w -> List.length (L.leaves w.root)
+          | Some w -> List.length (L.fractions w.root)
           | None -> 1 in
         let width = float (Runtime.signal_get st.canvas_width) in
         Some (title, (width -. Pane_motion.gap *. float panes) /. float (panes + 1)) in

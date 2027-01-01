@@ -726,6 +726,10 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   touch-action: none;
 }
 
+.ls-pane-row-divider {
+  cursor: row-resize;
+}
+
 /* Copies of panes that hang from the pointer or shrink into the header. */
 .ls-pane-motion {
   position: fixed;

@@ -41,6 +41,7 @@ let test_all_graphs_not_initial_destination () =
     { Layout_state.layout = Signal.state scheduler layout
     ; preview = Signal.state scheduler None
     ; canvas_width = Signal.state scheduler 0
+    ; canvas_height = Signal.state scheduler 0
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None

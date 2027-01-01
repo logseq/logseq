@@ -2,6 +2,7 @@ let create ?repo scheduler layout =
   { Layout_state.layout = Signal.state scheduler layout;
     preview = Signal.state scheduler None;
     canvas_width = Signal.state scheduler 0;
+    canvas_height = Signal.state scheduler 0;
     gen = Signal.state scheduler 0;
     repo;
     last_synced_route = None;

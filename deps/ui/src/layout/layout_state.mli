@@ -4,6 +4,7 @@ type t = {
   layout : L.t Signal.state;
   preview : preview option Signal.state;
   canvas_width : int Signal.state;
+  canvas_height : int Signal.state;
   gen : int Signal.state;
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
@@ -47,6 +48,9 @@ val is_split : L.workspace -> bool
 val splittable : L.leaf -> bool
 val split_trigger : string
 val pick_split : t -> unit
+val workspace_height : t -> L.t -> int
+val can_split_down : t -> L.id -> bool
+val split_down : t -> L.id -> unit
 val finish_split : t -> L.id -> L.payload option -> unit
 val edit_when_shown : string option ref
 val open_beside : ?edit:bool -> string -> unit
@@ -55,6 +59,7 @@ val joinable : L.t -> L.id -> bool
 val join_workspace : ?move:Pane_driver.move -> ?index:int -> t -> L.id -> unit
 val separate_workspace : t -> L.id -> unit
 val extract_leaf : ?before:L.id -> t -> L.id -> unit
+val can_minimize : L.t -> L.id -> bool
 val minimize_leaf : t -> L.id -> unit
 val restore_leaf : t -> L.id -> unit
 val equalize : t -> unit
@@ -62,8 +67,9 @@ val shift_leaf : t -> L.id -> int -> unit
 val commit : ?focus:string -> t -> (L.t -> L.t) -> unit
 val close_leaf : t -> L.id -> unit
 val set_widths : t -> float list -> unit
+val set_ratio : t -> L.id -> float -> unit
 val incoming : L.id
-val columns : L.t -> preview option -> (L.id * float) list
+val columns : L.t -> preview option -> ((L.id * float) list * float) list
 val show_preview : t -> preview option -> unit
 val reveal_pane : L.id -> unit
 val focus : t -> L.id -> unit

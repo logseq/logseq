@@ -6,6 +6,7 @@ val workspace_close_hook : (unit -> unit) ref
 val workspace_cycle_hook : (int -> unit) ref
 val workspace_index_hook : (int -> unit) ref
 val pane_split_hook : (unit -> unit) ref
+val pane_split_down_hook : (unit -> unit) ref
 val pane_focus_hook : (int -> unit) ref
 module Find_in_page :
   sig

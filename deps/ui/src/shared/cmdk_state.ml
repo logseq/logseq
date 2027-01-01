@@ -20,6 +20,7 @@ let workspace_close_hook : (unit -> unit) ref = ref (fun () -> ())
 let workspace_cycle_hook : (int -> unit) ref = ref (fun _ -> ())
 let workspace_index_hook : (int -> unit) ref = ref (fun _ -> ())
 let pane_split_hook : (unit -> unit) ref = ref (fun () -> ())
+let pane_split_down_hook : (unit -> unit) ref = ref (fun () -> ())
 let pane_focus_hook : (int -> unit) ref = ref (fun _ -> ())
 
 module Find_in_page = struct
@@ -1895,6 +1896,9 @@ and run_command st repo (cid : string) =
       (* The picker takes the place of the palette it was chosen from. *)
       close st;
       !pane_split_hook ()
+  | "tabs/split-down" ->
+      close st;
+      !pane_split_down_hook ()
   | "editor/move-blocks" ->
       (* stay open in move-blocks mode; cljs go-to-search! :nodes scopes
          the palette to the nodes group — no recents/filters *)

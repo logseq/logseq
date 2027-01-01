@@ -604,6 +604,7 @@
  :command.tabs/select-8 "Select tab 8"
  :command.tabs/select-last "Select last tab"
  :command.tabs/split "Open in split"
+ :command.tabs/split-down "Open in split below"
 
  :command.ui/clear-all-notifications "Clear all notifications"
  :command.ui/customize-appearance "Customize appearance"
@@ -2419,6 +2420,7 @@
  :ui/show-less "Show less"
  :ui/show-more "Show more"
  :ui/skip "Skip"
+ :ui/split-down "Open in split below"
  :ui/split-right "Open in split"
  :ui/submit "Submit"
  :ui/to "To: "
