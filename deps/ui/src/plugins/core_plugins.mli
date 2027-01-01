@@ -1,4 +1,4 @@
-type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal | Native of string
 type plugin = {
   id : id;
   key : string;
@@ -6,6 +6,11 @@ type plugin = {
   description : string;
   config : string;
 }
+val register_native : namespace:string -> key:string -> label:string -> description:string ->
+  config:string -> requires:id list -> title:(string option -> string) -> id
+val is_native : string -> bool
+val native_title : string -> string option -> string option
+val default_enabled : id -> bool
 val available : unit -> plugin list
 val enabled : id -> Model.t -> bool
 val name : id -> string
