@@ -260,7 +260,7 @@ const unregister = logseq.Commands.register(
     extras: { clearSelection: true },
   },
   async ({ content }) => {
-    await logseq.Editor.appendBlockInPage('Inbox', content)
+    await logseq.Editor.appendBlockInPage('Inbox', content.text)
   }
 )
 ```
