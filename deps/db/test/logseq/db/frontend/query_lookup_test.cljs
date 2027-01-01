@@ -225,7 +225,7 @@
   (is (= (d/q query db) (query-lookup/q query db))
       (str "rewritten query matches DataScript for " query)))
 
-(deftest rewrite-preserves-datascript-pattern-semantics)
+(deftest rewrite-preserves-datascript-pattern-semantics
   (testing "ref ident values still resolve"
     (let [conn (d/create-conn {:name {}
                                :tag {:db/valueType :db.type/ref
@@ -299,4 +299,5 @@
               [?b :block/title ?title]
               [?b :block/tags :logseq.class/Task]]]
       (raw=rewritten db q)
-      (is (contains? (into #{} (map first) (query-lookup/q q db)) "do it")))))
+      (is (contains? (set (map first (query-lookup/q q db))) "do it")))))
+
