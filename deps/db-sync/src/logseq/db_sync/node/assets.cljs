@@ -3,7 +3,14 @@
             ["path" :as node-path]
             ["node:stream" :refer [Readable]]
             ["node:stream/promises" :refer [pipeline]]
+            [logseq.common.config :as common-config]
             [promesa.core :as p]))
+
+(def max-asset-size common-config/max-asset-size)
+(def encrypted-asset-size common-config/encrypted-asset-size)
+
+(defn- max-stored-asset-size []
+  (encrypted-asset-size max-asset-size))
 
 (defn- ensure-dir! [dir]
   (.mkdirSync fs dir #js {:recursive true}))
@@ -37,19 +44,35 @@
                    (p/let [_ (.rm (.-promises fs) staging-path #js {:force true})]
                      (throw error)))))))
 
+(defn- <open-get [file-path]
+  (p/let [^js fh (.open (.-promises fs) file-path "r")]
+    (-> (p/let [^js stat (.stat fh)
+                size (.-size stat)
+                _ (when (> size (max-stored-asset-size))
+                    (throw (ex-info "asset too large" {:size size})))]
+          {:fh fh :size size})
+        (p/catch (fn [error]
+                   (p/let [_ (p/catch (.close fh) (fn [_] nil))]
+                     (throw error)))))))
+
 (defn make-bucket [base-dir]
   (ensure-dir! base-dir)
   #js {:get (fn [key]
               (let [file-path (node-path/join base-dir key)
                     meta-file (meta-path file-path)]
                 (p/catch
-                 (p/let [buf (.readFile (.-promises fs) file-path)
-                         meta (p/catch (read-meta meta-file) (fn [_] #js {}))]
-                   #js {:body buf
-                        :httpMetadata #js {:contentType (aget meta "contentType")
-                                           :contentEncoding (aget meta "contentEncoding")
-                                           :cacheControl (aget meta "cacheControl")}
-                        :customMetadata (aget meta "customMetadata")})
+                 (p/let [{:keys [fh size]} (<open-get file-path)]
+                   (-> (p/let [meta (p/catch (read-meta meta-file) (fn [_] #js {}))
+                               stream (.createReadStream ^js fh)]
+                         #js {:body (.toWeb Readable stream)
+                              :size size
+                              :httpMetadata #js {:contentType (aget meta "contentType")
+                                                 :contentEncoding (aget meta "contentEncoding")
+                                                 :cacheControl (aget meta "cacheControl")}
+                              :customMetadata (aget meta "customMetadata")})
+                       (p/catch (fn [error]
+                                  (p/let [_ (p/catch (.close fh) (fn [_] nil))]
+                                    (throw error))))))
                  (fn [_] nil))))
        :put (fn [key body opts]
               (let [file-path (node-path/join base-dir key)

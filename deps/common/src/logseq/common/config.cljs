@@ -60,6 +60,13 @@
 (defonce default-graphs-dir "~/logseq/graphs")
 (defonce local-assets-dir "assets")
 (def max-asset-size (* 200 1024 1024))
+
+(defn encrypted-asset-size
+  "On-disk size of an E2EE asset whose plaintext is `size` bytes.
+
+  Transit framing plus base64-encoded ciphertext with its AES-GCM tag."
+  [size]
+  (+ 27 (* 4 (js/Math.ceil (/ (+ size 16) 3)))))
 (defonce unlinked-graphs-dir "Unlinked graphs")
 
 (defonce favorites-page-name "$$$favorites")
