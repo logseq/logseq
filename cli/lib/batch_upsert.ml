@@ -25,7 +25,8 @@ let option_text ids key value =
     | Some flag -> flag
     | None -> invalid (key ^ " must be a boolean") in
   match key with
-  | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline" ->
+  | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline"
+  | "no-repeat" | "no-assignee" ->
       if boolean () then Some "true" else None
   | "hide" | "public" -> Some (string_of_bool (boolean ()))
   | "id" | "target-id" ->
