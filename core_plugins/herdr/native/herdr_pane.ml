@@ -145,7 +145,9 @@ let pane ~attach ctx ~frame data =
     | None when now () -. started > 30. -> C.cancel job; callback (Error C.Disconnected)
     | None -> () in
   (* Status events should not remount the scroll view or move a focused row. *)
+  let last = ref None in
   let update (next:C.snapshot) =
+    last := Some next;
     let same (a:C.terminal) (b:C.terminal) = {a with status=b.status} = b in
     let structure_changed = match get snapshot with
       | None -> true
@@ -155,7 +157,14 @@ let pane ~attach ctx ~frame data =
     let rec record (n:C.tree) =
       Hashtbl.add index n.item.address (n.item.status, n.blocked);
       List.iter record n.children in
-    List.iter record (C.forest next.terminals);
+    let visible = match data with
+      | "agents" -> next.terminals
+      | "machines" -> []
+      | _ ->
+          let target = List.find_map (fun (m:C.machine) ->
+            if data = "machine:" ^ m.id then Some m.name else None) next.machines in
+          List.filter (fun (t:C.terminal) -> C.machine t.address = target) next.terminals in
+    List.iter record (C.forest visible);
     set reports index;
     if structure_changed then set snapshot (Some next) in
   let rec tick () =
@@ -182,8 +191,8 @@ let pane ~attach ctx ~frame data =
              match result with
              | Ok value ->
                  if get connection <> "" then set connection "";
-                 update value
-             | Error e -> set snapshot None; set connection (failure e))
+                 if !last <> Some value then update value
+             | Error e -> last := None; set snapshot None; set connection (failure e))
        | None when Atomic.exchange dirty false -> refresh := Some (C.list (), now ())
        | None -> ());
       if !alive then timer := Some (Ui_services.timers_timeout tick 160)
