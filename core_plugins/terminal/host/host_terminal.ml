@@ -361,7 +361,11 @@ let handle_input store ~motion_mods ~scale ~rect_of ~hit_path ~focused ~drop ~fo
   | _ ->
     match input, session_of_node store focused with
     | Lui_window.Input.Key_down (key, mods, _), Some session ->
-      if key = Escape && !gesture <> None then (cancel_drag (); true, [])
+      let local_drag = match !gesture with
+        | Some (_, _, (Select _ | Carry _ | Expanded)) -> true
+        | _ -> false
+      in
+      if key = Escape && local_drag then (cancel_drag (); true, [])
       else if input_is_paste_shortcut key mods then begin
         Terminal_pane.select session Clear;
         Terminal_pane.paste_clipboard session;
