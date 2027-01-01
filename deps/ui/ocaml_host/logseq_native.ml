@@ -1990,7 +1990,7 @@ let () =
         Scroll_raster.render ~workers:raster_workers tiles previous ~dy
           ~phase:(Native_window.scroll_phase bands) scene ~emit;
         let raster_done = perf_s () in
-        Native_window.software_present id;
+        Native_window.software_present ~overlays:!Pane_driver_host.overlays id;
         let presented = perf_s () in
         Renderer_metrics.record_phase metrics Raster ((raster_done -. started -. !upload_seconds) *. 1000.);
         Renderer_metrics.record_phase metrics Surface_upload (!upload_seconds *. 1000.);
@@ -6251,7 +6251,7 @@ let () =
           rect_of = shifted_layout_rect; scale = (fun () -> !scale_cell);
           color = (fun _ -> Option.value ~default:(Lui_scene.color 255 255 255 255)
             (Theme_vars.color_of "var(--ls-primary-background-color, background)"));
-          request_frame = (fun () -> host_req_repaint := true); now = perf_s;
+          composite = use_cocoa; request_frame = (fun () -> host_req_repaint := true); now = perf_s;
           snap_layout = (fun () ->
             Option.iter (fun host -> Lui_host.set_reduced_motion host true) !host_cell) };
   Platform_native.document_restart := Some restart_renderer;
@@ -10118,7 +10118,12 @@ let () =
           else if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
-        frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
+        (* An early wakeup can cross the deadline after the render check.
+           Keep that pane frame due until we actually get to paint it. *)
+        if use_cocoa && pane_motion && Pane_driver_host.just_landed () then
+          frame_deadline := now
+        else if not (use_cocoa && pane_motion && not frame_due && not input_frame_due) then
+          frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
         let remaining = !frame_deadline -. now in
         (* Process mailbox and input wakeups immediately, retaining the current
            display deadline so bursts coalesce into one layout and paint. *)
@@ -10129,7 +10134,7 @@ let () =
             (* Cocoa scroll work arrives from both SDL and the app mailbox.
                Bound the wait during a wheel burst while preserving the
                deadline for unsolicited paints and the normal idle sleep. *)
-            if (use_cocoa && !fast_scroll) || (can_present && pending_input_presentation ()) then 1
+            if (use_cocoa && (!fast_scroll || pane_motion)) || (can_present && pending_input_presentation ()) then 1
             else max 1 (int_of_float (ceil (remaining *. 1000.))) in
           ignore (wait_event_timeout timeout)
         end

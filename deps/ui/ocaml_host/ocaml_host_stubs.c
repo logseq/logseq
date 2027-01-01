@@ -2848,6 +2848,9 @@ typedef struct {
 typedef struct {
   id view;
   LogseqSoftwareBand *bands;
+  id overlays[2]; /* drag sheet, folded tab */
+  intnat overlay_keys[2];
+  IOSurfaceRef overlay_images[2];
   int w, h, rows, count, phase, first;
   bool moved;
   double scale_x, scale_y;
@@ -2901,7 +2904,20 @@ static void logseq_software_drop_images(LogseqSoftwareSurface *surface, LogseqSo
     CGColorRelease(band->backgrounds[i]);
 }
 
+static void logseq_software_remove_overlay(LogseqSoftwareSurface *surface, int i) {
+  if (surface->overlays[i]) {
+    ((void (*)(id, SEL))objc_msgSend)(surface->overlays[i], sel_registerName("removeFromSuperlayer"));
+    surface->overlays[i] = nil;
+  }
+  if (surface->overlay_images[i]) {
+    surface->owned_bytes -= IOSurfaceGetAllocSize(surface->overlay_images[i]);
+    CFRelease(surface->overlay_images[i]);
+    surface->overlay_images[i] = NULL;
+  }
+}
+
 static void logseq_software_clear(LogseqSoftwareSurface *surface) {
+  for (int i = 0; i < 2; i++) logseq_software_remove_overlay(surface, i);
   for (int i=0; i<surface->count; i++) {
     LogseqSoftwareBand *band = &surface->bands[i];
     for (int part=0; part<5; part++)
@@ -3203,12 +3219,73 @@ CAMLprim value logseq_native_software_tile(value id_v, value band_v) {
   CAMLreturn(Val_unit);
 }
 
-CAMLprim value logseq_native_software_present(value id_v) {
-  CAMLparam1(id_v);
+/* Native_window.overlay positions are in pixels. The root layer uses
+   flipped view coordinates. Only a new snapshot needs an IOSurface. */
+static void logseq_software_overlays(LogseqSoftwareSurface *surface, value overlays,
+                                     double sx, double sy) {
+  for (int i = 0; i < 2; i++) {
+    id layer = surface->overlays[i];
+    if ((mlsize_t)i >= Wosize_val(overlays)) {
+      logseq_software_remove_overlay(surface, i);
+      continue;
+    }
+    value item = Field(overlays, i);
+    intnat key = Long_val(Field(item, 0));
+    if (!layer || surface->overlay_keys[i] != key) {
+      if (!layer) {
+        id root = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
+        layer = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("CALayer"), sel_registerName("layer"));
+        ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setZPosition:"), 1. + i);
+        ((void (*)(id, SEL, id))objc_msgSend)(root, sel_registerName("addSublayer:"), layer);
+        surface->overlays[i] = layer;
+      }
+      ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContents:"), (id)surface->overlay_images[i]);
+      surface->overlay_keys[i] = key;
+    }
+    double x = Double_val(Field(item, 4)), y = Double_val(Field(item, 5));
+    double w = Double_val(Field(item, 6)), h = Double_val(Field(item, 7));
+    double ax = Double_val(Field(item, 8)), ay = Double_val(Field(item, 9));
+    double angle = Double_val(Field(item, 10)), opacity = Double_val(Field(item, 11));
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(layer, sel_registerName("setBounds:"),
+        CGRectMake(0, 0, w * sx, h * sy));
+    ((void (*)(id, SEL, CGPoint))objc_msgSend)(layer, sel_registerName("setAnchorPoint:"),
+        CGPointMake(ax, ay));
+    ((void (*)(id, SEL, CGPoint))objc_msgSend)(layer, sel_registerName("setPosition:"),
+        CGPointMake((x + ax * w) * sx, (y + ay * h) * sy));
+    ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(layer, sel_registerName("setAffineTransform:"),
+        CGAffineTransformMakeRotation(angle));
+    ((void (*)(id, SEL, float))objc_msgSend)(layer, sel_registerName("setOpacity:"), (float)opacity);
+  }
+}
+
+CAMLprim value logseq_native_software_present(value id_v, value overlays) {
+  CAMLparam2(id_v, overlays);
+  if (Wosize_val(overlays) > 2) caml_invalid_argument("Too many pane overlays");
+  for (mlsize_t i = 0; i < Wosize_val(overlays); i++) {
+    value item = Field(overlays, i);
+    intnat w = Long_val(Field(item, 1)), h = Long_val(Field(item, 2));
+    if (w <= 0 || h <= 0 || w > INT_MAX || h > INT_MAX
+        || (uintnat)w * 4 * (uintnat)h != caml_string_length(Field(item, 3)))
+      caml_invalid_argument("Invalid pane overlay dimensions");
+  }
   LogseqSoftwareSurface *surface = logseq_get_window_data(logseq_software_window(id_v), logseq_software_key);
   if (!surface) caml_invalid_argument("Software surface is not initialized");
   for (int i=0; i<surface->count; i++)
     if (!surface->bands[i].ready) caml_invalid_argument("Software frame is incomplete");
+  /* Upload before opening the transaction. Allocation can raise. */
+  for (mlsize_t i = 0; i < Wosize_val(overlays); i++) {
+    value item = Field(overlays, i);
+    if (!surface->overlays[i] || surface->overlay_keys[i] != Long_val(Field(item, 0))) {
+      int w = Int_val(Field(item, 1)), h = Int_val(Field(item, 2));
+      IOSurfaceRef image = logseq_software_image(NULL, 0, w, h, Bytes_val(Field(item, 3)), (size_t)w * 4);
+      if (surface->overlay_images[i]) {
+        surface->owned_bytes -= IOSurfaceGetAllocSize(surface->overlay_images[i]);
+        CFRelease(surface->overlay_images[i]);
+      }
+      surface->overlay_images[i] = image;
+      surface->owned_bytes += IOSurfaceGetAllocSize(image);
+    }
+  }
   extern void *objc_autoreleasePoolPush(void);
   extern void objc_autoreleasePoolPop(void *);
   void *pool = objc_autoreleasePoolPush();
@@ -3243,6 +3320,7 @@ CAMLprim value logseq_native_software_present(value id_v) {
     }
     band->changed = false;
   }
+  logseq_software_overlays(surface, overlays, scale_x, scale_y);
   surface->moved = false;
   surface->scale_x = scale_x;
   surface->scale_y = scale_y;
@@ -4691,7 +4769,8 @@ CAMLprim value logseq_native_software_shift(value id, value delta) {
 CAMLprim value logseq_native_software_tile(value id, value tile) {
   (void)id; (void)tile; caml_failwith("CoreGraphics presentation requires macOS");
 }
-CAMLprim value logseq_native_software_present(value id) {
+CAMLprim value logseq_native_software_present(value id, value overlays) {
+  (void)overlays;
   (void)id; caml_failwith("CoreGraphics presentation requires macOS");
 }
 CAMLprim value logseq_native_software_owned_bytes(value id) {
