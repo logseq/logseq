@@ -688,6 +688,9 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
         ; Ui_components.Prop.pressed_opacity 0.3 ]
         control
   in
+  (* Native tooltips target their parent; web rows target the preceding sibling. *)
+  let native = Ui_services.env_native_block_controls () in
+  let tips = bullet_tooltip b in
   let bullet_control =
     Ui_parts.string_prop Lui_protocol.StyleClass
                 ~value:(reactive (fun collapsed _ ->
@@ -776,10 +779,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                                        bullet_el)
                                  threading
                            | _ -> bullet_el))
-                ]) @ bullet_tooltip b)))
+                ]) @ if native then tips else [])))
   in
   let visible_bullet =
-    if not (Ui_services.env_native_block_controls ()) then bullet_control
+    if not native then bullet_control
     else
       let hovered = Signal.value (Lazy.force hover) in
       let opacity collapsed hovered empty =
@@ -849,11 +852,12 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                    ~uuid:user.ru_uuid ~tooltip:user.ru_name ~size:16 user.ru_name)
            (Rtc_flows.editor_for_block ctx uuid))
     ; collapse_control
-    ; (if Ui_services.env_native_block_controls () && not order_list then
+    ; (if native && not order_list then
          visible_bullet
        else
          Ui_components.bullet_link_wrap ~key:("blw-" ^ uuid)
-           ~margin_left:(if order_list then -3 else 0) [ visible_bullet ])
+           ~margin_left:(if order_list then -3 else 0)
+           (visible_bullet :: if native then [] else tips))
     ]))
 
 (* -- content vs editor -- *)
