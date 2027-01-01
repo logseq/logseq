@@ -1,6 +1,7 @@
 (ns logseq.api.db-based-test
   (:require [cljs.test :refer [async deftest is use-fixtures]]
             [clojure.string :as string]
+            [frontend.db.async :as db-async]
             [frontend.db.conn :as conn]
             [frontend.handler.db-based.property :as db-property-handler]
             [frontend.state :as state]
@@ -199,6 +200,115 @@
                    (is false (str error))))
         (p/finally done))))
 
+(defn- object-titles
+  [js-result]
+  (mapv api-test/api-title (api-test/js->clj-kw js-result)))
+
+(defn- without-nested-tag-idents
+  "Simulate worker transit of entity->map: nested :block/tags keep :db/id only."
+  [entity]
+  (when entity
+    (if (sequential? entity)
+      (mapv without-nested-tag-idents entity)
+      (update entity :block/tags
+              (fn [tags]
+                (mapv (fn [tag]
+                        (if (map? tag)
+                          (select-keys tag [:db/id])
+                          tag))
+                      (or tags [])))))))
+
+(deftest get-tag-objects-by-title-uuid-and-ident
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "repro-obj-1"}
+       :blocks []}])
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [tag (db-based-api/create-tag "ReproTagA" nil)
+                    tag-map (api-test/js->clj-kw tag)
+                    page (test-helper/find-page-by-title "repro-obj-1")
+                    _ (db-based-api/add-block-tag (:block/uuid page) (:uuid tag-map))
+                    by-title (db-based-api/get-tag-objects "ReproTagA")
+                    by-uuid (db-based-api/get-tag-objects (:uuid tag-map))
+                    by-ident (db-based-api/get-tag-objects (:ident tag-map))
+                    task-by-title (db-based-api/get-tag-objects "Task")
+                    task-by-ident (db-based-api/get-tag-objects "logseq.class/Task")]
+              (is (= ["repro-obj-1"] (object-titles by-title)))
+              (is (= ["repro-obj-1"] (object-titles by-uuid)))
+              (is (= ["repro-obj-1"] (object-titles by-ident)))
+              (is (array? task-by-title) "built-in Task must resolve by title")
+              (is (array? task-by-ident) "built-in Task must resolve by ident"))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest get-tag-objects-by-title-survives-worker-style-tag-maps
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "repro-obj-1"}
+       :blocks []}])
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [tag (db-based-api/create-tag "ReproTagA" nil)
+                    tag-map (api-test/js->clj-kw tag)
+                    page (test-helper/find-page-by-title "repro-obj-1")
+                    _ (db-based-api/add-block-tag (:block/uuid page) (:uuid tag-map))
+                    orig-case-page db-async/<get-case-page
+                    orig-tags-by-name db-async/<get-tags-by-name]
+              (p/with-redefs [db-async/<get-case-page
+                              (fn [repo title]
+                                (p/let [page (orig-case-page repo title)]
+                                  (without-nested-tag-idents page)))
+                              db-async/<get-tags-by-name
+                              (fn [repo name]
+                                (p/let [tags (orig-tags-by-name repo name)]
+                                  (without-nested-tag-idents tags)))]
+                (p/let [objects (db-based-api/get-tag-objects "ReproTagA")]
+                  (is (= ["repro-obj-1"] (object-titles objects))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest get-tag-objects-prefers-tag-when-page-shares-title
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "Books"}
+       :blocks []}
+      {:page {:block/title "book-obj"}
+       :blocks []}])
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [tag (db-based-api/create-tag "Books" nil)
+                    tagged-page (test-helper/find-page-by-title "book-obj")
+                    _ (db-based-api/add-block-tag (:block/uuid tagged-page) (aget tag "uuid"))
+                    objects (db-based-api/get-tag-objects "Books")]
+              (is (= ["book-obj"] (object-titles objects))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest get-tag-objects-picks-exact-title-among-case-variants
+  (async done
+    (test-helper/load-test-files
+     {:classes {:movie {:block/title "movie"}
+                :Movie {:block/title "Movie"}}
+      :pages-and-blocks [{:page {:block/title "movie-obj" :build/tags [:movie]}}
+                         {:page {:block/title "Movie-obj" :build/tags [:Movie]}}]})
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [movie-objects (db-based-api/get-tag-objects "movie")
+                    Movie-objects (db-based-api/get-tag-objects "Movie")
+                    ambiguous (-> (db-based-api/get-tag-objects "MOVIE")
+                                  (p/then (fn [_] :unexpected-success))
+                                  (p/catch (fn [error] (ex-message error))))]
+              (is (= ["movie-obj"] (object-titles movie-objects)))
+              (is (= ["Movie-obj"] (object-titles Movie-objects)))
+              (is (re-find #"Multiple tags match title" (str ambiguous))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest get-tag-objects-rejects-non-tag
   (async done
     (test-helper/load-test-files
@@ -206,11 +316,28 @@
        :blocks [{:block/title "plain"}]}])
     (-> (api-test/with-plugin-api
           (fn []
-            (-> (db-based-api/get-tag-objects "Not A Tag")
-                (p/then (fn [_]
-                          (is false "non-tag should throw")))
-                (p/catch (fn [error]
-                           (is (re-find #"Not a tag|Tag not exists" (str error))))))))
+            (p/let [page (test-helper/find-page-by-title "Not A Tag")
+                    property (db-based-api/upsert-property "not-a-tag-prop" nil nil)
+                    missing-title (-> (db-based-api/get-tag-objects "Not A Tag")
+                                      (p/then (fn [_] :unexpected-success))
+                                      (p/catch (fn [error] (ex-message error))))
+                    missing-name (-> (db-based-api/get-tag-objects "MissingTag")
+                                     (p/then (fn [_] :unexpected-success))
+                                     (p/catch (fn [error] (ex-message error))))
+                    non-tag-uuid (-> (db-based-api/get-tag-objects (str (:block/uuid page)))
+                                     (p/then (fn [_] :unexpected-success))
+                                     (p/catch (fn [error] (ex-message error))))
+                    missing-uuid (-> (db-based-api/get-tag-objects "11111111-1111-4111-8111-111111111111")
+                                     (p/then (fn [_] :unexpected-success))
+                                     (p/catch (fn [error] (ex-message error))))
+                    non-tag-ident (-> (db-based-api/get-tag-objects (aget property "ident"))
+                                      (p/then (fn [_] :unexpected-success))
+                                      (p/catch (fn [error] (ex-message error))))]
+              (is (re-find #"Tag not exists" (str missing-title)))
+              (is (re-find #"Tag not exists" (str missing-name)))
+              (is (re-find #"Not a tag" (str non-tag-uuid)))
+              (is (re-find #"Tag not exists" (str missing-uuid)))
+              (is (re-find #"Not a tag" (str non-tag-ident))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

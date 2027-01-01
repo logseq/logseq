@@ -268,26 +268,56 @@
   (p/let [properties (db-async/<get-all-properties (state/get-current-repo) {})]
     (sdk-utils/result->js properties)))
 
+(defn- pick-tag-by-title
+  "Prefer an exact title match. `get-tags-by-name` is case-insensitive, so
+  `movie` and `Movie` can both come back for the same query."
+  [tags title]
+  (let [exact (filterv #(= title (:block/title %)) tags)]
+    (cond
+      (= 1 (count exact))
+      (first exact)
+
+      (> (count exact) 1)
+      (throw (ex-info (str "Multiple tags match title: " title)
+                      {:title title :count (count exact)}))
+
+      (= 1 (count tags))
+      (first tags)
+
+      (seq tags)
+      (throw (ex-info (str "Multiple tags match title: " title)
+                      {:title title :count (count tags)}))
+
+      :else
+      nil)))
+
 (defn get-tag-objects
   [class-uuid-or-ident-or-title]
   (let [k (when-not (util/uuid-string? class-uuid-or-ident-or-title)
             (keyword (api-block/sanitize-user-property-name class-uuid-or-ident-or-title)))
-        class-id (cond
-                   (util/uuid-string? class-uuid-or-ident-or-title)
-                   (sdk-utils/uuid-or-throw-error class-uuid-or-ident-or-title)
+        direct-id (cond
+                    (util/uuid-string? class-uuid-or-ident-or-title)
+                    (sdk-utils/uuid-or-throw-error class-uuid-or-ident-or-title)
 
-                   (qualified-keyword? k)
-                   k
+                    (qualified-keyword? k)
+                    k)]
+    (p/let [class (if direct-id
+                    (<get-block direct-id)
+                    (p/let [tags (db-async/<get-tags-by-name
+                                  (state/get-current-repo)
+                                  class-uuid-or-ident-or-title)]
+                      (pick-tag-by-title tags class-uuid-or-ident-or-title)))]
+      (cond
+        (nil? class)
+        (throw (ex-info (str "Tag not exists with id: " class-uuid-or-ident-or-title) {}))
 
-                   :else
-                   class-uuid-or-ident-or-title)]
-    (p/let [class (if (or (uuid? class-id) (qualified-keyword? class-id))
-                    (<get-block class-id)
-                    (db-async/<get-case-page (state/get-current-repo) class-id))]
-      (when-not (entity/class? class)
-        (throw (ex-info "Not a tag" {:input class-uuid-or-ident-or-title})))
-      (if-not class
-        (throw (ex-info (str "Tag not exists with id: " class-id) {}))
+        ;; UUID/ident can resolve a non-tag entity. Title lookup only returns
+        ;; tags (worker filters ldb/class?). Those maps may lack nested
+        ;; :db/ident after transit, so entity/class? is not reliable there.
+        (and direct-id (not (entity/class? class)))
+        (throw (ex-info "Not a tag" {:input class-uuid-or-ident-or-title}))
+
+        :else
         (p/let [result (db-async/<get-class-objects-from-worker
                         (state/get-current-repo)
                         (:db/id class))]
