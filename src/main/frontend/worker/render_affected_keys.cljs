@@ -285,20 +285,26 @@
         datoms))
 
 (defn- task-time-keys
-  [db-before db-after entity-ids]
-  (into #{}
-        (comp
-         (mapcat (fn [entity-id]
-                   [(some-> (entity-at db-before entity-id)
-                            :logseq.property.history/block
-                            :block/uuid)
-                    (some-> (entity-at db-after entity-id)
-                            :logseq.property.history/block
-                            :block/uuid)]))
-         (keep (fn [block-uuid]
-                 (when (uuid? block-uuid)
-                   [:task-time block-uuid]))))
-        entity-ids))
+  [db-before db-after entity-ids datoms]
+  (into (into #{}
+              (comp
+               (mapcat (fn [entity-id]
+                         [(some-> (entity-at db-before entity-id)
+                                  :logseq.property.history/block
+                                  :block/uuid)
+                          (some-> (entity-at db-after entity-id)
+                                  :logseq.property.history/block
+                                  :block/uuid)]))
+               (keep (fn [block-uuid]
+                       (when (uuid? block-uuid)
+                         [:task-time block-uuid]))))
+              entity-ids)
+        (keep (fn [datom]
+                (when (= :logseq.property.repeat/repeated? (:a datom))
+                  (when-let [block-uuid (or (entity-uuid-at db-after (:e datom))
+                                            (entity-uuid-at db-before (:e datom)))]
+                    [:task-time block-uuid])))
+              datoms)))
 
 (defn- status-property?
   [db entity-id]
@@ -568,7 +574,7 @@
            (recycle-key datoms)
            (reaction-keys db-before db-after touched-entity-ids)
            (comments-keys db-before db-after datoms)
-           (task-time-keys db-before db-after touched-entity-ids)
+           (task-time-keys db-before db-after touched-entity-ids datoms)
            (when (task-query-changed? db-before db-after datoms) [[:tasks]])
            (task-attribute-keys db-before db-after datoms)
            (display-property-keys db-before db-after datoms)

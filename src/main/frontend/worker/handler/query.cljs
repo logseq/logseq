@@ -76,31 +76,88 @@
                  :logseq.property.history/ref-value-title (:block/title status)})))
        (sort-by :block/created-at)))
 
+(def ^:private inactive-status
+  #{:logseq.property/status.canceled
+    :logseq.property/status.backlog
+    :logseq.property/status.done})
+
+(defn- status-ident
+  [item]
+  (:logseq.property.history/ref-value-ident item))
+
+(defn- done-indexes
+  [history]
+  (into []
+        (keep-indexed (fn [idx item]
+                        (when (= :logseq.property/status.done (status-ident item))
+                          idx)))
+        history))
+
+(defn- latest-repeat-cycle
+  "History slice whose duration is shown for a repeating task.
+
+  Auto-reset Done→Todo is not written to property history, so later cycles are
+  consecutive Done rows. The last completed cycle is therefore the most recent
+  Done→Done pair (or Todo→Done when a reset row exists). A live Doing status
+  uses the current cycle after the last Done so the timer still advances."
+  [status-history]
+  (let [history (vec status-history)
+        done-idxs (done-indexes history)
+        last-item (peek history)]
+    (cond
+      (= :logseq.property/status.doing (status-ident last-item))
+      (if (seq done-idxs)
+        (subvec history (peek done-idxs))
+        history)
+
+      (>= (count done-idxs) 2)
+      (let [prev-done-idx (nth done-idxs (- (count done-idxs) 2))
+            last-done-idx (peek done-idxs)
+            after-prev (inc prev-done-idx)]
+        (subvec history
+                (if (= after-prev last-done-idx)
+                  prev-done-idx
+                  after-prev)
+                (inc last-done-idx)))
+
+      (seq done-idxs)
+      (subvec history 0 (inc (peek done-idxs)))
+
+      :else
+      history)))
+
+(defn- history-spent-ms
+  [status-history now-ms done-to-done?]
+  (loop [[last-item item & others] status-history
+         time 0]
+    (if-not item
+      time
+      (let [last-status (status-ident last-item)
+            this-status (status-ident item)]
+        (if (and (= this-status :logseq.property/status.doing)
+                 (empty? others))
+          (+ time (- now-ms (:block/created-at item)))
+          (recur (cons item others)
+                 (if (or (= last-status :logseq.property/status.doing)
+                         (and (not (contains? inactive-status last-status))
+                              (= this-status :logseq.property/status.done))
+                         (and done-to-done?
+                              (= last-status :logseq.property/status.done)
+                              (= this-status :logseq.property/status.done)))
+                   (+ time (- (:block/created-at item) (:block/created-at last-item)))
+                   time)))))))
+
 (defn task-spent-time
   [db block-id now-ms]
   (let [status-history (block-status-history db block-id)]
     (when (seq status-history)
-      (let [time (loop [[last-item item & others] status-history
-                        time 0]
-                   (if item
-                     (let [last-status (:logseq.property.history/ref-value-ident last-item)
-                           this-status (:logseq.property.history/ref-value-ident item)]
-                       (if (and (= this-status :logseq.property/status.doing)
-                                (empty? others))
-                         (-> (+ time (- now-ms (:block/created-at item)))
-                             (quot 1000))
-                         (let [time' (if (or
-                                          (= last-status :logseq.property/status.doing)
-                                          (and
-                                           (not (contains? #{:logseq.property/status.canceled
-                                                             :logseq.property/status.backlog
-                                                             :logseq.property/status.done} last-status))
-                                           (= this-status :logseq.property/status.done)))
-                                       (+ time (- (:block/created-at item) (:block/created-at last-item)))
-                                       time)]
-                           (recur (cons item others) time'))))
-                     (quot time 1000)))]
-        [(vec status-history) time]))))
+      (let [repeated? (boolean (:logseq.property.repeat/repeated?
+                                (d/entity db block-id)))
+            calc-history (if repeated?
+                           (latest-repeat-cycle status-history)
+                           status-history)]
+        [(vec status-history)
+         (quot (history-spent-ms calc-history now-ms repeated?) 1000)]))))
 
 (def-thread-api :thread-api/task-spent-time
   [repo block-id]
