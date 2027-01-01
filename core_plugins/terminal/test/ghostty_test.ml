@@ -60,6 +60,9 @@ let () =
     assert (mouse Press 9 = "\027[<0;2;3M");
     assert (mouse Motion 17 = "\027[<32;3;3M");
     assert (mouse Release 17 = "\027[<0;3;3m");
+    let wheel button = Ghostty.mouse term Press button Lui_window.Input.mods_none (9, 35) in
+    assert (wheel Wheel_up = "\027[<64;2;3M");
+    assert (wheel Wheel_down = "\027[<65;2;3M");
     for _ = 1 to 8 do write "\r\nline" done;
     Ghostty.scroll_delta term (-2);
     assert (not (Ghostty.mouse_tracking term ~shift:false));

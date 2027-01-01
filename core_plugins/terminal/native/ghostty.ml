@@ -187,7 +187,7 @@ let parse_frame data =
 let frame t = parse_frame (frame_bytes t)
 
 type mouse_action = Press | Release | Motion
-type mouse_button = Left | Middle | Right
+type mouse_button = Left | Middle | Right | Wheel_up | Wheel_down
 
 external mouse_tracking : t -> shift:bool -> bool = "logseq_ghostty_mouse_tracking"
 external mouse : t -> mouse_action -> mouse_button -> Lui_window.Input.mods -> int * int -> string
