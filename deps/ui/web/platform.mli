@@ -11,6 +11,7 @@ external published_state : string option = "logseq_state"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 val publishing : unit -> bool
 val desktop : bool
+val read_app_log : ([ `Native | `Worker of string ] -> (string, unit) result) option
 val supports_chats : unit -> bool
 val global_config_contents : unit -> 'a option Js.Promise.t
 val text_width :

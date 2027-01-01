@@ -225,6 +225,14 @@
  :bug-report.issue/report-link "报告问题"
  :bug-report.issue/title "或..."
 
+ :bug-report.logs/copied "日志已复制到剪贴板。"
+ :bug-report.logs/copy-error "无法复制日志。"
+ :bug-report.logs/empty "暂无日志。"
+ :bug-report.logs/native "UI"
+ :bug-report.logs/title "日志"
+ :bug-report.logs/unavailable "无法读取日志文件。"
+ :bug-report.logs/worker "DB Worker"
+
  :agent-access/access "智能体访问"
  :agent-access/access-note "选择来源窗格。授权仅在当前窗口生效，关闭图谱后失效。"
  :agent-access/app-read "读取应用状态和窗格类型"
@@ -597,6 +605,7 @@
  :command.ui/toggle-settings "显示/关闭设置"
  :command.ui/toggle-theme "在暗色/亮色主题之间切换"
  :command.ui/toggle-wide-mode "切换宽屏模式"
+ :command.ui/view-logs "查看日志"
 
  :command.window/close "关闭窗口"
  :command.window/quick-capture "全局快速添加"

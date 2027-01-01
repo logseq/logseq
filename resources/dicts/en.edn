@@ -228,6 +228,14 @@
  :bug-report.issue/report-link "Report issue"
  :bug-report.issue/title "Or..."
 
+ :bug-report.logs/copied "Logs copied to clipboard."
+ :bug-report.logs/copy-error "Could not copy the logs."
+ :bug-report.logs/empty "No log entries yet."
+ :bug-report.logs/native "UI"
+ :bug-report.logs/title "Logs"
+ :bug-report.logs/unavailable "Could not read the log file."
+ :bug-report.logs/worker "DB Worker"
+
  :agent-access/access "Agent access"
  :agent-access/access-note "Choose the source pane. This permission stays in this window and expires when the graph closes."
  :agent-access/app-read "Read app state and pane types"
@@ -600,6 +608,7 @@
  :command.ui/toggle-settings "Toggle settings"
  :command.ui/toggle-theme "Toggle between dark/light theme"
  :command.ui/toggle-wide-mode "Toggle wide mode"
+ :command.ui/view-logs "View logs"
 
  :command.window/close "Close window"
  :command.window/quick-capture "Global Quick Add"

@@ -99,7 +99,7 @@ let file_uri_path uri =
    messages byte-for-byte intact and use bounded structural formatting only
    for values that previously disappeared. *)
 let log_value value =
-  Printf.eprintf "%s\n%!" (Native_log_format.format value)
+  Native_diagnostics.error (Native_log_format.format value)
 
 let console_error = log_value
 
@@ -983,8 +983,9 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; parse = date_parse
         ; fmt_date
         }
-    ; log = { error = log_value; info = log_value
-            ; error_message = prerr_endline }
+    ; log = { error = log_value
+            ; info = (fun value -> prerr_endline (Native_log_format.format value))
+            ; error_message = Native_diagnostics.error }
     ; perf = { mark = perf_mark }
     ; uri =
         { encode_component =

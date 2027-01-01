@@ -1,5 +1,12 @@
 let publishing () = false
 let desktop = true
+let read_app_log = Some (function
+  | `Native ->
+      (match Native_diagnostics.path () with
+       | Some path -> Native_log_tail.read path
+       | None -> Error ())
+  | `Worker repo -> Daemon_client.read_worker_log repo)
+
 let supports_chats () = true
 
 let text_width_hook :

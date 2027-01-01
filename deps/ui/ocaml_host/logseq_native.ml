@@ -107,8 +107,11 @@ external native_close_menu_keys : bool -> bool -> unit
    close/fullscreen on the key window. *)
 external native_app_op : int -> unit = "logseq_native_app_op"
 
-let log fmt = Printf.printf (fmt ^^ "\n%!")
-let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
+let log fmt =
+  Printf.ksprintf (fun message ->
+    Printf.printf "%s\n%!" message;
+    Native_diagnostics.append message) fmt
+let warn fmt = Printf.ksprintf Native_diagnostics.error fmt
 
 let desktop_server_control =
   Native_server_control.init ~loopback:Native_plugins.loopback
@@ -1487,14 +1490,7 @@ let () =
        Sys.set_signal Sys.sigusr1
          (Sys.Signal_handle (fun _ -> Atomic.set dump_tree_flag true))
    with _ -> ());
-  if !debug then begin
-    match Host_requests.debug_log_path () with
-    | Some log_path -> (
-        match open_out_gen [Open_creat; Open_append] 0o600 log_path with
-        | oc -> log_oc := Some oc
-        | exception _ -> ())
-    | None -> ()
-  end;
+  if !debug then log_oc := Native_diagnostics.open_log ();
   Printf.eprintf "Logseq OCaml native backend (experimental)\n%!";
   let app_name =
     match Sys.getenv_opt "LOGSEQ_NATIVE_APP_NAME" with

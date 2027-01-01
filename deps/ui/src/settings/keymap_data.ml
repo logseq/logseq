@@ -99,7 +99,7 @@ let default_shortcut id =
   | "tabs/close" -> Binds ["mod+w"]
   | "window/close" -> Binds ["mod+shift+w"]
   | "window/quick-capture" -> Binds ["mod+shift+l"]
-  | "editor/copy-page-url" -> Unbound
+  | "editor/copy-page-url" | "ui/view-logs" -> Unbound
   | _ -> Command_map.find id
     (if Ui_services.env_is_mac () then default_shortcuts
      else non_mac_default_shortcuts)
