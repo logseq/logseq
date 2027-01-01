@@ -2279,6 +2279,13 @@
         (is (<= scroll client)
             (str "textarea clientHeight " client " scrollHeight " scroll))))))
 
+(defn- return-to-host-page! [host-page]
+  ;; Return directly without depending on search indexing the just-edited page.
+  (.goBack (w/get-page))
+  (-> (w/-query "div[data-testid='page title'] .block-title-wrap")
+      assert/assert-that
+      (.hasText host-page)))
+
 (deftest page-ref-navigate-persists-unsaved-edit-buffer-test
   (testing "clicking a page-ref while editing flushes the editor so typed text is not lost (db-test#1250)"
     (let [target-page (str "pageref-flush-target-" (random-uuid))
@@ -2302,7 +2309,7 @@
           assert/assert-that
           (.hasText target-page))
       (is (= target-page (p/get-page-name)))
-      (p/goto-page host-page)
+      (return-to-host-page! host-page)
       (assert/assert-is-visible
        (loc/filter ".ls-page-blocks .block-title-wrap" :has-text marker))
       (is (some #(= marker %) (util/get-page-blocks-contents))))))
@@ -2406,7 +2413,7 @@
           assert/assert-that
           (.hasText target-page))
       (is (= target-page (p/get-page-name)))
-      (p/goto-page host-page)
+      (return-to-host-page! host-page)
       (assert/assert-is-visible
        (loc/filter ".ls-page-blocks .block-title-wrap" :has-text marker))
       (is (some #(string/starts-with? % marker) (util/get-page-blocks-contents))))))

@@ -799,6 +799,15 @@
                (string/trim all-content)))
         (done)))))
 
+(deftest export-displayed-math-before-sibling
+  (let [files [{:path "math.md" :content "- $$\n  1+2=0\n  $$\n- test\n- oo"}]]
+    (are [extra-newline? expected]
+         (let [options {:indent-style "dashes" :other-options {:newline-after-block extra-newline?}}
+               [[_ content]] (export-text/export-files-as-markdown files options)]
+           (string/ends-with? content expected))
+      false "$$\n- test\n- oo\n"
+      true "$$\n\n- test\n\n- oo\n")))
+
 (deftest-async export-files-as-markdown
   (p/do!
    (are [expect files]

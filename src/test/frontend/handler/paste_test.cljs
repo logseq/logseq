@@ -1,6 +1,7 @@
 (ns frontend.handler.paste-test
   (:require ["/frontend/utils" :as utils]
             [cljs.test :refer [deftest are is testing]]
+            [clojure.string :as string]
             [frontend.commands :as commands]
             [frontend.db.async :as db-async]
             [frontend.extensions.html-parser :as html-parser]
@@ -276,6 +277,49 @@
   (with-redefs [state/get-edit-block (constantly {:db/id 1
                                                   :logseq.property.node/display-type :code})]
     (is (true? (#'paste-handler/editing-display-type-block?)))))
+
+(deftest-async paste-outline-preserves-page-references
+  (let [titles ["**What is a [[changelog]]?**" "[[changelog]]" "See [[changelog]]"
+                "[[changelog]] first" "*Read [[changelog]]!*" "~~Old [[changelog]]~~"
+                "==New [[changelog]]==" "**[[changelog]]**" "更新：[[changelog]]。"
+                "[[changelog]] and [[changelog]]"]]
+    (p/with-redefs [state/get-current-repo (constantly "logseq_db_test")
+                    state/get-edit-block (constantly {:db/id 10})
+                    state/get-date-formatter (constantly "yyyy-MM-dd")
+                    db-async/<get-block-page-info (fn [& _] (p/resolved {:db/id 1 :block/name "target"}))
+                    html-parser/convert identity
+                    editor-handler/paste-blocks (fn [blocks _] blocks)]
+      (p/all
+       (for [title titles
+             :let [text (str "- Content\n    - " title)]
+             [source plain converted]
+             [[:text text nil]
+              [:windows (string/replace text "\n" "\r\n") nil]
+              [:rich-text text (string/replace text "Content" "**Content**")]
+              [:split-bold text (string/replace text "]]" "**]]")]
+              [:missing-anchor text (string/replace text "[[changelog]]" "")]]]
+         (p/let [blocks (#'paste-handler/paste-copied-text nil plain converted)
+                 [parent child] blocks
+                 refs (:block/refs child)
+                 id (:block/uuid (first refs))]
+           (testing (str source " " title)
+             (is (= 2 (count blocks)))
+             (is (= (if (= source :rich-text) "**Content**" "Content") (:block/title parent)))
+             (is (= [:block/uuid (:block/uuid parent)] (:block/parent child)))
+             (is (= #{"changelog"} (set (map :block/title refs))))
+             (is (= (string/replace title "[[changelog]]" (str "[[" id "]]"))
+                    (:block/title child))))))))))
+
+(deftest-async paste-highlighted-code-keeps-literal-page-brackets
+  (p/with-redefs [state/get-current-repo (constantly "logseq_db_test")
+                  state/get-edit-block (constantly {:db/id 10})
+                  state/get-date-formatter (constantly "yyyy-MM-dd")
+                  db-async/<get-block-page-info (fn [& _] (p/resolved {:db/id 1 :block/name "target"}))
+                  html-parser/convert (constantly "```\n- [[**Example**]]\n```")
+                  editor-handler/paste-blocks (fn [blocks _] blocks)]
+    (p/let [[block] (#'paste-handler/paste-copied-text nil "- [[Example]]" "<pre>- [[<b>Example</b>]]</pre>")]
+      (is (= :code (:logseq.property.node/display-type block)))
+      (is (empty? (:block/refs block))))))
 
 (deftest-async paste-text-parseable-preserves-standalone-display-blocks
   (let [actual-blocks (atom [])

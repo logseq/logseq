@@ -50,8 +50,14 @@
 
 (defn- property-values->seq
   [db property v context]
-  (if (set? v)
+  (cond
+    (set? v)
     (sort-by #(property-value-sort-key db property % context) v)
+
+    (sequential? v)
+    v
+
+    :else
     [v]))
 
 (defn- property-values->string

@@ -469,6 +469,261 @@
                    (is false (str error))))
         (p/finally done))))
 
+(defn- db-block
+  [uuid-or-str]
+  (d/entity (conn/get-db (state/get-current-repo))
+            [:block/uuid (if (uuid? uuid-or-str) uuid-or-str (uuid (str uuid-or-str)))]))
+
+(defn- link-target-id
+  [block]
+  (:db/id (:block/link block)))
+
+(deftest insert-block-creates-node-embed-from-uuid
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    bravo (test-helper/find-block-by-content "bravo")
+                    charlie (test-helper/find-block-by-content "charlie")
+                    inserted (api-editor/insert_block (str (:block/uuid alpha))
+                                                      ""
+                                                      #js {:sibling true
+                                                           :embed (str (:block/uuid bravo))})
+                    by-id (api-editor/insert_block (str (:block/uuid alpha))
+                                                   ""
+                                                   #js {:sibling true
+                                                        :embed (:db/id charlie)})
+                    by-map (api-editor/insert_block (str (:block/uuid alpha))
+                                                    ""
+                                                    #js {:sibling true
+                                                         :embed #js {:uuid (str (:block/uuid bravo))}})
+                    inserted-map (api-test/js->clj-kw inserted)
+                    by-id-map (api-test/js->clj-kw by-id)
+                    by-map-map (api-test/js->clj-kw by-map)]
+              (is (= (:db/id bravo) (link-target-id (db-block (:uuid inserted-map)))))
+              (is (= (str (:block/uuid bravo))
+                     (str (get-in inserted-map [:link :uuid]))))
+              (is (= (:db/id charlie) (link-target-id (db-block (:uuid by-id-map)))))
+              (is (= (:db/id bravo) (link-target-id (db-block (:uuid by-map-map))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-creates-node-embed-from-page-name
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [_ (api-editor/create_page "Embed Target Page" nil #js {:redirect false})
+                    target-page (test-helper/find-page-by-title "Embed Target Page")
+                    alpha (test-helper/find-block-by-content "alpha")
+                    inserted (api-editor/insert_block (str (:block/uuid alpha))
+                                                      ""
+                                                      #js {:sibling true
+                                                           :embed "Embed Target Page"})
+                    inserted-map (api-test/js->clj-kw inserted)
+                    embed-block (db-block (:uuid inserted-map))]
+              (is (= (:db/id target-page) (link-target-id embed-block))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest append-and-prepend-create-node-embeds
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [bravo (test-helper/find-block-by-content "bravo")
+                    page (test-helper/find-page-by-title "Editor API Page")
+                    appended (api-editor/append_block_in_page "Editor API Page"
+                                                              ""
+                                                              #js {:embed (str (:block/uuid bravo))})
+                    prepended (api-editor/prepend_block_in_page "Editor API Page"
+                                                                ""
+                                                                #js {:embed "Editor API Page"})
+                    appended-map (api-test/js->clj-kw appended)
+                    prepended-map (api-test/js->clj-kw prepended)
+                    appended-block (api-editor/get_block (:uuid appended-map) #js {})]
+              (is (= (:db/id bravo) (link-target-id (db-block (:uuid appended-map)))))
+              (is (= (:db/id page) (link-target-id (db-block (:uuid prepended-map)))))
+              (is (= (:db/id page)
+                     (get-in (api-test/js->clj-kw appended-block) [:parent :id]))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-creates-node-embeds
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    bravo (test-helper/find-block-by-content "bravo")
+                    page (test-helper/find-page-by-title "Editor API Page")
+                    result (api-editor/insert_batch_block
+                            (str (:block/uuid alpha))
+                            #js [#js {:content ""
+                                      :embed (str (:block/uuid bravo))}
+                                 #js {:content "nested-plain"}
+                                 #js {:content ""
+                                      :embed "Editor API Page"}]
+                            #js {:sibling true})
+                    result-maps (api-test/js->clj-kw result)
+                    db (conn/get-db (state/get-current-repo))
+                    inserted (mapv #(d/entity db [:block/uuid (uuid (str (:uuid %)))])
+                                   result-maps)]
+              (is (= 3 (count inserted)))
+              (is (= (:db/id bravo) (link-target-id (first inserted))))
+              (is (nil? (link-target-id (second inserted))))
+              (is (= "nested-plain" (:block/title (second inserted))))
+              (is (= (:db/id page) (link-target-id (nth inserted 2)))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-rejects-embed-with-children
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    bravo (test-helper/find-block-by-content "bravo")
+                    titles-before (<top-level-titles "Editor API Page")]
+              (-> (api-editor/insert_batch_block
+                   (str (:block/uuid alpha))
+                   #js [#js {:content ""
+                             :embed (str (:block/uuid bravo))
+                             :children #js [#js {:content "hidden-child"}]}]
+                   #js {:sibling true})
+                  (p/then (fn [_]
+                            (is false "embed with children should throw")))
+                  (p/catch (fn [error]
+                             (p/let [titles-after (<top-level-titles "Editor API Page")]
+                               (is (re-find #"cannot have children" (str error)))
+                               (is (= titles-before titles-after)
+                                   "failed embed batch must not insert any blocks"))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest append-and-prepend-reject-missing-embed-before-creating-page
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (let [missing (str (random-uuid))]
+              (-> (api-editor/append_block_in_page "New Embed Append Page"
+                                                   ""
+                                                   #js {:embed missing})
+                  (p/then (fn [_]
+                            (is false "missing embed append should throw")))
+                  (p/catch (fn [append-error]
+                             (p/let [appended-page (api-editor/get_page "New Embed Append Page")
+                                     _ (is (re-find #"Embed target not found" (str append-error)))
+                                     _ (is (nil? appended-page)
+                                           "failed embed append must not create the destination page")]
+                               (-> (api-editor/prepend_block_in_page "New Embed Prepend Page"
+                                                                     ""
+                                                                     #js {:embed missing})
+                                   (p/then (fn [_]
+                                             (is false "missing embed prepend should throw")))
+                                   (p/catch (fn [prepend-error]
+                                              (p/let [prepended-page (api-editor/get_page "New Embed Prepend Page")]
+                                                (is (re-find #"Embed target not found" (str prepend-error)))
+                                                (is (nil? prepended-page)
+                                                    "failed embed prepend must not create the destination page"))))))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-rejects-missing-embed-target
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    missing (str (random-uuid))
+                    titles-before (<top-level-titles "Editor API Page")]
+              (-> (api-editor/insert_block (str (:block/uuid alpha))
+                                           ""
+                                           #js {:sibling true
+                                                :embed missing})
+                  (p/then (fn [_]
+                            (is false "missing embed target should throw")))
+                  (p/catch (fn [error]
+                             (p/let [titles-after (<top-level-titles "Editor API Page")
+                                     db (conn/get-db (state/get-current-repo))
+                                     dangling (d/datoms db :avet :block/link)]
+                               (is (re-find #"Embed target not found" (str error)))
+                               (is (= titles-before titles-after)
+                                   "failed embed insert must not create a block")
+                               (is (empty? dangling)
+                                   "failed embed insert must not write :block/link"))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-rejects-missing-embed-target
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    missing (str (random-uuid))
+                    titles-before (<top-level-titles "Editor API Page")]
+              (-> (api-editor/insert_batch_block
+                   (str (:block/uuid alpha))
+                   #js [#js {:content "ok"}
+                        #js {:content ""
+                             :embed missing}]
+                   #js {:sibling true})
+                  (p/then (fn [_]
+                            (is false "missing batch embed target should throw")))
+                  (p/catch (fn [error]
+                             (p/let [titles-after (<top-level-titles "Editor API Page")]
+                               (is (re-find #"Embed target not found" (str error)))
+                               (is (= titles-before titles-after)
+                                   "failed batch embed must not insert any blocks"))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-rejects-blank-embed-target
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")]
+              (-> (api-editor/insert_block (str (:block/uuid alpha))
+                                           ""
+                                           #js {:sibling true
+                                                :embed "  "})
+                  (p/then (fn [_]
+                            (is false "blank embed target should throw")))
+                  (p/catch (fn [error]
+                             (is (re-find #"Embed target" (str error)))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-allows-self-page-embed
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Editor API Page")
+                    inserted (api-editor/insert_block (str (:block/uuid page))
+                                                      ""
+                                                      #js {:sibling false
+                                                           :embed (str (:block/uuid page))})
+                    inserted-map (api-test/js->clj-kw inserted)
+                    embed-block (db-block (:uuid inserted-map))]
+              (is (= (:db/id page) (link-target-id embed-block)))
+              (is (= (:db/id page) (:db/id (:block/parent embed-block)))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest delete-and-restore-page
   (async done
     (-> (api-test/with-plugin-api

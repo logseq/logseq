@@ -820,6 +820,25 @@
           (p/catch (fn [e] (is false (str "unexpected error: " e))))
           (p/finally done)))))
 
+(deftest full-regeneration-preserves-sequential-property-order-test
+  (async done
+    (let [{:keys [platform files]} (fake-platform)
+          conn (db-test/create-conn-with-blocks
+                {:properties {:user.property/summary {:logseq.property/type :any}}
+                 :pages-and-blocks [{:page {:block/title "Imported"}
+                                     :blocks [{:block/title "body"}]}]})
+          page (db-test/find-page-by-title @conn "Imported")]
+      (d/transact! conn [[:db/add (:db/id page) :user.property/summary ["zulu" "alpha"]]])
+      (-> (markdown-mirror/<mirror-repo! test-repo @conn {:platform platform})
+          (p/then (fn [result]
+                    (is (= :completed (:status result)))
+                    (is (= (str (page-marker (:block/uuid page)) "\n"
+                                "* summary:: zulu, alpha\n\n"
+                                "- body")
+                           (get @files (page-path "pages/Imported.md"))))))
+          (p/catch (fn [e] (is false (str "unexpected error: " e))))
+          (p/finally done)))))
+
 (deftest full-regeneration-writes-existing-non-built-in-non-property-pages-test
   (async done
     (let [{:keys [platform files]} (fake-platform)
