@@ -188,7 +188,7 @@
 
 (defn- schema-type-check!
   [type]
-  (let [valid-types #{:default :number :date :datetime :checkbox :url :node :asset :json :string}]
+  (let [valid-types #{:default :number :date :datetime :checkbox :url :node :asset :json :string :page}]
     (when-not (contains? valid-types type)
       (throw (ex-info (str "Invalid type, type should be one of: " valid-types) {:type type})))))
 
@@ -221,7 +221,7 @@
 
 (defn upsert-property
   "schema:
-    {:type :default | :number | :date | :datetime | :checkbox | :url | :node | :asset | :json | :string
+    {:type :default | :number | :date | :datetime | :checkbox | :url | :node | :asset | :json | :string | :page}
      :cardinality :many | :one
      :hide? true
      :view-context :page
@@ -242,9 +242,11 @@
    this
    (p/let [property (-get-property this k)]
      (when property
-       (if (api-block/plugin-property-key? (:db/ident property))
+       (if (api-block/caller-can-remove-property? this (:db/ident property))
          (page-common-handler/<delete! (:block/uuid property) nil nil)
-         (throw (ex-info "Plugins can only remove their own properties"
+         (throw (ex-info (if (api-block/plugin-caller? this)
+                           "Plugins can only remove their own properties"
+                           "HTTP API can only remove unused user properties")
                          {:property k
                           :property-ident (:db/ident property)})))))))
 
@@ -382,10 +384,14 @@
 (defn get-tag [class-uuid-or-ident-or-title]
   (this-as this
            (p/let [eid (resolve-tag-eid this class-uuid-or-ident-or-title)
-                   tag (<get-block eid)
-                   tags-by-name (when-not tag (get-tags class-uuid-or-ident-or-title))
-                   tag (or tag (first tags-by-name))]
-             (when (entity/class? tag)
+                   by-eid (when eid (<get-block eid))
+                   by-eid (when (entity/class? by-eid) by-eid)
+                   ;; User-namespace class idents include a random suffix, so an
+                   ;; unqualified title will not match :user.class/<title>. Fall
+                   ;; back to title lookup; the worker already filters to classes.
+                   tags-by-name (when-not by-eid (get-tags class-uuid-or-ident-or-title))
+                   tag (or by-eid (first tags-by-name))]
+             (when tag
                (sdk-utils/result->js tag)))))
 
 (defn get-tags-by-name [name]

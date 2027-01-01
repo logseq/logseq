@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [async deftest is use-fixtures]]
             [clojure.string :as string]
             [frontend.db.conn :as conn]
+            [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.db-based.property :as db-property-handler]
             [frontend.state :as state]
             [frontend.test.helper :as test-helper]
@@ -31,6 +32,7 @@
        #"Invalid cardinality"
        (db-based-api/->cardinality "sometimes")))
   (#'db-based-api/schema-type-check! :number)
+  (#'db-based-api/schema-type-check! :page)
   (is (thrown-with-msg?
        js/Error
        #"Invalid type"
@@ -46,7 +48,7 @@
                     fetched-map (api-test/js->clj-kw fetched)
                     _ (db-based-api/remove-property "score")
                     removed (db-based-api/get-property "score")]
-              (is (= ":plugin.property._test_plugin/score" (:ident created-map)))
+              (is (= ":user.property/score" (:ident created-map)))
               (is (= "number" (or (:type created-map)
                                   (get created-map (keyword ":logseq.property/type")))))
               (is (= (:uuid created-map) (:uuid fetched-map)))
@@ -62,10 +64,10 @@
             (p/let [tag (db-based-api/create-tag "Book" nil)
                     tag-map (api-test/js->clj-kw tag)
                     by-title (db-based-api/get-tag "Book")
-                    by-ident (db-based-api/get-tag ":plugin.class._test_plugin/Book")
+                    by-ident (db-based-api/get-tag ":user.class/Book")
                     by-uuid (db-based-api/get-tag (:uuid tag-map))
                     by-name (db-based-api/get-tags-by-name "book")]
-              (is (= ":plugin.class._test_plugin/Book" (:ident tag-map)))
+              (is (= ":user.class/Book" (:ident tag-map)))
               (is (= (:uuid tag-map) (:uuid (api-test/js->clj-kw by-title))))
               (is (= "Book" (:title (api-test/js->clj-kw by-ident))))
               (is (= "Book" (:title (api-test/js->clj-kw by-uuid))))
@@ -170,8 +172,8 @@
                     properties (db-based-api/get-all-properties)
                     tag-idents (set (map :ident (api-test/js->clj-kw tags)))
                     property-idents (set (map :ident (api-test/js->clj-kw properties)))]
-              (is (contains? tag-idents ":plugin.class._test_plugin/ListedTag"))
-              (is (contains? property-idents ":plugin.property._test_plugin/listed-prop")))))
+              (is (contains? tag-idents ":user.class/ListedTag"))
+              (is (contains? property-idents ":user.property/listed-prop")))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))
@@ -249,7 +251,7 @@
                                 (p/resolved {:property-id id :values values}))]
                 (p/let [result (db-based-api/add-property-value-choices
                                property-uuid (clj->js (mapv str choice-uuids)))]
-                  (is (= :plugin.property._test_plugin/status (:property-id result)))
+                  (is (= :user.property/status (:property-id result)))
                   (is (= choice-uuids (:values result))))))))
         (p/catch (fn [error]
                    (is false (str error))))
@@ -325,15 +327,38 @@
           (fn []
             (p/let [user-ident (create-ui-property! "Status" {:logseq.property/type :number})
                     block (test-helper/find-block-by-content "plugin owner")
+                    uuid' (str (:block/uuid block))]
+              (api-test/with-plugin-caller
+                "demo-plugin"
+                (fn []
+                  (p/let [_ (api-editor/upsert_block_property uuid' "Status" 42 nil)
+                          fetched-property (db-based-api/get-property "Status")
+                          fetched-map (api-test/js->clj-kw fetched-property)
+                          updated (test-helper/find-block-by-content "plugin owner")]
+                    (is (= ":plugin.property.demo-plugin/Status" (:ident fetched-map)))
+                    (is (= 42 (property-written-value (get updated :plugin.property.demo-plugin/Status))))
+                    (is (nil? (get updated user-ident))
+                        "A plugin short name must not write onto the UI-owned property")))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest http-api-short-name-writes-to-user-property
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "HTTP API Own Page"}
+       :blocks [{:block/title "http owner"}]}])
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [user-ident (create-ui-property! "Status" {:logseq.property/type :number})
+                    block (test-helper/find-block-by-content "http owner")
                     uuid' (str (:block/uuid block))
                     _ (api-editor/upsert_block_property uuid' "Status" 42 nil)
                     fetched-property (db-based-api/get-property "Status")
                     fetched-map (api-test/js->clj-kw fetched-property)
-                    updated (test-helper/find-block-by-content "plugin owner")]
-              (is (= ":plugin.property._test_plugin/Status" (:ident fetched-map)))
-              (is (= 42 (property-written-value (get updated :plugin.property._test_plugin/Status))))
-              (is (nil? (get updated user-ident))
-                  "A short name must not write onto the UI-owned property"))))
+                    updated (test-helper/find-block-by-content "http owner")]
+              (is (= (str user-ident) (:ident fetched-map)))
+              (is (= 42 (property-written-value (get updated user-ident)))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))
@@ -345,17 +370,91 @@
             (p/let [user-ident (create-ui-property! "Status" {:logseq.property/type :number})]
               (let [original-property (some #(when (= user-ident (:db/ident %)) %)
                                             (ldb/get-all-properties (conn/get-db)))]
-                (-> (db-based-api/upsert-property (str user-ident) #js {:type "string" :cardinality "many"} nil)
-                    (p/then (fn [_]
-                              (is false "schema upsert of a UI property should throw")))
-                    (p/catch (fn [error]
-                               (is (re-find #"Plugins can only upsert its own properties" (str error)))
-                               (let [after (some #(when (= user-ident (:db/ident %)) %)
-                                                 (ldb/get-all-properties (conn/get-db)))]
-                                 (is (= (:logseq.property/type original-property)
-                                        (:logseq.property/type after)))
-                                 (is (= (:db/cardinality original-property)
-                                        (:db/cardinality after)))))))))))
+                (api-test/with-plugin-caller
+                  "demo-plugin"
+                  (fn []
+                    (-> (db-based-api/upsert-property (str user-ident) #js {:type "string" :cardinality "many"} nil)
+                        (p/then (fn [_]
+                                  (is false "schema upsert of a UI property should throw")))
+                        (p/catch (fn [error]
+                                   (is (re-find #"Plugins can only upsert its own properties" (str error)))
+                                   (let [after (some #(when (= user-ident (:db/ident %)) %)
+                                                     (ldb/get-all-properties (conn/get-db)))]
+                                     (is (= (:logseq.property/type original-property)
+                                            (:logseq.property/type after)))
+                                     (is (= (:db/cardinality original-property)
+                                            (:db/cardinality after)))))))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest create-tag-reuses-existing-user-tag
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [ui-tag (db-page-handler/<create-class! "SharedTag" {:redirect? false})
+                    created (db-based-api/create-tag "SharedTag" nil)
+                    created-map (api-test/js->clj-kw created)
+                    by-name (db-based-api/get-tags-by-name "SharedTag")]
+              (is (= (str (:block/uuid ui-tag)) (:uuid created-map)))
+              (is (string/starts-with? (:ident created-map) ":user.class/"))
+              (is (= 1 (count (api-test/js->clj-kw by-name)))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest plugin-create-tag-stays-in-plugin-namespace
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (api-test/with-plugin-caller
+              "demo-plugin"
+              (fn []
+                (p/let [tag (db-based-api/create-tag "Book" nil)
+                        tag-map (api-test/js->clj-kw tag)]
+                  (is (= ":plugin.class.demo-plugin/Book" (:ident tag-map))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest http-api-can-remove-unused-user-property
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [user-ident (create-ui-property! "Removable" {:logseq.property/type :default})
+                    _ (db-based-api/remove-property (str user-ident))
+                    removed (db-based-api/get-property (str user-ident))]
+              (is (nil? removed)))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest plugin-cannot-remove-user-property
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [user-ident (create-ui-property! "Keep" {:logseq.property/type :default})]
+              (api-test/with-plugin-caller
+                "demo-plugin"
+                (fn []
+                  (-> (db-based-api/remove-property (str user-ident))
+                      (p/then (fn [_]
+                                (is false "plugin should not remove user properties")))
+                      (p/catch (fn [error]
+                                 (is (re-find #"Plugins can only remove their own properties" (str error)))))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest http-api-cannot-remove-builtin-property
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (-> (db-based-api/remove-property "logseq.property/status")
+                (p/then (fn [_]
+                          (is false "HTTP API should not remove built-in properties")))
+                (p/catch (fn [error]
+                           (is (re-find #"HTTP API can only remove unused user properties" (str error))))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

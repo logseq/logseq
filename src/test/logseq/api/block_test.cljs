@@ -16,29 +16,98 @@
   (is (= "42" (api-block/sanitize-user-property-name 42))))
 
 (deftest plugin-id-and-ident-helpers-test
-  (is (= "_test_plugin" (api-block/get-sanitized-plugin-id nil)))
-  (is (= "plugin.property._test_plugin"
+  (is (nil? (api-block/get-sanitized-plugin-id nil)))
+  (is (false? (api-block/plugin-caller? nil)))
+  (is (= "user.property"
          (api-block/resolve-property-prefix-for-db nil)))
-  (is (= "plugin.class._test_plugin"
+  (is (= "user.class"
          (api-block/resolve-class-prefix-for-db nil)))
   (is (= :logseq.property/status
          (api-block/get-db-ident-from-property-name "logseq.property/status" nil)))
-  (is (= :plugin.property._test_plugin/due-date
+  (is (= :user.property/due-date
          (api-block/get-db-ident-from-property-name "due-date" nil)))
-  (is (= :plugin.property._test_plugin/due-date
+  (is (= :user.property/due-date
          (api-block/get-db-ident-from-property-name ":due-date" nil)))
   (is (true? (api-block/plugin-property-key? :plugin.property.demo/title)))
+  (is (true? (api-block/user-property-key? :user.property/title)))
   (is (false? (api-block/plugin-property-key? :logseq.property/status)))
-  (is (false? (api-block/plugin-property-key? :status))))
+  (is (false? (api-block/user-property-key? :logseq.property/status)))
+  (is (false? (api-block/plugin-property-key? :status)))
+  (is (true? (api-block/caller-can-remove-property? nil :user.property/title)))
+  (is (false? (api-block/caller-can-remove-property? nil :logseq.property/status)))
+  (is (false? (api-block/caller-can-remove-property? nil :plugin.property.demo/title)))
+  (api-test/with-plugin-caller
+    "demo-plugin"
+    (fn []
+      (is (= "demo-plugin" (api-block/get-sanitized-plugin-id nil)))
+      (is (true? (api-block/plugin-caller? nil)))
+      (is (= "plugin.property.demo-plugin"
+             (api-block/resolve-property-prefix-for-db nil)))
+      (is (= "plugin.class.demo-plugin"
+             (api-block/resolve-class-prefix-for-db nil)))
+      (is (= :plugin.property.demo-plugin/due-date
+             (api-block/get-db-ident-from-property-name "due-date" nil)))
+      (is (true? (api-block/caller-can-remove-property? nil :plugin.property.demo-plugin/title)))
+      (is (false? (api-block/caller-can-remove-property? nil :user.property/title)))
+      (is (false? (api-block/caller-can-remove-property? nil :plugin.property.other/title))))))
+
+(deftest plugin-local-instance-uses-plugin-namespace
+  (let [PluginLocal (js/eval "(class PluginLocal { constructor(id) { this.id = id } })")
+        previous (.-LSPlugin js/window)]
+    (try
+      (set! (.-LSPlugin js/window) #js {:PluginLocal PluginLocal})
+      (let [plugin (new PluginLocal "demo-plugin")]
+        (is (= "demo-plugin" (api-block/get-sanitized-plugin-id plugin)))
+        (is (true? (api-block/plugin-caller? plugin)))
+        (is (= "plugin.property.demo-plugin"
+               (api-block/resolve-property-prefix-for-db plugin)))
+        (is (= "plugin.class.demo-plugin"
+               (api-block/resolve-class-prefix-for-db plugin)))
+        (is (false? (api-block/plugin-caller? #js {:id "not-a-plugin"})))
+        (api-test/with-plugin-caller
+          "demo-plugin"
+          (fn []
+            (is (= "demo-plugin" (api-block/get-sanitized-plugin-id nil)))
+            (is (nil? (api-block/get-sanitized-plugin-id #js {:api true}))
+                "HTTP API `this` must not inherit a concurrent plugin caller id")
+            (is (false? (api-block/plugin-caller? #js {:api true})))
+            (is (= "user.property"
+                   (api-block/resolve-property-prefix-for-db #js {:api true})))
+            (is (= "user.class"
+                   (api-block/resolve-class-prefix-for-db #js {:api true}))))))
+      (finally
+        (if previous
+          (set! (.-LSPlugin js/window) previous)
+          (js-delete js/window "LSPlugin"))))))
 
 (deftest ensure-property-upsert-control-test
   (api-block/ensure-property-upsert-control
-   nil :plugin.property._test_plugin/title "title")
+   nil :user.property/title "title")
   (is (thrown-with-msg?
        js/Error
-       #"Plugins can only upsert its own properties"
+       #"HTTP API can only upsert user properties"
        (api-block/ensure-property-upsert-control
-        nil :plugin.property.other/title "title"))))
+        nil :plugin.property.other/title "title")))
+  (is (thrown-with-msg?
+       js/Error
+       #"HTTP API can only upsert user properties"
+       (api-block/ensure-property-upsert-control
+        nil :logseq.property/status "status")))
+  (api-test/with-plugin-caller
+    "demo-plugin"
+    (fn []
+      (api-block/ensure-property-upsert-control
+       nil :plugin.property.demo-plugin/title "title")
+      (is (thrown-with-msg?
+           js/Error
+           #"Plugins can only upsert its own properties"
+           (api-block/ensure-property-upsert-control
+            nil :user.property/title "title")))
+      (is (thrown-with-msg?
+           js/Error
+           #"Plugins can only upsert its own properties"
+           (api-block/ensure-property-upsert-control
+            nil :plugin.property.other/title "title"))))))
 
 (deftest infer-property-type-test
   (is (= :checkbox (#'api-block/infer-property-type true)))
@@ -59,10 +128,10 @@
           (fn []
             (p/let [_created (db-based-api/upsert-property "payload" #js {:type "json"} nil)
                     parsed (api-block/parse-property-json-value-if-need
-                            :plugin.property._test_plugin/payload
+                            :user.property/payload
                             "{\"a\":1}")
                     unparsed (api-block/parse-property-json-value-if-need
-                              :plugin.property._test_plugin/score
+                              :user.property/score
                               "{\"a\":1}")]
               (is (= 1 (aget parsed "a")))
               (is (= "{\"a\":1}" unparsed)))))

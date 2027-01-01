@@ -1,9 +1,11 @@
 (ns logseq.e2e.plugins-basic-test
   (:require
    [clojure.set :as set]
+   [clojure.string :as string]
    [clojure.test :refer [deftest testing is use-fixtures]]
    [logseq.e2e.api :refer [ls-api-call!]]
    [logseq.e2e.assert :as assert]
+   [logseq.e2e.block :as b]
    [logseq.e2e.fixtures :as fixtures]
    [logseq.e2e.keyboard :as k]
    [logseq.e2e.page :as page]
@@ -14,9 +16,9 @@
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page)
 
-(defn ->plugin-ident
+(defn ->user-ident
   [property-name]
-  (str ":plugin.property._test_plugin/" property-name))
+  (str ":user.property/" property-name))
 
 (defonce ^:private *property-idx (atom 0))
 (defn- new-property
@@ -68,8 +70,8 @@
           props2 (ls-api-call! :editor.getPageProperties "test-block-properties-apis")]
       (w/wait-for ".property-k:text('new-p1')")
       (is (= 1 (get prop1 "value")))
-      (is (= (get prop1 "ident") ":plugin.property._test_plugin/new-p1"))
-      (is (= 1 (get props1 ":plugin.property._test_plugin/new-p1")))
+      (is (= (get prop1 "ident") ":user.property/new-p1"))
+      (is (= 1 (get props1 ":user.property/new-p1")))
       (is (= ["Page"] (get props2 ":block/tags")))
       (ls-api-call! :editor.upsertBlockProperty uuid' "p2" "p2")
       (ls-api-call! :editor.upsertBlockProperty uuid' "p3" true)
@@ -89,8 +91,8 @@
       (ls-api-call! :editor.upsertBlockProperty uuid' "p2" "p2-updated")
       (w/wait-for ".block-title-wrap:text('p2-updated')")
       (let [props (ls-api-call! :editor.getBlockProperties uuid')]
-        (is (= (get props ":plugin.property._test_plugin/p3") false))
-        (is (= (get props ":plugin.property._test_plugin/p2") "p2-updated"))))))
+        (is (= (get props ":user.property/p3") false))
+        (is (= (get props ":user.property/p2") "p2-updated"))))))
 
 (deftest property-upsert-test
   (testing "property with default settings"
@@ -127,7 +129,7 @@
       (let [property-name (new-property)
             _ (ls-api-call! :editor.upsertProperty property-name {:type property-type})
             property (ls-api-call! :editor.getProperty property-name)]
-        (is (= (get property "ident") (str ":plugin.property._test_plugin/" property-name)))
+        (is (= (get property "ident") (str ":user.property/" property-name)))
         (is (= (get property "type") property-type))
         (ls-api-call! :editor.removeProperty property-name)
         (is (nil? (ls-api-call! :editor.getProperty property-name)))))))
@@ -147,19 +149,19 @@
                                                                        "x8" "some content"}
                                                           :schema {"x6" {:type "page"}
                                                                    "x7" {:type "page"}}})]
-      (is (true? (get b1 (->plugin-ident "x1"))))
-      (is (= "https://logseq.com" (-> (ls-api-call! :editor.getBlock (get b1 (->plugin-ident "x2")))
+      (is (true? (get b1 (->user-ident "x1"))))
+      (is (= "https://logseq.com" (-> (ls-api-call! :editor.getBlock (get b1 (->user-ident "x2")))
                                       (get "title"))))
-      (is (= 1 (-> (ls-api-call! :editor.getBlock (get b1 (->plugin-ident "x3")))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (get b1 (->user-ident "x3")))
                    (get ":logseq.property/value"))))
-      (is (= 1 (-> (ls-api-call! :editor.getBlock (first (get b1 (->plugin-ident "x4"))))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (first (get b1 (->user-ident "x4"))))
                    (get ":logseq.property/value"))))
-      (is (= "{\"foo\":\"bar\"}" (get b1 (->plugin-ident "x5"))))
-      (let [page-x (ls-api-call! :editor.getBlock (get b1 (->plugin-ident "x6")))]
+      (is (= "{\"foo\":\"bar\"}" (get b1 (->user-ident "x5"))))
+      (let [page-x (ls-api-call! :editor.getBlock (get b1 (->user-ident "x6")))]
         (is (= "page x" (get page-x "name"))))
       (is (= ["page y" "page z"] (map #(-> (ls-api-call! :editor.getBlock %)
-                                           (get "name")) (get b1 (->plugin-ident "x7")))))
-      (let [x8-block-value (ls-api-call! :editor.getBlock (get b1 (->plugin-ident "x8")))]
+                                           (get "name")) (get b1 (->user-ident "x7")))))
+      (let [x8-block-value (ls-api-call! :editor.getBlock (get b1 (->user-ident "x8")))]
         (is (= "some content" (get x8-block-value "title")))
         (is (some? (get x8-block-value "page")))))))
 
@@ -181,20 +183,20 @@
                            :schema {"y6" {:type "page"}
                                     "y7" {:type "page"}}})
           b1 (ls-api-call! :editor.getBlock (get block "uuid"))]
-      (is (true? (get b1 (->plugin-ident "y1"))))
-      (is (= "https://logseq.com" (-> (ls-api-call! :editor.getBlock (get-in b1 [(->plugin-ident "y2") "id"]))
+      (is (true? (get b1 (->user-ident "y1"))))
+      (is (= "https://logseq.com" (-> (ls-api-call! :editor.getBlock (get-in b1 [(->user-ident "y2") "id"]))
                                       (get "title"))))
-      (is (= 1 (-> (ls-api-call! :editor.getBlock (get-in b1 [(->plugin-ident "y3") "id"]))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (get-in b1 [(->user-ident "y3") "id"]))
                    (get ":logseq.property/value"))))
-      (is (= 1 (-> (ls-api-call! :editor.getBlock (get (first (get b1 (->plugin-ident "y4"))) "id"))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (get (first (get b1 (->user-ident "y4"))) "id"))
                    (get ":logseq.property/value"))))
-      (is (= "{\"foo\":\"bar\"}" (get b1 (->plugin-ident "y5"))))
-      (let [page-x (ls-api-call! :editor.getBlock (get-in b1 [(->plugin-ident "y6") "id"]))]
+      (is (= "{\"foo\":\"bar\"}" (get b1 (->user-ident "y5"))))
+      (let [page-x (ls-api-call! :editor.getBlock (get-in b1 [(->user-ident "y6") "id"]))]
         (is (= "page x" (get page-x "name"))))
       (is (= ["page y" "page z"] (map #(-> (ls-api-call! :editor.getBlock %)
                                            (get "name"))
-                                      (map #(get % "id") (get b1 (->plugin-ident "y7"))))))
-      (let [y8-block-value (ls-api-call! :editor.getBlock (get-in b1 [(->plugin-ident "y8") "id"]))]
+                                      (map #(get % "id") (get b1 (->user-ident "y7"))))))
+      (let [y8-block-value (ls-api-call! :editor.getBlock (get-in b1 [(->user-ident "y8") "id"]))]
         (is (= "some content" (get y8-block-value "title")))
         (is (some? (get y8-block-value "page")))))))
 
@@ -234,7 +236,7 @@
           contents (util/get-page-blocks-contents)]
       (is (= contents
              ["b1" "test" "b1.1" "b1.1.1" "Page 1" "Page 2" "Page 3" "b1.1.2" "b1.2" "b2"]))
-      (is (true? (get (first result) (->plugin-ident "z2")))))))
+      (is (true? (get (first result) (->user-ident "z2")))))))
 
 (deftest create-page-test
   (testing "create page"
@@ -262,15 +264,15 @@
         (-> (ls-api-call! :editor.getBlock (first (get result "tags")))
             (get "ident"))))
       ;; verify properties
-      (is (= "test" (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px1") "id"]))
+      (is (= "test" (-> (ls-api-call! :editor.getBlock (get-in page [(->user-ident "px1") "id"]))
                         (get "title"))))
-      (is (= 1 (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px2") "id"]))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (get-in page [(->user-ident "px2") "id"]))
                    (get ":logseq.property/value"))))
-      (let [page-1 (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px3") "id"]))]
+      (let [page-1 (ls-api-call! :editor.getBlock (get-in page [(->user-ident "px3") "id"]))]
         (is (= "page 1" (get page-1 "name"))))
       (is (= ["page 2" "page 3"] (map #(-> (ls-api-call! :editor.getBlock %)
                                            (get "name"))
-                                      (map #(get % "id") (get page (->plugin-ident "px4"))))))))
+                                      (map #(get % "id") (get page (->user-ident "px4"))))))))
 
   (testing "create tag page"
     (let [result (ls-api-call! :editor.createPage "Tag new"
@@ -313,13 +315,13 @@
 (deftest create-and-get-tag-test
   (testing "create and get tag with title or ident"
     (let [title "book1"
-          title-ident (str :plugin.class._test_plugin/book1)
           tag1 (ls-api-call! :editor.createTag title)
+          ident (get tag1 "ident")
           tag2 (ls-api-call! :editor.getTag title)
-          tag3 (ls-api-call! :editor.getTag title-ident)
+          tag3 (ls-api-call! :editor.getTag ident)
           tag4 (ls-api-call! :editor.getTag (get tag1 "uuid"))]
-      (is (= (get tag1 "ident") title-ident) "create tag with title from test as plugin")
-      (is (= (get tag2 "ident") title-ident) "get tag with title")
+      (is (string/starts-with? ident ":user.class/") "create tag with title from HTTP API as user")
+      (is (= (get tag2 "ident") ident) "get tag with title")
       (is (= (get tag3 "title") title) "get tag with ident")
       (is (= (get tag4 "title") title) "get tag with uuid")))
 
@@ -344,6 +346,21 @@
       (let [_ (ls-api-call! :editor.addTagExtends id1 id3)
             tag1 (ls-api-call! :editor.getTag id1)]
         (is (= (get tag1 ":logseq.property.class/extends") [id2 id3]) "tag1 extends tag2,tag3 with db ids")))))
+
+(deftest http-api-reuses-ui-tag-test
+  (testing "createTag reuses an existing user-namespace tag created in the UI"
+    (page/new-page "http-api-reuse-tag")
+    (b/new-block "tagged")
+    (util/set-tag "UiSharedTag")
+    (util/exit-edit)
+    (let [before (ls-api-call! :editor.getTagsByName "UiSharedTag")
+          created (ls-api-call! :editor.createTag "UiSharedTag")
+          after (ls-api-call! :editor.getTagsByName "UiSharedTag")]
+      (is (= 1 (count before)) "UI created one user tag")
+      (is (string/starts-with? (str (get (first before) "ident")) ":user.class/"))
+      (is (= (get (first before) "uuid") (get created "uuid"))
+          "HTTP API createTag returns the existing user tag")
+      (is (= 1 (count after)) "createTag must not duplicate the UI tag"))))
 
 (deftest get-tags-by-name-test
   (testing "get tags by exact name"

@@ -15,6 +15,7 @@
             [frontend.state :as state]
             [frontend.test.helper :as test-helper]
             [frontend.util :as util]
+            [goog.object :as gobj]
             [logseq.api.db-based.tools :as api-tools]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
@@ -414,6 +415,31 @@
   []
   (when-not (exists? js/window)
     (set! (.-window js/globalThis) js/globalThis)))
+
+(defn- restore-caller-plugin-id!
+  [previous]
+  (if (nil? previous)
+    (js-delete js/window "$$callerPluginID")
+    (gobj/set js/window "$$callerPluginID" previous)))
+
+(defn with-plugin-caller
+  "Treat API calls as coming from a third-party PluginLocal plugin.
+
+  Production plugin calls set window.$$callerPluginID and bind `this` to
+  PluginLocal. Unit tests typically call cljs functions directly with no
+  PluginLocal, so this helper restores plugin-namespace behavior."
+  [plugin-id f]
+  (let [previous (gobj/get js/window "$$callerPluginID")]
+    (gobj/set js/window "$$callerPluginID" plugin-id)
+    (try
+      (let [result (f)]
+        (if (p/promise? result)
+          (p/finally result #(restore-caller-plugin-id! previous))
+          (do (restore-caller-plugin-id! previous)
+              result)))
+      (catch :default e
+        (restore-caller-plugin-id! previous)
+        (throw e)))))
 
 (defn with-plugin-api
   [f]
