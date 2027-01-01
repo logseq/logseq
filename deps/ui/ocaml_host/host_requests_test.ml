@@ -8439,9 +8439,9 @@ let () =
     app) in
   let editor_id () = List.find (fun id -> Lui_store.kind store id = "extension:logseq-editor")
     (Lui_store.preorder store) in
-  let key id = Native_embed.keyboard_event id
-      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"Enter\"}" id)
-      "{\"key\":\"Enter\"}" in
+  let key ?(name = "Enter") id = Native_embed.keyboard_event id
+      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" id name)
+      (Printf.sprintf "{\"key\":\"%s\"}" name) in
   Fun.protect ~finally:(fun () ->
     Native_embed.with_entry_lock (fun () -> ignore (Lui_app.dispose app));
     Native_embed.current_app := old_app;
@@ -8515,7 +8515,28 @@ let () =
           | _ -> None in
         check "Pointer JSON must preserve integer and fractional movement"
           (field "movementX"=Some dx && field "movementY"=Some dy))
-        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.]);
+        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.];
+      let old_editor_state = !Editor_state.st in
+      Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+      let previous_editing = Editor_state.editing () in
+      Fun.protect
+        ~finally:(fun () ->
+          Editor_state.set_silent (fun state -> {state with editing = previous_editing});
+          Editor_state.st := old_editor_state)
+        (fun () ->
+          Editor_state.set_silent (fun state ->
+            { state with editing = Some
+                (Editor_state.mk_editing ~caret:3 ~uuid:"key-owner-2"
+                   ~buffer:"abcdef" ~scope:"main" ~base:"abcdef" ()) });
+          Hashtbl.replace Platform.capture_listeners "keydown" [fun _ ->
+            Signal.set (Option.get !branches) []; ignore (Lui_app.flush app)];
+          ignore (key ~name:"ArrowLeft" next);
+          let caret = match Editor_state.editing () with
+            | Some editing -> editing.Editor_state.model.Edit_model.caret
+            | None -> -1
+          in
+          check "A key targeted at an unmounted editor conduit was lost"
+            (caret = 2)));
   print_endline "native atomic editor key delivery and pointer JSON: OK"
 
 let () =

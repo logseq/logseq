@@ -1307,6 +1307,18 @@ let document_event name payload =
 
 let json_number value = Yojson.Safe.to_string ~std:true (`Float value)
 
+let live_editor_node (rt : Lui_runtime.application) uuid =
+  Hashtbl.fold
+    (fun node identifier found ->
+      match found with
+      | Some _ -> found
+      | None ->
+          if identifier = Editor_sink.identifier
+             && ext_prop_string (extension_props rt node) "block-id" = Some uuid
+          then Some node
+          else None)
+    rt.Lui_runtime.runtime_extension_nodes None
+
 let keyboard_event node payload values =
   with_ordered_input_entry (fun () ->
     (* Document and conduit dispatch form one input transaction. Async
@@ -1314,14 +1326,42 @@ let keyboard_event node payload values =
     Platform.emit_event "keydown" (Js.Json.parseExn payload);
     let prevented = !Platform.default_prevented in
     Option.iter (fun app ->
-      (match Lui_runtime.extension_identifier (Lui_app.runtime app) node with
-       | Some "logseq-editor" when not prevented ->
+      let rt = Lui_app.runtime app in
+      (match Lui_runtime.extension_identifier rt node with
+       | Some "logseq-editor" | None -> ()
+       | Some _ -> invalid_arg "Keyboard target is not an editor conduit");
+      let decoded = decode_extension_values values in
+      let target =
+        if prevented then None
+        else
+          match Editor_state.editing () with
+          | Some editing -> (
+              (* Structure work can replace the sink after the host chose
+                 its key target. Route by editing identity rather than the
+                 stale node id so the key still reaches the remounted sink. *)
+              match live_editor_node rt editing.Editor_state.uuid with
+              | Some live -> Some live
+              | None -> (
+                  match Lui_runtime.extension_identifier rt node with
+                  | Some "logseq-editor" when Lui_runtime.node_live rt node -> Some node
+                  | _ -> None))
+          | None -> (
+              match Lui_runtime.extension_identifier rt node with
+              | Some "logseq-editor" -> Some node
+              | _ -> None)
+      in
+      (match target with
+       | Some target ->
          ignore (Lui_app.dispatch_event app
-           (Lui_protocol.ExtensionEvent (node,"logseq-editor","key",
-             decode_extension_values values)))
-       | Some "logseq-editor" -> ()
-       | Some _ -> invalid_arg "Keyboard target is not an editor conduit"
-       | None -> ());
+           (Lui_protocol.ExtensionEvent (target,"logseq-editor","key", decoded)))
+       | None ->
+           (* During a structure remount there may be no replacement sink
+              yet. Apply the key through the editing session directly rather
+              than dropping it; queued structure input preserves ordering. *)
+           (match Editor_state.editing (), Edit_input.decode "key" decoded with
+            | Some editing, Some input when not prevented ->
+                Editor_keys.apply_input editing.Editor_state.uuid input
+            | _ -> ()));
       ignore (Lui_app.flush app);
       (* A split can replace the editor before the next SDL event in
          this very poll. Publish its focus request with the new sink. *)
