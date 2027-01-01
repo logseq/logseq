@@ -3,6 +3,7 @@
  (wrapped false)
  (modules herdr_client)
  (modes native)
+ (foreign_stubs (language c) (names herdr_pipe))
  (libraries threads unix yojson))
 
 (library

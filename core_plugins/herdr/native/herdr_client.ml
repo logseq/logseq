@@ -92,6 +92,8 @@ let cancel job =
   Option.iter (fun pid -> try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ())
     (Atomic.exchange job.pid None)
 
+external protect_pipe : Unix.file_descr -> bool = "herdr_protect_pipe"
+
 (* The core owns terminals. Only the short-lived stdio transport belongs to
    this pane; cancellation never sends a terminal.kill request. *)
 let connect work =
@@ -104,6 +106,10 @@ let connect work =
       cancel job;
       ignore (Unix.close_process (input, output))) (fun () ->
         if Atomic.get job.cancelled then raise End_of_file;
+        if not Sys.win32 then begin
+          ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
+          if not (protect_pipe (Unix.descr_of_out_channel output)) then raise End_of_file
+        end;
         let read () = J.from_string (input_line input) in
         let call method_ params =
           let request = `Assoc ["jsonrpc",`String "2.0"; "id",`Int 1;
