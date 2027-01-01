@@ -407,31 +407,31 @@ let cell_value blk (c : V.column) : W.t =
 
 (* ---------- cells ---------- *)
 
+let project_pdf_rows (s : V.vstate) rows =
+  if s.V.asset_class && not (V.Smap.is_empty s.V.pdf_annotations) then
+    List.concat_map
+      (fun uuid ->
+         if V.Smap.mem uuid s.V.pdf_annotations then []
+         else
+           let children =
+             if V.Sset.mem uuid s.V.pdf_expanded then
+               Option.value ~default:[]
+                 (V.Smap.find_opt uuid s.V.pdf_annotation_children)
+             else []
+           in
+           uuid :: children)
+      rows
+  else rows
+
 let all_row_uuids (s : V.vstate) =
-  let rows = match s.V.data with
-  | Wr.VFlat { rows; _ } -> rows
-  | Wr.VGrouped gs -> List.concat_map (fun g -> g.Wr.grows) gs
+  let rows, flat = match s.V.data with
+  | Wr.VFlat { rows; _ } -> rows, true
+  | Wr.VGrouped gs -> List.concat_map (fun g -> g.Wr.grows) gs, false
   | Wr.VGroupedList gs ->
-      List.concat_map (fun g -> List.concat_map snd g.Wr.glparts) gs
-  | Wr.VEmpty -> []
+      List.concat_map (fun g -> List.concat_map snd g.Wr.glparts) gs, false
+  | Wr.VEmpty -> [], false
   in
-  let rows =
-    match s.V.data with
-    | Wr.VFlat _ when s.V.asset_class && not (V.Smap.is_empty s.V.pdf_annotations) ->
-        List.concat_map
-          (fun uuid ->
-             if V.Smap.mem uuid s.V.pdf_annotations then []
-             else
-               let children =
-                 if V.Sset.mem uuid s.V.pdf_expanded then
-                   Option.value ~default:[]
-                     (V.Smap.find_opt uuid s.V.pdf_annotation_children)
-                 else []
-               in
-               uuid :: children)
-          rows
-    | _ -> rows
-  in
+  let rows = if flat then project_pdf_rows s rows else rows in
   let seen = ref V.Sset.empty in
   List.filter (fun uuid ->
       if V.Sset.mem uuid !seen then false
@@ -2344,7 +2344,7 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
       (Signal.map
          (fun (s : V.vstate) ->
            let uuids = match live_rows, s.V.data with
-             | true, Wr.VFlat { rows; _ } -> rows
+             | true, Wr.VFlat { rows; _ } -> project_pdf_rows s rows
              | _ -> uuids in
            let prev = !prev_items in
            let next = Hashtbl.create (max 16 (List.length uuids)) in
