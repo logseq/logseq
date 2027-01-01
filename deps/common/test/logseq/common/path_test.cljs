@@ -73,3 +73,54 @@
     (is (= "assets:///foo" (path/path-join "assets://" "foo")))
     (is (string? (path/path-join "file://" "assets://")))
     (is (string? (path/url-normalize "assets://")))))
+
+(deftest url-to-path-decodes-file-urls
+  (testing "no encoding (control)"
+    (is (= "/home/admin/a.txt" (path/url-to-path "file:///home/admin/a.txt")))
+    (is (= "/home/admin/a.txt" (path/url-to-path "/home/admin/a.txt"))))
+
+  (testing "spaces in directory names"
+    (is (= "/Users/me/My Graphs/graph/assets/pic.png"
+           (path/url-to-path "file:///Users/me/My Graphs/graph/assets/pic.png"))
+        "already-decoded file URL")
+    (is (= "/Users/me/My Graphs/graph/assets/pic.png"
+           (path/url-to-path "file:///Users/me/My%20Graphs/graph/assets/pic.png"))
+        "percent-encoded file URL")
+    (is (= "/Users/me/My Graphs/graph/assets/pic.png"
+           (path/url-to-path "assets:///Users/me/My Graphs/graph/assets/pic.png"))
+        "already-decoded assets URL")
+    (is (= "C:/My Graphs/x.png"
+           (path/url-to-path "file:///C:/My Graphs/x.png"))
+        "Windows drive with space")
+    (is (= "C:/My Graphs/x.png"
+           (path/url-to-path "file:///C%3A/My%20Graphs/x.png"))
+        "Windows encoded drive with space"))
+
+  (testing "non-ASCII directory names"
+    (is (= "/Users/jürgen/graph/assets/pic.png"
+           (path/url-to-path "file:///Users/jürgen/graph/assets/pic.png"))
+        "already-decoded file URL")
+    (is (= "/Users/jürgen/graph/assets/pic.png"
+           (path/url-to-path "file:///Users/j%C3%BCrgen/graph/assets/pic.png"))
+        "percent-encoded file URL")
+    (is (= "/Users/jürgen/My Graphs/assets/pic.png"
+           (path/url-to-path "file:///Users/jürgen/My Graphs/assets/pic.png"))
+        "space and non-ASCII together"))
+
+  (testing "already-decoded filesystem path is unchanged"
+    (is (= "/Users/me/My Graphs/a.txt"
+           (path/url-to-path "/Users/me/My Graphs/a.txt"))))
+
+  (testing "memory:// LightningFS keys stay percent-encoded"
+    (is (= "/My%20Graph/assets"
+           (path/url-to-path (path/path-join "memory:///My Graph" "assets"))))
+    (is (= "/My%20Graph/assets/photo.png"
+           (path/url-to-path (path/path-join "memory:///My Graph" "assets" "photo.png"))))
+    (is (= "/Lambda%20RTC/assets"
+           (path/url-to-path (path/path-join "memory:///Lambda RTC" "assets")))))
+
+  (testing "literal percent in filename is decoded once"
+    (is (= "/docs/Report%23.pdf"
+           (path/url-to-path "file:///docs/Report%2523.pdf")))
+    (is (= "/docs/Report#.pdf"
+           (path/url-to-path "file:///docs/Report%23.pdf")))))
