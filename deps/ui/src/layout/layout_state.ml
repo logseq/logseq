@@ -811,11 +811,17 @@ let open_tool st payload =
       (L.workspace_leaves w) |> Option.map (fun leaf -> w.ws_id, leaf.L.leaf_id) in
   match List.find_map find (active :: layout.workspaces) with
   | Some (ws, id) ->
-      change_panes st (fun l ->
+      let select l =
         let l = L.switch_workspace l ws in
         if Option.is_some (L.find_leaf id (L.active l).root)
-        then L.focus_leaf l id else L.restore_leaf l id);
-      reveal_pane id
+        then L.focus_leaf l id else L.restore_leaf l id in
+      before_navigation st (fun () ->
+        if ws = active.ws_id then commit st select
+        else begin
+          apply ~save:flush_persist st select;
+          reveal_workspace st
+        end;
+        reveal_pane id)
   | None ->
       if can_split active && Runtime.signal_get st.canvas_width >= 720
          && L.leaf_count layout < 3
