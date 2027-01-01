@@ -256,19 +256,6 @@ let input_is_copy_shortcut (key : Lui_window.Input.key) mods =
 
 let pointer_position = ref (0., 0.)
 
-let handle_wheel store ~scale ~hit_path x y dy =
-  let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
-  match terminal_in_path store path with
-  | None -> false
-  | Some node ->
-    (match session_of_node store node with
-     | None -> false
-     | Some session ->
-       let magnitude = max 1 (min 12 (int_of_float (abs_float dy))) in
-       let rows = if dy > 0. then magnitude else -magnitude in
-       Terminal_pane.scroll_rows session rows;
-       true)
-
 type gesture =
   | Select of Ghostty.point
   | Carry of float * float
@@ -301,6 +288,24 @@ let handle_input store ~motion_mods ~scale ~rect_of ~hit_path ~focused ~drop ~fo
     let box : rect = rect_of node in
     let pixel p origin = int_of_float (p *. scale -. origin) in
     Terminal_pane.input_mouse session action button mods (pixel x box.x, pixel y box.y)
+  in
+  let wheel dy (mods : Lui_window.Input.mods) =
+    let x, y = !pointer_position in
+    let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
+    match terminal_in_path store path with
+    | None -> false, []
+    | Some node ->
+      match session_of_node store node with
+      | None -> false, []
+      | Some session ->
+        let steps = max 1 (min 12 (int_of_float (abs_float dy))) in
+        if Terminal_pane.mouse_tracking session ~shift:mods.shift then begin
+          (* Each wheel step is a press without a matching release. *)
+          let button = if dy > 0. then Ghostty.Wheel_up else Ghostty.Wheel_down in
+          for _ = 1 to steps do report node session Press button mods x y done
+        end else
+          Terminal_pane.scroll_rows session (if dy > 0. then steps else -steps);
+        true, []
   in
   let drag ~release mods x y =
     let current = !gesture in
@@ -352,12 +357,8 @@ let handle_input store ~motion_mods ~scale ~rect_of ~hit_path ~focused ~drop ~fo
           | _ -> ());
          true, focus node
      | None -> false, [])
-  | Lui_window.Input.Wheel (_, dy) when dy <> 0. ->
-    let x, y = !pointer_position in
-    handle_wheel store ~scale ~hit_path x y dy, []
-  | Lui_window.Input.Wheel_mods (_, dy, _) when dy <> 0. ->
-    let x, y = !pointer_position in
-    handle_wheel store ~scale ~hit_path x y dy, []
+  | Lui_window.Input.Wheel (_, dy) when dy <> 0. -> wheel dy motion_mods
+  | Lui_window.Input.Wheel_mods (_, dy, mods) when dy <> 0. -> wheel dy mods
   | _ ->
     match input, session_of_node store focused with
     | Lui_window.Input.Key_down (key, mods, _), Some session ->
