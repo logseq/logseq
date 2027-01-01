@@ -540,10 +540,12 @@ let block_title_cell inst item (c : V.column) : t =
     let block = Decode.block_of_wire blk in
     (* Use the displayed caption for the initial caret position. *)
     let title = caption current in
-    V.update inst V.table_clear_selection;
-    Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
-      { block with Model.block_uuid = Some row_uuid
-      ; block_title = if title <> "" then title else block.Model.block_title }
+    if not (Model.journal_entity block) then begin
+      V.update inst V.table_clear_selection;
+      Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
+        { block with Model.block_uuid = Some row_uuid
+        ; block_title = if title <> "" then title else block.Model.block_title }
+    end
   in
   let content =
     reactive (fun ((row_uuid, block) as current) ->
