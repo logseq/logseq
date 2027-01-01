@@ -256,7 +256,7 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
             ~font_weight:600 ~value:username []
         ; Ui_parts.float_prop Lui_protocol.Opacity
             ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
-            (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
+            (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon ~min_width:32
                ~style_class:"ui__button as-ghost"
                ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
                ~on_press:(fun _ ->
@@ -282,7 +282,7 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
               I18n.t
                 (if m then "account/show-email-address"
                  else "account/hide-email-address"))
-            (Ui_components.icon_button ~key:"u-eye" ~variant:`ghost ~size:`icon
+            (Ui_components.icon_button ~key:"u-eye" ~variant:`ghost ~size:`icon ~min_width:32
                ~label:(I18n.t "account/show-email-address")
                ~style_class:"ui__button as-ghost"
                ~icon:
