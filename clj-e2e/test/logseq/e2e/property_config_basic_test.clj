@@ -158,6 +158,41 @@
     (assert/assert-is-visible
      (loc/filter ".choices-list li" :has-text "Choice 15"))))
 
+(defn- checkbox-state-mapping-item
+  []
+  (loc/filter "div[role='menuitem']" :has-text "Checkbox state mapping"))
+
+(deftest built-in-status-checkbox-state-mapping-is-locked-test
+  (b/new-block "status mapping task")
+  (util/input-command "TODO")
+  (util/exit-edit)
+  (w/click (loc/filter ".block-tag" :has-text "Task"))
+  (assert/assert-is-visible
+   (loc/filter ".ls-table-header-cell" :has-text "Status"))
+  (w/click (loc/filter ".ls-table-header-cell" :has-text "Status"))
+  (assert/assert-is-visible ".ls-property-dropdown")
+  (assert/assert-is-visible (checkbox-state-mapping-item))
+  (assert/assert-is-visible
+   (loc/filter (checkbox-state-mapping-item) :has ".inner-wrap.disabled"))
+  (w/click (checkbox-state-mapping-item))
+  (assert/assert-have-count ".ls-property-checkbox-state-mapping" 0)
+  (assert/assert-have-count
+   (loc/filter ".ui__toast-container" :has-text "Built-in private nodes")
+   0))
+
+(deftest user-property-checkbox-state-mapping-stays-editable-test
+  (let [property-name "editable-mapping"]
+    (add-text-property property-name)
+    (open-choices-pane property-name)
+    (add-choice "Todo")
+    (add-choice "Done")
+    (k/esc)
+    (assert/assert-is-visible (checkbox-state-mapping-item))
+    (w/click (checkbox-state-mapping-item))
+    (assert/assert-is-visible ".ls-property-checkbox-state-mapping")
+    (assert/assert-is-visible
+     (loc/filter ".ls-property-checkbox-state-mapping" :has-text "Map unchecked to"))))
+
 (deftest text-property-default-value-can-be-set-from-config-menu-test
   (let [property-name "ui-default-value"
         default-text "shipped default"
