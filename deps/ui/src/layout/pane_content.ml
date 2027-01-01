@@ -130,6 +130,9 @@ let payload_title item payload =
       display_title lookup_title raw
   | L.Plugin ("logseq.handbook", _) -> t "nav/help"
   | L.Plugin _ when payload = Core_plugins.picker -> t "split.search/title"
+  | L.Plugin ("logseq.herdr", Some "machines") -> t "herdr/machines"
+  | L.Plugin ("logseq.herdr", None) -> t "herdr/agents"
+  | L.Plugin ("logseq.herdr", Some _) -> t "herdr/machine"
   | L.Plugin _ when payload = Core_plugins.chats -> t "settings.core-plugins/chats"
   | L.Plugin _ when payload = Core_plugins.cards -> t "settings.features/enable-flashcards"
   | L.Plugin ("logseq.sdk-pane", Some key) ->
@@ -327,6 +330,8 @@ let hosted_pane_content st ~main_content ~frame id =
                     [text ~value:(I18n.t "plugin/pane-unavailable") []]))
             | L.Browser url -> Pane_plugins.view ~frame Browser id url
             | L.Terminal session -> Pane_plugins.view ~frame Terminal id session
+            | L.Plugin ("logseq.herdr", data) ->
+                Pane_plugins.view ~frame Herdr id (Option.value data ~default:"agents")
             | payload when payload = Core_plugins.chats -> Pane_plugins.view ~frame Chats id ""
             | payload when payload = Core_plugins.cards -> Pane_plugins.view ~frame Flashcards id ""
             | _ -> frame None (pane_body st leaf))

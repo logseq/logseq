@@ -803,6 +803,25 @@ let open_in_new_workspace st payload =
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
 
+let open_tool st payload =
+  let layout = Runtime.signal_get st.layout in
+  let active = L.active layout in
+  let find (w:L.workspace) =
+    List.find_opt (fun (leaf:L.leaf) -> leaf.payload = payload)
+      (L.workspace_leaves w) |> Option.map (fun leaf -> w.ws_id, leaf.L.leaf_id) in
+  match List.find_map find (active :: layout.workspaces) with
+  | Some (ws, id) ->
+      change_panes st (fun l ->
+        let l = L.switch_workspace l ws in
+        if Option.is_some (L.find_leaf id (L.active l).root)
+        then L.focus_leaf l id else L.restore_leaf l id);
+      reveal_pane id
+  | None ->
+      if can_split active && Runtime.signal_get st.canvas_width >= 720
+         && L.leaf_count layout < 3
+      then open_split st payload
+      else change_panes st (fun l -> L.open_workspace l payload)
+
 let open_handbook destination =
   match !st_ref with
   | Some st when st.enabled && Option.is_some st.repo ->

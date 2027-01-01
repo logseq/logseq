@@ -1,0 +1,14 @@
+(library
+ (name herdr_core_client)
+ (wrapped false)
+ (modules herdr_client)
+ (modes native)
+ (libraries threads unix yojson))
+
+(library
+ (name core_herdr_native)
+ (wrapped false)
+ (modules herdr_pane)
+ (modes native)
+ (libraries unix yojson herdr_core_client logseq_plugin_api_native)
+ (preprocess (pps lui.ppx)))

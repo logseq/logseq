@@ -1,0 +1,18 @@
+open Herdr_client
+
+let terminal ?parent ?(dies=false) ?(status="working") address =
+  {address; parent; status; dies; title = address; created = "1"}
+
+let () =
+  let remote = Herdr_client.terminal (Yojson.Safe.from_string
+    {|{"address":"box/t2","parent":"t1","created_ms":1,"state":"live","die_with_parent":true,"status":{"state":"blocked"}}|}) in
+  let trees = forest [
+    terminal "t1"; remote; terminal "box/t1";
+    terminal ~parent:"box/t2" "box/t3";
+    terminal ~parent:"missing" "t4"] in
+  match trees with
+  | [first; local; orphan] ->
+      assert (first.item.address = "box/t1" && first.blocked = 1);
+      assert (local.children = [] && orphan.orphan);
+      assert (affected first = ["box/t1"; "box/t2"])
+  | _ -> failwith "Unexpected terminal hierarchy"

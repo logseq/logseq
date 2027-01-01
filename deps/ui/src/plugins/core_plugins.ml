@@ -1,6 +1,6 @@
 (* Built-ins are part of the application. Their graph preferences are
    independent of the switch for third-party plugin runtimes. *)
-type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal | Herdr
 
 type plugin = {
   id : id;
@@ -21,19 +21,23 @@ let catalog =
       description = "settings.core-plugins/chats-desc"; config = "feature/enable-chats?" }
   ; { id = Browser; key = "browser"; label = "settings.core-plugins/browser";
       description = "settings.core-plugins/browser-desc"; config = "feature/enable-browser?" }
+  ; { id = Herdr; key = "herdr"; label = "settings.core-plugins/herdr";
+      description = "settings.core-plugins/herdr-desc"; config = "feature/enable-herdr?" }
   ; { id = Terminal; key = "terminal"; label = "settings.core-plugins/terminal";
       description = "settings.core-plugins/terminal-desc"; config = "feature/enable-terminal?" } ]
 
 let supported = function
   | Layout | Left_sidebar | Flashcards -> true
   | Chats -> Platform.supports_chats ()
-  | Browser | Terminal -> Platform.desktop
+  | Browser | Terminal | Herdr -> Platform.desktop
 
 let available () = List.filter (fun p -> supported p.id) catalog
 
-let enabled id model =
+let rec enabled id model =
   supported id &&
   match id with
+  | Herdr -> enabled Layout model && enabled Terminal model &&
+      Wire.get model.Model.graph_config "feature/enable-herdr?" = Some (Wire.Bool true)
   | Left_sidebar -> Model.sidebar_enabled model
   | Flashcards -> Model.flashcards_enabled model
   | _ ->
@@ -42,10 +46,12 @@ let enabled id model =
 
 let name = function
   | Left_sidebar -> "Left sidebar"
+  | Herdr -> "Herdr Agents Machines"
   | Chats -> "Chats"
   | Flashcards -> "Flashcards" | Browser -> "Browser" | Terminal -> "Terminal" | Layout -> "Layout"
 
 let picker = Layout_model.Plugin ("logseq.split-search", None)
+let herdr = Layout_model.Plugin ("logseq.herdr", None)
 let chats = Layout_model.Plugin ("logseq.chats", None)
 let cards = Layout_model.Plugin ("logseq.flashcards", None)
 
@@ -67,5 +73,6 @@ let terminal_ids layout =
 
 let sdk_pane key = Layout_model.Plugin ("logseq.sdk-pane", Some key)
 let owns_pane = function
+  | Layout_model.Plugin ("logseq.herdr", _) -> true
   | Layout_model.Plugin ("logseq.sdk-pane", Some _) -> true
   | payload -> is_handbook payload || payload = chats || payload = picker || payload = cards || Layout_model.is_tool_payload payload

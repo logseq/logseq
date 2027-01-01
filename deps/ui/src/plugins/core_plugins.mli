@@ -1,4 +1,4 @@
-type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal | Herdr
 type plugin = {
   id : id;
   key : string;
@@ -10,6 +10,7 @@ val available : unit -> plugin list
 val enabled : id -> Model.t -> bool
 val name : id -> string
 val picker : Layout_model.payload
+val herdr : Layout_model.payload
 val chats : Layout_model.payload
 val cards : Layout_model.payload
 val help : Layout_model.payload

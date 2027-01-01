@@ -94,11 +94,13 @@ let shell_command () =
     (* The PTY changes directory but execvp inherits the desktop host's PWD. *)
     Array.of_list (["/usr/bin/env"; "TERM=xterm-256color"; "PWD=" ^ home] @ locale @ [shell; "-l"]), home
 
-let spawn id =
+let spawn ?command id =
   let ghost = Ghostty.create ~cols:initial_cols ~rows:initial_rows in
   let pty =
     try
-      let argv, cwd = shell_command () in
+      let argv, cwd = match command with
+        | None -> shell_command ()
+        | Some argv -> argv, Sys.getenv (if Sys.win32 then "USERPROFILE" else "HOME") in
       Some (Pty.spawn ~argv ~env:(Unix.environment ()) ~cwd
               ~cols:initial_cols ~rows:initial_rows)
     with Failure _ | Not_found -> None
@@ -119,10 +121,12 @@ let spawn id =
     write_ghostty ghost (I18n.t "terminal/start-failed" ^ "\r\n");
   session
 
-let start id =
+let start_with ?command id =
   match Hashtbl.find_opt sessions id with
   | Some _ -> ()
-  | None -> Hashtbl.add sessions id (spawn id)
+  | None -> Hashtbl.add sessions id (spawn ?command id)
+
+let start id = start_with id
 
 let running id =
   Option.exists (fun session -> Option.is_some session.pty) (Hashtbl.find_opt sessions id)
@@ -147,6 +151,13 @@ let close_session session =
   Option.iter (fun pty -> drain session pty ignore) session.pty;
   Option.iter Pty.close session.pty;
   Option.iter Ghostty.close session.ghost
+
+let attach id argv =
+  if not (running id) then begin
+    Option.iter close_session (Hashtbl.find_opt sessions id);
+    Hashtbl.remove sessions id;
+    start_with ~command:argv id
+  end
 
 let reconcile live_ids =
   let live = Hashtbl.create (List.length live_ids) in
