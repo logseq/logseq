@@ -273,7 +273,7 @@ type gesture =
   | Select of Ghostty.point
   | Carry of float * float
   | Expanded
-  | Report of Ghostty.mouse_button * Lui_window.Input.mods
+  | Report of Ghostty.mouse_button
 
 let mouse_button : Lui_window.Input.mouse_button -> Ghostty.mouse_button option = function
   | Left -> Some Left
@@ -287,7 +287,7 @@ let cancel_drag () = gesture := None
 let selection_text store focused =
   Option.bind (session_of_node store focused) Terminal_pane.selection_text
 
-let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
+let handle_input store ~motion_mods ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
   let cell node x y =
     let box : rect = rect_of node in
     let w, h = cell_metrics scale in
@@ -302,17 +302,14 @@ let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
     let pixel p origin = int_of_float (p *. scale -. origin) in
     Terminal_pane.input_mouse session action button mods (pixel x box.x, pixel y box.y)
   in
-  let drag ?released x y =
-    let release = Option.is_some released in
+  let drag ~release mods x y =
     let current = !gesture in
     if release then cancel_drag ();
     match current with
     | Some (node, session, action) when session_of_node store node = Some session ->
         (match action with
-         | Report (button, mods) ->
-             (match released with
-              | Some current_mods -> report node session Release button current_mods x y
-              | None -> report node session Motion button mods x y)
+         | Report button ->
+             report node session (if release then Release else Motion) button mods x y
          | Select start ->
              let last = cell node x y in
              Terminal_pane.select session (if start = last then Clear else Range (start, last))
@@ -326,12 +323,12 @@ let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
   match input with
   | Lui_window.Input.Move (x, y) ->
     pointer_position := (x, y);
-    drag x y
+    drag ~release:false motion_mods x y
   | Lui_window.Input.Button_up (x, y, button, mods) ->
     (match !gesture with
-     | Some (_, _, Report (pressed, _)) when mouse_button button <> Some pressed -> false, []
-     | Some (_, _, Report _) -> drag ~released:mods x y
-     | _ when button = Left -> drag ~released:mods x y
+     | Some (_, _, Report pressed) when mouse_button button <> Some pressed -> false, []
+     | Some (_, _, Report _) -> drag ~release:true mods x y
+     | _ when button = Left -> drag ~release:true mods x y
      | _ -> false, [])
   | Lui_window.Input.Button_down (x, y, button, clicks, mods) ->
     pointer_position := (x, y);
@@ -342,7 +339,7 @@ let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
           | Some session, Some pressed when Terminal_pane.mouse_tracking session ~shift:mods.shift ->
              Terminal_pane.select session Clear;
              report node session Press pressed mods x y;
-             gesture := Some (node, session, Report (pressed, mods))
+             gesture := Some (node, session, Report pressed)
           | Some session, Some Left ->
              let point = cell node x y in
              let action =
