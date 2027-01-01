@@ -471,9 +471,10 @@ let bullet_tooltip (b : Model.block) =
         Some (I18n.t1 "block/created-label" stamp)
     | _ -> None
   in
-  match List.filter_map Fun.id [author; created] |> List.filter (fun s -> String.trim s <> "") with
+  let parts = List.filter_map Fun.id [author; created] in
+  match List.filter (fun s -> String.trim s <> "") parts with
   | [] -> []
-  | parts -> [tooltip ~text:(String.concat " · " parts) ~anchor:`above ~anchor_offset:6. []]
+  | parts -> [tooltip ~text:(String.concat {js| · |js} parts) ~anchor:`above ~anchor_offset:6. []]
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
