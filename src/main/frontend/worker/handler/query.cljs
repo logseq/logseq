@@ -14,12 +14,13 @@
             [logseq.db.common.initial-data :as common-initial-data]
             [logseq.db.frontend.datalog :as datalog-util]
             [logseq.db.frontend.inputs :as db-inputs]
+            [logseq.db.frontend.query-lookup :as query-lookup]
             [logseq.db.frontend.rules :as rules]))
 
 (def-thread-api :thread-api/q
   [repo inputs]
   (when-let [conn (worker-state/get-datascript-conn repo)]
-    (apply d/q (first inputs) @conn (rest inputs))))
+    (apply query-lookup/q (first inputs) @conn (rest inputs))))
 
 (def-thread-api :thread-api/query-dsl-query
   [repo query-string opts]
@@ -274,7 +275,7 @@
                            [before after] (split-at rules-index input-args)]
                        (into (conj (vec before) rules-input) after))
                      input-args)]
-    (apply d/q resolved-query query-args)))
+    (apply query-lookup/q resolved-query query-args)))
 
 (defn- require-query-context!
   [context]
