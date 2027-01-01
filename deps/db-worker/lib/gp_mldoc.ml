@@ -97,7 +97,10 @@ let remove_indentation_spaces ?(preserve_cr = false) (s : string) (level : int) 
     List.map
       (fun line ->
         if Unicode.trim (Common_util.safe_subs line 0 ~end_:level ()) = "" then
-          Common_util.safe_subs line level ()
+          let trimmed = Common_util.safe_subs line level () in
+          if preserve_cr && trimmed = "" && Common_util.str_ends_with line "\r"
+          then "\r"
+          else trimmed
         else Common_util.str_triml line)
       rest
   in

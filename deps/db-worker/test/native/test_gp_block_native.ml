@@ -477,7 +477,21 @@ let test_markdown_input_blocks () =
     ; ( "**" ^ reference ^ "** and " ^ reference ^ " code `" ^ reference ^ "`"
       , "**" ^ link ^ "** and " ^ link ^ " code `" ^ reference ^ "`" )
     ; ( "ex\r\n  ```\r\n  code\r\n  ```\r\n  see " ^ reference
-      , "ex\r\n```\r\ncode\r\n```\r\nsee " ^ link ) ]
+      , "ex\r\n```\r\ncode\r\n```\r\nsee " ^ link ) ];
+  List.iter
+    (fun (input, expected) ->
+      check
+        ("markdown crlf blank line title " ^ String.escaped input)
+        (title (first input) = Some (Wire.String expected)))
+    [
+      ("- A\r\n  line1\r\n\r\n  line2", "A\r\nline1\r\n\r\nline2");
+      ( "- A\r\n  ```\r\n  one\r\n\r\n  two\r\n  ```\r\n- B",
+        "A\r\n```\r\none\r\n\r\ntwo\r\n```" );
+      ( "- A\r\n  ```\r\n  one\r\n \r\n  two\r\n  ```\r\n- B",
+        "A\r\n```\r\none\r\n\r\ntwo\r\n```" );
+      ( "- A\r\n  line1\n\n  line2\r\n\r\n  tail",
+        "A\r\nline1\n\nline2\r\n\r\ntail" );
+    ]
 
 let cases =
   [ Alcotest.test_case "markdown-input-blocks" `Quick test_markdown_input_blocks
