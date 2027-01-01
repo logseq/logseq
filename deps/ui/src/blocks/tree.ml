@@ -461,6 +461,20 @@ let private_tag_ident (ident : string) : bool =
       "logseq.class/Asset"; "logseq.class/Journal";
       "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
 
+let bullet_tooltip (b : Model.block) =
+  let author = Option.bind b.block_created_by (fun a -> a.author_name) in
+  let created = match b.block_created_at with
+    | Some ms when ms > 0. ->
+        let f = Dates.fields ms in
+        let stamp = Printf.sprintf "%04d-%02d-%02d %02d:%02d"
+          f.year f.month f.day f.hours f.minutes in
+        Some (I18n.t1 "block/created-label" stamp)
+    | _ -> None
+  in
+  match List.filter_map Fun.id [author; created] |> List.filter (fun s -> String.trim s <> "") with
+  | [] -> []
+  | parts -> [tooltip ~text:(String.concat " · " parts) ~anchor:`above ~anchor_offset:6. []]
+
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
@@ -696,7 +710,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                              while remaining available to AppKit. *)
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing empty_bullet)
-                   (if order_list then
+                   ((if order_list then
                       order_elements ~library ~marker_width ~wide_order_gutter uuid b
                     else [ (match node_icon ~library b with
                       | Some icon -> icon_el uuid icon
@@ -761,7 +775,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                                        bullet_el)
                                  threading
                            | _ -> bullet_el))
-                ])))
+                ]) @ bullet_tooltip b)))
   in
   let visible_bullet =
     if not (Ui_services.env_native_block_controls ()) then bullet_control
