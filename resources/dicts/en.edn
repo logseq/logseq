@@ -238,7 +238,7 @@
 
  :agent-access/access "Agent access"
  :agent-access/access-note "Choose a pane. This permission stays in this window and expires when the graph closes."
- :agent-access/app-read "See which panes are open"
+ :agent-access/app-read "See open panes and basic app details"
  :agent-access/approve "Apply changes"
  :agent-access/before "Current text"
  :agent-access/chat-access "Share with ChatGPT"

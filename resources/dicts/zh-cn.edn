@@ -235,7 +235,7 @@
 
  :agent-access/access "智能体访问"
  :agent-access/access-note "选择窗格。授权仅在当前窗口生效，关闭图谱后失效。"
- :agent-access/app-read "查看已打开的窗格"
+ :agent-access/app-read "查看已打开的窗格和基本应用信息"
  :agent-access/approve "应用改动"
  :agent-access/before "原文"
  :agent-access/chat-access "与 ChatGPT 共享"
