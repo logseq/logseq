@@ -2628,13 +2628,18 @@ let add_row_footer inst : t =
     (* The positioned strip occupies the shared table body's reserved space. *)
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.inset_left 0.
+      ; Ui_components.Prop.inset_left 8.
       ; Ui_components.Prop.inset_right 0.
       ; Ui_components.Prop.inset_bottom 8.
       ; Ui_components.Prop.padding_bottom 5
       ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
       (row ~cross:`center ~padding_horizontal:8 ~padding_vertical:4
-         [add_row_control inst])
+         [ Ui_components.with_props
+             [ Ui_components.Prop.position `sticky
+             ; Ui_components.Prop.inset_left 8.
+             ; Ui_components.Prop.z_index 8
+             ; Ui_components.Prop.background Ui_theme.Semantic.surface_canvas ]
+             (add_row_control inst) ])
   else spacer ~key:"no-footer" []
 
 (* cljs: shui/table > .ls-table-rows.content.overflow-x-auto
