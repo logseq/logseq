@@ -99,7 +99,7 @@ let page_title_column () : V.column =
 let tags_column () : V.column =
   builtin_column "block/tags" (I.t "property.built-in/tags") "node" ~many:true ()
 
-let add_property_width = 160
+let add_property_width = 32
 let handle_width = 10
 
 (* cljs get-column-size defaults *)
@@ -540,6 +540,7 @@ let block_title_cell inst item (c : V.column) : t =
     let block = Decode.block_of_wire blk in
     (* Use the displayed caption for the initial caret position. *)
     let title = caption current in
+    V.update inst V.table_clear_selection;
     Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
       { block with Model.block_uuid = Some row_uuid
       ; block_title = if title <> "" then title else block.Model.block_title }
@@ -1153,6 +1154,7 @@ let header_controls inst (c : V.column) ~dragged ~menu : t =
   let ascending s = Option.exists (fun x -> x.V.s_asc) (sort s) in
   row ~grow:1. ~min_width:0 ~cross:`center
     [ Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:c.c_name
+        ~tooltip:c.c_name
         ~foreground:"var(--lx-gray-12, var(--ls-secondary-text-color))"
         ~main:`start ~height:32 ~padding_horizontal:8 ~gap:5 ~grow:1. ~min_width:0
         ~on_press:(fun () -> if not (dragged ()) then menu ())
@@ -2507,10 +2509,11 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
                  (Option.value group_key ~default:"")
              in
              let add_property_button =
-               Ui_components.button ~variant:`ghost ~size:`sm
+               Ui_components.icon_button ~variant:`ghost ~size:`icon
                  ~accessibility_identifier:anchor_id
-                 ~icon:(`app "plus") ~text:(I.t "view/new-property")
-                 ~grow:1. ~main:`start ~height:32 ~padding_horizontal:8
+                 ~icon:(`app "plus") ~label:(I.t "view/new-property")
+                 ~tooltip:(I.t "view/new-property")
+                 ~height:32 ~padding:0
                  ~on_press:(fun _ ->
                    with_tag_owner inst
                      ~alive:(fun () -> Ui_effect.alive scope)

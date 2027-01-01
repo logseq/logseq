@@ -433,6 +433,35 @@ let test_all_pages_title_sort () =
   str_list_eq' "title sort" (result_titles (db_of conn) result)
     [ "alpha"; "beta"; "gamma" ]
 
+let test_all_pages_title_sort_case_insensitive () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        (List.map
+           (fun (t, ts) ->
+              { page =
+                  { default_page with
+                    pg_title = Some t
+                  ; pg_extra = [ "block/updated-at", Int64 ts ] }
+              ; blocks = [] })
+           [ ("charlie", 1); ("Delta", 2); ("alpha", 3); ("Bravo", 4) ])
+      ()
+  in
+  let view_id = create_view_id conn "all-pages" in
+  let db = db_of conn in
+  let sort_opts extra =
+    opts
+      ([ "view-feature-type", kw "all-pages"
+       ; "sorting", sorting [ ("block/title", true) ] ]
+       @ extra)
+  in
+  let full = Db_view.get_view_data db (Some view_id) (sort_opts []) in
+  let window = Db_view.get_view_data db (Some view_id) (sort_opts [ "row-limit", Wire.Int 3 ]) in
+  str_list_eq' "full title sort folds case" (result_titles db full)
+    [ "alpha"; "Bravo"; "charlie"; "Delta" ];
+  str_list_eq' "window title sort folds case" (result_titles db window)
+    [ "alpha"; "Bravo"; "charlie" ]
+
 let test_all_pages_row_limit_keeps_full_count () =
   let conn =
     create_conn_with_blocks
@@ -2650,6 +2679,8 @@ let () =
             `Quick test_small_class_window_no_unrelated_scan
         ; Alcotest.test_case "get-view-data-all-pages-title-sort-test" `Quick
             test_all_pages_title_sort
+        ; Alcotest.test_case "get-view-data-all-pages-title-sort-case-insensitive-test" `Quick
+            test_all_pages_title_sort_case_insensitive
         ; Alcotest.test_case
             "get-view-data-all-pages-row-limit-keeps-full-count-test" `Quick
             test_all_pages_row_limit_keeps_full_count
