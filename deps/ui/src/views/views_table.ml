@@ -1661,7 +1661,9 @@ let delete_selected inst s current () =
              V.update inst V.table_clear_selection;
              refresh inst
          | _ -> ());
-        Js.Promise.resolve ()) |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+        Js.Promise.resolve ()) |> Js.Promise.catch (fun _ ->
+          if current () then Toast.error (I.t "view/error");
+          Js.Promise.resolve ()))
       end
     end in
     if s.V.asset_class then
