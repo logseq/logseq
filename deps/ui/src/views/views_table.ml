@@ -843,6 +843,12 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let label = file_label ~row_uuid ~ext blk in
   let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
   let activate () = open_file ~shift:false ~new_window:false blk in
+  let blk =
+    match blk with
+    | W.Map kvs when W.map_get_uuid blk "block/uuid" = None ->
+        W.Map ((W.kw "block/uuid", W.Uuid row_uuid) :: kvs)
+    | _ -> blk
+  in
   Lui_elements.scoped (fun ctx ->
     if not (Asset_dom.is_image ext) then begin
       Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
