@@ -607,7 +607,7 @@
       :else
       ;; only value-ref-property types should call this
       (when-let [v' (if (and number-property? (string? v))
-                      (parse-double v)
+                      (fail-parse-double v) ; non-number text is refused, not turned into nil
                       v)]
         (find-or-create-property-value conn property-id v' block-id)))))
 
@@ -764,6 +764,8 @@
 (defn- validate-batch-set-property
   [conn block-eids property-id v]
   (outliner-validate/disallow-editing-private-built-in-nodes (mapv #(d/entity @conn %) block-eids))
+  (when (some? v)
+    (outliner-validate/disallow-task-properties-on-built-in-nodes (mapv #(d/entity @conn %) block-eids) property-id))
   (when (= property-id :block/tags)
     (let [replacing? (and (coll? v) (not (single-entity-ref? v)))]
       (when replacing?
@@ -1038,6 +1040,8 @@
 
                 :else
                 v)]
+       (when (some? v')
+         (outliner-validate/disallow-task-properties-on-built-in-nodes [block] property-id))
        (if (nil? v')
          (remove-block-property! conn block-eid property-id)
          (do
