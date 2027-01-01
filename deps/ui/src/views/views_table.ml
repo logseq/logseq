@@ -1662,7 +1662,8 @@ let expand_pdf_selection (s : V.vstate) uuids =
   else
     let seen = Hashtbl.create (List.length uuids) in
     List.concat_map
-      (fun uuid -> uuid :: pdf_row_children s uuid)
+      (fun uuid ->
+         uuid :: pdf_row_children s uuid)
       uuids
     |> List.filter (fun uuid ->
          if Hashtbl.mem seen uuid then false
@@ -1744,7 +1745,7 @@ let with_full_selection ?(include_parents = false) inst ~scope action =
   end
 
 let page_row_uuids (s : V.vstate) =
-  List.filter (fun uuid -> is_page_row (Hashtbl.find s.V.blocks uuid)) (selected_row_uuids s)
+  List.filter (fun uuid -> is_page_row (Hashtbl.find s.V.blocks uuid)) (action_row_uuids s)
 
 let delete_selected inst s current () =
   let prepare owner =
