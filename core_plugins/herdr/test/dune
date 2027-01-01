@@ -1,0 +1,4 @@
+(test
+ (name herdr_test)
+ (modules herdr_test)
+ (libraries herdr_core_client yojson))
