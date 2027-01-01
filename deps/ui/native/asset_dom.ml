@@ -1533,21 +1533,21 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when ext <> "" ->
       let file = uuid ^ "." ^ ext in
-      let source = match block.Model.block_asset_url with
+      let source () = match block.Model.block_asset_url with
         | Some url when url <> "" -> url
         | _ -> asset_source file in
       let content =
         if is_image ext then
           let thumbnail = Lui_elements.row ~width ~height ~style_class:"asset-container"
             [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-               (Lui_elements.image ~url:source ~alt:"" ~width ~height ~loading:`lazy_ [])] in
+               (Lui_elements.image ~url:(source ()) ~alt:"" ~width ~height ~loading:`lazy_ [])] in
           if not preview_image then thumbnail else
           Ui_parts.pressable
             ~on_press:(fun _ ->
-              show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
+              show_image_lightbox ~sources:[|source ()|] ~start:0 ~alt:block.Model.block_title)
             thumbnail
         else if audio_extension ext || video_extension ext then
-          let source = media_playback_source source in
+          let source = media_playback_source (source ()) in
           let audio_webm =
             ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
             && Platform.is_mac ()
@@ -1578,7 +1578,7 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
                 [])
           else with_asset_file uuid block
             ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
-            (truncate (file_link ~gallery:true ~source ~label block))
+            (truncate (file_link ~gallery:true ~source:(source ()) ~label block))
       in
       if is_image ext then content
       else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
