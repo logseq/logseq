@@ -69,6 +69,13 @@ val flag_invisible : int
 val flag_strikethrough : int
 val flag_overline : int
 
+type mouse_action = Press | Release | Motion
+type mouse_button = Left | Middle | Right
+
+external mouse_tracking : t -> shift:bool -> bool = "logseq_ghostty_mouse_tracking"
+external mouse : t -> mouse_action -> mouse_button -> Lui_window.Input.mods -> int * int -> string
+  = "logseq_ghostty_mouse"
+
 type point = int * int
 type selection = Clear | All | Word of point | Line of point | Range of point * point
 

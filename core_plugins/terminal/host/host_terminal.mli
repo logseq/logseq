@@ -11,6 +11,7 @@ val selection_text : Lui_store.t -> int -> string option
 
 val handle_input :
   Lui_store.t ->
+  motion_mods:Lui_window.Input.mods ->
   scale:float ->
   rect_of:(int -> Lui_scene.rect) ->
   hit_path:(x:float -> y:float -> int list) ->

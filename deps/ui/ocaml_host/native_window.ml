@@ -85,7 +85,14 @@ let scroll_tiles state id ~width ~height ~rows ~dy =
         copy y
   end
 
-external software_present : int -> unit = "logseq_native_software_present"
+(* Immutable premultiplied BGRA snapshots, placed in drawable pixels. *)
+type overlay = {
+  key : int; width : int; height : int; pixels : bytes;
+  x : float; y : float; w : float; h : float;
+  anchor_x : float; anchor_y : float; angle : float; opacity : float;
+}
+external present_layers : int -> overlay array -> unit = "logseq_native_software_present"
+let software_present ?(overlays = [||]) id = present_layers id overlays
 external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
 external software_hit : int -> bool = "logseq_native_software_hit"

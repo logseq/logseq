@@ -51,6 +51,22 @@ let () =
     assert (Ghostty.mode term 2004);
     Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;
     assert ((frame ()).cols = 40);
+    (* A TUI opts into button tracking and SGR coordinates, then returns
+       control to the shell. Positions are pane-local pixels. *)
+    write "\027[?1002h\027[?1006h";
+    assert (Ghostty.mouse_tracking term ~shift:false);
+    assert (not (Ghostty.mouse_tracking term ~shift:true));
+    let mouse action x = Ghostty.mouse term action Left Lui_window.Input.mods_none (x, 35) in
+    assert (mouse Press 9 = "\027[<0;2;3M");
+    assert (mouse Motion 17 = "\027[<32;3;3M");
+    assert (mouse Release 17 = "\027[<0;3;3m");
+    for _ = 1 to 8 do write "\r\nline" done;
+    Ghostty.scroll_delta term (-2);
+    assert (not (Ghostty.mouse_tracking term ~shift:false));
+    Ghostty.scroll_bottom term;
+    assert (Ghostty.mouse_tracking term ~shift:false);
+    write "\027[?1002l\027[?1006l";
+    assert (not (Ghostty.mouse_tracking term ~shift:false));
     List.iter (fun line ->
       for _ = 1 to 10 do write ("\r\n" ^ line) done;
       Ghostty.scroll_delta term (-2);

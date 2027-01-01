@@ -5,7 +5,7 @@ describes the authority and storage boundaries. Start with a disposable graph an
 
 ## Grant access
 
-In Chats, sign in and choose **Agent access** below the composer. Pick the pane
+In Chats, sign in and choose **ChatGPT permissions** below the composer. Pick the pane
 containing your notes, then select the permissions you want. The default lifetime
 is one message including its tool calls. Shared results go to ChatGPT. The paperclip
 is a separate explicit attachment. Leaving Chats or closing the graph ends access.
