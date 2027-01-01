@@ -414,6 +414,11 @@ let build_request_action app request config =
            (fun action -> Cli_action.Completion action)
            (Completion.build ~registry:app.registry config request.globals
               parsed))
+  | Cli_request.Example parsed ->
+      Cli_effect.pure
+        (Error.map
+           (fun action -> Cli_action.Example action)
+           (Example.build ~registry:app.registry config request.globals parsed))
   | _ -> Cli_action.build config request
 
 let build_action : type marker.

@@ -7324,6 +7324,28 @@ let () =
       expect_named_contains "matched command" result##stdout "upsert block";
       expect_named_contains "message" result##stdout "Found");
 
+  test "CLI parity example selectors use registry examples through cli wiring"
+    (fun () ->
+      let batch = run_cli_lifecycle [| "example"; "upsert"; "batch" |] in
+      expect_int "example upsert batch exit" 0 batch.exit_code;
+      let batch_stdout = stdout_text "example upsert batch stdout" batch in
+      expect_named_contains "example upsert batch selector" batch_stdout
+        "Selector: upsert batch";
+      expect_named_contains "example upsert batch example" batch_stdout
+        "logseq upsert batch --graph my-graph --file ops.json";
+      let json =
+        run_cli_lifecycle [| "--output"; "json"; "example"; "upsert"; "batch" |]
+      in
+      expect_int "example upsert batch json exit" 0 json.exit_code;
+      expect_named_contains "example upsert batch json matched command"
+        (stdout_text "example upsert batch json stdout" json)
+        "\"matched-commands\":[\"upsert batch\"]";
+      let page = run_cli_lifecycle [| "example"; "upsert"; "page" |] in
+      expect_int "example upsert page exit" 0 page.exit_code;
+      expect_named_contains "example upsert page id rename"
+        (stdout_text "example upsert page stdout" page)
+        "logseq upsert page --graph my-graph --id 999 --rename \"New Home\"");
+
   with_unicode test "CLI parity show validation rejects ambiguous targets" (fun suffix ->
       expect_error_code "show id uuid" "invalid-options"
         (Show.validate_parsed
