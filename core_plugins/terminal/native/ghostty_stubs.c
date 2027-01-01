@@ -11,6 +11,8 @@
 
 typedef struct {
   GhosttyTerminal terminal;
+  GhosttyMouseEncoder mouse_encoder;
+  GhosttyMouseEvent mouse_event;
   GhosttyColorScheme scheme;
   GhosttyRenderState render;
   GhosttyRenderStateRowIterator row_iterator;
@@ -111,6 +113,17 @@ static LsqGhostty *lsq_session(value handle) {
   return (LsqGhostty *)(intnat)Nativeint_val(handle);
 }
 
+static void lsq_free_session(LsqGhostty *session) {
+  if (session->cells != NULL) ghostty_render_state_row_cells_free(session->cells);
+  if (session->row_iterator != NULL) ghostty_render_state_row_iterator_free(session->row_iterator);
+  if (session->render != NULL) ghostty_render_state_free(session->render);
+  if (session->mouse_event != NULL) ghostty_mouse_event_free(session->mouse_event);
+  if (session->mouse_encoder != NULL) ghostty_mouse_encoder_free(session->mouse_encoder);
+  if (session->terminal != NULL) ghostty_terminal_free(session->terminal);
+  free(session->replies);
+  free(session);
+}
+
 CAMLprim value logseq_ghostty_create(value vcols, value vrows) {
   CAMLparam2(vcols, vrows);
   CAMLlocal1(result);
@@ -125,20 +138,20 @@ CAMLprim value logseq_ghostty_create(value vcols, value vrows) {
   session->cell_height = 16;
 
   if (ghostty_terminal_new(NULL, &session->terminal, session->cols, session->rows) != GHOSTTY_SUCCESS ||
+      ghostty_mouse_encoder_new(NULL, &session->mouse_encoder) != GHOSTTY_SUCCESS ||
+      ghostty_mouse_event_new(NULL, &session->mouse_event) != GHOSTTY_SUCCESS ||
       ghostty_render_state_new(NULL, &session->render) != GHOSTTY_SUCCESS ||
       ghostty_render_state_row_iterator_new(NULL, &session->row_iterator) != GHOSTTY_SUCCESS ||
       ghostty_render_state_row_cells_new(NULL, &session->cells) != GHOSTTY_SUCCESS) {
-    if (session->cells != NULL) ghostty_render_state_row_cells_free(session->cells);
-    if (session->row_iterator != NULL) ghostty_render_state_row_iterator_free(session->row_iterator);
-    if (session->render != NULL) ghostty_render_state_free(session->render);
-    if (session->terminal != NULL) ghostty_terminal_free(session->terminal);
-    free(session);
+    lsq_free_session(session);
     result = caml_copy_nativeint(0);
     CAMLreturn(result);
   }
 
   GhosttyTerminalModeConfig graphemes = { .mode = GHOSTTY_MODE_GRAPHEME_CLUSTER, .value = true };
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
+  ghostty_mouse_encoder_set(session->mouse_encoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                            &(bool){true});
   bool blink = true;
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink);
   size_t scrollback_lines = 10000;
@@ -179,14 +192,7 @@ CAMLprim value logseq_ghostty_theme(value handle, value dark, value fg, value bg
 CAMLprim value logseq_ghostty_close(value handle) {
   CAMLparam1(handle);
   LsqGhostty *session = lsq_session(handle);
-  if (session != NULL) {
-    if (session->cells != NULL) ghostty_render_state_row_cells_free(session->cells);
-    if (session->row_iterator != NULL) ghostty_render_state_row_iterator_free(session->row_iterator);
-    if (session->render != NULL) ghostty_render_state_free(session->render);
-    if (session->terminal != NULL) ghostty_terminal_free(session->terminal);
-    free(session->replies);
-    free(session);
-  }
+  if (session != NULL) lsq_free_session(session);
   CAMLreturn(Val_unit);
 }
 
@@ -317,6 +323,58 @@ CAMLprim value logseq_ghostty_selection_text(value handle) {
   text = caml_alloc_initialized_string(len, (const char *)data);
   ghostty_free(NULL, data, len);
   CAMLreturn(caml_alloc_some(text));
+}
+
+CAMLprim value logseq_ghostty_mouse_tracking(value handle, value shift) {
+  GhosttyTerminal terminal = lsq_session(handle)->terminal;
+  bool tracking = false, capture_shift = false;
+  ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+  if (tracking && Bool_val(shift)) {
+    ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE, &capture_shift);
+    return Val_bool(capture_shift);
+  }
+  return Val_bool(tracking);
+}
+
+CAMLprim value logseq_ghostty_mouse(value handle, value action, value button,
+                                   value mods, value position) {
+  CAMLparam5(handle, action, button, mods, position);
+  LsqGhostty *session = lsq_session(handle);
+  GhosttyMouseEncoder encoder = session->mouse_encoder;
+  GhosttyMouseEvent event = session->mouse_event;
+  GhosttyMouseEncoderSize size = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+  size.cell_width = session->cell_width;
+  size.cell_height = session->cell_height;
+  size.screen_width = session->cols * size.cell_width;
+  size.screen_height = session->rows * size.cell_height;
+  ghostty_mouse_encoder_set_from_terminal(encoder, session->terminal);
+  ghostty_mouse_encoder_set(encoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+
+  // Ghostty.mouse_action, Ghostty.mouse_button and Lui_window.Input.mods.
+  static const GhosttyMouseAction actions[] = {
+    GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_ACTION_MOTION
+  };
+  static const GhosttyMouseButton buttons[] = {
+    GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_MIDDLE, GHOSTTY_MOUSE_BUTTON_RIGHT
+  };
+  GhosttyMouseAction kind = actions[Int_val(action)];
+  bool held = kind != GHOSTTY_MOUSE_ACTION_RELEASE;
+  ghostty_mouse_encoder_set(encoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &held);
+  ghostty_mouse_event_set_action(event, kind);
+  ghostty_mouse_event_set_button(event, buttons[Int_val(button)]);
+  ghostty_mouse_event_set_mods(event,
+      (Bool_val(Field(mods, 0)) ? GHOSTTY_MODS_CTRL : 0) |
+      (Bool_val(Field(mods, 1)) ? GHOSTTY_MODS_SHIFT : 0) |
+      (Bool_val(Field(mods, 2)) ? GHOSTTY_MODS_ALT : 0) |
+      (Bool_val(Field(mods, 3)) ? GHOSTTY_MODS_SUPER : 0));
+  ghostty_mouse_event_set_position(event, (GhosttyMousePosition){
+      .x = Int_val(Field(position, 0)), .y = Int_val(Field(position, 1)) });
+
+  uint8_t buf[128];
+  size_t len = 0;
+  if (ghostty_mouse_encoder_encode(encoder, event, buf, sizeof(buf), &len) != GHOSTTY_SUCCESS)
+    len = 0;
+  CAMLreturn(caml_alloc_initialized_string(len, (const char *)buf));
 }
 
 CAMLprim value logseq_ghostty_mode(value handle, value vmode) {

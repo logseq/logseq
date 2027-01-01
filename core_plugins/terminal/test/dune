@@ -9,7 +9,7 @@
 (test
  (name ghostty_test)
  (modules ghostty_test)
- (libraries unicode_samples core_terminal_native))
+ (libraries unicode_samples core_terminal_native lui.window))
 
 (test
  (name terminal_pty_test)
