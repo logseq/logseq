@@ -840,23 +840,15 @@ let file_label ~row_uuid ~ext blk =
 
 let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
-  if Asset_dom.is_image ext then
+  let label = file_label ~row_uuid ~ext blk in
+  let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
+  let activate () = open_file ~shift:false ~new_window:false blk in
+  Lui_elements.scoped (fun ctx ->
+    Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
+    Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
     reactive ~equal:(fun a b -> column_width a c = column_width b c)
       (fun s -> Asset_dom.gallery_cover ~width:(max 1 (column_width s c - 1)) ~height:30 blk)
-      (sig_of inst)
-  else
-    let label = file_label ~row_uuid ~ext blk in
-    let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
-    let activate () = open_file ~shift:false ~new_window:false blk in
-    Lui_elements.scoped (fun ctx ->
-      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
-      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
-      inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-        ~foreground:Ui_theme.Semantic.text_link
-        ~on_press_detail:(fun detail ->
-          if detail.button = 0 then
-            let modifier = if Ui_services.env_is_mac () then 4 else 1 in
-            open_file ~shift:(detail.modifiers land 2 <> 0) ~new_window:(detail.modifiers land modifier <> 0) blk) []])
+      (sig_of inst))
 
 let refresh_cell inst row_uuid =
   let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in
