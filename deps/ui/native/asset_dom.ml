@@ -1508,10 +1508,10 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       Lui_elements.text ~value:label ?white_space []
   | _ ->
       let foreground = "var(--lx-accent-11, var(--ls-link-text-color))" in
-      let on_press () = Platform.open_url source in
+      let on_press () = Platform.open_url (source ()) in
       Ui_components.with_props Render_inline.reference_hover @@
       if gallery then Lui_elements.text ~value:label ?white_space ~foreground ~on_press []
-      else Lui_elements.link ~url:source ~style_class:"asset-container"
+      else Lui_elements.link ~url:(source ()) ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
 let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
@@ -1578,7 +1578,7 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
                 [])
           else with_asset_file uuid block
             ~pending:(fun _ _ -> truncate (Lui_elements.text ~value:label ~white_space:`nowrap []))
-            (truncate (file_link ~gallery:true ~source:(source ()) ~label block))
+            (truncate (file_link ~gallery:true ~source ~label block))
       in
       if is_image ext then content
       else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
@@ -1909,7 +1909,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            media_player ~uuid ~source ~label ~is_video ~audio_webm b
          else
            let label = Views_wire.asset_file_label ~title:b.block_title ~uuid ~ext in
-           file_link ~source ~label b) ]))
+           file_link ~source:(fun () -> source) ~label b) ]))
 
 let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
   let pending ext file =
