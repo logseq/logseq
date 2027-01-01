@@ -139,7 +139,8 @@ let scan_orphans () =
     |> List.filter_map (fun entry ->
          let filename = basename entry.Asset_store.af_name in
          let ext = ext_of filename in
-         if ext = "" || Sset.mem filename referenced then None
+         if ext = "" || String.contains entry.Asset_store.af_name '/'
+            || Sset.mem filename referenced then None
          else
            Some
              { path = entry.Asset_store.af_name
