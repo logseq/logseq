@@ -219,3 +219,84 @@
     (is (= lit derived))
     (is (contains? names "name0"))
     (is (contains? names "n1"))))
+
+(defn- raw=rewritten
+  [db query]
+  (is (= (d/q query db) (query-lookup/q query db))
+      (str "rewritten query matches DataScript for " query)))
+
+(deftest rewrite-preserves-datascript-pattern-semantics)
+  (testing "ref ident values still resolve"
+    (let [conn (d/create-conn {:name {}
+                               :tag {:db/valueType :db.type/ref
+                                     :db/cardinality :db.cardinality/many}})
+          _ (d/transact! conn [{:db/id -1 :db/ident :Task}
+                               {:db/id 1 :name "do it" :tag -1}
+                               {:db/id 2 :name "plain"}])
+          db @conn
+          q '[:find ?name
+              :where
+              [?b :name ?name]
+              [?b :tag :Task]]]
+      (raw=rewritten db q)
+      (is (= #{["do it"]} (query-lookup/q q db)))))
+
+  (testing "repeated vars unify instead of rebinding"
+    (let [conn (d/create-conn {:name {}
+                               :page {:db/valueType :db.type/ref}
+                               :parent {:db/valueType :db.type/ref}})
+          _ (d/transact! conn [{:db/id 1 :name "page"}
+                               {:db/id 2 :name "top" :page 1 :parent 1}
+                               {:db/id 3 :name "nested" :page 1 :parent 2}])
+          db @conn
+          q '[:find ?name
+              :where
+              [?b :page ?page]
+              [?b :parent ?page]
+              [?b :name ?name]]]
+      (raw=rewritten db q)
+      (is (= #{["top"]} (query-lookup/q q db))
+          "nested blocks whose parent is not the page are excluded")))
+
+  (testing "or-join can bind its own entity var"
+    (let [conn (d/create-conn {:name {}})
+          _ (d/transact! conn [{:db/id 1 :name "First"}
+                               {:db/id 2 :name "Second"}
+                               {:db/id 3 :name "Other"}])
+          db @conn
+          q '[:find ?b ?name
+              :where
+              (or-join [?b]
+                       [?b :name "First"]
+                       [?b :name "Second"])
+              [?b :name ?name]]]
+      (raw=rewritten db q)
+      (is (= #{[1 "First"] [2 "Second"]} (query-lookup/q q db)))))
+
+  (testing "already-bound value unifies with bound-attr lookup"
+    (let [db (make-db 6 0)
+          q '[:find ?n ?nm
+              :where
+              [?n :tag :node]
+              [?n :name ?nm]
+              [?p :db/ident :label]
+              [?p :db/ident ?a]
+              (or-join [?n ?nm ?a]
+                       [?n ?a ?nm])]]
+      (raw=rewritten db q)
+      (is (empty? (query-lookup/q q db))
+          "label values do not overwrite the outer name binding")))
+
+  (testing "DB graph tag ident on a bound entity"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "P"}
+                   :blocks [{:block/title "do it" :build/tags [:logseq.class/Task]}
+                            {:block/title "plain"}]}]})
+          db @conn
+          q '[:find ?title
+              :where
+              [?b :block/title ?title]
+              [?b :block/tags :logseq.class/Task]]]
+      (raw=rewritten db q)
+      (is (contains? (into #{} (map first) (query-lookup/q q db)) "do it")))))

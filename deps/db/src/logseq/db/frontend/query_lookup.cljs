@@ -32,21 +32,44 @@
   [out]
   [out '...])
 
+(defn- entity-id
+  [db e]
+  (when (some? e)
+    (if (number? e) e (:db/id (d/entity db e)))))
+
+(defn- lookup-ref?
+  [v]
+  (and (sequential? v) (= 2 (count v))))
+
+(defn- resolve-v
+  "Match DataScript pattern lookup: resolve idents and lookup refs on ref attrs."
+  [db a v]
+  (if (and (keyword? a)
+           (= :db.type/ref (get-in (:schema db) [a :db/valueType]))
+           (or (keyword? v) (lookup-ref? v)))
+    (or (:db/id (d/entity db v)) v)
+    v))
+
+(defn- datom-vs
+  [datoms]
+  (when (seq datoms)
+    (mapv :v datoms)))
+
 (defn bound-eav-lookup
   "Return values for bound entity `e` and optional attr `a`.
-  With `a`, returns `[v ...]`. Without `a`, returns `[[a v] ...]`."
+  With `a`, returns `[v ...]`. With `a` and `v`, returns matching values after
+  resolving idents on ref attributes. Without `a`, returns `[[a v] ...]`."
   ([db e]
-   (bound-eav-lookup db e nil))
+   (when-let [eid (entity-id db e)]
+     (let [datoms (d/datoms db :eavt eid)]
+       (when (seq datoms)
+         (mapv (fn [datom] [(:a datom) (:v datom)]) datoms)))))
   ([db e a]
-   (when (some? e)
-     (when-let [eid (if (number? e) e (:db/id (d/entity db e)))]
-       (let [datoms (if (some? a)
-                      (d/datoms db :eavt eid a)
-                      (d/datoms db :eavt eid))]
-         (when (seq datoms)
-           (if (some? a)
-             (mapv :v datoms)
-             (mapv (fn [datom] [(:a datom) (:v datom)]) datoms))))))))
+   (when-let [eid (entity-id db e)]
+     (datom-vs (d/datoms db :eavt eid a))))
+  ([db e a v]
+   (when-let [eid (entity-id db e)]
+     (datom-vs (d/datoms db :eavt eid a (resolve-v db a v))))))
 
 (defn- with-lookup-var
   [vars]
@@ -75,28 +98,35 @@
      :v (nth parts 2 nil)
      :n (count parts)}))
 
-(defn- attr-grounded?
+(defn- literal-attr?
+  [a]
+  (or (keyword? a) (string? a)))
+
+(defn- attr-var-bound?
   [a bound]
-  (or (keyword? a)
-      (string? a)
-      (and (free-var? a) (contains? bound a))))
+  (and (free-var? a) (contains? bound a)))
 
 (defn- value-clauses
-  [src e a v]
-  (if (or (nil? v) (= '_ v))
+  "Bind a new value var, or pass an already-bound/constant v into the lookup
+  so DataScript does not overwrite the existing column."
+  [src e a v bound]
+  (cond
+    (or (nil? v) (= '_ v))
     [[(list lookup-var src e a) (coll-bind (ign-var))]]
-    (if (free-var? v)
-      [[(list lookup-var src e a) (coll-bind v)]]
-      (let [tmp (ign-var)]
-        [[(list lookup-var src e a) (coll-bind tmp)]
-         [(list '= tmp v)]]))))
+
+    (and (free-var? v) (not (contains? bound v)))
+    [[(list lookup-var src e a) (coll-bind v)]]
+
+    :else
+    [[(list lookup-var src e a v) (coll-bind (ign-var))]]))
 
 (defn- pair-clauses
-  [src e a v]
+  [src e a v bound]
   (let [a' (if (or (nil? a) (= '_ a)) (ign-var) a)
-        v' (if (or (nil? v) (= '_ v)) (ign-var) v)]
-    (if (or (nil? v) (= '_ v) (free-var? v))
-      [[(list lookup-var src e) (coll-bind [a' v'])]]
+        v-new? (and (free-var? v) (not (contains? bound v)))
+        v-ign? (or (nil? v) (= '_ v))]
+    (if (or v-new? v-ign?)
+      [[(list lookup-var src e) (coll-bind [a' (if v-ign? (ign-var) v)])]]
       (let [tmp (ign-var)]
         [[(list lookup-var src e) (coll-bind [a' tmp])]
          [(list '= tmp v)]]))))
@@ -107,9 +137,9 @@
     (if (or (> n 3)
             (not (and (free-var? e) (contains? bound e))))
       [clause]
-      (if (attr-grounded? a bound)
-        (value-clauses src e a v)
-        (pair-clauses src e a v)))))
+      (if (or (literal-attr? a) (attr-var-bound? a bound))
+        (value-clauses src e a v bound)
+        (pair-clauses src e a v bound)))))
 
 (defn- data-pattern?
   [clause]
@@ -144,16 +174,22 @@
              (= 2 (count clause)))
     (filter free-var? (flatten (second clause)))))
 
+(defn- join-start-bound
+  "or-join/not-join only start with join vars that are already bound outside.
+  Other listed vars are bound by the branches themselves."
+  [bound vars]
+  (into #{lookup-var} (filter bound (filter free-var? (flatten vars)))))
+
 (defn- rewrite-or-join
   [clause bound]
   (let [[head vars & branches] clause
         vars' (or-join-vars vars)
-        start (into #{lookup-var} (filter free-var? (flatten vars')))
+        start (join-start-bound bound vars')
         branches' (mapv (fn [branch]
                           (wrap-branch (:clauses (rewrite-clause branch start))))
                         branches)]
     {:clauses [(list* head vars' branches')]
-     :bound (into bound start)}))
+     :bound (into bound (filter free-var? (flatten vars')))}))
 
 (defn- rewrite-or
   [clause bound]
@@ -175,8 +211,7 @@
   [clause bound]
   (let [[head vars & clauses] clause
         vars' (with-lookup-var vars)
-        inner-bound (into #{lookup-var} (filter free-var? vars'))
-        inner (rewrite-clause-seq clauses inner-bound)]
+        inner (rewrite-clause-seq clauses (join-start-bound bound vars'))]
     {:clauses [(list* head vars' (:clauses inner))]
      :bound bound}))
 
