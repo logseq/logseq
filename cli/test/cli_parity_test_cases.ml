@@ -6884,7 +6884,7 @@ let () =
       let import_edn = Node.Path.join [| root; ("import" ^ suffix ^ ".edn") |] in
       let import_sqlite = Node.Path.join [| root; ("import" ^ suffix ^ ".sqlite") |] in
       write_file import_edn "{:page \"Import Page\"}";
-      write_file import_sqlite "sqlite";
+      write_file import_sqlite ("SQLite format 3\000" ^ String.make 84 '\000');
       let calls = ref Vec.empty in
       let server =
         invoke_server (fun method_ body ->
@@ -7108,6 +7108,52 @@ let () =
             "thread-api/import-db-file";
           remove_tree root;
           Js.Promise.resolve pass));
+
+  with_unicode test
+    "CLI parity sqlite import rejects invalid headers before creating graph"
+    (fun suffix ->
+      let root = temp_dir "logseq-cli-sqlite-header-" in
+      let graph = Cli_primitive.create_graph ("demo" ^ suffix) in
+      let repo = Cli_primitive.create_repo ("demo" ^ suffix) in
+      let input = Node.Path.join [| root; "input.sqlite" |] in
+      let cfg = config ~root_dir:root ~graph:("demo" ^ suffix) () in
+      let check name content expected =
+        write_file input content;
+        let result =
+          effect_result name
+            (execute_with_output Graph.execute
+               (Graph.Graph_import
+                  {
+                    graph;
+                    repo;
+                    opts = { Graph.import_type = Graph.Import_sqlite; input };
+                    require_missing_graph = true;
+                  })
+               cfg Output.Mode.Json)
+        in
+        expect_bool (name ^ " error") true (Cli_result.is_error result);
+        expect_named_contains (name ^ " message")
+          (Format_types.to_json result)
+          expected;
+        expect_bool
+          (name ^ " no graph directory")
+          false
+          (Node.Fs.existsSync (Node.Path.join [| root; "graphs" |]))
+      in
+      try
+        let magic = "SQLite format 3\000" in
+        check "empty sqlite" "" "graph import --input is empty";
+        check "short sqlite" magic "too short for a SQLite header";
+        check "wrong sqlite"
+          ("XQLite format 3\000" ^ String.make 84 '\000')
+          "not a SQLite 3 database";
+        check "missing nul sqlite"
+          ("SQLite format 3X" ^ String.make 84 '\000')
+          "not a SQLite 3 database";
+        remove_tree root
+      with exn ->
+        remove_tree root;
+        fail_test (Printexc.to_string exn));
 
   with_unicode test "CLI parity top-level graph constraints reject existing sqlite imports"
     (fun suffix ->

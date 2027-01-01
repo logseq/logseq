@@ -1187,12 +1187,25 @@ type prepared_import =
   | Prepared_edn_data of Melange_edn_melange.any
   | Prepared_sqlite_path of Cli_primitive.path
 
+let sqlite_header_size = 100
+let sqlite_signature = "SQLite format 3\000"
+
 let prepare_sqlite_input input input_path =
   try
     Cli_unix.access input_path (Vec.of_array [| Cli_unix.R_OK |]);
     if (Cli_unix.stat input_path).Cli_unix.st_size = 0 then
       Error (Error.invalid_options ("graph import --input is empty: " ^ input))
-    else Ok (Prepared_sqlite_path input_path)
+    else
+      let header = Cli_unix.read_binary_prefix input_path sqlite_header_size in
+      if String.length header < sqlite_header_size then
+        Error
+          (Error.invalid_options
+             ("graph import --input is too short for a SQLite header: " ^ input))
+      else if not (String.starts_with ~prefix:sqlite_signature header) then
+        Error
+          (Error.invalid_options
+             ("graph import --input is not a SQLite 3 database: " ^ input))
+      else Ok (Prepared_sqlite_path input_path)
   with Cli_unix.Cli_unix_error _ ->
     Error
       (Error.invalid_options ("graph import --input is not readable: " ^ input))
