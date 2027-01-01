@@ -30,63 +30,71 @@
    (or built-in-query?
        (built-in-custom-query? repo-config q))))
 
+(defn- query-result-pending?
+  [status]
+  (contains? #{:loading :missing} status))
+
 (hsx/defc custom-query-inner
   [{:keys [dsl-query?] :as config} {:keys [query breadcrumb-show?]}
    {:keys [current-block
            view-f
            result
+           status
            group-by-page?]}]
   (let [{:keys [->hiccup]} config
         only-blocks? (and (seq result) (every? uuid? result))]
     [:div.custom-query-results
      (cond
-         (and (seq result) view-f)
-         (let [result (try
-                        (sci/call-fn view-f result)
-                        (catch :default error
-                          (log/error :custom-view-failed {:error error
-                                                          :result result})
-                          [:div (t :query/custom-view-error (str error))]))]
-           (util/hiccup-keywordize result))
+       (query-result-pending? status)
+       [:div.text-sm.mt-2.opacity-90 (ui/loading)]
 
-        (and (not (:built-in-query? config)) only-blocks?)
-        (when-not (string/blank? query)
-          (query-view/query-result (assoc config
-                                          :id (str (:block/uuid current-block))
-                                          :query query)
-                                   current-block result))
+       (and (seq result) view-f)
+       (let [result (try
+                      (sci/call-fn view-f result)
+                      (catch :default error
+                        (log/error :custom-view-failed {:error error
+                                                        :result result})
+                        [:div (t :query/custom-view-error (str error))]))]
+         (util/hiccup-keywordize result))
+
+       (and (not (:built-in-query? config)) only-blocks?)
+       (when-not (string/blank? query)
+         (query-view/query-result (assoc config
+                                         :id (str (:block/uuid current-block))
+                                         :query query)
+                                  current-block result))
 
          ;; Normally displays built-in-query results
-         only-blocks?
-         (->hiccup result
-                   (assoc config
-                          :custom-query? true
-                          :current-block (:block/uuid current-block)
-                          :dsl-query? dsl-query?
-                          :query query
-                          :breadcrumb-show? (if (some? breadcrumb-show?)
-                                              breadcrumb-show?
-                                              true)
-                          :group-by-page? group-by-page?
-                          :ref? true)
-                   {:style {:margin-top "0.25rem"
-                            :margin-left "0.25rem"}})
+       only-blocks?
+       (->hiccup result
+                 (assoc config
+                        :custom-query? true
+                        :current-block (:block/uuid current-block)
+                        :dsl-query? dsl-query?
+                        :query query
+                        :breadcrumb-show? (if (some? breadcrumb-show?)
+                                            breadcrumb-show?
+                                            true)
+                        :group-by-page? group-by-page?
+                        :ref? true)
+                 {:style {:margin-top "0.25rem"
+                          :margin-left "0.25rem"}})
 
-         (seq result)
-         (let [result (->>
-                       (for [record result]
-                         (if (map? record)
-                           (str (util/pp-str record) "\n")
-                           record))
-                       (remove nil?))]
-           (when (seq result)
-             [:ul
-              (for [item result]
-                [:li (str item)])]))
+       (seq result)
+       (let [result (->>
+                     (for [record result]
+                       (if (map? record)
+                         (str (util/pp-str record) "\n")
+                         record))
+                     (remove nil?))]
+         (when (seq result)
+           [:ul
+            (for [[idx item] (map-indexed vector result)]
+              [:li {:key idx} (str item)])]))
 
-         (or (string/blank? query)
-             (= query "(and)"))
-         nil
+       (or (string/blank? query)
+           (= query "(and)"))
+       nil
 
        :else
        [:div.text-sm.mt-2.opacity-90 (t :search/no-result)])]))
@@ -143,7 +151,9 @@
                  config)
         *collapsed? (hooks/use-memo #(atom (or (:collapsed? q) (:collapsed? config))) [])
         [collapsed?] (hooks/use-atom *collapsed?)
-        result (query-result/use-query-result config q)
+        {:keys [status rows]} (query-result/use-query-result config q)
+        result rows
+        pending? (query-result-pending? status)
         ;; Args for displaying query header and results
         view-fn (if (keyword? view) (get-in repo-config [:query/views view]) view)
         view-f (when view-fn
@@ -157,6 +167,7 @@
               :table? table?
               :view-f view-f
               :result result
+              :status status
               :group-by-page? (query-result/get-group-by-page
                                q {:table? table?
                                   :db-graph? (:db-graph? config)})}]
@@ -165,14 +176,15 @@
          [:code (if dsl-query?
                   (t :query/results-for (pr-str query))
                   (t :query/advanced-results))]
-         (when-not (and built-in-query? (empty? result))
+         (when-not (and built-in-query? (not pending?) (empty? result))
            [:div.custom-query (get config :attr {})
             (when (and dsl-query? builder) builder)
 
             (if built-in-query?
               [:div {:style {:margin-left 2}}
                (ui/foldable
-                (query-title config q {:result-count (count result)})
+                (query-title config q {:result-count (when-not pending?
+                                                       (count result))})
                 (fn []
                   (custom-query-inner config q opts))
                 {:default-collapsed? collapsed?
