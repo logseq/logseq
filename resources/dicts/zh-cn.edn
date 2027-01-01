@@ -2473,6 +2473,7 @@
  :view.gallery/height "高度"
  :view.gallery/width "宽度"
 
+ :view.table/add-sort "添加排序"
  :view.table/ascending "升序"
  :view.table/backlink-count-over-limit "{1}+"
  :view.table/columns-visibility "列可见性"
@@ -2496,6 +2497,7 @@
  :view.table/row-added "已添加记录。"
  :view.table/row-number "行号"
  :view.table/row-outside-results "已添加记录，当前结果中未显示这条记录。"
+ :view.table/search-property "搜索属性..."
  :view.table/select-all "全选"
  :view.table/select-column "选择"
  :view.table/select-order "选择排序"

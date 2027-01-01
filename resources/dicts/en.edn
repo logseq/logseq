@@ -2489,6 +2489,7 @@
  :view.gallery/height "Height"
  :view.gallery/width "Width"
 
+ :view.table/add-sort "Add sort"
  :view.table/ascending "Ascending"
  :view.table/backlink-count-over-limit "{1}+"
  :view.table/columns-visibility "Columns visibility"
@@ -2512,6 +2513,7 @@
  :view.table/row-added "Row added."
  :view.table/row-number "Row number"
  :view.table/row-outside-results "Row added. It is outside the current results."
+ :view.table/search-property "Search property..."
  :view.table/select-all "Select all"
  :view.table/select-column "Select"
  :view.table/select-order "Select order"

@@ -680,7 +680,11 @@ let asset_img ~instance uuid (b : Model.block) url : t =
 
 let lightbox_trigger uuid child : t =
  Lui_elements.custom (fun context parent ->
-  let node = Lui_elements.mount context ?parent (row ~key:("asset-press-" ^ uuid) [child]) in
+  let node =
+    Lui_elements.mount context ?parent
+      (Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+         (row ~key:("asset-press-" ^ uuid) [child]))
+  in
   let attr = "data-asset-lightbox-trigger" in
   let occurrence = string_of_int node in
   let on_press _ =
