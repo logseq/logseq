@@ -109,7 +109,8 @@ let value_text = function
 let active_asset_filenames () =
   let query =
     "[:find [(pull ?b [:block/uuid :logseq.property.asset/type :logseq.property.asset/external-url]) ...] :where "
-    ^ Editor_actions.active_asset_clauses ^ "]"
+    ^ "[?b :block/tags ?t] [?t :db/ident :logseq.class/Asset] "
+    ^ "(not [?b :logseq.property/deleted-at])]"
   in
   let* rows = Runtime.invoke2 "thread-api/q" (W.String (repo ())) (W.Array [W.String query]) in
   Js.Promise.resolve
