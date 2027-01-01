@@ -64,7 +64,10 @@ let open_terminal ~attach machines (t:C.terminal) =
         let id = prefix ^ Ui_services.env_random_uuid () in
         Hashtbl.add bindings id binding;
         id in
-  open_pane (L.Terminal id)
+  let disconnected = function
+    | L.Terminal old -> owns old && not (Hashtbl.mem bindings old)
+    | _ -> false in
+  S.open_tool ~reuse:disconnected (S.get ()) (L.Terminal id)
 
 let machines_pane = L.Plugin (namespace, Some "machines")
 

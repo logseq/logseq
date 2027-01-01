@@ -803,16 +803,23 @@ let open_in_new_workspace st payload =
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
 
-let open_tool st payload =
+let open_tool ?reuse st payload =
   let layout = Runtime.signal_get st.layout in
   let active = L.active layout in
-  let find (w:L.workspace) =
-    List.find_opt (fun (leaf:L.leaf) -> leaf.payload = payload)
-      (L.workspace_leaves w) |> Option.map (fun leaf -> w.ws_id, leaf.L.leaf_id) in
-  match List.find_map find (active :: layout.workspaces) with
-  | Some (ws, id) ->
+  let find matches =
+    List.find_map (fun (w:L.workspace) ->
+      List.find_opt (fun (leaf:L.leaf) -> matches leaf.payload)
+        (L.workspace_leaves w) |> Option.map (fun leaf -> w.ws_id, leaf))
+      (active :: layout.workspaces) in
+  let target = match find (( = ) payload) with
+    | Some _ as exact -> exact
+    | None -> Option.bind reuse find in
+  match target with
+  | Some (ws, leaf) ->
+      let id = leaf.L.leaf_id in
       let select l =
         let l = L.switch_workspace l ws in
+        let l = if leaf.payload = payload then l else L.replace_payload l id payload in
         if Option.is_some (L.find_leaf id (L.active l).root)
         then L.focus_leaf l id else L.restore_leaf l id in
       before_navigation st (fun () ->
