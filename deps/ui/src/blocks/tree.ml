@@ -462,19 +462,27 @@ let private_tag_ident (ident : string) : bool =
       "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
 
 let bullet_tooltip (b : Model.block) =
-  let author = Option.bind b.block_created_by (fun a -> a.author_name) in
-  let created = match b.block_created_at with
+  let author =
+    match Option.bind b.block_created_by (fun a -> a.author_name) with
+    | Some name when String.trim name <> "" ->
+        Some (I18n.t1 "block/creator-label" (String.trim name))
+    | _ -> None
+  in
+  let timestamp label = function
     | Some ms when ms > 0. ->
         let f = Dates.fields ms in
         let stamp = Printf.sprintf "%04d-%02d-%02d %02d:%02d"
           f.year f.month f.day f.hours f.minutes in
-        Some (I18n.t1 "block/created-label" stamp)
+        Some (I18n.t1 label stamp)
     | _ -> None
   in
-  let parts = List.filter_map Fun.id [author; created] in
-  match List.filter (fun s -> String.trim s <> "") parts with
+  let created = timestamp "block/created-label" b.block_created_at in
+  let edited = timestamp "block/last-edited-label" b.block_updated_at in
+  match List.filter_map Fun.id [author; created; edited] with
   | [] -> []
-  | parts -> [tooltip ~text:(String.concat {js| · |js} parts) ~anchor:`above ~anchor_offset:6. []]
+  | lines ->
+      [tooltip ~text:(String.concat "\n" lines) ~anchor:`above
+         ~anchor_alignment:`start ~anchor_offset:6. []]
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
