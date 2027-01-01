@@ -1663,7 +1663,10 @@ let expand_pdf_selection (s : V.vstate) uuids =
     let seen = Hashtbl.create (List.length uuids) in
     List.concat_map
       (fun uuid ->
-         uuid :: pdf_row_children s uuid)
+         uuid
+         :: List.filter
+              (fun child -> not (V.Sset.mem child s.V.table_excluded))
+              (pdf_row_children s uuid))
       uuids
     |> List.filter (fun uuid ->
          if Hashtbl.mem seen uuid then false
