@@ -234,14 +234,20 @@ let rec ensure_block_uuids block =
 let read_file path = Cli_unix.read_text_file path
 
 let read_blocks (opts : opts) args =
+  let markdown_result text =
+    if String.trim text = "" then
+      Error
+        (Error.make Error.Invalid_blocks "blocks markdown must not be blank")
+    else Ok (Vec.empty, Some text)
+  in
   match
     ( opts.blocks_markdown,
       opts.blocks_file,
       Option.map String.trim opts.content )
   with
-  | Some text, _, _ -> Ok (Vec.empty, Some text)
+  | Some text, _, _ -> markdown_result text
   | None, Some path, _ -> (
-      try Ok (Vec.empty, Some (read_file path))
+      try markdown_result (read_file path)
       with Cli_unix.Cli_unix_error (_, _, detail) ->
         Error
           (Error.make Error.Invalid_blocks
