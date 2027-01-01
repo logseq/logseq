@@ -1585,6 +1585,16 @@ let with_full_selection ?(include_parents = false) inst ~scope action =
 let page_row_uuids (s : V.vstate) =
   List.filter (fun uuid -> is_page_row (Hashtbl.find s.V.blocks uuid)) (selected_row_uuids s)
 
+let local_asset_file_name uuid blk =
+  let external_url =
+    Option.value ~default:"" (W.map_get_string blk "logseq.property.asset/external-url")
+  in
+  let ext =
+    Option.value ~default:"" (W.map_get_string blk "logseq.property.asset/type")
+  in
+  if String.trim external_url <> "" || ext = "" then None
+  else Some (uuid ^ "." ^ ext)
+
 let delete_selected inst s current () =
   let prepare owner =
   if current () then begin
@@ -1626,7 +1636,40 @@ let delete_selected inst s current () =
           Js.Promise.resolve ()) |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
       end
     end in
-    if need_confirm then
+    let do_asset_delete () = if current () then begin
+      let operations = if sel = [] then [] else [Outliner_ops.delete_blocks sel] in
+      if operations = [] then V.update inst V.table_clear_selection
+      else begin
+        let open Promise_ext in
+        let repo = Runtime.repo () in
+        let file_names =
+          List.filter_map
+            (fun uuid ->
+               match Hashtbl.find_opt s.V.blocks uuid with
+               | Some blk -> local_asset_file_name uuid blk
+               | None -> None)
+            sel
+        in
+        ignore ((let* _ =
+          Js.Promise.all
+            (Array.of_list
+               (List.map (fun name -> Asset_store.delete_asset ~repo ~name) file_names))
+        in
+        let* result = Outliner_ops.apply_result operations in
+        (match result with
+         | Some _ when current () ->
+             V.update inst V.table_clear_selection;
+             refresh inst
+         | _ -> ());
+        Js.Promise.resolve ()) |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+      end
+    end in
+    if s.V.asset_class then
+      Dialogs_state.ask ~title:(I.t "asset.delete/confirm-title")
+        ~desc:(I.t "asset.delete/confirm-message") ~destructive:true
+        ~confirm_label:(I.t "ui/confirm")
+        ~on_confirm:do_asset_delete ()
+    else if need_confirm then
       let names =
         List.filter_map
           (fun u ->

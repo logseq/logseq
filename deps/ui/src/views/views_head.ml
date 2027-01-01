@@ -61,6 +61,267 @@ let view_type_icon v =
   | "logseq.property.view/type.gallery" -> "layout-grid"
   | _ -> "table"
 
+module Asset_orphans = struct
+(* Orphan asset cleanup: compare files in the asset directory with active
+   Asset blocks, then let the user review and delete unreferenced files. *)
+
+open Promise_ext
+module W = Wire
+module I = I18n
+
+open Lui_elements
+
+module Sset = Set.Make (String)
+
+type orphan = {
+  path : string;
+  filename : string;
+  stem : string;
+  ext : string;
+  ctime_ms : float option;
+}
+
+type sort_column = Uuid | Type | Time
+
+let repo = Runtime.repo
+
+let basename path =
+  match String.rindex_opt path '/' with
+  | Some index -> String.sub path (index + 1) (String.length path - index - 1)
+  | None -> path
+
+let stem_of filename =
+  match String.rindex_opt filename '.' with
+  | Some 0 | None -> filename
+  | Some index -> String.sub filename 0 index
+
+let ext_of filename =
+  match String.rindex_opt filename '.' with
+  | Some index when index > 0 && index + 1 < String.length filename ->
+      String.lowercase_ascii
+        (String.sub filename (index + 1) (String.length filename - index - 1))
+  | _ -> ""
+
+let value_text = function
+  | W.String value | W.Keyword value -> Some value
+  | _ -> None
+
+let active_asset_filenames () =
+  let query =
+    "[:find [(pull ?b [:block/uuid :logseq.property.asset/type :logseq.property.asset/external-url]) ...] :where "
+    ^ Editor_actions.active_asset_clauses ^ "]"
+  in
+  let* rows = Runtime.invoke2 "thread-api/q" (W.String (repo ())) (W.Array [W.String query]) in
+  Js.Promise.resolve
+    (List.filter_map
+       (fun row ->
+          let external_url =
+            Option.value ~default:"" (W.map_get_string row "logseq.property.asset/external-url")
+          in
+          let ext =
+            match Option.bind (W.get row "logseq.property.asset/type") value_text with
+            | Some ext -> String.lowercase_ascii ext
+            | None -> ""
+          in
+          match W.map_get_uuid row "block/uuid" with
+          | Some uuid when String.trim external_url = "" && ext <> "" ->
+              Some (uuid ^ "." ^ ext)
+          | _ -> None)
+       (W.elems rows))
+
+let scan_orphans () =
+  let* referenced = active_asset_filenames () in
+  let referenced = Sset.of_list referenced in
+  let* files = Asset_store.list_asset_files ~repo:(repo ()) in
+  Js.Promise.resolve
+    (Array.to_list files
+    |> List.filter_map (fun entry ->
+         let filename = basename entry.Asset_store.af_name in
+         let ext = ext_of filename in
+         if ext = "" || Sset.mem filename referenced then None
+         else
+           Some
+             { path = entry.Asset_store.af_name
+             ; filename
+             ; stem = stem_of filename
+             ; ext
+             ; ctime_ms = entry.Asset_store.af_ctime_ms
+             }))
+
+let time_label = function
+  | None -> ""
+  | Some ms ->
+      let fields = Dates.fields ms in
+      Printf.sprintf "%04d-%02d-%02d %02d:%02d" fields.year fields.month fields.day
+        fields.hours fields.minutes
+
+let compare_orphans column left right =
+  match column with
+  | Uuid -> String.compare left.stem right.stem
+  | Type -> String.compare left.ext right.ext
+  | Time ->
+      compare
+        (Option.value ~default:0. left.ctime_ms)
+        (Option.value ~default:0. right.ctime_ms)
+
+let sort_orphans (column, ascending) orphans =
+  let sorted = List.sort (compare_orphans column) orphans in
+  if ascending then sorted else List.rev sorted
+
+let can_open_file () =
+  match !Editor_cmds.installed with
+  | Some host -> (
+      match host.Editor_cmds.show_file_in_folder with
+      | Editor_cmds.Supported _ -> true
+      | Editor_cmds.Unavailable -> false)
+  | None -> false
+
+let open_file orphan =
+  ignore
+    (Editor_cmds.run ~scope:"asset-orphans" ~command:"show-file-in-folder"
+       ~block:(Some orphan.stem) ~value:None ~occurrence_id:None
+       ~occurrence_type:None)
+
+let orphan_table orphans selected_ref : t =
+  Lui_elements.scoped (fun ctx ->
+    let all = List.map (fun orphan -> orphan.path) orphans in
+    let selection = Signal.state ctx.Lui_ui.ui_scheduler (Sset.of_list all) in
+    let sorting = Signal.state ctx.Lui_ui.ui_scheduler (Time, false) in
+    let write_selection next =
+      Signal.set selection next;
+      selected_ref := next
+    in
+    let toggle path () =
+      let current = Signal.get_state selection in
+      write_selection
+        (if Sset.mem path current then Sset.remove path current else Sset.add path current)
+    in
+    let toggle_all () =
+      let current = Signal.get_state selection in
+      write_selection (if Sset.cardinal current = List.length orphans then Sset.empty else Sset.of_list all)
+    in
+    let invert () =
+      let current = Signal.get_state selection in
+      write_selection
+        (List.fold_left
+           (fun next path ->
+              if Sset.mem path next then Sset.remove path next else Sset.add path next)
+           current all)
+    in
+    let sort_button column label width =
+      Ui_components.button ~variant:`ghost ~size:`sm ~height:24 ~padding:0 ~width
+        ~text:(reactive
+           (fun (current_column, current_ascending) ->
+              let active = current_column = column in
+              let arrow = if not active then "" else if current_ascending then {js| ↑|js} else {js| ↓|js} in
+              label ^ arrow)
+           (Signal.value sorting))
+        ~main:`start
+        ~foreground:Ui_theme.Semantic.text_secondary
+        ~on_press:(fun _ ->
+          let current_column, current_ascending = Signal.get_state sorting in
+          Signal.set sorting
+            (if current_column = column then (column, not current_ascending) else (column, true)))
+        []
+    in
+    let header =
+      row ~key:"ao-head" ~height:30 ~cross:`center ~gap:0 ~min_width:440
+        ~border_width:1 ~border_color:Ui_theme.Semantic.border_default
+        [ box ~key:"ao-head-check" ~width:28 ~height:30 ~main:`center ~cross:`center
+            [ Ui_components.checkbox ~key:"ao-select-all"
+                ~label:(I.t "view.table/select-all")
+                ~data_attrs:[ "aria-label", I.t "view.table/select-all" ]
+                ~checked:(reactive (fun selected -> Sset.cardinal selected = List.length orphans)
+                   (Signal.value selection))
+                ~on_toggle:(fun _ -> toggle_all ()) [] ]
+        ; sort_button Uuid (I.t "asset.orphan/uuid") 210
+        ; sort_button Type (I.t "asset.orphan/type") 70
+        ; sort_button Time (I.t "asset.orphan/time") 130 ]
+    in
+    let orphan_row orphan =
+      row ~key:("ao-row-" ^ orphan.path) ~height:32 ~cross:`center ~min_width:440
+        ~border_width:1 ~border_color:Ui_theme.Semantic.border_default
+        [ box ~key:("ao-check-box-" ^ orphan.path) ~width:28 ~height:32 ~main:`center ~cross:`center
+            [ Ui_components.checkbox ~key:("ao-check-" ^ orphan.path)
+                ~label:orphan.path
+                ~data_attrs:[ "aria-label", orphan.path ]
+                ~checked:(reactive (fun selected -> Sset.mem orphan.path selected)
+                   (Signal.value selection))
+                ~on_toggle:(fun _ -> toggle orphan.path ()) [] ]
+        ; (if can_open_file () then
+             Ui_components.button ~key:("ao-open-" ^ orphan.path) ~variant:`ghost ~size:`sm
+               ~height:24 ~padding:0 ~width:210 ~text:orphan.stem ~main:`start
+               ~foreground:Ui_theme.Semantic.text_link
+               ~on_press:(fun _ -> open_file orphan) []
+           else
+             box ~key:("ao-uuid-box-" ^ orphan.path) ~width:210 ~height:32 ~cross:`center
+               [ text ~key:("ao-uuid-" ^ orphan.path) ~value:orphan.stem ~white_space:`nowrap
+                   ~overflow:`hidden ~text_overflow:`ellipsis
+                   ~foreground:Ui_theme.Semantic.text_secondary [] ])
+        ; box ~key:("ao-type-box-" ^ orphan.path) ~width:70 ~height:32 ~cross:`center
+            [ text ~key:("ao-type-" ^ orphan.path) ~value:orphan.ext ~white_space:`nowrap
+                ~foreground:Ui_theme.Semantic.text_secondary [] ]
+        ; box ~key:("ao-time-box-" ^ orphan.path) ~width:130 ~height:32 ~cross:`center
+            [ text ~key:("ao-time-" ^ orphan.path) ~value:(time_label orphan.ctime_ms)
+                ~white_space:`nowrap ~foreground:Ui_theme.Semantic.text_secondary [] ] ]
+    in
+    let table =
+      reactive
+        (fun sorting_value _ ->
+           column ~key:"ao-rows" ~cross:`stretch
+             (List.map orphan_row (sort_orphans sorting_value orphans)))
+        (Signal.value sorting) (Signal.value selection)
+    in
+    column ~key:"asset-orphans" ~gap:8 ~min_width:0 ~cross:`stretch
+      [ row ~key:"ao-controls" ~cross:`center ~gap:8
+          [ Ui_components.button ~key:"ao-invert" ~variant:`outline ~size:`sm
+              ~text:(I.t "asset.orphan/invert-selection")
+              ~on_press:(fun _ -> invert ()) []
+          ; spacer ~key:"ao-controls-space" ~grow:1. []
+          ; text ~key:"ao-count"
+              ~value:(reactive (fun selected -> I.selected_count (Sset.cardinal selected))
+                (Signal.value selection))
+              ~foreground:Ui_theme.Semantic.text_muted [] ]
+      ; scroll ~key:"ao-scroll" ~orientation:`vertical ~max_height:280
+          [ column ~key:"ao-table" ~min_width:440 ~cross:`stretch [ header; table ] ] ])
+
+let delete_files paths =
+  let current_repo = repo () in
+  ignore
+    ((let* _ =
+       Js.Promise.all
+         (Array.of_list
+            (List.map (fun path -> Asset_store.delete_asset ~repo:current_repo ~name:path) paths))
+     in
+     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("Could not delete orphaned assets", error);
+       Js.Promise.resolve ()))
+
+let show orphans =
+  if orphans = [] then Toast.warning (I.t "asset.orphan/no-assets")
+  else begin
+    let initial = Sset.of_list (List.map (fun orphan -> orphan.path) orphans) in
+    let selected = ref initial in
+    Dialogs_state.ask ~title:(I.t "asset.orphan/delete")
+      ~desc:(I.t "asset.orphan/confirm-message") ~destructive:true
+      ~confirm_label:(I.t "ui/delete")
+      ~custom_content:(fun () -> orphan_table orphans selected)
+      ~on_confirm:(fun () -> delete_files (Sset.elements !selected)) ()
+  end
+
+let open_cleanup () =
+  ignore
+    ((let* orphans = scan_orphans () in
+      show orphans;
+      Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("Could not scan orphaned assets", error);
+       Toast.error (I.t "view/error");
+       Js.Promise.resolve ()))
+
+end
+
 (* ---------- tabs ---------- *)
 
 (* cljs view-tab-button: icon (ls-icon-color-wrap) + title text + item
@@ -1731,7 +1992,16 @@ let render_head inst : t =
         [ Ui_components.Prop.transition "opacity 300ms ease-in" ]
         (Ui_components.flat_toolbar ~key:"actions" ~cls:"view-actions"
            ~label:"View actions" ~opacity_signal:op
-         ([ (* cljs (seq sorting): the button reacts to the applied
+         ([ if_toolbar
+               ~test:
+                 (Logseq_el.own ctx
+                    (Signal.map (fun (s : V.vstate) -> s.V.asset_class) (sig_of inst)))
+               (Ui_components.toolbar_button
+                  ~text:(I.t "asset.orphan/delete")
+                  ~label:(I.t "asset.orphan/delete")
+                  ~variant:`outline ~size:`sm
+                  ~on_press:(fun _ -> Asset_orphans.open_cleanup ()) [])
+           ; (* cljs (seq sorting): the button reacts to the applied
                 view entity — mount-time sorting is [] until load_views
                 lands *)
              if_toolbar

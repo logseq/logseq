@@ -14,6 +14,8 @@ val publish_image_variants :
   mime:string -> bytes -> (int * int * bytes) list Js.Promise.t
 val write_asset : repo:string -> name:string -> u8:bytes -> unit Js.Promise.t
 val write_asset_path : repo:string -> path:string -> u8:bytes -> unit Js.Promise.t
+type asset_file_entry = { af_name : string; af_ctime_ms : float option }
+val list_asset_files : repo:string -> asset_file_entry array Js.Promise.t
 val delete_asset : repo:string -> name:string -> unit Js.Promise.t
 val clear_repo_urls : repo:string -> unit
 val install_image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) -> unit

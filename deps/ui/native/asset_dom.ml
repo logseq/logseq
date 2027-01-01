@@ -1622,8 +1622,23 @@ let show_image_file path =
       Js.Promise.resolve ()) reveal)
 
 let show_asset_in_folder uuid =
-  Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
-  |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
+  match Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid) with
+  | Some file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file)
+  | None ->
+      let stem_of filename =
+        let filename =
+          match String.rindex_opt filename '/' with
+          | Some index -> String.sub filename (index + 1) (String.length filename - index - 1)
+          | None -> filename
+        in
+        match String.rindex_opt filename '.' with
+        | Some 0 | None -> filename
+        | Some index -> String.sub filename 0 index
+      in
+      Graph_assets.entries (Asset_store.asset_dir (Runtime.repo ()))
+      |> List.find_opt (fun entry -> stem_of entry.Graph_assets.name = uuid)
+      |> Option.iter (fun entry ->
+             show_image_file (Asset_store.asset_path (Runtime.repo ()) entry.Graph_assets.name))
 
 let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
   let repo = Runtime.repo () in

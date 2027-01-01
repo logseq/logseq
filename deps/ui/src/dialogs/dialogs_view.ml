@@ -248,6 +248,9 @@ let confirm_view (c : Dialogs_state.confirm) =
         @ (match c.Dialogs_state.checkbox with
            | None -> []
            | Some checkbox -> [ confirm_checkbox_view ~key:"cfrm-checkbox" checkbox ])
+        @ (match c.Dialogs_state.custom_content with
+           | None -> []
+           | Some content -> [ content () ])
         @ [ (* cljs dialog-confirm footer buttons are :size :sm *)
             Ui_components.alert_dialog_footer ~key:"cfrm-f"
               [ Ui_components.button ~key:"cfrm-cancel"

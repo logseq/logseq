@@ -7,7 +7,14 @@ external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
 type pfs_stat_result = {
   type_ : string [@mel.as "type"];
+  ctime_ms : float Js.Undefined.t [@mel.as "ctimeMs"];
+  mtime_ms : float Js.Undefined.t [@mel.as "mtimeMs"];
 }
+
+type asset_file_entry =
+  { af_name : string
+  ; af_ctime_ms : float option
+  }
 
 external pfs_stat
   :  pfs
@@ -22,6 +29,8 @@ external pfs_read
 
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
   [@@mel.send]
+
+external pfs_flush : pfs -> unit Js.Promise.t = "flush" [@@mel.send]
 
 external pfs_readdir
   : pfs -> string -> string array Js.Promise.t = "readdir"
@@ -199,6 +208,52 @@ let list_assets ~repo ~path =
       let dir = if path = "" then asset_dir repo else asset_path repo path in
       pfs_readdir p dir
 
+let stat_time_ms stat =
+  match Js.Undefined.toOption stat.ctime_ms with
+  | Some time -> Some time
+  | None -> Js.Undefined.toOption stat.mtime_ms
+
+let list_asset_files ~repo =
+  if Lui_web_desktop.available () then
+    let* result = desktop_assets repo [Wire.Array [Wire.String "list"]] in
+    match result with
+    | Wire.Array entries ->
+        Js.Promise.resolve
+          (Array.of_list
+             (List.filter_map
+                (function
+                  | Wire.Array [Wire.String name; Wire.Float time] ->
+                      Some { af_name = name; af_ctime_ms = Some time }
+                  | Wire.Array [Wire.String name; Wire.Int time] ->
+                      Some { af_name = name; af_ctime_ms = Some (float_of_int time) }
+                  | _ -> None)
+                entries))
+    | _ -> Js.Promise.reject (Failure "Invalid native asset list")
+  else
+    match Js.Undefined.toOption window_pfs with
+    | None -> Js.Promise.reject (Failure "window.pfs is not available")
+    | Some p ->
+        let rec collect rel =
+          let full = if rel = "" then asset_dir repo else asset_path repo rel in
+          let* names = pfs_readdir p full in
+          Array.sort String.compare names;
+          let* entries =
+            Js.Promise.all
+              (Array.map
+                 (fun name ->
+                    let child_rel = if rel = "" then name else rel ^ "/" ^ name in
+                    let* stat = pfs_stat p (asset_path repo child_rel) in
+                    if stat.type_ = "file" then
+                      Js.Promise.resolve
+                        [| { af_name = child_rel; af_ctime_ms = stat_time_ms stat } |]
+                    else if stat.type_ = "dir" then collect child_rel
+                    else Js.Promise.resolve [||])
+                 names)
+          in
+          Js.Promise.resolve (Array.concat (Array.to_list entries))
+        in
+        collect ""
+
 let read_asset ~repo ~name =
   if Lui_web_desktop.available () then
     let* result = desktop_assets repo [Wire.String name] in
@@ -267,15 +322,23 @@ external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
 
 let delete_asset ~repo ~name =
-  match Js.Undefined.toOption window_pfs with
-  | None -> Js.Promise.resolve ()
-  | Some p ->
-      clear_url ~repo ~name;
-      pfs_unlink p (asset_path repo name)
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error
-               ("asset delete failed", asset_path repo name, e);
-             Js.Promise.resolve ())
+  clear_url ~repo ~name;
+  let deletion =
+    if Lui_web_desktop.available () then
+      let* _ = desktop_assets repo [Wire.String name; Wire.String "delete"] in
+      Js.Promise.resolve ()
+    else
+      match Js.Undefined.toOption window_pfs with
+      | None -> Js.Promise.resolve ()
+      | Some p ->
+          let* () = pfs_unlink p (asset_path repo name) in
+          pfs_flush p
+  in
+  deletion
+  |> Js.Promise.catch (fun e ->
+         Ui_services.log_error
+           ("asset delete failed", asset_path repo name, e);
+         Js.Promise.resolve ())
 
 external response_buffer : Fetch.Response.t -> Js.arrayBuffer Js.Promise.t
   = "arrayBuffer" [@@mel.send]
