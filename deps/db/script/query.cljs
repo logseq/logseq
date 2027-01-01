@@ -8,6 +8,7 @@
             [clojure.pprint :as pprint]
             [datascript.core :as d]
             [logseq.db.common.sqlite-cli :as sqlite-cli]
+            [logseq.db.frontend.query-lookup :as query-lookup]
             [logseq.db.frontend.rules :as rules]
             [nbb.core :as nbb]))
 
@@ -43,7 +44,7 @@
                        (:entity options))
                   ;; assumes no :in are in queries
                   (let [query (into (edn/read-string (first args'')) [:in '$ '%])
-                        res (d/q query @conn (rules/extract-rules rules/db-query-dsl-rules))]
+                        res (query-lookup/q query @conn (rules/extract-rules rules/db-query-dsl-rules))]
                     ;; Remove nesting for most queries which just have one :find binding
                     (if (= 1 (count (first res))) (mapv first res) res)))]
     (when (:verbose options) (println "DB contains" (count (d/datoms @conn :eavt)) "datoms"))

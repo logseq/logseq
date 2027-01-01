@@ -19,6 +19,7 @@
              logseq.db.frontend.db-ident db-ident
              logseq.db.frontend.inputs db-inputs
              logseq.db.frontend.property db-property
+             logseq.db.frontend.query-lookup query-lookup
              logseq.db.frontend.property.build db-property-build
              logseq.db.frontend.property.type db-property-type
              logseq.db.frontend.rules rules
