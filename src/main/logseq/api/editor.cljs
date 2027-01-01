@@ -143,7 +143,11 @@
    (let [properties (bean/->clj properties)
          {:keys [redirect format journal schema class customUUID]} (bean/->clj opts)]
      (p/let [page (<get-block name {:children? false})
-             new-page (when-not page
+             ;; Name-only lookup cannot tell a tag from an ordinary page. Tag
+             ;; creates go through <create!, which matches by kind.
+             existing-page (when (and page (not class) (not (ldb/recycled? page)))
+                             page)
+             new-page (when-not existing-page
                         (page-handler/<create!
                          name
                          (cond->
@@ -153,10 +157,10 @@
                            :format format}
                            (string? customUUID)
                            (assoc :uuid (uuid customUUID)))))
-             page' (or page new-page)
+             page' (or existing-page new-page)
              _ (when (seq properties)
-                 (api-block/db-based-save-block-properties! new-page properties {:plugin this
-                                                                                 :schema schema}))
+                 (api-block/db-based-save-block-properties! page' properties {:plugin this
+                                                                              :schema schema}))
              _ (when (true? redirect)
                  (route-handler/redirect-to-page! (:block/uuid page')))]
        (some-> page' sdk-utils/result->js)))))
