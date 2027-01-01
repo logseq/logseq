@@ -2328,7 +2328,9 @@ let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value
                 | _ -> None)
              else Some v0)
   in
-  Option.map normalize_value_for_sort result
+  match schema.s_closed_order with
+  | Some _ -> result
+  | None -> Option.map normalize_value_for_sort result
 
 let avet_first_window_sort_attrs =
   [ "block/updated-at"; "block/created-at" ]
