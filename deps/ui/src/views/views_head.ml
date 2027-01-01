@@ -363,9 +363,12 @@ let sorting_popup_width (s : V.vstate) =
   let width = 220 + (7 * min max_name_len 24) in
   max 300 (min 420 width)
 
+let lowercase_host_text text =
+  text |> Ui_unicode.of_string_lossy |> Moji.Case.lowercase |> Ui_unicode.to_string
+
 let contains_case_insensitive text needle =
-  let text = Fuzzy.lowercase_host text in
-  let needle = Fuzzy.lowercase_host needle in
+  let text = lowercase_host_text text in
+  let needle = lowercase_host_text needle in
   let length = String.length needle in
   let last = String.length text - length in
   let rec loop index =
