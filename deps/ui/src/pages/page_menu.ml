@@ -244,7 +244,7 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
   let maskedv = (Signal.value masked) in
   (* e2e requires div[role='menuitem'] — role/tabindex ride data_attrs;
      data-menu-tail keeps it out of the open-time initial highlight *)
-  (column ~key:"acct-user" ~style_class:"ui__dropdown-menu-item"
+  (column ~key:"acct-user" ~style_class:"ui__dropdown-menu-item ls-menu-account"
     ~cross:`stretch ~padding_horizontal:8 ~padding_vertical:0 ~gap:0
     ~on_pointer_enter:(fun _ -> Signal.set hovered true)
     ~on_pointer_leave:(fun _ -> Signal.set hovered false)
@@ -252,8 +252,8 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
       [ ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
     [ row ~key:"u-top" ~gap:4 ~cross:`center
         [ Icons.icon "user"
-        ; text ~key:"u-name" ~grow:1. ~min_width:0 ~truncate:true
-            ~font_weight:600 ~value:username ~data_attrs:["data-tooltip", username] []
+        ; text ~key:"u-name" ~grow:1. ~min_width:0 ~white_space:`normal
+            ~font_weight:600 ~value:username []
         ; Ui_parts.float_prop Lui_protocol.Opacity
             ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
             (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
@@ -273,9 +273,8 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
         ]
     ; row ~key:"u-mail" ~gap:4 ~cross:`center
         [ Icons.icon "mail"
-        ; text ~key:"u-addr-t" ~grow:1. ~min_width:0 ~truncate:true
+        ; text ~key:"u-addr-t" ~grow:1. ~min_width:0 ~white_space:`normal
             ~foreground:Ui_theme.Semantic.text_secondary
-            ~data_attrs:(reactive (fun m -> if m then [] else ["data-tooltip", email]) maskedv)
             ~value:(reactive (fun m -> if m then mask_email email else email) maskedv)
             []
         ; Ui_parts.prop_signal Lui_protocol.AccessibilityLabel maskedv
