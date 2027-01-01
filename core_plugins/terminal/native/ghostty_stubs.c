@@ -329,11 +329,16 @@ CAMLprim value logseq_ghostty_mouse_tracking(value handle, value shift) {
   GhosttyTerminal terminal = lsq_session(handle)->terminal;
   bool tracking = false, capture_shift = false;
   ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
-  if (tracking && Bool_val(shift)) {
+  if (!tracking) return Val_false;
+  GhosttyTerminalScrollbar view;
+  if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &view) != GHOSTTY_SUCCESS ||
+      view.offset + view.len < view.total)
+    return Val_false;
+  if (Bool_val(shift)) {
     ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE, &capture_shift);
     return Val_bool(capture_shift);
   }
-  return Val_bool(tracking);
+  return Val_true;
 }
 
 CAMLprim value logseq_ghostty_mouse(value handle, value action, value button,

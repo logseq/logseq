@@ -60,6 +60,11 @@ let () =
     assert (mouse Press 9 = "\027[<0;2;3M");
     assert (mouse Motion 17 = "\027[<32;3;3M");
     assert (mouse Release 17 = "\027[<0;3;3m");
+    for _ = 1 to 8 do write "\r\nline" done;
+    Ghostty.scroll_delta term (-2);
+    assert (not (Ghostty.mouse_tracking term ~shift:false));
+    Ghostty.scroll_bottom term;
+    assert (Ghostty.mouse_tracking term ~shift:false);
     write "\027[?1002l\027[?1006l";
     assert (not (Ghostty.mouse_tracking term ~shift:false));
     List.iter (fun line ->
