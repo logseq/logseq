@@ -2359,6 +2359,29 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
         (Signal.cutoff (fun (a : V.vstate) b -> a.data == b.data && a.blocks == b.blocks)
            (Signal.value inst.V.st))
     in
+    let last_raw_rows = ref (-1) in
+    let last_visible_rows = ref (-1) in
+    let pagination_probe =
+      Signal.subscribe ~emit_initial:true row_state (fun (s : V.vstate) ->
+        match live_rows, s.V.data with
+        | true, Wr.VFlat { rows; count; _ } ->
+            let raw_count = List.length rows in
+            let visible_count = List.length (project_pdf_rows s rows) in
+            let stalled =
+              !last_raw_rows >= 0 && raw_count > !last_raw_rows
+              && visible_count = !last_visible_rows && raw_count < count
+            in
+            last_raw_rows := raw_count;
+            last_visible_rows := visible_count;
+            if stalled then
+              ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+                (V.ops ()).V.o_load_more inst))
+        | _ ->
+            last_raw_rows := -1;
+            last_visible_rows := -1)
+    in
+    Signal.on_dispose ctx.ui_scope (fun () ->
+      Signal.dispose_subscription pagination_probe);
     let prev_items = ref (Hashtbl.create 0) in
     Logseq_el.own ctx
       (Signal.map
