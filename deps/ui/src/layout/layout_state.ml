@@ -818,7 +818,11 @@ let open_tool ?reuse st payload =
   | Some (ws, leaf) ->
       let id = leaf.L.leaf_id in
       let select l =
+        let switching = l.L.active_ws <> ws in
         let l = L.switch_workspace l ws in
+        let l = match route_target l with
+          | Some _ as owner when switching -> L.set_route_owner l owner
+          | _ -> l in
         let l = if leaf.payload = payload then l else L.replace_payload l id payload in
         if Option.is_some (L.find_leaf id (L.active l).root)
         then L.focus_leaf l id else L.restore_leaf l id in
