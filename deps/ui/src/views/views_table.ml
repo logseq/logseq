@@ -1668,6 +1668,21 @@ let expand_pdf_selection (s : V.vstate) uuids =
          if Hashtbl.mem seen uuid then false
          else (Hashtbl.replace seen uuid (); true))
 
+let pdf_action_uuid (s : V.vstate) uuid =
+  match V.Smap.find_opt uuid s.V.pdf_annotations with
+  | Some annotation -> Option.value ~default:uuid (W.map_get_uuid annotation "block/uuid")
+  | None -> uuid
+
+let action_row_uuids (s : V.vstate) =
+  let uuids =
+    expand_pdf_selection s (selected_row_uuids s)
+    |> List.map (pdf_action_uuid s)
+  in
+  let seen = Hashtbl.create (List.length uuids) in
+  List.filter (fun uuid ->
+    if Hashtbl.mem seen uuid then false
+    else (Hashtbl.replace seen uuid (); true)) uuids
+
 let with_full_selection ?(include_parents = false) inst ~scope action =
   let initial = V.get inst in
   if initial.V.table_action_pending = None && not (selection_loading inst initial) then begin
@@ -1701,8 +1716,9 @@ let with_full_selection ?(include_parents = false) inst ~scope action =
       | Error _ -> fail ()
       | Ok data when current () ->
           let state = { initial with V.data } in
-          let uuids = expand_pdf_selection state (selected_row_uuids state) in
-          if initial.V.table_offset <> None && List.length uuids <> selected_row_count initial then fail ()
+          let base_uuids = selected_row_uuids state in
+          let uuids = action_row_uuids state in
+          if initial.V.table_offset <> None && List.length base_uuids <> selected_row_count initial then fail ()
           else if uuids = [] then finish ()
           else
           let need_parents = include_parents && inst.V.kind <> V.KAllPages && List.length uuids > 1 in
@@ -1735,7 +1751,7 @@ let delete_selected inst s current () =
   if current () then begin
     let built_in entity = W.get entity "logseq.property/built-in?" = Some (W.Bool true) in
     let sel = List.filter (fun uuid -> not (built_in (Hashtbl.find s.V.blocks uuid)))
-        (selected_row_uuids s) in
+        (action_row_uuids s) in
     let sel_set = V.Sset.of_list sel in
     let pages = List.filter (fun uuid -> V.Sset.mem uuid sel_set) (page_row_uuids s) in
     let page_set = V.Sset.of_list pages in
@@ -1807,7 +1823,7 @@ let delete_selected inst s current () =
   | _ -> prepare None
 
 let copy_selected inst s current =
-  let ids = selected_row_uuids s in
+  let ids = action_row_uuids s in
   let block uuid = Hashtbl.find s.V.blocks uuid in
   let is_page uuid = is_page_row (block uuid) in
   let copy =
@@ -1840,13 +1856,13 @@ let copy_selected inst s current =
 
 (* Selected table rows share one property workflow target. *)
 let property_target s =
-  match selected_row_uuids s with
+  match action_row_uuids s with
   | [] -> None
   | u :: _ as us ->
       Some { Properties_dialog.uuid = u; uuids = us; db_id = None; is_tag = false; title = "" }
 
 let set_tags_dlg s current =
-  match selected_row_uuids s with
+  match action_row_uuids s with
   | [] -> ()
   | u :: _ as us ->
       let open Promise_ext in
