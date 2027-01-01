@@ -68,6 +68,16 @@ let forest terminals =
   let urgent, rest = List.partition (fun node -> node.blocked > 0) (List.map build roots) in
   urgent @ rest
 
+type visible = { node : tree; depth : int; expanded : bool }
+
+let visible_rows ~waiting ~folded roots =
+  let rec visit depth acc node =
+    if waiting && node.blocked = 0 then acc else
+    let expanded = node.children <> [] && (waiting || not (List.mem node.item.address folded)) in
+    let acc = {node; depth; expanded} :: acc in
+    if expanded then List.fold_left (visit (depth + 1)) acc node.children else acc in
+  List.rev (List.fold_left (visit 0) [] roots)
+
 let rec affected node =
   node.item.address :: List.concat_map (fun child ->
     if child.item.dies then affected child else []) node.children

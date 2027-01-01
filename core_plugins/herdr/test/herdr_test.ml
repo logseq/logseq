@@ -16,3 +16,14 @@ let () =
       assert (local.children = [] && orphan.orphan);
       assert (affected first = ["box/t1"; "box/t2"])
   | _ -> failwith "Unexpected terminal hierarchy"
+
+let () =
+  let roots = forest [
+    terminal "root"; terminal ~parent:"root" "child";
+    terminal ~parent:"child" "grandchild";
+    terminal ~parent:"grandchild" ~status:"blocked" "waiting";
+    terminal ~parent:"root" "sibling"] in
+  let rows waiting = visible_rows ~waiting ~folded:["child"] roots
+    |> List.map (fun row -> row.node.item.address, row.depth, row.expanded) in
+  assert (rows true = ["root",0,true; "child",1,true; "grandchild",2,true; "waiting",3,false]);
+  assert (rows false = ["root",0,true; "child",1,false; "sibling",1,false])
