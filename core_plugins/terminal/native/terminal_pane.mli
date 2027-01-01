@@ -11,6 +11,9 @@ val reconcile : string list -> unit
 
 val shutdown : unit -> unit
 
+(** Attach an explicit host-provided argv without invoking a shell. *)
+val attach : string -> string array -> unit
+
 (** Start a session once, independently of the lifetime of its UI node. *)
 val start : string -> unit
 val running : string -> bool
