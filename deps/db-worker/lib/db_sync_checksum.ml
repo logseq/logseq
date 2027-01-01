@@ -170,21 +170,7 @@ let oversized_title title =
   let length = String.length title in
   if length > large_title_byte_limit then true
   else if length * 3 <= large_title_byte_limit then false
-  else
-    let units = Unicode.utf16_units title in
-    let rec loop i bytes =
-      if bytes > large_title_byte_limit then true
-      else if i = Array.length units then false
-      else
-        let u = units.(i) in
-        if u < 0x80 then loop (i + 1) (bytes + 1)
-        else if u < 0x800 then loop (i + 1) (bytes + 2)
-        else if u >= 0xD800 && u <= 0xDBFF && i + 1 < Array.length units
-                && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF
-        then loop (i + 2) (bytes + 4)
-        else loop (i + 1) (bytes + 3)
-    in
-    loop 0 0
+  else Unicode.utf8_length title > large_title_byte_limit
 
 let title_checksum title =
   digest_string (fnv_offset, djb_offset) title |> checksum_of_state

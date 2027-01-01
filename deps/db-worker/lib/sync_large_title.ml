@@ -193,31 +193,19 @@ let download_large_title ~repo ~graph_id ~(obj : Wire.t)
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "status", Wire.Int status ])
   in
-  (match aes_key with
-   | Wire.Nil ->
-       (* Plain-text title: fetch decodes the utf-8 body to text. *)
-       Http.send
-         { Http.url; method_ = "GET"; headers = auth_headers; body = None }
-       >>= fun (resp : Http.response) ->
-       Sync_auth.note_asset_status graph_id credential resp.status;
-       if status_failed resp.status then download_failed resp.status
-       else Db_worker_effect.pure resp.body
-   | _ ->
-       (* Encrypted payload must stay raw bytes for decryption. *)
-       Http_bytes.send
-         { Http_bytes.url
-         ; method_ = "GET"
-         ; headers = auth_headers
-         ; body = None }
-       >>= fun (resp : Http_bytes.response) ->
-       Sync_auth.note_asset_status graph_id credential resp.status;
-       if status_failed resp.status then download_failed resp.status
-       else
-         let payload_str = resp.body in
-         Db_worker_effect.catch
-           (Sync_deps.require "decrypt_text_value"
-              Sync_deps.decrypt_text_value aes_key payload_str)
-           (fun _ -> Db_worker_effect.pure payload_str))
+  (* Response.text strips a leading U+FEFF, which is part of the title checksum. *)
+  Http_bytes.send { Http_bytes.url; method_ = "GET"; headers = auth_headers; body = None }
+  >>= fun (resp : Http_bytes.response) ->
+  Sync_auth.note_asset_status graph_id credential resp.status;
+  if status_failed resp.status then download_failed resp.status
+  else
+    let payload = Unicode.decode_utf8 resp.body in
+    match aes_key with
+    | Wire.Nil -> Db_worker_effect.pure payload
+    | _ ->
+        Db_worker_effect.catch
+          (Sync_deps.require "decrypt_text_value" Sync_deps.decrypt_text_value aes_key payload)
+          (fun _ -> Db_worker_effect.pure payload)
 
 (* offload-large-titles — tx item vectors in; placeholder + object datom out *)
 let offload_large_titles (tx_data : Wire.t list)

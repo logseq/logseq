@@ -2330,7 +2330,7 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
                    [ ( "repo", Option.value repo ~default:"-" )
                    ; "tx-id", e.tx_id
                    ; "error", error
-                   ; "tx-items", String.sub items_str 0 (min 4096 (String.length items_str)) ];
+                   ; "tx-items", Worker_text.truncate_utf8 ~max_bytes:4096 items_str ];
                  (* An edit can be visible locally before its dependency is
                     confirmed. Only defer while that dependency still exists. *)
                  if strict && Option.is_some srv_db && missing_refs <> []
@@ -2379,9 +2379,8 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
                       , dropped
                         |> List.map Ds_wire.edn_of_transit
                         |> List.map (fun s ->
-                             if String.length s > 160 then
-                               String.sub s 0 160 ^ "…"
-                             else s)
+                             let prefix = Worker_text.truncate_utf8 ~max_bytes:160 s in
+                             if prefix = s then s else prefix ^ "…")
                         |> String.concat " | " ) ]);
              (* Prerequisites missing from the current server base are
                 required even if they were uploaded before. *)

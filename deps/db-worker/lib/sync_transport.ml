@@ -38,6 +38,7 @@ let format_ws_url base graph_id =
 
 (* encodeURIComponent: unreserved + !'()*-._~ left raw *)
 let uri_encode s =
+  let s = Unicode.encode_utf8 s in
   let b = Buffer.create (String.length s) in
   String.iter
     (fun c ->

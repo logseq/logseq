@@ -127,6 +127,7 @@ let user_rsa_key_cache_retryable_error error =
   | None -> true
 
 let urlencode s =
+  let s = Unicode.encode_utf8 s in
   let buf = Buffer.create (String.length s) in
   String.iter
     (fun c ->
@@ -267,111 +268,13 @@ let encrypt_uint8array_fn : (Wire.t -> string -> Wire.t t) ref =
 let decrypt_uint8array_fn : (Wire.t -> Wire.t -> string t) ref =
   ref decrypt_uint8array_impl
 
-(* UTF-8 packing for AES *text* payloads.
-   Matches cljs frontend.common.crypt/<encrypt-text>, which TextEncoder-encodes
-   the transit string before AES-GCM. Melange platform strings are UTF-16; the
-   Aes_gcm helpers feed data through latin1 U8a.of_string, which truncates
-   code units >255. That corrupts Chinese titles and can break the inner
-   Transit JSON so decrypt_text_value leaves ["~#'", ...] as :block/title. *)
+let utf8_bytes_of_string text =
+  try Unicode.encode_utf8 text with Invalid_argument _ ->
+    (* Match TextEncoder's replacement of unpaired surrogates. *)
+    Unicode.utf16_units text |> Unicode.of_utf16_units |> Unicode.encode_utf8
 
-let utf8_add_codepoint (buf : Buffer.t) (cp : int) : unit =
-  if cp < 0x80 then Buffer.add_char buf (Char.chr cp)
-  else if cp < 0x800 then begin
-    Buffer.add_char buf (Char.chr (0xC0 lor (cp lsr 6)));
-    Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-  end
-  else if cp < 0x10000 then begin
-    Buffer.add_char buf (Char.chr (0xE0 lor (cp lsr 12)));
-    Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-    Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-  end
-  else begin
-    Buffer.add_char buf (Char.chr (0xF0 lor (cp lsr 18)));
-    Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 12) land 0x3F)));
-    Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-    Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-  end
-
-let utf8_bytes_of_string (s : string) : string =
-  let units = Unicode.utf16_units s in
-  let n = Array.length units in
-  let buf = Buffer.create (n * 3) in
-  let rec loop i =
-    if i >= n then Buffer.contents buf
-    else
-      let u = units.(i) in
-      if u >= 0xD800 && u <= 0xDBFF && i + 1 < n then
-        let u2 = units.(i + 1) in
-        if u2 >= 0xDC00 && u2 <= 0xDFFF then begin
-          utf8_add_codepoint buf
-            (0x10000 + ((u - 0xD800) lsl 10) + (u2 - 0xDC00));
-          loop (i + 2)
-        end
-        else begin
-          utf8_add_codepoint buf 0xFFFD;
-          loop (i + 1)
-        end
-      else if u >= 0xD800 && u <= 0xDFFF then begin
-        utf8_add_codepoint buf 0xFFFD;
-        loop (i + 1)
-      end
-      else begin
-        utf8_add_codepoint buf u;
-        loop (i + 1)
-      end
-  in
-  loop 0
-
-type utf8_scan =
-  | Utf8_invalid
-  | Utf8_valid
-  | Utf8_valid_with_surrogate
-
-let scan_utf8 (bytes : string) : utf8_scan =
-  let len = String.length bytes in
-  let byte i = Char.code (String.get bytes i) in
-  let rec loop i surrogate =
-    if i >= len then if surrogate then Utf8_valid_with_surrogate else Utf8_valid
-    else
-      let b0 = byte i in
-      if b0 < 0x80 then loop (i + 1) surrogate
-      else if b0 < 0xC2 then Utf8_invalid
-      else if b0 < 0xE0 then
-        if i + 1 >= len then Utf8_invalid
-        else
-          let b1 = byte (i + 1) in
-          if b1 land 0xC0 <> 0x80 then Utf8_invalid
-          else loop (i + 2) surrogate
-      else if b0 < 0xF0 then
-        if i + 2 >= len then Utf8_invalid
-        else
-          let b1 = byte (i + 1) and b2 = byte (i + 2) in
-          if b1 land 0xC0 <> 0x80 || b2 land 0xC0 <> 0x80 then Utf8_invalid
-          else
-            let cp =
-              ((b0 land 0x0F) lsl 12) lor ((b1 land 0x3F) lsl 6) lor (b2 land 0x3F)
-            in
-            if cp < 0x800 then Utf8_invalid
-            else loop (i + 3) (surrogate || (cp >= 0xD800 && cp <= 0xDFFF))
-      else if b0 < 0xF5 then
-        if i + 3 >= len then Utf8_invalid
-        else
-          let b1 = byte (i + 1) and b2 = byte (i + 2) and b3 = byte (i + 3) in
-          if
-            b1 land 0xC0 <> 0x80 || b2 land 0xC0 <> 0x80 || b3 land 0xC0 <> 0x80
-          then Utf8_invalid
-          else
-            let cp =
-              ((b0 land 0x07) lsl 18)
-              lor ((b1 land 0x3F) lsl 12)
-              lor ((b2 land 0x3F) lsl 6)
-              lor (b3 land 0x3F)
-            in
-            if cp < 0x10000 || cp > 0x10FFFF then Utf8_invalid
-            else loop (i + 4) surrogate
-      else Utf8_invalid
-  in
-  loop 0 false
+(* Older ciphertext can contain surrogate encodings or truncated Latin-1.
+   Only use this decoder when strict UTF-8 fails. *)
 
 let utf8_decode_strict (bytes : string) : int list option =
   let len = String.length bytes in
@@ -434,17 +337,10 @@ let legacy_string_of_utf8_bytes (bytes : string) : string =
       in
       Unicode.of_utf16_units units
 
-let string_of_utf8_bytes (bytes : string) : string =
-  if Runtime_env.kind () = Runtime_env.Native then
-    match scan_utf8 bytes with
-    | Utf8_invalid | Utf8_valid ->
-        (* Legacy Melange ciphertexts truncated BMP chars into single latin1
-           bytes (e.g. café). Keep those as-is so ASCII-compatible legacy
-           packages still decrypt. Valid UTF-8 already survives the legacy
-           UTF-16 round trip byte-for-byte, so return it without copying. *)
-        bytes
-    | Utf8_valid_with_surrogate -> legacy_string_of_utf8_bytes bytes
-  else legacy_string_of_utf8_bytes bytes
+let string_of_utf8_bytes bytes =
+  match Unicode.decode_utf8_strict bytes with
+  | Some text -> text
+  | None -> legacy_string_of_utf8_bytes bytes
 
 let encrypt_text_impl (aes_key : Wire.t) (text : string) : Wire.t t =
   run (fun () ->

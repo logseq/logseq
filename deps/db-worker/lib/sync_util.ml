@@ -175,7 +175,7 @@ let perform_http url ~meth ~headers ~body : (int * string) Db_worker_effect.t =
   if raw_byte_body headers then
     Http_bytes.send { Http_bytes.url; method_ = meth; headers; body }
     >>= fun resp ->
-    Db_worker_effect.pure (resp.Http_bytes.status, resp.body)
+    Db_worker_effect.pure (resp.Http_bytes.status, Unicode.decode_utf8 resp.body)
   else
     Http.send { Http.url; method_ = meth; headers; body } >>= fun resp ->
     Db_worker_effect.pure (resp.status, resp.body)
@@ -259,10 +259,13 @@ let decode_b64url s =
        Some (Buffer.contents b)
      with _ -> None)
 
+let decode_jwt_text part =
+  Option.bind (decode_b64url part) Unicode.decode_utf8_strict
+
 let parse_jwt (token : string) : Wire.t option =
   match String.split_on_char '.' token with
   | [ _h; payload; _sig ] ->
-      (match decode_b64url payload with
+      (match decode_jwt_text payload with
        | Some json ->
            (try Some (Json_codec.parse json) with Json_codec.Json_error _ -> None)
        | None -> None)
@@ -273,6 +276,7 @@ let parse_jwt_fn = ref parse_jwt
 
 (* cljs decode-username: cognito:username may be URL-encoded *)
 let url_decode s =
+  let s = Unicode.encode_utf8 s in
   let b = Buffer.create (String.length s) in
   let i = ref 0 in
   while !i < String.length s do
@@ -284,13 +288,14 @@ let url_decode s =
      | '+' -> Buffer.add_char b ' '; incr i
      | c -> Buffer.add_char b c; incr i)
   done;
-  Buffer.contents b
+  Unicode.decode_utf8_strict (Buffer.contents b)
 
 let jwt_payload_field token name =
   match !parse_jwt_fn token with
   | Some payload ->
       (match Wire.get name payload with
-       | Some (Wire.String s) -> Some (url_decode s)
+       | Some (Wire.String s) ->
+           (try url_decode s with Invalid_argument _ -> None)
        | _ -> None)
   | None -> None
 

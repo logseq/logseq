@@ -92,6 +92,11 @@ let code_in_missing_or _code e =
        | _ -> false)
 
 let () =
+  Fest.test "sync preserves literal and percent-encoded UTF-8 in JWT fields" (fun () ->
+      (* {"sub":"中😀+%C3%A9"} *)
+      let token = "header.eyJzdWIiOiLkuK3wn5iAKyVDMyVBOSJ9.signature" in
+      Fest.equal (Sync_auth.get_user_uuid (Some token)) (Some {js|中😀 é|js}) Fest.expect);
+
   Fest.test "cli-node-auth-token-reads-state-test" (fun () ->
       db_sync_config_fn :=
         (fun () -> kwm [ ("ws-url", Wire.String "wss://example.com/sync/%s") ]);
