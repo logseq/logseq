@@ -2249,7 +2249,7 @@
           (p/finally done)))))
 
 (defn- boundary-merge-allowed
-  [{:keys [source-children source-parent target-parent source-tags target-tags]}]
+  [{:keys [source-children source-parent target-parent source-tags target-tags source-extra]}]
   (let [source {:db/id 2
                 :block/uuid #uuid "22222222-2222-2222-2222-222222222222"
                 :block/title "source"
@@ -2260,7 +2260,9 @@
                 :block/title "target"
                 :block/parent {:db/id target-parent}
                 :block/tags target-tags}]
-    (#'editor/boundary-merge-allowed? (assoc source :children source-children) target)))
+    (#'editor/boundary-merge-allowed?
+     (merge (assoc source :children source-children) source-extra)
+     target)))
 
 (deftest boundary-delete-and-backspace-merge-contract-test
   (let [ordinary-child {:db/id 3
@@ -2295,6 +2297,20 @@
                   :source-children []
                   :source-parent 10
                   :target-parent 20
+                  :expected true}
+                 {:label "Backspace rejects a source whose only children are property values"
+                  :delete-concat? false
+                  :source-children []
+                  :source-extra {:block.temp/has-property-value-children? true}
+                  :source-parent 10
+                  :target-parent 20
+                  :expected false}
+                 {:label "Backspace still merges same-level blocks that only own property values"
+                  :delete-concat? false
+                  :source-children []
+                  :source-extra {:block.temp/has-property-value-children? true}
+                  :source-parent 10
+                  :target-parent 10
                   :expected true}
                  {:label "A source with a Comments child cannot merge across levels"
                   :delete-concat? false
