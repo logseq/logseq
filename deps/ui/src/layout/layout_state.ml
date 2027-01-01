@@ -803,6 +803,42 @@ let open_in_new_workspace st payload =
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
 
+let open_tool ?reuse st payload =
+  let layout = Runtime.signal_get st.layout in
+  let active = L.active layout in
+  let find matches =
+    List.find_map (fun (w:L.workspace) ->
+      List.find_opt (fun (leaf:L.leaf) -> matches leaf.payload)
+        (L.workspace_leaves w) |> Option.map (fun leaf -> w.ws_id, leaf))
+      (active :: layout.workspaces) in
+  let target = match find (( = ) payload) with
+    | Some _ as exact -> exact
+    | None -> Option.bind reuse find in
+  match target with
+  | Some (ws, leaf) ->
+      let id = leaf.L.leaf_id in
+      let select l =
+        let switching = l.L.active_ws <> ws in
+        let l = L.switch_workspace l ws in
+        let l = match route_target l with
+          | Some _ as owner when switching -> L.set_route_owner l owner
+          | _ -> l in
+        let l = if leaf.payload = payload then l else L.replace_payload l id payload in
+        if Option.is_some (L.find_leaf id (L.active l).root)
+        then L.focus_leaf l id else L.restore_leaf l id in
+      before_navigation st (fun () ->
+        if ws = active.ws_id then commit st select
+        else begin
+          apply ~save:flush_persist st select;
+          reveal_workspace st
+        end;
+        reveal_pane id)
+  | None ->
+      if can_split active && Runtime.signal_get st.canvas_width >= 720
+         && L.leaf_count layout < 3
+      then open_split st payload
+      else change_panes st (fun l -> L.open_workspace l payload)
+
 let open_handbook destination =
   match !st_ref with
   | Some st when st.enabled && Option.is_some st.repo ->
