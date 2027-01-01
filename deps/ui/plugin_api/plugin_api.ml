@@ -146,6 +146,7 @@ module Slots = struct
 end
 
 module Panes = struct
+  let register_terminal = Pane_plugins.register_terminal
   let register = Pane_plugins.register
   let unavailable = Pane_plugins.unavailable
   let available = Pane_plugins.available
@@ -153,6 +154,7 @@ module Panes = struct
 end
 
 module Catalog = struct
+  let register_native = Core_plugins.register_native
   let enabled = Core_plugins.enabled
   let cards = Core_plugins.cards
   let chats = Core_plugins.chats

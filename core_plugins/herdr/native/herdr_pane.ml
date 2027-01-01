@@ -25,11 +25,26 @@ let bindings = Hashtbl.create 8
 let bound repo id = match Hashtbl.find_opt bindings id with
   | Some (graph, _, _, _) -> repo = Some graph
   | None -> false
-let shutdown () = Hashtbl.clear bindings
 
 let command id =
   let _, _, address, _ = Hashtbl.find bindings id in
   [|C.executable (); "attach"; "--"; address|]
+
+let namespace = "logseq.herdr"
+let scope (model:Model.t) =
+  if Catalog.enabled (Native namespace) model then model.repo else None
+
+let live_sessions repo = List.filter (fun id -> not (owns id) || bound repo id)
+
+let terminal_view ~attach ~view ~frame leaf id =
+  if not (owns id) then view ~frame leaf id else
+  let available model = bound (scope model) id in
+  reactive ~equal:(fun a b -> available a = available b) (fun model ->
+    if not (available model) then frame None (text ~value:(tr "herdr/reopen") [])
+    else begin
+      attach id (command id);
+      view ~frame leaf id
+    end) (Runtime.model_signal ())
 
 let reconcile ids =
   Hashtbl.filter_map_inplace (fun key binding ->
@@ -51,7 +66,7 @@ let open_terminal ~attach machines (t:C.terminal) =
         id in
   open_pane (L.Terminal id)
 
-let machines_pane = L.Plugin ("logseq.herdr", Some "machines")
+let machines_pane = L.Plugin (namespace, Some "machines")
 
 type panel = Browse | Launch of C.machine option | Add | Confirm of string * (unit -> unit)
 
@@ -221,7 +236,7 @@ let pane ~attach ctx ~frame data =
       let key = match target with None -> "local" | Some m -> "machine:" ^ m.C.id in
       let title = machine_name target ^ match target with
         | None -> "" | Some m -> " · " ^ status m.state in
-      button key title (fun () -> open_pane (L.Plugin ("logseq.herdr", Some key))) in
+      button key title (fun () -> open_pane (L.Plugin (namespace, Some key))) in
     column ~gap:6 ([button ~variant:`secondary "add-machine" (tr "herdr/add")
       (fun () -> set panel Add); link None] @ List.map (fun m -> link (Some m)) snap.machines) in
   let machine_detail (snap:C.snapshot) target =
@@ -261,7 +276,19 @@ let pane ~attach ctx ~frame data =
       (Signal.value busy) (Signal.value panel)]])
 
 let view ~attach ~frame _ data =
+  let data = if data = "" then "agents" else data in
   reactive ~equal:(fun a b -> a.Model.repo = b.Model.repo) (fun model ->
     match model.Model.repo with
     | None -> frame None (Panes.unavailable ())
     | Some _ -> scoped (fun ctx -> pane ~attach ctx ~frame data)) (Runtime.model_signal ())
+
+let install ~attach =
+  let title = function
+    | None -> tr "herdr/agents"
+    | Some "machines" -> tr "herdr/machines"
+    | Some _ -> tr "herdr/machine" in
+  let id = Catalog.register_native ~namespace ~key:"herdr" ~label:"settings.core-plugins/herdr"
+    ~description:"settings.core-plugins/herdr-desc" ~config:"feature/enable-herdr?"
+    ~requires:[Layout; Terminal] ~title in
+  Panes.register_terminal id ~wrap:(terminal_view ~attach) ~scope ~live:live_sessions ~reconcile;
+  Panes.register id ~icon:"terminal" ~create:(fun () -> L.Plugin (namespace, None)) (view ~attach)
