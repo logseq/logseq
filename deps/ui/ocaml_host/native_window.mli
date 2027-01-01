@@ -30,7 +30,13 @@ val scroll_phase : scroll_bands -> int
 val scroll_bands : unit -> scroll_bands
 val scroll_tiles : scroll_bands -> int -> width:int -> height:int -> rows:int ->
   dy:int -> (int * int * int * bytes -> unit)
-external software_present : int -> unit = "logseq_native_software_present"
+(* Immutable premultiplied BGRA snapshots, placed in drawable pixels. *)
+type overlay = {
+  key : int; width : int; height : int; pixels : bytes;
+  x : float; y : float; w : float; h : float;
+  anchor_x : float; anchor_y : float; angle : float; opacity : float;
+}
+val software_present : ?overlays:overlay array -> int -> unit
 external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes"
 external software_read : int -> bytes = "logseq_native_software_read"
 external software_hit : int -> bool = "logseq_native_software_hit"
