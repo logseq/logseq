@@ -773,6 +773,11 @@ body {
     transition: opacity 100ms ease-out, transform 100ms ease-out;
   }
 
+  .lui-tooltip[data-anchor="above"][data-anchor-alignment="start"] {
+    @apply whitespace-pre-line rounded-md bg-card px-3 py-2 leading-5 text-muted-foreground shadow-sm ring-1 ring-border;
+    overflow-wrap: anywhere;
+  }
+
   .lui-tooltip[data-anchor]:not([data-open]):not([data-ending-style]) {
     @apply hidden;
   }

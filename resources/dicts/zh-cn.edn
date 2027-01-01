@@ -134,6 +134,7 @@
  :block/copy-url "复制块 URL"
  :block/copy-url-unavailable-warning "没有可复制的块链接。"
  :block/created-label "创建时间：{1}"
+ :block/creator-label "创建者：{1}"
  :block/deprecated-latex-export "'#+BEGIN_EXPORT latex' 已弃用，请使用 '/Math block' 命令代替。"
  :block/deprecated-query-syntax "#+BEGIN_QUERY 已弃用，请使用 '/Advanced Query' 命令代替。"
  :block/deprecated-quote "#+BEGIN_QUOTE 已弃用，请使用 '/Quote' 命令代替。"
