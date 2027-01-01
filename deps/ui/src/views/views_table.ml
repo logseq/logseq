@@ -2628,7 +2628,7 @@ let add_row_footer inst : t =
     (* The positioned strip occupies the shared table body's reserved space. *)
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.inset_left 8.
+      ; Ui_components.Prop.inset_left 0.
       ; Ui_components.Prop.inset_right 0.
       ; Ui_components.Prop.inset_bottom 8.
       ; Ui_components.Prop.padding_bottom 5
