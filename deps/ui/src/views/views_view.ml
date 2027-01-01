@@ -189,6 +189,9 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
      pointer capture while that write comes back. *)
   && (a.V.display_type = "table" || a.V.views = b.V.views)
   && a.V.asset_class = b.V.asset_class
+  && a.V.pdf_annotations = b.V.pdf_annotations
+  && a.V.pdf_annotation_children = b.V.pdf_annotation_children
+  && a.V.pdf_expanded = b.V.pdf_expanded
 
 let body_eq = body_equal ~live_rows:false
 
@@ -374,6 +377,102 @@ let query_view_el inst : t =
     ]
 
 (* ---------- data load ---------- *)
+
+let pdf_annotation_query =
+  "[:find [(pull ?a [:db/id :block/uuid :block/title :block/order \
+     :logseq.property.pdf/hl-page :logseq.property.pdf/hl-value \
+     :logseq.property.pdf/hl-type \
+     {:logseq.property.pdf/hl-color [:db/id :db/ident :block/title]} \
+     {:logseq.property/asset [:db/id :block/uuid :logseq.property.asset/external-url]} \
+     {:logseq.property.pdf/hl-image [:db/id :block/uuid]}]) ...] \
+    :where [?a :logseq.property/asset ?pdf] \
+    [?a :logseq.property.pdf/hl-image ?image] \
+    (not [?a :logseq.property/deleted-at])]"
+
+let wire_number = function
+  | W.Int n -> Some (float_of_int n)
+  | W.Int64 n -> Some (Int64.to_float n)
+  | W.Float n -> Some n
+  | W.String s -> float_of_string_opt s
+  | _ -> None
+
+let annotation_position_value annotation key =
+  match W.get annotation "logseq.property.pdf/hl-value" with
+  | Some value -> (
+      match Option.bind (W.get value "position") (fun position -> W.get position "bounding") with
+      | Some bounding -> (
+          match Option.bind (W.get bounding key) wire_number with
+          | Some n -> n
+          | None -> Float.max_float)
+      | None -> Float.max_float)
+  | None -> Float.max_float
+
+let annotation_number attr annotation =
+  match Option.bind (W.get annotation attr) wire_number with
+  | Some n -> n
+  | None -> Float.max_float
+
+let compare_floats left right =
+  if left < right then -1 else if left > right then 1 else 0
+
+let compare_pdf_annotations left right =
+  let next result next = if result <> 0 then result else next () in
+  next
+    (compare_floats
+       (annotation_number "logseq.property.pdf/hl-page" left)
+       (annotation_number "logseq.property.pdf/hl-page" right))
+    (fun () ->
+      next
+        (compare_floats (annotation_position_value left "y1")
+           (annotation_position_value right "y1"))
+        (fun () ->
+          next
+            (compare_floats (annotation_position_value left "x1")
+               (annotation_position_value right "x1"))
+            (fun () ->
+              next
+                (compare_floats (annotation_number "block/order" left)
+                   (annotation_number "block/order" right))
+                (fun () ->
+                  compare_floats (annotation_number "db/id" left)
+                    (annotation_number "db/id" right)))))
+
+let pdf_annotation_index rows =
+  let annotations = List.sort compare_pdf_annotations rows in
+  List.fold_left
+    (fun (image_map, child_map) annotation ->
+       match
+         ( Option.bind (W.get annotation "logseq.property.pdf/hl-image") (fun image ->
+               W.map_get_uuid image "block/uuid")
+         , Option.bind (W.get annotation "logseq.property/asset") (fun pdf ->
+               W.map_get_uuid pdf "block/uuid") )
+       with
+       | Some image_uuid, Some pdf_uuid ->
+           let children =
+             Option.value ~default:[] (V.Smap.find_opt pdf_uuid child_map)
+             @ [ image_uuid ]
+           in
+           ( V.Smap.add image_uuid annotation image_map
+           , V.Smap.add pdf_uuid children child_map )
+       | _ -> (image_map, child_map))
+    (V.Smap.empty, V.Smap.empty)
+    annotations
+
+
+let load_pdf_annotation_index inst ~fresh =
+  ignore
+    ((let* rows =
+       Runtime.invoke2 "thread-api/q" (W.String (Db.repo ()))
+         (W.Array [W.String pdf_annotation_query])
+     in
+     (if fresh () then
+       let pdf_annotations, pdf_annotation_children = pdf_annotation_index (W.elems rows) in
+       V.update inst (fun s ->
+         { s with V.pdf_annotations; pdf_annotation_children }));
+     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("Could not load PDF annotations", error);
+       Js.Promise.resolve ()))
 
 let ref_kind inst =
   match inst.V.kind with
@@ -989,6 +1088,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
+               if asset_class then load_pdf_annotation_index inst ~fresh;
                let state = { state with V.query_idents; all_props; asset_class } in
                let columns = Views_table.build_columns ~state inst props in
                columns_ready := Some (all_props, asset_class, columns);
@@ -2302,6 +2402,10 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
                Option.iter (fun (metadata, batch, rows) ->
                  hydrate_rows ~current:(fun () -> Ui_effect.alive ctx.Lui_ui.ui_scope)
                    ~metadata ~batch inst rows) prepared.remaining;
+               if (not prepared.create_on_mount) && prepared.state.V.asset_class then
+                 load_pdf_annotation_index inst
+                   ~fresh:(fun () ->
+                     Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo);
                if prepared.create_on_mount then begin
                  match kind with
                  | V.KUnlinkedRefs -> (V.ops ()).V.o_create_view inst ~on_created:ignore

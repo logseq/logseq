@@ -415,6 +415,23 @@ let all_row_uuids (s : V.vstate) =
       List.concat_map (fun g -> List.concat_map snd g.Wr.glparts) gs
   | Wr.VEmpty -> []
   in
+  let rows =
+    match s.V.data with
+    | Wr.VFlat _ when s.V.asset_class && not (V.Smap.is_empty s.V.pdf_annotations) ->
+        List.concat_map
+          (fun uuid ->
+             if V.Smap.mem uuid s.V.pdf_annotations then []
+             else
+               let children =
+                 if V.Sset.mem uuid s.V.pdf_expanded then
+                   Option.value ~default:[]
+                     (V.Smap.find_opt uuid s.V.pdf_annotation_children)
+                 else []
+               in
+               uuid :: children)
+          rows
+    | _ -> rows
+  in
   let seen = ref V.Sset.empty in
   List.filter (fun uuid ->
       if V.Sset.mem uuid !seen then false
@@ -520,6 +537,26 @@ let table_title ~uuid ~block value =
       paragraph ~as_:`Span ~truncate:true ~grow:1.
         (Render_inline.parse ~self:uuid ~table:true value)
 
+let pdf_annotation_title ?title annotation =
+  let title =
+    match title with
+    | Some title -> title
+    | None -> Option.value ~default:"" (W.map_get_string annotation "block/title")
+  in
+  let title =
+    if String.trim title <> "" && title <> "pdf area highlight" then title
+    else I.t "asset/pdf-area-highlight-title"
+  in
+  let page =
+    match W.map_get_int annotation "logseq.property.pdf/hl-page" with
+    | Some page -> string_of_int page
+    | None -> "?"
+  in
+  "P" ^ page ^ {js| · |js} ^ title
+
+let pdf_row_children (s : V.vstate) uuid =
+  Option.value ~default:[] (V.Smap.find_opt uuid s.V.pdf_annotation_children)
+
 let block_title_cell inst item (c : V.column) : t =
   Lui_elements.scoped (fun context ->
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
@@ -537,21 +574,109 @@ let block_title_cell inst item (c : V.column) : t =
   in
   let edit _ =
     let ((row_uuid, blk) as current) = Signal.get item in
-    let block = Decode.block_of_wire blk in
-    (* Use the displayed caption for the initial caret position. *)
-    let title = caption current in
+    let annotation =
+      if (V.get inst).V.asset_class then
+        V.Smap.find_opt row_uuid (V.get inst).V.pdf_annotations
+      else None
+    in
+    let block, title =
+      match annotation with
+      | Some entity ->
+          let block = Decode.block_of_wire entity in
+          let title = block.Model.block_title in
+          { block with Model.block_uuid =
+              (match block.Model.block_uuid with Some _ -> block.Model.block_uuid | None -> Some row_uuid) },
+          title
+      | None ->
+          let block = Decode.block_of_wire blk in
+          (* Use the displayed caption for the initial caret position. *)
+          let title = caption current in
+          { block with Model.block_uuid = Some row_uuid
+          ; block_title = if title <> "" then title else block.Model.block_title },
+          title
+    in
     Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
-      { block with Model.block_uuid = Some row_uuid
-      ; block_title = if title <> "" then title else block.Model.block_title }
+      { block with Model.block_title = title }
+  in
+  let pdf_sig =
+    Logseq_el.own context
+      (Signal.cutoff
+         (fun (a : V.vstate) (b : V.vstate) ->
+           a.V.pdf_annotations == b.V.pdf_annotations
+           && a.V.pdf_annotation_children == b.V.pdf_annotation_children
+           && V.Sset.equal a.V.pdf_expanded b.V.pdf_expanded)
+         (sig_of inst))
   in
   let content =
-    reactive (fun ((row_uuid, block) as current) ->
+    reactive (fun pdf_state ((row_uuid, block) as current) ->
       Lui_elements.scoped (fun ctx ->
         let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
-        if (V.get inst).V.asset_class then
-          text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-            ~value:(reactive Fun.id title) []
-        else reactive (table_title ~uuid:row_uuid ~block) title)) item in
+        let base =
+          if (V.get inst).V.asset_class then
+            text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+              ~value:(reactive Fun.id title) []
+          else reactive (table_title ~uuid:row_uuid ~block) title
+        in
+        match V.Smap.find_opt row_uuid pdf_state.V.pdf_annotations with
+        | None -> base
+        | Some annotation ->
+            let open_annotation () =
+              Pdf_assets.open_block_ref (Decode.block_of_wire annotation)
+            in
+            let annotation_uuid =
+              Option.value ~default:row_uuid
+                (W.map_get_uuid annotation "block/uuid")
+            in
+            let raw_title =
+              Option.value ~default:"" (W.map_get_string annotation "block/title")
+            in
+            let annotation_title =
+              Editor_state.title_signal ctx (Some annotation_uuid) raw_title
+            in
+            row ~grow:1. ~min_width:0 ~height:32 ~cross:`center ~margin_left:24
+              [ Ui_components.button ~variant:`ghost ~size:`sm ~height:24
+                  ~padding_horizontal:4 ~min_width:0 ~main:`start
+                  ~text:""
+                  ~label:(I.t "asset/open-pdf-annotation")
+                  ~tooltip:(I.t "asset/open-pdf-annotation")
+                  ~foreground:Ui_theme.Semantic.text_secondary
+                  ~on_press:(fun _ -> open_annotation ())
+                  [ text ~grow:1. ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
+                      ~text_overflow:`ellipsis
+                      ~value:(reactive (fun title -> pdf_annotation_title ~title annotation)
+                         annotation_title)
+                      [] ]
+              ; row ~width:28 ~min_width:28 ~height:24 [] ] ))
+      pdf_sig item
+  in
+  let expansion_control =
+    reactive
+      (fun pdf_state (row_uuid, blk) ->
+         let ext = Option.value ~default:"" (W.map_get_string blk "logseq.property.asset/type") in
+         let children = pdf_row_children pdf_state row_uuid in
+         if ext = "pdf" && children <> [] then
+           let expanded = V.Sset.mem row_uuid pdf_state.V.pdf_expanded in
+           let label =
+             I.t
+               (if expanded then "asset/collapse-pdf-annotations"
+                else "asset/expand-pdf-annotations")
+           in
+           Ui_components.icon_button ~variant:`ghost ~size:`icon
+             ~icon:(`app
+                (if expanded then "rotating-arrow-down" else "rotating-arrow"))
+             ~width:24 ~height:24 ~padding:4
+             ~foreground:Ui_theme.Semantic.text_muted
+             ~label ~tooltip:label
+             ~on_press:(fun _ ->
+               V.update inst (fun s ->
+                 { s with V.pdf_expanded =
+                     if V.Sset.mem row_uuid s.V.pdf_expanded then
+                       V.Sset.remove row_uuid s.V.pdf_expanded
+                     else V.Sset.add row_uuid s.V.pdf_expanded }))
+             []
+         else Logseq_el.nothing)
+      pdf_sig item
+  in
   (* Native dispatches to the deepest press target. Web button clicks
      bubble, so only the caption should handle editing there. *)
   let press = Ui_parts.pressable ~on_press:edit in
@@ -562,6 +687,27 @@ let block_title_cell inst item (c : V.column) : t =
         (Signal.value hovered) (Signal.value focused))
       (press (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
                 ~data_attrs:["data-table-edit", "true"] [content])) in
+  let ghost_actions =
+    reactive
+      (fun pdf_state (row_uuid, _) ->
+         if V.Smap.mem row_uuid pdf_state.V.pdf_annotations then Logseq_el.nothing
+         else
+           Ui_parts.float_prop L.Opacity
+             ~value:(reactive (fun hover focus -> if hover || focus then 1. else 0.)
+               (Signal.value hovered) (Signal.value focused))
+             (Ui_components.with_props
+               [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
+                Ui_components.Prop.inset_top 4.]
+               (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
+                  ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
+                  [ ghost "arrow-right" (I.t "ui/open") (fun () ->
+                      Runtime.mark_nav ();
+                      Platform.set_location_hash
+                        ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
+                  ; ghost "layout-columns" (I.t "ui/open-as-split")
+                      (fun () -> Layout_state.open_beside (uuid ())) ])))
+      pdf_sig item
+  in
   Ui_components.with_props
     [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
     (bind_edit @@ row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
@@ -570,21 +716,9 @@ let block_title_cell inst item (c : V.column) : t =
        ~accessibility_identifier:(reactive anchor item)
        ~on_focus_within:(Runtime.signal_set focused)
        ~style_class:"table-block-title"
-       [ caption_view
-       ; Ui_parts.float_prop L.Opacity
-           ~value:(reactive (fun hover focus -> if hover || focus then 1. else 0.)
-             (Signal.value hovered) (Signal.value focused))
-           (Ui_components.with_props
-             [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
-              Ui_components.Prop.inset_top 4.]
-             (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
-                ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
-                [ ghost "arrow-right" (I.t "ui/open") (fun () ->
-                    Runtime.mark_nav ();
-                    Platform.set_location_hash
-                      ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
-                ; ghost "layout-columns" (I.t "ui/open-as-split")
-                    (fun () -> Layout_state.open_beside (uuid ())) ]))
+       [ expansion_control
+       ; caption_view
+       ; ghost_actions
        ]))
 
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
@@ -1523,6 +1657,17 @@ let header_cell ~start_resize ?(preview = false) ?rows ?start_drag ?drag_pointer
 
 (* ---------- action bar ---------- *)
 
+let expand_pdf_selection (s : V.vstate) uuids =
+  if not s.V.asset_class then uuids
+  else
+    let seen = Hashtbl.create (List.length uuids) in
+    List.concat_map
+      (fun uuid -> uuid :: pdf_row_children s uuid)
+      uuids
+    |> List.filter (fun uuid ->
+         if Hashtbl.mem seen uuid then false
+         else (Hashtbl.replace seen uuid (); true))
+
 let with_full_selection ?(include_parents = false) inst ~scope action =
   let initial = V.get inst in
   if initial.V.table_action_pending = None && not (selection_loading inst initial) then begin
@@ -1556,7 +1701,7 @@ let with_full_selection ?(include_parents = false) inst ~scope action =
       | Error _ -> fail ()
       | Ok data when current () ->
           let state = { initial with V.data } in
-          let uuids = selected_row_uuids state in
+          let uuids = expand_pdf_selection state (selected_row_uuids state) in
           if initial.V.table_offset <> None && List.length uuids <> selected_row_count initial then fail ()
           else if uuids = [] then finish ()
           else

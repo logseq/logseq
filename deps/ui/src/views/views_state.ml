@@ -100,6 +100,9 @@ type vstate =
   ; query_rows : string list (* query-result feature input *)
   ; query_error : string option
   ; asset_class : bool (* KTagPage owner ident is logseq.class/Asset *)
+  ; pdf_annotations : W.t Smap.t (* annotation image uuid -> annotation entity *)
+  ; pdf_annotation_children : string list Smap.t (* PDF asset uuid -> ordered annotation image uuids *)
+  ; pdf_expanded : Sset.t
   ; query_idents : string list (* property idents from view-data *)
   ; is_advanced : bool (* datalog query source *)
   ; query_scalar_rows : W.t list (* non-block query rows *)
@@ -233,6 +236,9 @@ let empty_vstate () : vstate =
   ; node_filter_labels = Hashtbl.create 0
   ; ref_titles = Hashtbl.create 8
   ; asset_class = false
+  ; pdf_annotations = Smap.empty
+  ; pdf_annotation_children = Smap.empty
+  ; pdf_expanded = Sset.empty
   ; fetch_limit = 0
   ; items_count = 0
   ; ref_pages_count = []
