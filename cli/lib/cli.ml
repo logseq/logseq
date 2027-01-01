@@ -290,9 +290,16 @@ let parse_args : type marker.
   | Raw_argv_state input -> (
       let options, positional = parse_tokens input.argv in
       let mode = output_mode_of_options options in
+      let error_mode () =
+        if option_present "output" options then mode
+        else
+          Cli_config.output_format_for_parse_error ~defaults:app.defaults
+            ~env:(env_lookup input.env)
+            ~globals:(Cli_parse.globals_of_options options)
+      in
       match Cli_parse.validate_graph_option options with
       | Error err ->
-          set_pending_error_output mode err;
+          set_pending_error_output (error_mode ()) err;
           Error err
       | Ok () -> (
       let input =
@@ -319,7 +326,7 @@ let parse_args : type marker.
           match parse_request app input with
           | Ok request -> Ok (Parsed_argv_state (input, request))
           | Error err ->
-              set_pending_error_output mode err;
+              set_pending_error_output (error_mode ()) err;
               Error err)))
   | _ -> .
 

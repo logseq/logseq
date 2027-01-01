@@ -55,6 +55,9 @@ val resolve :
   Global_opts.t ->
   resolved Error.build_result Cli_effect.t
 
+val output_format_for_parse_error :
+  defaults:defaults -> env:env -> globals:Global_opts.t -> Output.Mode.packed
+
 val update_config :
   t ->
   Melange_edn_melange.any ->

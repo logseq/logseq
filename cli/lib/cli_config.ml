@@ -259,6 +259,83 @@ let validate_config_values ~source value =
 
 let first_some values = Vec.find_map (fun value -> value) values
 
+let resolve_paths ~(defaults : defaults) ~env_config ~(globals : Global_opts.t)
+    =
+  let initial_root_dir =
+    first_some
+      (Vec.of_array
+         [|
+           globals.root_dir;
+           value_string "root-dir" env_config;
+           Some defaults.root_dir;
+         |])
+    |> Option.value ~default:defaults.root_dir
+  in
+  let config_path =
+    first_some
+      (Vec.of_array
+         [|
+           globals.config_path;
+           value_string "config-path" env_config;
+           Some (default_config_path initial_root_dir);
+         |])
+    |> Option.value ~default:(default_config_path initial_root_dir)
+  in
+  (initial_root_dir, config_path)
+
+let file_output_format raw_file_config =
+  first_some
+    (Vec.of_array
+       [|
+         Option.bind raw_file_config (value_output "output-format");
+         Option.bind raw_file_config (value_output "output");
+       |])
+
+let output_format_preference ~explicit ~env_config ~raw_file_config =
+  first_some
+    (Vec.of_array
+       [|
+         explicit;
+         value_output "output-format" env_config;
+         file_output_format raw_file_config;
+       |])
+
+let read_output_format_file ~defaults ~env_config ~globals =
+  let _initial_root_dir, config_path =
+    resolve_paths ~defaults ~env_config ~globals
+  in
+  let raw_file_config =
+    try read_config_file config_path with Cli_unix.Cli_unix_error _ -> Ok None
+  in
+  match raw_file_config with
+  | Error _ -> None
+  | Ok raw_file_config -> (
+      let raw_file_config = Option.map sanitize_file_config raw_file_config in
+      match raw_file_config with
+      | None -> None
+      | Some file_config -> (
+          match validate_config_values ~source:"file" file_config with
+          | Error _ -> None
+          | Ok () -> file_output_format raw_file_config))
+
+let output_format_for_parse_error ~(defaults : defaults) ~env
+    ~(globals : Global_opts.t) =
+  let default = Output.Mode.Packed Output.Mode.Human in
+  match checked_env_config env with
+  | Error _ -> default
+  | Ok env_config -> (
+      let env_config = Edn_util.any env_config in
+      match
+        validate_output_config_value ~source:"env" "output-format" env_config
+      with
+      | Error _ -> default
+      | Ok () -> (
+          match value_output "output-format" env_config with
+          | Some mode -> mode
+          | None ->
+              read_output_format_file ~defaults ~env_config ~globals
+              |> Option.value ~default))
+
 let positive_or_default value default =
   match value with Some value when value > 0 -> value | _ -> default
 
@@ -269,25 +346,8 @@ let resolve ~(defaults : defaults) ~env (globals : Global_opts.t) =
   | Error _ as err -> Cli_effect.pure err
   | Ok env_config -> (
       let env_config = Edn_util.any env_config in
-      let initial_root_dir =
-        first_some
-          (Vec.of_array
-             [|
-               globals.root_dir;
-               value_string "root-dir" env_config;
-               Some defaults.root_dir;
-             |])
-        |> Option.value ~default:defaults.root_dir
-      in
-      let config_path =
-        first_some
-          (Vec.of_array
-             [|
-               globals.config_path;
-               value_string "config-path" env_config;
-               Some (default_config_path initial_root_dir);
-             |])
-        |> Option.value ~default:(default_config_path initial_root_dir)
+      let initial_root_dir, config_path =
+        resolve_paths ~defaults ~env_config ~globals
       in
       match read_config_file config_path with
       | Error _ as err -> Cli_effect.pure err
@@ -357,15 +417,8 @@ let resolve ~(defaults : defaults) ~env (globals : Global_opts.t) =
               let env_ws_url = Edn_util.get_string env_config "ws-url" in
               let env_http_base = Edn_util.get_string env_config "http-base" in
               let output_format =
-                first_some
-                  (Vec.of_array
-                     [|
-                       globals.output_format;
-                       value_output "output-format" env_config;
-                       Option.bind raw_file_config
-                         (value_output "output-format");
-                       Option.bind raw_file_config (value_output "output");
-                     |])
+                output_format_preference ~explicit:globals.output_format
+                  ~env_config ~raw_file_config
               in
               let timeout_span =
                 first_some
