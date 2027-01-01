@@ -605,7 +605,7 @@ let conversation leaf_id repo ctx ~frame =
 
        reactive (function
          | Some (m:C.model) when m.provider = C.ChatGPT && Platform.desktop ->
-             let access_label () = Option.value (H.label leaf_id) ~default:(tr "agent-access/access") in
+             let access_label () = Option.value (H.label leaf_id) ~default:(tr "agent-access/chat-access") in
              row ~height:32 ~margin_top:6 ~cross:`center
                [reactive (fun _ ->
                   let variant = if grant () = None then `ghost else `secondary in

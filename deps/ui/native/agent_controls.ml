@@ -129,8 +129,14 @@ let view principal ~on_grant =
             A.revoke session;
             if !alive then (Signal.set status (tr "agent-access/copy-error"); Runtime.flush ());
             Js.Promise.resolve ()))
-      with Reject Denied -> Signal.set status (tr "agent-access/choose-document")
+      with Reject Denied ->
+           Signal.set status (tr (if chat then "agent-access/chat-choose-document" else "agent-access/choose-document"))
          | Reject _ -> Signal.set status (tr "agent-access/unavailable") in
+    let permission_label = function
+      | App_read -> tr (if chat then "agent-access/chat-app-read" else "agent-access/app-read")
+      | Graph_read -> tr (if chat then "agent-access/chat-graph-read" else "agent-access/graph-read")
+      | Graph_write -> tr (if chat then "agent-access/chat-write" else "agent-access/write")
+      | Navigate -> tr (if chat then "agent-access/chat-focus" else "agent-access/focus") in
     let subtree_key = if chat then "agent-access/chat-subtree" else "agent-access/subtree" in
     let grant_row (s : A.session) =
       let key = "revoke-" ^ s.id in
@@ -154,28 +160,40 @@ let view principal ~on_grant =
          if allows s.access Graph_read then
            hint (tr (match s.access.root with Whole_graph -> "agent-access/graph-wide" | Subtree _ -> subtree_key))
          else spacer [];
-         hint (String.concat " · " (List.map scope s.access.permissions));
+         hint (String.concat " · " (List.map (if chat then permission_label else scope) s.access.permissions));
          action ~variant:`outline key (tr "agent-access/revoke")
            (fun () -> A.revoke s; Signal.set status "")] in
+    let heading key =
+      text ~font_size:"0.8125rem" ~font_weight:550 ~value:(tr key) [] in
+    let chat_heading key = if chat then [heading key] else [] in
     column ~key:"agent-access" ~gap:8 ~padding_vertical:12 ~min_width:0
-      [text ~font_weight:600 ~value:(tr "agent-access/access") [];
-       reactive (fun _ -> column ~gap:6 (List.map grant_row (A.for_caller principal))) (Signal.value rev);
-       hint (tr (if chat then "agent-access/chat-note" else "agent-access/access-note"));
-       text ~font_size:"0.8125rem" ~font_weight:550 ~value:(tr "agent-access/source") [];
-       (try source_picker source with Reject _ -> hint (tr "agent-access/unavailable"));
-       checkbox ~key:"read" ~label:(tr "agent-access/app-read") read;
-       checkbox ~key:"graph" ~label:(tr "agent-access/graph-read") graph;
-       if_ ~test:(Signal.value graph)
-         (column ~margin_left:18 ~gap:4
-           [checkbox ~key:"whole" ~label:(tr "agent-access/graph-wide") whole;
-            if_ ~test:(reactive not (Signal.value whole)) (hint (tr subtree_key));
-            checkbox ~key:"write" ~label:(tr "agent-access/write") write]);
-       checkbox ~key:"navigate" ~label:(tr "agent-access/focus") navigate;
-       checkbox ~key:"once" ~label:(tr (if chat then "agent-access/chat-once" else "agent-access/once")) once;
-       action ~variant:`outline "issue" (tr (if chat then "agent-access/chat-grant" else "agent-access/copy"))
-         ~disabled_signal:(reactive (fun id app notes -> id = None || not (app || notes))
-           (Signal.value source) (Signal.value read) (Signal.value graph)) issue;
-       (if chat then spacer [] else hint (tr "agent-access/token-note"));
-       text ~font_size:"0.8125rem" ~value:(reactive Fun.id (Signal.value status)) []])
+      ([text ~font_weight:600 ~value:(tr (if chat then "agent-access/chat-access" else "agent-access/access")) [];
+        reactive (fun _ -> column ~gap:6 (List.map grant_row (A.for_caller principal))) (Signal.value rev)]
+       @ (if chat then [heading "agent-access/chat-source"]
+          else [hint (tr "agent-access/access-note"); heading "agent-access/source"])
+       @ [(try source_picker source with Reject _ -> hint (tr "agent-access/unavailable"))]
+       @ chat_heading "agent-access/chat-note"
+       @ [checkbox ~key:"read" ~label:(permission_label App_read) read;
+          checkbox ~key:"graph" ~label:(permission_label Graph_read) graph;
+          if_ ~test:(Signal.value graph)
+            (column ~margin_left:18 ~gap:4
+              [checkbox ~key:"whole" ~label:(tr "agent-access/graph-wide") whole;
+               if_ ~test:(reactive not (Signal.value whole)) (hint (tr subtree_key));
+               checkbox ~key:"write" ~label:(permission_label Graph_write) write]);
+          checkbox ~key:"navigate" ~label:(permission_label Navigate) navigate]
+       @ (if chat then
+            [if_ ~test:(reactive (fun nav app notes -> nav && not (app || notes))
+               (Signal.value navigate) (Signal.value read) (Signal.value graph))
+               (hint (tr "agent-access/chat-navigation-note"))]
+          else [])
+       @ chat_heading "agent-access/chat-duration"
+       @ [checkbox ~key:"once" ~label:(tr (if chat then "agent-access/chat-once" else "agent-access/once")) once]
+       @ (if chat then [if_ ~test:(reactive not (Signal.value once)) (hint (tr "agent-access/chat-session"))]
+          else [])
+       @ [action ~variant:`outline "issue" (tr (if chat then "agent-access/chat-grant" else "agent-access/copy"))
+            ~disabled_signal:(reactive (fun id app notes -> id = None || not (app || notes))
+              (Signal.value source) (Signal.value read) (Signal.value graph)) issue;
+          (if chat then spacer [] else hint (tr "agent-access/token-note"));
+          text ~font_size:"0.8125rem" ~value:(reactive Fun.id (Signal.value status)) []]))
 
 let mcp_view () = view Mcp ~on_grant:ignore
