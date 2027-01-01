@@ -253,6 +253,7 @@ let tip_view (tip : tip) : t =
   in
   let label =
     text ~key:"lbl" ~font_size:"12px" ~line_height:"16px" ~font_weight:500
+      ~white_space:`pre_wrap
       ?style_class:(Option.map (fun _ -> "sidebar-shortcut") tip.tip_hover_area)
       ~min_width:0 ~value:tip.tip_label [] in
   let body = match groups with

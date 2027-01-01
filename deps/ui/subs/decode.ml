@@ -129,6 +129,13 @@ let comment_author_of_wire w =
       })
     (Wire.get w "logseq.property/created-by-ref")
 
+let timestamp_of_wire w key =
+  match Wire.get w key with
+  | Some (Wire.Int n) -> Some (float_of_int n)
+  | Some (Wire.Int64 n) | Some (Wire.Date_ms n) -> Some (Int64.to_float n)
+  | Some (Wire.Float n) -> Some n
+  | _ -> None
+
 let reaction_users_of_wire w =
   match Wire.get w "block.temp/reactions" with
   | None -> []
@@ -425,12 +432,8 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_reactions_loaded = Wire.get w "block.temp/reactions" <> None
   ; block_reaction_users = reaction_users_of_wire w
   ; block_created_by = comment_author_of_wire w
-  ; block_created_at =
-      (match Wire.get w "block/created-at" with
-       | Some (Wire.Int n) -> Some (float_of_int n)
-       | Some (Wire.Int64 n) | Some (Wire.Date_ms n) -> Some (Int64.to_float n)
-       | Some (Wire.Float n) -> Some n
-       | _ -> None)
+  ; block_created_at = timestamp_of_wire w "block/created-at"
+  ; block_updated_at = timestamp_of_wire w "block/updated-at"
   ; block_is_comments_area = false
   ; block_is_comment = false
   ; block_comment_targets = count_refs w "logseq.property.comments/blocks"

@@ -40,4 +40,5 @@ val today_journal_day : unit -> int
 val journal_title_parts : string -> (int * int * int) option
 val is_journal_title : string -> bool
 val short_date_of_ts : t -> string
+val local_datetime : t -> string
 val parse_natural : ?week_starts_on:int -> ?now:t -> string -> t option

@@ -158,7 +158,7 @@ let view principal ~on_grant =
          action ~variant:`outline key (tr "agent-access/revoke")
            (fun () -> A.revoke s; Signal.set status "")] in
     column ~key:"agent-access" ~gap:8 ~padding_vertical:12 ~min_width:0
-      [text ~font_weight:600 ~value:(tr "agent-access/access") [];
+      [text ~font_weight:600 ~value:(tr (if chat then "agent-access/chat-access" else "agent-access/access")) [];
        reactive (fun _ -> column ~gap:6 (List.map grant_row (A.for_caller principal))) (Signal.value rev);
        hint (tr (if chat then "agent-access/chat-note" else "agent-access/access-note"));
        text ~font_size:"0.8125rem" ~font_weight:550 ~value:(tr "agent-access/source") [];

@@ -189,6 +189,15 @@ let short_date_of_ts (t : t) =
   in
   Printf.sprintf "%s %d, %d" month f.day f.year
 
+let pad2 n =
+  if n < 10 then "0" ^ string_of_int n else string_of_int n
+
+(* cljs date/int->local-time-2 — "yyyy-MM-dd HH:mm" local. *)
+let local_datetime (t : t) =
+  let f = fields t in
+  Printf.sprintf "%04d-%s-%s %s:%s" f.year (pad2 f.month) (pad2 f.day)
+    (pad2 f.hours) (pad2 f.minutes)
+
 (* Natural-language date parsing — a pragmatic subset of chrono-node
    covering the common datepicker inputs. Weekday phrases resolve
    relative to today: a bare weekday is its next occurrence counting

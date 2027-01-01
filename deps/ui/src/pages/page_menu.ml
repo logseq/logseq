@@ -274,8 +274,9 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
                      |> ignore)
                    [])
             ]
-        ; row ~key:"u-mail" ~cross:`center
-            [ text ~key:"u-addr-t"
+        ; row ~key:"u-mail" ~main:`start ~cross:`center ~gap:4
+            [ text ~key:"u-addr-t" ~font_size:"0.75rem" ~line_height:"1rem"
+                ~foreground:Ui_theme.Semantic.text_secondary
                 ~value:(reactive (fun m -> if m then mask_email email else email) maskedv)
                 []
             ; Ui_parts.prop_signal Lui_protocol.AccessibilityLabel maskedv
@@ -284,6 +285,7 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
                     (if m then "account/show-email-address"
                      else "account/hide-email-address"))
                 (Ui_components.icon_button ~key:"u-eye" ~variant:`ghost ~size:`icon
+                   ~width:18 ~height:18 ~min_width:0 ~padding_horizontal:0 ~padding_vertical:0
                    ~label:(I18n.t "account/show-email-address")
                    ~style_class:"ui__button as-ghost"
                    ~icon:

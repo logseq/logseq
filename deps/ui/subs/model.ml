@@ -113,6 +113,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_reaction_users = []
   ; block_created_by = None
   ; block_created_at = None
+  ; block_updated_at = None
   ; block_is_comments_area = false
   ; block_is_comment = false
   ; block_comment_targets = 0

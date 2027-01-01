@@ -461,6 +461,23 @@ let private_tag_ident (ident : string) : bool =
       "logseq.class/Asset"; "logseq.class/Journal";
       "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
 
+let bullet_tooltip (b : Model.block) =
+  let non_empty value = if String.trim value = "" then None else Some value in
+  let author =
+    Option.bind b.block_created_by (fun author ->
+      Option.bind author.Model.author_name non_empty)
+  in
+  let timestamp key value =
+    Option.map
+      (fun ms -> I18n.t1 key (Dates.local_datetime (Dates.of_ms ms)))
+      value
+  in
+  [ author
+  ; timestamp "block/created-label" b.block_created_at
+  ; timestamp "block/last-edited-label" b.block_updated_at ]
+  |> List.filter_map Fun.id
+  |> String.concat "\n"
+
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
@@ -694,7 +711,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                           ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
                           (* This hover-only control keeps its existing Tab order
                              while remaining available to AppKit. *)
-                          @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
+                          @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else [])
+                          @ (match bullet_tooltip b with
+                             | "" -> []
+                             | tooltip -> [ ("data-tooltip", tooltip) ]))
                         editing empty_bullet)
                    (if order_list then
                       order_elements ~library ~marker_width ~wide_order_gutter uuid b
