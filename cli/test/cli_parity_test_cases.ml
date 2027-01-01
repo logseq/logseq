@@ -7576,6 +7576,74 @@ let () =
       expect_named_not_contains "bash enum whitespace helper removed" bash
         "_logseq_enum_values_bash");
 
+  test
+    "CLI parity bash completion completes output modes and skips option values"
+    (fun () ->
+      if Node.Process.process##platform = "win32" then pass
+      else
+        let registry = (Cli.make_app_context ()).Cli.registry in
+        let bash = Completion.generate Cli_primitive.Bash registry in
+        let directory = temp_dir "logseq-cli-bash-completion-" in
+        try
+          let script = Node.Path.join [| directory; "completion.bash" |] in
+          write_file script bash;
+          let run words cword =
+            let command =
+              "source \"$1\" || exit 90; cword=$2; shift 2; \
+               COMP_WORDS=(\"$@\"); COMP_CWORD=$cword; COMPREPLY=(); _logseq; \
+               printf 'R\\t%s\\n' \"${COMPREPLY[*]}\""
+            in
+            let result =
+              spawn_sync "bash"
+                (Array.append
+                   [|
+                     "--noprofile";
+                     "--norc";
+                     "-c";
+                     command;
+                     "bash";
+                     script;
+                     string_of_int cword;
+                   |]
+                   words)
+                [%obj { encoding = "utf8"; env = clone_env [||] }]
+            in
+            ignore (expect_exit_zero "bash completion" result);
+            match
+              String.split_on_char '\n' result##stdout
+              |> List.find_opt (fun line ->
+                  Js.String.startsWith ~prefix:"R\t" line)
+            with
+            | Some line -> String.sub line 2 (String.length line - 2)
+            | None ->
+                fail_test ("missing completion reply: " ^ result##stdout);
+                assert false
+          in
+          let output = "human json edn" in
+          let children = "page tag property task node asset" in
+          List.iter
+            (fun (words, cword, expected) ->
+              expect_equal "bash completion" expected (run words cword))
+            [
+              ([| "logseq"; "--output"; "" |], 2, output);
+              ([| "logseq"; "list"; "--output=j" |], 2, "json");
+              ([| "logseq"; "show"; "-o"; "e" |], 3, "edn");
+              ([| "logseq"; "--output"; "p" |], 2, "");
+              ([| "logseq"; "--output"; "=j" |], 2, "json");
+              ([| "logseq"; "--graph"; "j" |], 2, "");
+              ([| "logseq"; "--graph=j" |], 1, "");
+              ([| "logseq"; "--output"; "json"; "li" |], 3, "list");
+              ([| "logseq"; "--output"; "="; "json"; "li" |], 4, "list");
+              ([| "logseq"; "--output="; "json"; "list"; "pa" |], 4, "page");
+              ([| "logseq"; "-o"; "="; "edn"; "list"; "" |], 5, children);
+              ([| "logseq"; "--output"; ""; "show" |], 2, output);
+              ([| "logseq"; "--graph"; "demo"; "li" |], 3, "list");
+            ];
+          remove_tree directory
+        with exn ->
+          remove_tree directory;
+          fail_test (Printexc.to_string exn));
+
   test "CLI parity command registry fills catalog options for known paths"
     (fun () ->
       let registry = (Cli.make_app_context ()).Cli.registry in
