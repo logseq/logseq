@@ -220,6 +220,13 @@ let input_key id key mods =
         Option.iter (send session) (Keys.key_bytes ~appcursor key mods)
     | None -> ())
 
+let mouse_tracking id ~shift =
+  Option.exists (fun g -> Ghostty.mouse_tracking g ~shift) (ghost id)
+
+let input_mouse id action button mods position =
+  with_session id (fun session ->
+    Option.iter (fun g -> send session (Ghostty.mouse g action button mods position)) session.ghost)
+
 let input_text id text =
   with_session id (fun session -> send session (Keys.text_bytes text))
 

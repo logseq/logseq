@@ -21,6 +21,9 @@ val pump_all : unit -> string list
 val frame : string -> Ghostty.frame option
 val apply_theme : string -> int -> (Ghostty.t -> unit) -> unit
 val input_key : string -> Lui_window.Input.key -> Lui_window.Input.mods -> unit
+val mouse_tracking : string -> shift:bool -> bool
+val input_mouse :
+  string -> Ghostty.mouse_action -> Ghostty.mouse_button -> Lui_window.Input.mods -> int * int -> unit
 val input_text : string -> string -> unit
 val paste : string -> string -> unit
 

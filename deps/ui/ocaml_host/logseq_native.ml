@@ -4039,6 +4039,7 @@ let () =
         Input.Wheel_mods (dx, dy, mods)
     | input -> input
   in
+  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -4092,6 +4093,7 @@ let () =
       let terminal_owned, terminal_actions =
         if Ui.open_menu ui <> 0 || Ui.overlay_top ui <> 0 then false, [] else
         Host_terminal.handle_input store ~scale:!scale_cell
+          ~motion_mods:(Native_window.current_modifiers input_state)
           ~drop:(fun ~x ~y text -> ignore (pane_drop ~x ~y (`Text (text, None))))
           ~rect_of:shifted_rect
           ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
@@ -4866,7 +4868,6 @@ let () =
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
-  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
   (* DOM button delivery can be owned by an editor, media control, terminal,
      PDF, webview or another component. Keep the pre-dispatch button mask
