@@ -844,8 +844,10 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
   let activate () = open_file ~shift:false ~new_window:false blk in
   Lui_elements.scoped (fun ctx ->
-    Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
-    Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
+    if not (Asset_dom.is_image ext) then begin
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle
+    end;
     reactive ~equal:(fun a b -> column_width a c = column_width b c)
       (fun s -> Asset_dom.gallery_cover ~width:(max 1 (column_width s c - 1)) ~height:30 blk)
       (sig_of inst))
