@@ -536,8 +536,8 @@ let () = Editor_state.on_edit_exit (fun ~scope uuid ->
 (* title + blocks of the page a .preview-ref-link points at — same bare
    uuid/name ref as sidebar_state.fetch_blocks *)
 
-let preview_ref_counts repo blocks =
-  (let* counts = Outliner_ops.tree_ref_counts repo blocks in
+let preview_ref_counts ~current repo blocks =
+  (let* counts = Outliner_ops.tree_ref_counts ~current repo blocks in
    let positive = Hashtbl.fold (fun uuid n acc ->
      if n > 0 then (uuid, n) :: acc else acc) counts [] in
    Js.Promise.resolve (Some positive))
@@ -545,41 +545,33 @@ let preview_ref_counts repo blocks =
       Ui_services.log_error ("preview reference counts failed",error);
       Js.Promise.resolve None)
 
-let fetch_preview repo name : preview_content Js.Promise.t =
-  let* info =
-    Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo)
-      (Wire.page_ref name)
-  in
-  Outliner_ops.check_loader_result info;
+let fetch_preview ~current repo name =
+  let target = Wire.page_ref name in
+  let route_info ref_v =
+    let* info = Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo) ref_v in
+    Outliner_ops.check_loader_result info;
+    Js.Promise.resolve info in
+  let* info = route_info target in
+  if not (current ()) then Js.Promise.resolve None else
   let root = Decode.page_of_summary info in
-  let* w =
-    Runtime.invoke3 "thread-api/get-page-blocks-tree"
-      (Wire.String repo) (Wire.page_ref name) Wire.Nil
-  in
-  Outliner_ops.check_loader_result w;
+  let* w = Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo) target Wire.Nil in
+  if not (current ()) then Js.Promise.resolve None else
+  let () = Outliner_ops.check_loader_result w in
   let blocks = Decode.blocks_of_wire w in
-  let* page = match Wire.page_ref name with
-    | Wire.Uuid uuid ->
-        let* parent = Runtime.invoke2 "thread-api/get-block-page-info"
-          (Wire.String repo) (Wire.Uuid uuid) in
-        Outliner_ops.check_loader_result parent;
-        (match Wire.map_get_uuid parent "block/uuid" with
-         | Some parent_uuid when parent_uuid <> uuid ->
-             let* parent_info = Runtime.invoke2 "thread-api/get-page-route-info"
-               (Wire.String repo) (Wire.Uuid parent_uuid) in
-             Outliner_ops.check_loader_result parent_info;
-             Js.Promise.resolve (Decode.page_of_summary parent_info)
-         | _ -> Js.Promise.resolve root)
-    | _ -> Js.Promise.resolve root
-  in
-  let* counts = preview_ref_counts repo blocks in
+  let* page = match target, Wire.map_get_uuid info "block-page-uuid" with
+    | Wire.Uuid uuid, Some parent when parent <> uuid ->
+        let* parent_info = route_info (Wire.Uuid parent) in
+        Js.Promise.resolve (Decode.page_of_summary parent_info)
+    | _ -> Js.Promise.resolve root in
+  if not (current ()) then Js.Promise.resolve None else
+  let* counts = preview_ref_counts ~current repo blocks in
   Js.Promise.resolve
-    { pc_title = (match page with Some page -> page.Model.page_title | None -> name)
-    ; pc_page = page
-    ; pc_root_uuid = Option.bind root (fun page -> page.Model.page_uuid)
-    ; pc_blocks = blocks
-    ; pc_ref_counts = counts
-    }
+    (if not (current ()) then None else
+     Some { pc_title = (match page with Some page -> page.Model.page_title | None -> name)
+          ; pc_page = page
+          ; pc_root_uuid = Option.bind root (fun page -> page.Model.page_uuid)
+          ; pc_blocks = blocks
+          ; pc_ref_counts = counts })
 
 let ac_class_of_kind = function
   | Slash -> "cp__commands-slash"

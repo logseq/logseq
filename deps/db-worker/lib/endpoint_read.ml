@@ -608,6 +608,7 @@ let get_page_route_info args =
                     | Some title -> Unicode.trim title = ""
                     | None -> true
                   in
+                  let parent = Ldb.ref_ent page "block/page" in
                   let base =
                     [ ( Wire.keyword "page-id", Wire.Int page.id )
                     ; ( Wire.keyword "page-uuid",
@@ -622,6 +623,12 @@ let get_page_route_info args =
                               | Some _ as t -> t
                               | None -> Ldb.value page "block/title")
                              ~default:Nil) )
+                    ; ( Wire.keyword "block-page-uuid",
+                        Ds_wire.transit_of_value
+                          (Option.value (Option.bind parent (fun p -> Ldb.value p "block/uuid"))
+                             ~default:Nil) )
+                    ; ( Wire.keyword "route/has-asset?",
+                        Wire.Bool (Option.is_some (Ldb.value page "logseq.property/asset")) )
                     ; ( Wire.keyword "route/eligible-for-recent?",
                         Wire.Bool
                           (Ldb.is_page page && not (Ldb.hidden page) && not blank_title) )
@@ -665,9 +672,7 @@ let get_page_route_info args =
                     if Option.is_some (Ldb.value page "logseq.property/heading")
                     then begin
                       let page_name =
-                        match Ldb.ref_ent page "block/page" with
-                        | Some p -> Ldb.value p "block/name"
-                        | None -> None
+                        Option.bind parent (fun p -> Ldb.value p "block/name")
                       in
                       let route_name =
                         match Ldb.string_value page "block/title" with

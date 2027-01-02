@@ -945,7 +945,9 @@ let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   and previous_flush = !Runtime.app_flush in
   let uuid = "reference-filter-view" in
   let rows = ["reference-a","Ref A";"reference-b","Ref B"] in
-  Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-removal"});
+  let owner = {(Test_check.page []) with Model.page_uuid=Some "reference-owner"} in
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-removal";
+    route=Model.Page "reference-owner"; route_page=Some owner});
   Hashtbl.replace view_flags uuid ["windowed-refs"];
   Hashtbl.replace view_rows uuid rows;
   List.iter (fun (u,title) -> Hashtbl.replace titles u title) rows;
@@ -972,6 +974,10 @@ let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   Views_view.refresh inst;
   h.after 30 (fun () ->
     check_rows "Unfiltered references render both referring rows" rows;
+    check "Linked references request their count without repeating the unlinked scan for the page"
+      (List.mem "[:block-ref-count reference-owner]" !resources_log
+       && not (List.exists (fun request -> Str_util.contains request "block-unlinked-ref-exists reference-owner")
+                 !resources_log));
     Hashtbl.replace view_rows uuid [List.hd rows];
     Views_view.refresh inst;
     h.after 30 (fun () ->

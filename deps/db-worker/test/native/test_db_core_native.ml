@@ -5379,6 +5379,7 @@ let test_reorder_duplicate_favorite_slots () =
 (* (deftest get-page-route-info ...) *)
 let test_get_page_route_info () =
   let uuid = "00000000-0000-4000-8000-000000000011" in
+  let block_uuid = "00000000-0000-4000-8000-000000000012" in
   let conn =
     create_conn_with_blocks
       ~classes:[ "Person", { default_class with c_uuid = Some uuid;
@@ -5386,13 +5387,18 @@ let test_get_page_route_info () =
                   ; "logseq.property.class/hide-from-node", Bool true ] } ]
       ~pages_and_blocks:
         [ { page = { default_page with pg_title = Some "Route Page"; pg_tags = ["Person"] }
-          ; blocks = [] } ]
+          ; blocks = [{ default_block with b_uuid = Some block_uuid; b_title = Some "Linked block" }] } ]
       ()
   in
   register_conn conn;
   let result =
     api "get-page-route-info" [ Wire.String test_repo; Wire.String "Route Page" ]
   in
+  let block = api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid block_uuid ] in
+  check "a block route identifies its containing page without a second lookup"
+    (Wire.get "block-page-uuid" block = Some (Wire.get_exn "page-uuid" result));
+  check "an ordinary page does not need an annotation lookup"
+    (Wire.get "route/has-asset?" result = Some (Wire.Bool false));
   let tags = Wire.as_seq (Wire.get_exn "tags" result) in
   check "route info includes tag identity, visibility and icon for the first frame"
     (List.exists (fun tag ->

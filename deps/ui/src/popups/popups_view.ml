@@ -1232,9 +1232,10 @@ let pv_open st (wrap : Ui_services.el) =
   | None -> ()
   | Some name ->
       ignore
-        ((let* content = S.fetch_preview graph name in
-          if not (is_current ()) then Js.Promise.resolve ()
-          else
+        ((let* content = S.fetch_preview ~current:is_current graph name in
+          match content with
+          | None -> Js.Promise.resolve ()
+          | Some content ->
             let* pv_rect = Subs_state.promise_of_task (Ui_services.dom_measure_element wrap) in
             if is_current () then S.set_pv st (Some { S.pv_rect; pv_content = content });
             Js.Promise.resolve ())

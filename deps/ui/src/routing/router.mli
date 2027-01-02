@@ -73,10 +73,10 @@ val load_page_ref :
 val open_sidebar_page : string -> Wire.t option -> unit
 val navigate :
   ?boot_config:Wire.t ->
-  ?sidebar_page:Wire.t option -> Model.route -> unit Js.Promise.t
+  ?route_info:Wire.t -> Model.route -> unit Js.Promise.t
 val resolve :
   ?boot_config:Wire.t ->
-  ?sidebar_page:Wire.t option -> ?record_history:bool -> unit -> unit
+  ?route_info:Wire.t -> ?record_history:bool -> unit -> unit
 val leave_recycled_page : unit -> unit
 val canonicalize_page : string -> unit
 val saved_destination : unit -> string option

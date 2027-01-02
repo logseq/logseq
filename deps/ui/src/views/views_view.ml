@@ -413,7 +413,13 @@ let kick_page_extras inst =
         match p.M.page_uuid, inst.V.owner with
         | Some u, W.Uuid u' when u = u' ->
             Hashtbl.add extras_once inst.V.id ();
-            !Runtime.refresh_page_side p
+            (* Navigation already checked for unlinked mentions. *)
+            let current = V.current_context () in
+            Db.snapshots [Db.resource_ref_count u] ~f:(fun snap ->
+              if current () then
+                match Db.snapshot_value snap (Db.key_ref_count u) with
+                | Some (W.Int count) -> Runtime.send (A.Ref_count_loaded count)
+                | _ -> ())
         | _ -> ())
     | None -> ()
 

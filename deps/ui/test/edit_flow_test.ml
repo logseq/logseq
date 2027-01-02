@@ -1009,15 +1009,20 @@ let test_reference_preview (h : host) =
   let previous_worker = !Runtime.worker in
   let empty = ref false and failed_counts = ref false and failed_tree = ref false in
   let parent_lookups = ref 0 and requested_counts = ref [] in
+  let large_preview = ref false in
   let summary uuid title = W.Map
     [W.kw "block/uuid",W.Uuid uuid; W.kw "block/title",W.String title] in
+  let fetch_preview name =
+    let* result = Popups_state.fetch_preview ~current:(fun () -> true) h.repo name in
+    Js.Promise.resolve (Option.get result) in
   let body = W.Array [W.Map
     [W.kw "block/uuid",W.Uuid target; W.kw "block/title",W.String "Target block";
      W.kw "block/children",W.Array [summary child "Nested block"]]] in
   Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
     match name,args with
     | "thread-api/get-page-route-info",[_;W.Uuid uuid] when uuid=target ->
-        Js.Promise.resolve (summary target "Target block")
+        Js.Promise.resolve (W.Map [W.kw "page-uuid",W.Uuid target;
+          W.kw "page-title",W.String "Target block"; W.kw "block-page-uuid",W.Uuid parent])
     | "thread-api/get-page-route-info",_ ->
         Js.Promise.resolve (summary parent "Containing Page")
     | "thread-api/get-block-page-info",_ ->
@@ -1042,6 +1047,8 @@ let test_reference_preview (h : host) =
           W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
+        else if !large_preview then Js.Promise.resolve (W.Array (List.init 201 (fun index ->
+          summary (Printf.sprintf "00000000-0000-0000-0001-%012d" index) "Row")))
         else Js.Promise.resolve (if !empty then W.Array [] else body)
     | "thread-api/get-render-snapshots",[_;request] ->
         let keys = Option.value (Option.map W.elems (W.get request "resources")) ~default:[] in
@@ -1056,9 +1063,9 @@ let test_reference_preview (h : host) =
           | _ -> failwith "Invalid tree reference count batch")
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-  let* preview = Popups_state.fetch_preview h.repo target in
+  let* preview = fetch_preview target in
   check "A block preview uses its containing page for the header, not the block's title"
-    (preview.Popups_state.pc_title="Containing Page"
+    (!parent_lookups=0 && preview.Popups_state.pc_title="Containing Page"
      && Option.bind preview.pc_page (fun page -> page.Model.page_uuid)=Some parent);
   check "A block preview retains its target as the insertion root and keeps descendants"
     (preview.pc_root_uuid=Some target
@@ -1109,8 +1116,18 @@ let test_reference_preview (h : host) =
   in
   let* () = check_embed 49 in
   let* () = check_embed 201 in
+  large_preview := true;
+  requested_counts := [];
+  let* closed = Popups_state.fetch_preview ~current:(fun () -> !requested_counts = []) h.repo target in
+  check "Closing during the first preview count request stops the remaining batches"
+    (closed = None && List.length !requested_counts = 1);
+  requested_counts := [];
+  let* complete = fetch_preview target in
+  check "An open preview retains all rows and finishes every count batch"
+    (List.length complete.pc_blocks = 201 && List.length !requested_counts = 3);
+  large_preview := false;
   let lookups = !parent_lookups in
-  let* page = Popups_state.fetch_preview h.repo "Containing Page" in
+  let* page = fetch_preview "Containing Page" in
   check "Named page previews retain their own root without looking up a block parent"
     (page.pc_root_uuid=Some parent && page.pc_title="Containing Page"
      && !parent_lookups=lookups);
@@ -1126,17 +1143,17 @@ let test_reference_preview (h : host) =
      && not (Pane_items.same_document (pane document) (pane { document with title = "Renamed" })));
   empty := true;
   let batches = List.length !requested_counts in
-  let* blank = Popups_state.fetch_preview h.repo "Containing Page" in
+  let* blank = fetch_preview "Containing Page" in
   check "Empty previews keep page metadata without requesting any reference counts"
     (blank.pc_blocks=[] && blank.pc_ref_counts=Some []
      && blank.pc_title="Containing Page" && List.length !requested_counts=batches);
   empty := false; failed_counts := true;
-  let* partial = Popups_state.fetch_preview h.repo target in
+  let* partial = fetch_preview target in
   check "A failed count resource retains the preview body without inventing zero counts"
     (partial.pc_ref_counts=None && partial.pc_blocks<>[] && partial.pc_title="Containing Page");
   failed_tree := true;
   let* rejected =
-    (let* _ = Popups_state.fetch_preview h.repo target in Js.Promise.resolve false)
+    (let* _ = fetch_preview target in Js.Promise.resolve false)
     |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
   check "A failed preview tree is rejected instead of displaying an empty valid page" rejected;
   Runtime.worker := previous_worker;
@@ -4218,6 +4235,57 @@ let test_property_history (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_page_ref_races (h : host) =
+  let worker = Option.get !Runtime.worker in
+  let first = "00000000-0000-4000-8000-000000000101"
+  and second = "00000000-0000-4000-8000-000000000102" in
+  let requests = ref [] and opened = ref [] in
+  let open_known uuid info = opened := (uuid, info) :: !opened in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [_; W.Uuid uuid] ->
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+          requests := (uuid, (fun info -> resolve info [@u])) :: !requests)
+    | _ -> worker.invoke_fn name args)};
+  let click = Page_navigation.navigate_to_page ~open_known in
+  click first;
+  click first;
+  click second;
+  check "Double clicking an unresolved reference sends a single lookup"
+    (List.map fst !requests = [second; first]);
+  let info = W.Map [W.kw "page-uuid", W.Uuid second; W.kw "page-title", W.String "Second"] in
+  List.assoc second !requests info;
+  let* () = h.wait_ms 0 in
+  List.assoc first !requests (W.Map [W.kw "page-uuid", W.Uuid first]);
+  let* () = h.wait_ms 0 in
+  check "A stale lookup cannot replace the newer destination or its route info"
+    (!opened = [second, Some info]);
+  let hash = Ui_services.nav_hash () in
+  let asset_reads = ref 0 and fail_route = ref false in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", _ ->
+        if !fail_route then h.reject_promise "route unavailable"
+        else Js.Promise.resolve (W.Map [W.kw "route/has-asset?", W.Bool true])
+    | "thread-api/pull", _ ->
+        Js.Promise.resolve (Edn.parse
+          {|{:logseq.property/ls-type "annotation" :logseq.property/asset {:db/id 42}
+             :logseq.property.pdf/hl-value {:page 1 :position
+               {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 100 :height 200}}}}|})
+    | "thread-api/entity", [_; W.Int 42] -> incr asset_reads; Js.Promise.resolve W.Nil
+    | _ -> worker.invoke_fn name args)};
+  Page_navigation.navigate_to_page first;
+  let* () = h.wait_ms 10 in
+  check "A PDF reference resolves its asset without navigating away"
+    (!asset_reads = 1 && Ui_services.nav_hash () = hash);
+  fail_route := true;
+  Page_navigation.navigate_to_page first;
+  let* () = h.wait_ms 10 in
+  check "A failed route lookup still opens a PDF annotation"
+    (!asset_reads = 2 && Ui_services.nav_hash () = hash);
+  Runtime.worker := Some worker;
+  Js.Promise.resolve ()
+
 let test_alias_tab (h : host) =
   let module L = Layout_model in
   let st = Layout_state.get () in
@@ -4227,7 +4295,7 @@ let test_alias_tab (h : host) =
   let alias = W.Map [W.kw "alias-source-uuid", W.Uuid uuid] in
   Runtime.signal_set st.layout (L.open_workspace layout (L.Page "Roadmap"));
   Ui_services.nav_replace_hash (Runtime.nav_hash "#/page/Roadmap");
-  let* () = Router.navigate ~sidebar_page:(Some alias) (Model.Page "Roadmap") in
+  let* () = Router.navigate ~route_info:alias (Model.Page "Roadmap") in
   check "Opening an alias redirects to its original page"
     (Router.parse_hash () = Model.Page uuid);
   Runtime.send (Action.Navigate_to (Model.Page uuid));
@@ -8285,6 +8353,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
   let* () = test_property_history h in
+  let* () = test_page_ref_races h in
   let* () = test_alias_tab h in
   let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
