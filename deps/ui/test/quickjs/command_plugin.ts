@@ -222,6 +222,7 @@ void logseq.ready(async () => {
       [':logseq.property.asset/checksum', 'tampered'],
       [':logseq.property/enable-history?', true],
       [':plugin.property.other-plugin/secret', 'leaked'],
+      [':block/tags', 'nope'],
     ] as const) {
       const writeDenied = await editor
         .upsertBlockProperty(block.uuid, deniedKey, deniedVal)
@@ -238,6 +239,36 @@ void logseq.ready(async () => {
         )
       if (!removeDenied) throw Error('protected property removal allowed: ' + deniedKey)
     }
+    const resetBlockTagsDenied = await editor
+      .upsertBlockProperty(block.uuid, ':block/tags', [], { reset: true })
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Permission_denied'
+      )
+    if (!resetBlockTagsDenied) throw Error('block/tags reset allowed')
+    for (const schemaTarget of [taskTag.uuid, '00000000-0000-0000-0000-000000000118'] as const) {
+      const targetWriteDenied = await editor
+        .upsertBlockProperty(schemaTarget, ':logseq.property/description', 'tampered')
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!targetWriteDenied) throw Error('schema target property write allowed: ' + schemaTarget)
+      const targetRemoveDenied = await editor
+        .removeBlockProperty(schemaTarget, ':logseq.property/description')
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!targetRemoveDenied) throw Error('schema target property removal allowed: ' + schemaTarget)
+    }
+    const dbIdRejected = await editor
+      .upsertBlockProperty(block.uuid, ':db/id', 3)
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Invalid_request'
+      )
+    if (!dbIdRejected) throw Error('db/id property write allowed')
     const missingUserPropRejected = await editor
       .upsertBlockProperty(block.uuid, ':user.property/does-not-exist', 'nope')
       .then(
