@@ -15,6 +15,14 @@
 (use-fixtures :each {:before api-test/start-plugin-api-db!
                      :after api-test/destroy-plugin-api-db!})
 
+(deftest embed-target-id-normalization
+  (is (nil? (#'db-based-api/embed-target-id nil)))
+  (is (= "abc" (#'db-based-api/embed-target-id " abc ")))
+  (is (= "u" (#'db-based-api/embed-target-id {:uuid "u"})))
+  (is (= "u" (#'db-based-api/embed-target-id {"uuid" "u"})))
+  (is (= 3 (#'db-based-api/embed-target-id {:id 3})))
+  (is (= 3 (#'db-based-api/embed-target-id 3))))
+
 (deftest cardinality-and-schema-validation
   (is (= :db.cardinality/one (db-based-api/->cardinality "one")))
   (is (= :db.cardinality/many (db-based-api/->cardinality "many")))

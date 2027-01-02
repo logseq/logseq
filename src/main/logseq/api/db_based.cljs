@@ -33,6 +33,50 @@
   [id]
   (db-async/<get-block (state/get-current-repo) id {:children? false}))
 
+(defn- embed-target-id
+  [embed]
+  (cond
+    (nil? embed) nil
+    (uuid? embed) embed
+    (number? embed) embed
+    (and (string? embed) (not (string/blank? embed))) (string/trim embed)
+    (map? embed) (or (:uuid embed) (:id embed) (get embed "uuid") (get embed "id"))
+    :else embed))
+
+(defn <resolve-embed-target
+  "Resolve a plugin/HTTP API embed target (UUID, page name, entity id, or
+  `{uuid}` / `{id}` map) to the entity's `:db/id`. Throws when the target is
+  blank or missing so callers never write a dangling `:block/link`."
+  [embed]
+  (when (some? embed)
+    (let [embed-id (embed-target-id embed)]
+      (when (or (nil? embed-id)
+                (and (string? embed-id) (string/blank? embed-id)))
+        (throw (js/Error. (str "Embed target is empty: " (pr-str embed)))))
+      (p/let [target (<get-block embed-id)]
+        (if-let [db-id (:db/id target)]
+          db-id
+          (throw (js/Error. (str "Embed target not found: " embed-id))))))))
+
+(defn- <resolve-batch-embeds
+  [blocks]
+  (reduce
+   (fn [acc-p block]
+     (p/let [acc acc-p
+             _ (when (and (some? (:embed block))
+                          (seq (:children block)))
+                 (throw (js/Error. "An embed block cannot have children.")))
+             link (when (contains? block :embed)
+                    (<resolve-embed-target (:embed block)))
+             children (when (seq (:children block))
+                        (<resolve-batch-embeds (:children block)))]
+       (conj acc
+             (cond-> (dissoc block :embed)
+               link (assoc :block/link link)
+               children (assoc :children children)))))
+   (p/resolved [])
+   blocks))
+
 (defn -get-property
   [^js plugin k]
   (when (and (string? k) (not (string/blank? (string/trim k))))
@@ -63,37 +107,41 @@
 
 (defn insert-batch-blocks
   [this target blocks opts]
-  (let [blocks' (assign-batch-block-uuids blocks)
-        {:keys [sibling before schema]} opts
-        flat-blocks (outliner-core/tree-vec-flatten blocks' :children)
-        block-uuids (mapv :uuid flat-blocks)
-        uuid->properties (let [blocks flat-blocks]
-                           (when (some (fn [b] (seq (:properties b))) blocks)
-                             (zipmap (map :uuid blocks)
-                                     (map :properties blocks))))]
-    (p/let [block (if before
-                    (db-async/<get-block-sibling (state/get-current-repo) (:db/id target) :left)
-                    target)
-            sibling? (if (entity/page? block) false sibling)
-            page-id (if (or (entity/page? block) (:block/name block))
-                      (:db/id block)
-                      (let [page (:block/page block)]
-                        (if (map? page) (:db/id page) page)))
-            _ (editor-handler/insert-block-tree-after-target
-               (:db/id block) sibling? blocks' :markdown true)
-            _ (when (seq uuid->properties)
-                (p/doseq [id block-uuids]
-                  (when-let [properties (seq (uuid->properties id))]
-                    (api-block/db-based-save-block-properties! {:block/uuid id} properties
-                                                               {:plugin this
-                                                                :page-id page-id
-                                                                :schema schema}))))
-            blocks' (db-async/<get-blocks (state/get-current-repo) block-uuids)]
-      (sdk-utils/result->js (keep :block blocks')))))
+  (p/let [blocks-with-embeds (<resolve-batch-embeds blocks)
+          blocks' (assign-batch-block-uuids blocks-with-embeds)
+          {:keys [sibling before schema]} opts
+          flat-blocks (outliner-core/tree-vec-flatten blocks' :children)
+          block-uuids (mapv :uuid flat-blocks)
+          uuid->properties (let [blocks flat-blocks]
+                             (when (some (fn [b] (seq (:properties b))) blocks)
+                               (zipmap (map :uuid blocks)
+                                       (map :properties blocks))))
+          block (if before
+                  (db-async/<get-block-sibling (state/get-current-repo) (:db/id target) :left)
+                  target)
+          sibling? (if (entity/page? block) false sibling)
+          page-id (if (or (entity/page? block) (:block/name block))
+                    (:db/id block)
+                    (let [page (:block/page block)]
+                      (if (map? page) (:db/id page) page)))
+          _ (editor-handler/insert-block-tree-after-target
+             (:db/id block) sibling? blocks' :markdown true)
+          _ (when (seq uuid->properties)
+              (p/doseq [id block-uuids]
+                (when-let [properties (seq (uuid->properties id))]
+                  (api-block/db-based-save-block-properties! {:block/uuid id} properties
+                                                             {:plugin this
+                                                              :page-id page-id
+                                                              :schema schema}))))
+          inserted (db-async/<get-blocks (state/get-current-repo) block-uuids)]
+    (sdk-utils/result->js (keep :block inserted))))
 
 (defn insert-block
   [this content properties schema opts]
-  (p/let [new-block (editor-handler/api-insert-new-block! content opts)]
+  (p/let [embed-id (<resolve-embed-target (:embed opts))
+          opts' (cond-> (dissoc opts :embed)
+                  embed-id (assoc :other-attrs {:block/link embed-id}))
+          new-block (editor-handler/api-insert-new-block! content opts')]
     (when (seq properties)
       (api-block/db-based-save-block-properties! new-block properties {:plugin this
                                                                        :schema schema}))

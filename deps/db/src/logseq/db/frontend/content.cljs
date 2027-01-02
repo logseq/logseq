@@ -156,7 +156,7 @@
                         {:block/uuid (second ref)
                          :block/title (str (first ref))}
                         ref)))
-                   sort-refs)]
+                   (sort-by (comp count ref-replacement-title) >))]
     (reduce
      (fn [content {uuid' :block/uuid :as ref}]
        (replace-page-ref-with-id content (ref-replacement-title ref) uuid' replace-tag?))

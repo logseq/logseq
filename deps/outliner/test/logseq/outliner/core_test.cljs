@@ -12,7 +12,8 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.uuid :as common-uuid]
-            [logseq.graph-parser.block :as gp-block]))
+            [logseq.graph-parser.block :as gp-block]
+            [logseq.graph-parser.db-input :as db-input]))
 
 (deftest insert-blocks-does-not-trust-stale-right-order
   (let [conn (db-test/create-conn-with-blocks
@@ -114,6 +115,81 @@
          [?e :block/tags :logseq.class/Page]]
        db
        (common-util/page-name-sanity-lc title)))
+
+(defn- check-pasted-ref
+  [db text expected]
+  (let [host (db-test/find-block-by-content db "host")
+        pasted (db-input/parse-block-input
+                {:block/uuid (random-uuid) :block/title text}
+                {:repo "logseq_db_test" :user-config {}
+                 :date-formatter date-time-util/default-journal-title-formatter
+                 :resolve-refs (fn [refs _ _] refs)})
+        {:keys [blocks tx-data]} (outliner-core/insert-blocks db [pasted] host {:sibling? true})
+        after (d/db-with db tx-data)
+        block (d/entity after [:block/uuid (:block/uuid (first blocks))])]
+    (is (= (str "[[" expected "]]") (:block/title block)))
+    (is (some #{expected} (map :block/uuid (:block/refs block))))
+    after))
+
+(deftest pasted-nested-ref-reuses-renamed-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Title"} :blocks []}
+               {:page {:block/title "Page With"} :blocks [{:block/title "real content"}]}
+               {:page {:block/title "Other"} :blocks [{:block/title "host"}]}])
+        original (:block/uuid (ldb/get-page @conn "Page With"))
+        inner (ldb/get-page @conn "Title")
+        title (str "Page With [[" (:block/uuid inner) "]]")
+        literal "Page With [[Title]]"
+        text "[[Page With [[Title]]]]"]
+    (d/transact! conn [{:block/uuid original
+                        :block/title title
+                        :block/name (common-util/page-name-sanity-lc title)
+                        :block/refs [(:db/id inner)]}])
+    (is (empty? (page-uuids-named (check-pasted-ref @conn text original) literal)))
+    (let [[_ duplicate] (outliner-page/create! conn literal {})]
+      (check-pasted-ref @conn text duplicate)
+      (outliner-page/delete! conn duplicate)
+      (let [after (check-pasted-ref @conn text original)]
+        (is (= [duplicate] (page-uuids-named after literal)))
+        (is (ldb/recycled? (ldb/get-page after duplicate)))))))
+
+(deftest pasted-nested-ref-skips-older-recycled-namesake
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
+        [_ inner] (outliner-page/create! conn "Title" {})
+        title (str "Page With [[" inner "]]")
+        [_ older] (outliner-page/create! conn (str "First/" title) {:split-namespace? true})
+        [_ live] (outliner-page/create! conn (str "Second/" title) {:split-namespace? true})]
+    (outliner-page/delete! conn older)
+    (let [after (check-pasted-ref @conn "[[Page With [[Title]]]]" live)]
+      (is (ldb/recycled? (ldb/get-page after older))))))
+
+(deftest pasted-nested-ref-resolves-each-enclosing-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
+        [_ inner] (outliner-page/create! conn "C" {})
+        [_ literal] (outliner-page/create! conn "B [[C]]" {})
+        [_ stored] (outliner-page/create! conn (str "B [[" inner "]]") {})
+        [_ first-page] (outliner-page/create! conn (str "A [[" literal "]]") {})
+        [_ second-page] (outliner-page/create! conn (str "D [[" stored "]]") {})
+        [_ both] (outliner-page/create! conn (str "E [[" literal "]] and [[" stored "]]") {})]
+    (check-pasted-ref @conn "[[A [[B [[C]]]]]]" first-page)
+    (let [after (check-pasted-ref @conn "[[D [[B [[C]]]]]]" second-page)]
+      (is (empty? (page-uuids-named after "D [[B [[C]]]]"))))
+    (check-pasted-ref @conn "[[E [[B [[C]]]] and [[B [[C]]]]]]" both)
+    (outliner-page/delete! conn literal)
+    (check-pasted-ref @conn "[[D [[B [[C]]]]]]" second-page)))
+
+(deftest pasted-nested-ref-keeps-resolved-descendants-without-a-middle-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Notes"} :blocks [{:block/title "host"}]}])
+        [_ inner] (outliner-page/create! conn "First/C" {:split-namespace? true})
+        [_ outer] (outliner-page/create! conn (str "A [[B [[" inner "]]]]") {})
+        text "[[A [[B [[C]]]]]]"]
+    (check-pasted-ref @conn text outer)
+    (outliner-page/create! conn "Second/C" {:split-namespace? true})
+    (let [after (check-pasted-ref @conn text outer)]
+      (is (empty? (page-uuids-named after "A [[B [[C]]]]"))))))
 
 (deftest insert-blocks-reuses-page-created-after-reference-parsing
   (let [conn (db-test/create-conn-with-blocks

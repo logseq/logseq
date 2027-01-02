@@ -245,10 +245,12 @@ logseq.Editor.registerBlockContextMenuItem('My Action', async ({ uuid }) => {
 // Block Operations
 await logseq.Editor.getBlock(uuid)
 await logseq.Editor.insertBlock(uuid, 'content', { sibling: true })
+await logseq.Editor.insertBlock(uuid, '', { embed: targetUuid }) // DB node embed
 await logseq.Editor.updateBlock(uuid, 'new content')
 await logseq.Editor.removeBlock(uuid)
 await logseq.Editor.insertBatchBlock(uuid, [
-  { content: 'Block 1', children: [{ content: 'Child' }] }
+  { content: 'Block 1', children: [{ content: 'Child' }] },
+  { content: '', embed: targetUuid }
 ])
 
 // Page Operations
