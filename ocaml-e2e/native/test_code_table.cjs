@@ -24,6 +24,65 @@ async function tableFixture(fixture) {
   return { send, nodes, journal, kw, invoke, pull, insert };
 }
 
+test('property table fits reference titles and Markdown labels on double-click', () => withHost(async fixture => {
+  const { send, nodes, kw, invoke, pull, insert } = await tableFixture(fixture);
+  const map = fields => ({ map: Object.entries(fields).map(([k, v]) => [kw(k), v]) });
+  const apply = (op, ...args) =>
+    invoke('apply-outliner-ops', [[kw(op), args]], map({ 'outliner-op': kw(op) }));
+  const ident = kw('user.property/Link');
+  await apply('upsert-property', ident, map({
+    'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+  }), map({ 'property-name': 'Link' }));
+  const page = await pull(ident, 'block/uuid');
+  const target = { uuid: randomUUID() }, nested = { uuid: randomUUID() }, leaf = { uuid: randomUUID() };
+  const rows = Array.from({ length: 120 }, () => ({ uuid: randomUUID() }));
+  const owner = 'Quarterly planning notes';
+  const label = '文档 😀 example';
+  const ref = entity => '[[' + entity.uuid + ']]';
+  await insert([
+    map({ 'block/uuid': target, 'block/title': 'Draft' }),
+    map({ 'block/uuid': leaf, 'block/title': 'End' }),
+    map({ 'block/uuid': nested, 'block/title': ref(leaf) }),
+    ...rows.map((row, i) => map({
+      'block/uuid': row, 'block/title': i === 119 ? owner : i === 118 ? ref(target) : 'Item ' + i,
+    })),
+  ]);
+  // The middle row is outside the viewport. Its references start cold after restart.
+  const op = kw('create-property-text-block');
+  const values = rows.map((row, i) => {
+    const value = i === 119 ? ref(row) : i === 118 ? '[' + label + '](https://example.org/' + 'x'.repeat(100) + ')'
+      : i === 54 ? ref(nested) : 'Note';
+    return [op, [row, ident, value, map({ 'set-block-property?': true })]];
+  });
+  await invoke('apply-outliner-ops', values, map({ 'outliner-op': op }));
+  await fixture.restart({ initialHash: '#/page/' + page.uuid });
+  await waitFor('rendered reference and link', 5000, async () => {
+    const tree = await nodes();
+    return tree.some(n => n.text === label) && tree.some(n => n.label === '[[' + owner + ']]');
+  });
+  const fit = async column => {
+    await send('wait');
+    const tree = await nodes();
+    const header = ns => ns.find(n => n.identifier?.startsWith('vhc-') && n.identifier.endsWith('-' + column));
+    const before = header(tree);
+    const grip = tree.find(n => n.parent === before.id && n.dataAttrs?.includes('data-no-dnd'));
+    await send('click', { target: { id: grip.id } });
+    await send('wait');
+    assert.equal(header(await nodes()).rect.width, before.rect.width);
+    await send('click', { target: { id: grip.id } });
+    await send('wait');
+    return waitFor('double-click resize of ' + column, 3000, async () => {
+      const w = header(await nodes())?.rect.width;
+      return w !== before.rect.width && w;
+    });
+  };
+  const titleWidth = await fit('block/title');
+  const linkWidth = await fit(ident.kw);
+  assert.ok(titleWidth < 300, 'The title fits the visible text, including the short Draft reference');
+  assert.ok(linkWidth > titleWidth && linkWidth < titleWidth + 50,
+    'The longest label is the owning row title with brackets, got ' + linkWidth + ' vs ' + titleWidth);
+}));
+
 test('yesterday’s deadline and scheduled times survive reopening the graph', () => withHost(async fixture => {
   const { nodes, kw, invoke, insert } = await tableFixture(fixture);
   const task = { uuid: randomUUID() };
