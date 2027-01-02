@@ -295,18 +295,38 @@ let max_children = 512
 let max_path_commands = 256
 let max_canvas_coordinate = 1e6
 
+let semantic_colors =
+  [ "background"; "foreground"
+  ; "card"; "card-foreground"
+  ; "popover"; "popover-foreground"
+  ; "primary"; "primary-foreground"
+  ; "secondary"; "secondary-foreground"
+  ; "muted"; "muted-foreground"
+  ; "accent"; "accent-foreground"
+  ; "destructive"; "destructive-foreground"
+  ; "success"; "success-foreground"
+  ; "warning"; "warning-foreground"
+  ; "error"; "error-foreground"
+  ; "info"; "info-foreground"
+  ; "surface"; "surface-foreground"
+  ; "surface-raised"; "surface-raised-foreground"
+  ; "border"; "input"; "ring"
+  ]
+
+module String_set = Set.Make (String)
+
+let semantic_color_set = String_set.of_list semantic_colors
+
+let is_hex_digit c =
+  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+
 let valid_color s =
   let n = String.length s in
   if n = 0 then false
   else if s.[0] = '#' then
-    (n = 7 || n = 9) &&
-    String.for_all (fun c ->
-      (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
-      (String.sub s 1 (n - 1))
+    (n = 7 || n = 9) && String.for_all is_hex_digit (String.sub s 1 (n - 1))
   else
-    (* semantic token names: lowercase letters, digits, '-', must start alpha *)
-    n <= 64 && s.[0] >= 'a' && s.[0] <= 'z' &&
-    String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-') s
+    s = "transparent" || String_set.mem s semantic_color_set
 
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
@@ -778,21 +798,29 @@ and decode_kind budget depth kind obj =
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
-             let style =
-               {
-                 size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
-                 weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
-                 line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
-                 color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
-                 mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
-               align = (match List.assoc_opt "align" obj with
-                 | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
-                 | _ -> None);
-               }
+             let color =
+               match List.assoc_opt "color" obj with
+               | None -> Ok None
+               | Some (Json.String c) when valid_color c -> Ok (Some c)
+               | Some (Json.String c) -> Error (Invalid_color c)
+               | Some _ -> Error (Invalid_field "color")
              in
-             (match style.color with
-              | Some c when not (valid_color c) -> Error (Invalid_color c)
-              | _ -> Ok (Text { content; style })))
+             (match color with
+              | Error error -> Error error
+              | Ok color ->
+                  let style =
+                    {
+                      size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
+                      weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
+                      line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
+                      color;
+                      mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
+                      align = (match List.assoc_opt "align" obj with
+                        | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
+                        | _ -> None);
+                    }
+                  in
+                  Ok (Text { content; style })))
   | "shortcut-dock" ->
       finish ["items"; "onSelect"] (decode_navigation budget Shortcut_dock obj)
   | "tab-list" ->

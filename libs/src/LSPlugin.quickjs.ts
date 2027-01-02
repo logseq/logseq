@@ -434,10 +434,69 @@ export interface UiMeasureEvent {
   readonly measurements: Readonly<Record<string, UiMeasuredNode>>
 }
 export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
-export interface UiInlineRun {
-  readonly kind: 'text' | 'link' | 'image'
-  readonly [key: string]: unknown
-}
+export const SEMANTIC_COLORS = [
+  'background',
+  'foreground',
+  'card',
+  'card-foreground',
+  'popover',
+  'popover-foreground',
+  'primary',
+  'primary-foreground',
+  'secondary',
+  'secondary-foreground',
+  'muted',
+  'muted-foreground',
+  'accent',
+  'accent-foreground',
+  'destructive',
+  'destructive-foreground',
+  'success',
+  'success-foreground',
+  'warning',
+  'warning-foreground',
+  'error',
+  'error-foreground',
+  'info',
+  'info-foreground',
+  'surface',
+  'surface-foreground',
+  'surface-raised',
+  'surface-raised-foreground',
+  'border',
+  'input',
+  'ring',
+] as const
+
+export type SemanticColor = (typeof SEMANTIC_COLORS)[number]
+export type UiColor = SemanticColor | 'transparent' | `#${string}`
+
+export type UiInlineTarget =
+  | { readonly kind: 'external'; readonly url: string }
+  | { readonly kind: 'page'; readonly name: string }
+  | { readonly kind: 'block'; readonly uuid: string }
+
+export type UiInlineRun =
+  | {
+      readonly kind: 'text'
+      readonly text: ReactiveValue<string>
+      readonly bold?: ReactiveValue<boolean>
+      readonly italic?: ReactiveValue<boolean>
+      readonly background?: ReactiveValue<UiColor>
+    }
+  | {
+      readonly kind: 'link'
+      readonly text: ReactiveValue<string>
+      readonly badge?: ReactiveValue<boolean>
+      readonly target: UiInlineTarget
+    }
+  | {
+      readonly kind: 'image'
+      readonly url: ReactiveValue<string>
+      readonly alt?: ReactiveValue<string>
+      readonly width?: ReactiveValue<number>
+      readonly height?: ReactiveValue<number>
+    }
 export interface UiDragEvent {
   /* element identity supplied by the plugin, plus pointer coordinates in
      host logical pixels. target* describe the innermost drop target under
@@ -467,8 +526,8 @@ export type StackProps = {
   paddingVertical?: ReactiveValue<number>
   main?: ReactiveValue<'start' | 'center' | 'end' | 'space-between'>
   cross?: ReactiveValue<'start' | 'center' | 'end'>
-  background?: ReactiveValue<string>
-  borderColor?: ReactiveValue<string>
+  background?: ReactiveValue<UiColor>
+  borderColor?: ReactiveValue<UiColor>
   borderWidth?: ReactiveValue<number>
   cornerRadius?: ReactiveValue<number>
   shadow?: ReactiveValue<boolean>
@@ -489,7 +548,7 @@ export type TextProps = {
   weight?: ReactiveValue<number>
   /** Absolute line height in pixels. Omit for the theme default. */
   lineHeight?: ReactiveValue<number>
-  color?: ReactiveValue<string>
+  color?: ReactiveValue<UiColor>
   mono?: ReactiveValue<boolean>
   align?: ReactiveValue<'start' | 'center' | 'end'>
 }
@@ -1259,6 +1318,7 @@ async function serializeUiTree(
       }
       out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
     }
+    validateSerializedColors(out, path)
     return out
   }
   failure('Invalid_request')
@@ -1401,6 +1461,53 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
+const semanticColorSet: ReadonlySet<string> = new Set(SEMANTIC_COLORS)
+const hexColorPattern = /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
+
+function isValidUiColor(value: string): boolean {
+  return value === 'transparent' || semanticColorSet.has(value) || hexColorPattern.test(value)
+}
+
+function checkUiColor(path: string, value: unknown, required = false): void {
+  if (value === undefined) {
+    if (required)
+      throw new PluginError(
+        'Invalid_request',
+        path + ' must be a semantic color token, "transparent", or #RRGGBB/#RRGGBBAA hex color'
+      )
+    return
+  }
+  /* state refs unwrap at serialization time, so validate plain values here;
+     resolved values are validated again during serialization and host-side */
+  if (typeof value === 'object' && value !== null && stateRefs.has(value)) return
+  if (typeof value !== 'string' || !isValidUiColor(value))
+    throw new PluginError(
+      'Invalid_request',
+      path + ' must be a semantic color token, "transparent", or #RRGGBB/#RRGGBBAA hex color'
+    )
+}
+
+function validateSerializedColors(out: { [key: string]: Data }, path: string[]): void {
+  const kind = out.type
+  if (kind === 'text') {
+    if ('color' in out) checkUiColor('text.color', out.color)
+  } else if (kind === 'column' || kind === 'row') {
+    if ('background' in out) checkUiColor(kind + '.background', out.background)
+    if ('borderColor' in out) checkUiColor(kind + '.borderColor', out.borderColor)
+  } else if (kind === 'canvas') {
+    if ('background' in out) checkUiColor('canvas.background', out.background)
+  } else if (kind === 'circle') {
+    checkUiColor('circle.fill', out.fill, true)
+    if ('stroke' in out) checkUiColor('circle.stroke', out.stroke)
+  } else if (kind === 'path') {
+    checkUiColor('path.stroke', out.stroke, true)
+  } else if (kind === 'math') {
+    if ('color' in out) checkUiColor('math.color', out.color)
+  } else if (out.kind === 'text' && path.length >= 2 && path[path.length - 2] === 'runs') {
+    if ('background' in out) checkUiColor('richText.runs.background', out.background)
+  }
+}
+
 const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
   'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
   'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
@@ -1410,6 +1517,8 @@ const columnKeys = [...stackKeys, 'layout']
 function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
   checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
+  checkUiColor(kind + '.background', props.background)
+  checkUiColor(kind + '.borderColor', props.borderColor)
   if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
   for (const key of ['width', 'maxWidth', 'height'] as const) {
@@ -1507,6 +1616,7 @@ export const ui = surface({
   text(props: string | TextProps): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
     checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
+    checkUiColor('text.color', props.color)
     return frozenNode('text', props as UiProps)
   },
   button(props: {
@@ -1596,11 +1706,13 @@ export const ui = surface({
      affordances. Geometry is logical pixels before canvas scaling. */
   circle(props: {
     diameter: unknown
-    fill: unknown
-    stroke?: unknown
+    fill: ReactiveValue<UiColor>
+    stroke?: ReactiveValue<UiColor>
     strokeWidth?: unknown
   }): UiTree {
     checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'])
+    checkUiColor('circle.fill', props.fill, true)
+    checkUiColor('circle.stroke', props.stroke)
     return frozenNode('circle', props as UiProps)
   },
   /* normalized 0..1 scalar input; callers map it into their own units. */
@@ -1670,7 +1782,7 @@ export const ui = surface({
   canvas(
     props: {
       children?: unknown[]
-      background?: unknown
+      background?: ReactiveValue<UiColor>
       offsetX?: unknown
       offsetY?: unknown
       scale?: unknown
@@ -1686,6 +1798,7 @@ export const ui = surface({
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
     checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'zoomEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
+    checkUiColor('canvas.background', props.background)
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
@@ -1720,12 +1833,13 @@ export const ui = surface({
     x: unknown
     y: unknown
     commands: readonly UiPathCommand[]
-    stroke: unknown
+    stroke: ReactiveValue<UiColor>
     strokeWidth: unknown
   }): UiCanvasChild {
     checkedKeys(
       props as UiProps,
       ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'])
+    checkUiColor('path.stroke', props.stroke, true)
     return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
   },
   /* raster/vector image. url is http(s), or asset:<path> for a file in
@@ -1760,17 +1874,26 @@ export const ui = surface({
   },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
-  math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
+  math(props: { tex: unknown; display?: unknown; color?: ReactiveValue<UiColor>; fontSize?: unknown }): UiTree {
     checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'])
+    checkUiColor('math.color', props.color)
     return frozenNode('math', props as UiProps)
   },
   /* Inline rich-text flow: mixed emphasis, internal/external links and
      inline images wrap as one paragraph-like flow. This is generic content
      vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
   richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
-    if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
-    checkedKeys(props as UiProps, ['runs'])
-    return frozenNode('rich-text', props as UiProps)
+    const isArray = Array.isArray(props)
+    const runs = isArray ? props : (props as { runs: readonly UiInlineRun[] }).runs
+    if (!isArray) checkedKeys(props as UiProps, ['runs'])
+    if (Array.isArray(runs)) {
+      runs.forEach((run, index) => {
+        if (run && typeof run === 'object' && (run as { kind?: unknown }).kind === 'text') {
+          checkUiColor('richText.runs[' + index + '].background', (run as { background?: unknown }).background)
+        }
+      })
+    }
+    return isArray ? frozenNode('rich-text', { runs: props }) : frozenNode('rich-text', props as UiProps)
   },
   /* Generic drag vocabulary. dropTarget only registers geometry/identity;
      dragSource owns pointer capture and emits lifecycle edges carrying the

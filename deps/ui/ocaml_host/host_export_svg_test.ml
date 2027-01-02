@@ -66,4 +66,97 @@ let test_canvas prefix =
       end;
       print_endline "host export svg ok"
 
-let () = List.iter test_canvas [""; (U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh)]
+let install_theme mode accent =
+  let snapshot = Ui_theme.snapshot mode in
+  Theme_vars.install_snapshot
+    (Theme_vars.J.to_string
+       (`Assoc
+         [ "mode", `String (if mode = Ui_theme.Dark then "dark" else "light")
+         ; "vars", `Assoc (List.map (fun (k, v) -> k, `String v) snapshot.vars)
+         ]));
+  Theme_vars.set_dark (mode = Ui_theme.Dark);
+  Theme_vars.set_accent accent
+
+let hex_of_scene (c : Lui_scene.color) =
+  Printf.sprintf "#%02x%02x%02x" c.r c.g c.b
+
+let test_semantic_tokens () =
+  List.iter
+    (fun mode ->
+      let mode_name = if mode = Ui_theme.Dark then "dark" else "light" in
+      List.iter
+        (fun accent ->
+          install_theme mode accent;
+          List.iter
+            (fun token ->
+              let var_ref = Ui_theme.semantic_color_var token in
+              check
+                (Printf.sprintf "Ui_theme.semantic_color_var %s/%s/%s" mode_name accent token)
+                (var_ref = Some ("var(--lui-" ^ token ^ ")"));
+              let resolved = Theme_vars.color_of token in
+              check
+                (Printf.sprintf "Theme_vars.color_of resolves %s/%s/%s" mode_name accent token)
+                (Option.is_some resolved);
+              check
+                (Printf.sprintf "Theme_vars.color_of matches --lui- %s/%s/%s" mode_name accent token)
+                (resolved = Theme_vars.color_of ("var(--lui-" ^ token ^ ")"));
+              check
+                (Printf.sprintf "Theme_vars.color_of matches --color- %s/%s/%s" mode_name accent token)
+                (resolved = Theme_vars.color_of ("var(--color-" ^ token ^ ")")))
+            Plugin_ui.semantic_colors;
+          check
+            (Printf.sprintf "Theme_vars.color_of resolves transparent %s/%s" mode_name accent)
+            (Theme_vars.color_of "transparent" = Some (Lui_scene.color 0 0 0 0)))
+        [ "none"; "logseq"; "orange"; "blue" ])
+    [ Ui_theme.Light; Ui_theme.Dark ];
+  install_theme Ui_theme.Dark "logseq";
+  let semantic_canvas =
+    Canvas
+      { children =
+          [| Canvas_path
+               { key = "edge"; x = 0.; y = 0.;
+                 commands = [| Move_to { x = 0.; y = 0. }; Line_to { x = 10.; y = 10. } |];
+                 stroke = "info"; stroke_width = 2. }
+           ; Canvas_node
+               { key = "card"; x = 4.; y = 4.; measure = false;
+                 child =
+                   Column
+                     { layout = None; gap = 4; padding = 6; padding_horizontal = None;
+                       padding_vertical = None; main = None; cross = None;
+                       background = Some "popover"; border_color = Some "border";
+                       border_width = 1; corner_radius = 4; shadow = false;
+                       width = None; max_width = None; height = None;
+                       width_viewport = None; height_viewport = None; shrink = None;
+                       children =
+                         [| text_style "Popover" "popover-foreground"
+                          ; Circle { diameter = 12; fill = "muted"; stroke = Some "surface-raised"; stroke_width = 1. }
+                         |] } }
+          |];
+        background = Some "surface"; offset_x = 0.; offset_y = 0.; scale = 1.;
+        pan_enabled = false; zoom_enabled = false; cursor = None;
+        on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+  in
+  (match Host_export_svg.render ~width:120. ~height:90. semantic_canvas with
+   | None -> check "semantic canvas serializes" false
+   | Some svg ->
+       let expect_hex label token attr_name =
+         let c = Option.get (Theme_vars.color_of token) in
+         check label (contains (Printf.sprintf "%s=\"%s\"" attr_name (hex_of_scene c)) svg)
+       in
+       expect_hex "svg resolves surface background" "surface" "fill";
+       expect_hex "svg resolves popover fill" "popover" "fill";
+       expect_hex "svg resolves border stroke" "border" "stroke";
+       expect_hex "svg resolves popover-foreground text" "popover-foreground" "fill";
+       expect_hex "svg resolves info path stroke" "info" "stroke";
+       expect_hex "svg resolves muted circle fill" "muted" "fill";
+       expect_hex "svg resolves surface-raised circle stroke" "surface-raised" "stroke");
+  install_theme Ui_theme.Light "logseq";
+  if !failures <> [] then begin
+    List.iter (fun failure -> prerr_endline ("FAILED: " ^ failure)) !failures;
+    exit 1
+  end;
+  print_endline "host export svg semantic tokens ok"
+
+let () =
+  List.iter test_canvas [""; (U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh)];
+  test_semantic_tokens ()

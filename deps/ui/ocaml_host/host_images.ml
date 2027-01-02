@@ -53,19 +53,26 @@ let shared_asset_path ~asset_dir uri =
         Some (Resource_native.asset_path ~asset_dir name)
     | _ -> None
 
+let hex_of_color = function
+  | Some { Lui_scene.r; g; b; _ } -> Some (Printf.sprintf "#%02x%02x%02x" r g b)
+  | None -> None
+
 let theme_math_ink () =
-  let hex_of = function
-    | Some { Lui_scene.r; g; b; _ } -> Some (Printf.sprintf "#%02x%02x%02x" r g b)
-    | None -> None
-  in
-  match hex_of (Theme_vars.color_of "var(--ls-primary-text-color)") with
+  match hex_of_color (Theme_vars.color_of "var(--ls-primary-text-color)") with
   | Some _ as ink -> ink
-  | None -> hex_of (Theme_vars.color_of "foreground")
+  | None -> hex_of_color (Theme_vars.color_of "foreground")
+
+let resolve_math_ink = function
+  | None -> theme_math_ink ()
+  | Some color -> (
+      match hex_of_color (Theme_vars.color_of color) with
+      | Some _ as ink -> ink
+      | None -> theme_math_ink ())
 
 let source_of_url url =
   if Native_katex.is_resource_url url then
     let png = Option.bind (Native_katex.resource_of_url url) (fun (resource : Native_katex.resource) ->
-      let ink = match resource.ink with Some _ as c -> c | None -> theme_math_ink () in
+      let ink = resolve_math_ink resource.ink in
       Host_math.png_bytes ?ink ?font_size:resource.font_size
         ~dark:(Theme_vars.current_dark ()) ~tex:resource.tex ~display:resource.display ()) in
     Loaders.Bytes (Option.value png ~default:Bytes.empty)

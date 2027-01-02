@@ -271,7 +271,7 @@ let resource_of_url url =
             let tex_start = ink_end + 1 in
             let parsed_ink =
               if ink = "auto" then Some None
-              else if String.length ink = 7 && ink.[0] = '#' then Some (Some ink)
+              else if Plugin_ui.valid_color ink then Some (Some ink)
               else None
             in
             (match size, parsed_ink with

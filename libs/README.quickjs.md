@@ -613,6 +613,26 @@ within the list, nonempty and at most 256 UTF-8 bytes. Use lowercase app
 icon names such as `book-2`. A list accepts at most 512 items and counts
 toward the overall UI budget. Filter large result sets in the plugin.
 
+### Semantic UI colors
+
+Color props (`background`, `borderColor`, `color`, `fill`, `stroke`) accept
+`UiColor`: a canonical `SemanticColor` token from `SEMANTIC_COLORS`,
+`'transparent'`, or an explicit `#RRGGBB` / `#RRGGBBAA` hex color. Prefer
+semantic tokens so surfaces and text follow the user's active light, dark,
+accent, and custom themes on both Web and Native:
+
+- Surfaces and chrome: `background`, `foreground`, `card`, `card-foreground`,
+  `popover`, `popover-foreground`, `surface`, `surface-foreground`,
+  `surface-raised`, `surface-raised-foreground`, `muted`, `muted-foreground`,
+  `border`, `input`, `ring`
+- Emphasis and status: `primary`, `primary-foreground`, `secondary`,
+  `secondary-foreground`, `accent`, `accent-foreground`, `destructive`,
+  `destructive-foreground`, `success`, `success-foreground`, `warning`,
+  `warning-foreground`, `error`, `error-foreground`, `info`, `info-foreground`
+
+Unknown or misspelled token names (for example `'muted-fg'` or `'text-primary'`)
+fail fast in both the TypeScript SDK and the host decoder.
+
 ### Preview a starter on disposable data
 
 On macOS with Cocoa, FFmpeg and the native build prerequisites installed,

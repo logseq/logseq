@@ -86,12 +86,65 @@ let () =
          obj ["type", str "divider"];
        |]];
      |]]) true;
+  let check_invalid_color name json expected =
+    match Plugin_ui.decode json with
+    | Error (Plugin_ui.Invalid_color actual) when actual = expected ->
+        incr pass_count; Printf.printf "PASS %s (ui:invalid-color:%s)\n%!" name actual
+    | Error error ->
+        failwith (name ^ ": expected Invalid_color " ^ expected ^ ", got " ^ Plugin_ui.error_name error)
+    | Ok _ -> failwith (name ^ ": decode should have failed with Invalid_color " ^ expected)
+  in
   check_decode "valid hex color"
     (obj ["type", str "text"; "content", str "x"; "color", str "#ff0080aa"]) true;
+  check_decode "valid 6-digit hex color"
+    (obj ["type", str "text"; "content", str "x"; "color", str "#12abEF"]) true;
+  check_decode "valid transparent color"
+    (obj ["type", str "text"; "content", str "x"; "color", str "transparent"]) true;
   check_decode "valid token color"
-    (obj ["type", str "text"; "content", str "x"; "color", str "accent-11"]) true;
-  check_decode "invalid color rejected"
-    (obj ["type", str "text"; "content", str "x"; "color", str "red;evil"]) false;
+    (obj ["type", str "text"; "content", str "x"; "color", str "accent"]) true;
+  List.iter (fun token ->
+    check_decode ("canonical semantic token text: " ^ token)
+      (obj ["type", str "text"; "content", str "x"; "color", str token]) true;
+    check_decode ("canonical semantic token column: " ^ token)
+      (obj ["type", str "column"; "background", str token; "borderColor", str token; "children", Json.Array [||]]) true;
+    check_decode ("canonical semantic token circle: " ^ token)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str token; "stroke", str token]) true;
+    check_decode ("canonical semantic token math: " ^ token)
+      (obj ["type", str "math"; "tex", str "x"; "color", str token]) true)
+    Plugin_ui.semantic_colors;
+  List.iter (fun bad ->
+    check_invalid_color ("text rejects invalid color: " ^ bad)
+      (obj ["type", str "text"; "content", str "x"; "color", str bad]) bad;
+    check_invalid_color ("column background rejects invalid color: " ^ bad)
+      (obj ["type", str "column"; "background", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("column borderColor rejects invalid color: " ^ bad)
+      (obj ["type", str "column"; "borderColor", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("canvas background rejects invalid color: " ^ bad)
+      (obj ["type", str "canvas"; "background", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("circle fill rejects invalid color: " ^ bad)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str bad]) bad;
+    check_invalid_color ("circle stroke rejects invalid color: " ^ bad)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str "accent"; "stroke", str bad]) bad;
+    check_invalid_color ("path stroke rejects invalid color: " ^ bad)
+      (obj ["type", str "canvas"; "children", Json.Array [|
+         obj ["type", str "path"; "key", str "edge"; "x", num 0.; "y", num 0.;
+           "commands", Json.Array [| move 0. 0.; line 1. 1. |];
+           "stroke", str bad; "strokeWidth", num 2.]
+       |]]) bad;
+    check_invalid_color ("math color rejects invalid color: " ^ bad)
+      (obj ["type", str "math"; "tex", str "x"; "color", str bad]) bad;
+    check_invalid_color ("rich-text background rejects invalid color: " ^ bad)
+      (obj ["type", str "rich-text"; "runs", Json.Array [|
+         obj ["kind", str "text"; "text", str "tag"; "background", str bad]
+       |]]) bad)
+    ["red;evil"; "muted-fg"; "text-primary"; "surface-elevated"; "accent-11";
+     "accent-1"; "#fff"; "#12345"; "#1234567"; "#gggggg"; ""; "red";
+     "hsl(var(--background))"];
+  (match Plugin_ui.decode (obj ["type", str "text"; "content", str "x"; "color", num 42.]) with
+   | Error (Plugin_ui.Invalid_field "color") ->
+       incr pass_count; Printf.printf "PASS text rejects non-string color\n%!"
+   | Error error -> failwith ("text non-string color: unexpected " ^ Plugin_ui.error_name error)
+   | Ok _ -> failwith "text non-string color should fail");
   check_decode "link https"
     (obj ["type", str "link"; "label", str "x"; "url", str "https://example.com"]) true;
   check_decode "link javascript scheme rejected"
@@ -272,7 +325,7 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [||]; "panEnabled", num 0.]) false;
   check_decode "canvas input props valid"
     (obj ["type", str "canvas"; "children", Json.Array [||];
-       "background", str "accent-1"; "offsetX", num 12.5; "offsetY", num (-4.);
+       "background", str "surface"; "offsetX", num 12.5; "offsetY", num (-4.);
        "scale", num 1.25; "onPointer", cb 6.]) true;
   check_decode "canvas rejects zero scale"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "scale", num 0.]) false;

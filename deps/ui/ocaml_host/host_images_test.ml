@@ -26,6 +26,39 @@ let () =
   | _ -> failwith "remote image URLs should use the fetch loader"
 
 let () =
+  let install mode =
+    let snapshot = Ui_theme.snapshot mode in
+    Theme_vars.install_snapshot
+      (Theme_vars.J.to_string
+         (`Assoc
+           [ "mode", `String (if mode = Ui_theme.Dark then "dark" else "light")
+           ; "vars", `Assoc (List.map (fun (k, v) -> k, `String v) snapshot.vars)
+           ]));
+    Theme_vars.set_dark (mode = Ui_theme.Dark)
+  in
+  install Ui_theme.Dark;
+  List.iter
+    (fun ink ->
+      let url = Native_katex.resource_url ~ink ~tex:"x^2" ~display:false ~dark:true () in
+      check ("math resource_of_url accepts " ^ ink)
+        (match Native_katex.resource_of_url url with
+         | Some r -> r.ink = Some ink
+         | None -> false);
+      match Host_images.source_of_url url with
+      | Lui_resource_loaders.Bytes bytes ->
+          check ("math source_of_url renders PNG for " ^ ink)
+            (Bytes.starts_with ~prefix:(Bytes.of_string "\x89PNG") bytes)
+      | _ -> failwith ("expected PNG bytes for math color " ^ ink))
+    [ "accent"; "popover-foreground"; "info"; "#112233"; "#112233aa" ];
+  let invalid_url =
+    Native_katex.resource_url ~ink:"muted-fg" ~tex:"x^2" ~display:false ~dark:true ()
+  in
+  check "math resource_of_url rejects unknown color token"
+    (Native_katex.resource_of_url invalid_url = None);
+  install Ui_theme.Light;
+  print_endline "native math semantic color resolution: OK"
+
+let () =
   let execute,pump=Lui_resource.executor_queued () in
   let loads=ref 0 and changed=ref [] in
   let images=Host_images.create ~executor:execute
