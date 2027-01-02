@@ -1401,7 +1401,11 @@ let service t invocation request =
                  (service.terminal_open owner grant name args))
            | Service_call (name, input) ->
                if not (List.mem name grant.imports) then Ui_task.resolve (Error Permission_denied)
-               else map (service.service_call owner grant name input) (fun value -> Query_result value)
+               else
+                 let provider = service.service_call owner grant name input in
+                 (* Cancelling a mapped task only removes its observation. *)
+                 invocation.cancel_hooks <- (fun () -> Ui_task.cancel provider) :: invocation.cancel_hooks;
+                 map provider (fun value -> Query_result value)
            | Channel_exec (name, args) ->
                map (service.channel_exec owner grant name args) (fun value -> Query_result value)
            | Channel_write (id, binary, data) ->
