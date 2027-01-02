@@ -486,6 +486,7 @@ export type ButtonVariant = typeof buttonVariants[number]
 
 type ReactiveValue<T> = T | StateRef<T>
 
+export type ContainerCursor = 'default' | 'pointer' | 'text'
 export type CrossAlignment = 'start' | 'center' | 'end' | 'stretch'
 export type TextWhiteSpace = 'normal' | 'nowrap' | 'pre-wrap'
 
@@ -501,6 +502,18 @@ export type StackProps = {
   borderWidth?: ReactiveValue<number>
   cornerRadius?: ReactiveValue<number>
   shadow?: ReactiveValue<boolean>
+  /** Host-managed hover fill (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  hoverBackground?: ReactiveValue<string>
+  /** Host-managed hover border color (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  hoverBorderColor?: ReactiveValue<string>
+  /** Host-managed hover opacity in [0, 1]; applies without a QuickJS round-trip. */
+  hoverOpacity?: ReactiveValue<number>
+  /** Host-managed pressed fill (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  pressedBackground?: ReactiveValue<string>
+  /** Host-managed pressed opacity in [0, 1]; applies without a QuickJS round-trip. */
+  pressedOpacity?: ReactiveValue<number>
+  /** Host-managed pointer cursor over this container. */
+  cursor?: ReactiveValue<ContainerCursor>
   /** Omit dimensions to fit the parent. Explicit sizes are integer pixels. */
   width?: ReactiveValue<number>
   minWidth?: ReactiveValue<number>
@@ -1775,6 +1788,7 @@ function isStateRef(value: unknown): value is StateRef<unknown> {
   return typeof value === 'object' && value !== null && stateRefs.has(value)
 }
 
+const containerCursors = ['default', 'pointer', 'text'] as const
 const crossAlignments = ['start', 'center', 'end', 'stretch'] as const
 const textWhiteSpaces = ['normal', 'nowrap', 'pre-wrap'] as const
 
@@ -1797,10 +1811,18 @@ function validateOptionalCross(kind: string, value: unknown): void {
 }
 
 const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
-  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'minWidth', 'maxWidth',
-  'height', 'minHeight', 'maxHeight', 'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
+  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow',
+  'hoverBackground', 'hoverBorderColor', 'hoverOpacity', 'pressedBackground', 'pressedOpacity', 'cursor',
+  'width', 'minWidth', 'maxWidth', 'height', 'minHeight', 'maxHeight',
+  'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
 const columnKeys = [...stackKeys, 'layout']
+
+function isValidUiColor(value: string): boolean {
+  if (!value.length) return false
+  if (value[0] === '#') return /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)
+  return value.length <= 64 && /^[a-z][a-z0-9-]*$/.test(value)
+}
 
 function isUiTree(value: unknown): value is UiTree {
   return (
@@ -1820,6 +1842,22 @@ function stack(kind: 'row' | 'column', props: ColumnProps | RowProps | UiTree[],
   const record = props as UiProps
   if (record.flexWrap !== undefined && typeof record.flexWrap !== 'boolean' && !isStateRef(record.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
+  for (const key of ['hoverBackground', 'hoverBorderColor', 'pressedBackground'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && value !== null && stateRefs.has(value))) continue
+    if (typeof value !== 'string' || !isValidUiColor(value))
+      throw new TypeError(kind + '.' + key + ' must be a semantic color token or #rrggbb/#rrggbbaa hex color')
+  }
+  for (const key of ['hoverOpacity', 'pressedOpacity'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && value !== null && stateRefs.has(value))) continue
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+      throw new TypeError(kind + '.' + key + ' must be a finite number from 0 to 1')
+  }
+  if (props.cursor !== undefined && !(typeof props.cursor === 'object' && props.cursor !== null && stateRefs.has(props.cursor))) {
+    if (typeof props.cursor !== 'string' || !(containerCursors as readonly string[]).includes(props.cursor))
+      throw new TypeError(kind + '.cursor must be one of ' + containerCursors.join(', '))
+  }
   for (const key of ['width', 'maxWidth', 'height'] as const) {
     const value = record[key]
     if (value === undefined || isStateRef(value)) continue

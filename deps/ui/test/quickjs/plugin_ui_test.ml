@@ -519,6 +519,96 @@ let () =
     (obj ["type", str "row"; "shrink", num 0.; "children", Json.Array [||]]) true;
   check_decode "row shrink negative rejected"
     (obj ["type", str "row"; "shrink", num (-1.); "children", Json.Array [||]]) false;
+  (* Declarative host-managed hover/pressed styling & cursor on column/row *)
+  let check_error name json expected_err =
+    match Plugin_ui.decode json with
+    | Error error when Plugin_ui.error_name error = expected_err ->
+        incr pass_count; Printf.printf "PASS %s (%s)\n%!" name expected_err
+    | Error error ->
+        failwith (name ^ ": expected " ^ expected_err ^ ", got " ^ Plugin_ui.error_name error)
+    | Ok _ -> failwith (name ^ ": decode should have failed with " ^ expected_err)
+  in
+  let stack_with kind extra =
+    obj (("type", str kind) :: ("children", Json.Array [||]) :: extra)
+  in
+  (match Plugin_ui.decode
+     (stack_with "column"
+        [ "hoverBackground", str "accent"
+        ; "hoverBorderColor", str "#112233aa"
+        ; "hoverOpacity", num 0.85
+        ; "pressedBackground", str "#223344"
+        ; "pressedOpacity", num 0.6
+        ; "cursor", str "pointer" ]) with
+   | Ok (Plugin_ui.Column c)
+     when c.hover_background = Some "accent"
+       && c.hover_border_color = Some "#112233aa"
+       && c.hover_opacity = Some 0.85
+       && c.pressed_background = Some "#223344"
+       && c.pressed_opacity = Some 0.6
+       && c.cursor = Some `pointer ->
+       incr pass_count; Printf.printf "PASS column hover/pressed/cursor decoded\n%!"
+   | Ok _ -> failwith "column hover/pressed/cursor decoded: unexpected fields"
+   | Error error -> failwith ("column hover/pressed/cursor decoded: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode
+     (stack_with "row"
+        [ "hoverBackground", str "#abcdef"
+        ; "hoverBorderColor", str "border"
+        ; "hoverOpacity", num 0.
+        ; "pressedBackground", str "secondary"
+        ; "pressedOpacity", num 1.
+        ; "cursor", str "text" ]) with
+   | Ok (Plugin_ui.Row r)
+     when r.hover_background = Some "#abcdef"
+       && r.hover_border_color = Some "border"
+       && r.hover_opacity = Some 0.
+       && r.pressed_background = Some "secondary"
+       && r.pressed_opacity = Some 1.
+       && r.cursor = Some `text ->
+       incr pass_count; Printf.printf "PASS row hover/pressed/cursor decoded\n%!"
+   | Ok _ -> failwith "row hover/pressed/cursor decoded: unexpected fields"
+   | Error error -> failwith ("row hover/pressed/cursor decoded: " ^ Plugin_ui.error_name error));
+  List.iter (fun kind ->
+    List.iter (fun cursor ->
+      check_decode (kind ^ " cursor " ^ cursor)
+        (stack_with kind ["cursor", str cursor]) true)
+      ["default"; "pointer"; "text"];
+    List.iter (fun field ->
+      check_error (kind ^ " " ^ field ^ " rejects bad hex")
+        (stack_with kind [field, str "#fff"]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects css injection")
+        (stack_with kind [field, str "red;evil"]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects empty string")
+        (stack_with kind [field, str ""]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects non-string")
+        (stack_with kind [field, num 1.]) ("ui:invalid-" ^ field))
+      ["hoverBackground"; "hoverBorderColor"; "pressedBackground"];
+    List.iter (fun field ->
+      check_decode (kind ^ " " ^ field ^ " accepts 0")
+        (stack_with kind [field, num 0.]) true;
+      check_decode (kind ^ " " ^ field ^ " accepts 1")
+        (stack_with kind [field, num 1.]) true;
+      check_error (kind ^ " " ^ field ^ " rejects negative")
+        (stack_with kind [field, num (-0.01)]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects above 1")
+        (stack_with kind [field, num 1.01]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects nan")
+        (stack_with kind [field, num nan]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects infinity")
+        (stack_with kind [field, num infinity]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects non-number")
+        (stack_with kind [field, str "0.5"]) ("ui:invalid-" ^ field))
+      ["hoverOpacity"; "pressedOpacity"];
+    List.iter (fun bad ->
+      check_error (kind ^ " cursor rejects " ^ bad)
+        (stack_with kind ["cursor", str bad]) "ui:invalid-cursor")
+      [""; "pencil"; "grab"; "auto"; "POINTER"];
+    check_error (kind ^ " cursor rejects non-string")
+      (stack_with kind ["cursor", num 1.]) "ui:invalid-cursor";
+    check_error (kind ^ " rejects unknown hoverShadow key")
+      (stack_with kind ["hoverShadow", str "0 1px 2px black"]) "ui:unknown-keys";
+    check_error (kind ^ " rejects unknown pressedBorderColor key")
+      (stack_with kind ["pressedBorderColor", str "#112233"]) "ui:unknown-keys")
+    ["column"; "row"];
   check_decode "column flex sizing and cross stretch valid"
     (obj ["type", str "column"; "cross", str "stretch";
        "minWidth", num 0.; "minHeight", num 40.; "maxHeight", num 4096.;

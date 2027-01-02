@@ -256,6 +256,8 @@ let popover_probe application scheduler =
       { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None;
         children =
@@ -273,6 +275,8 @@ let popover_probe application scheduler =
       { layout = None; gap = 2; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None; children = [| probe_text text |] }
   in
@@ -281,6 +285,8 @@ let popover_probe application scheduler =
       { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None; flex_wrap = false;
         children = [| probe_text "alpha"; probe_text "beta" |] }
@@ -863,6 +869,12 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; hover_background = None
+                         ; hover_border_color = None
+                         ; hover_opacity = None
+                         ; pressed_background = None
+                         ; pressed_opacity = None
+                         ; cursor = None
                          ; width = None
                          ; min_width = None
                          ; max_width = None
@@ -896,6 +908,404 @@ let math_render_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let hover_styles_probe application scheduler =
+  let base_column ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Column
+      { layout = None
+      ; gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; min_width = None
+      ; max_width = None
+      ; height = None
+      ; min_height = None
+      ; max_height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; grow = None
+      ; shrink = None
+      ; flex_basis = None
+      ; children }
+  in
+  let base_row ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Row
+      { gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; min_width = None
+      ; max_width = None
+      ; height = None
+      ; min_height = None
+      ; max_height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; grow = None
+      ; shrink = None
+      ; flex_basis = None
+      ; flex_wrap = false
+      ; children }
+  in
+  let styled_row =
+    base_row
+      ~hover_background:"#223344"
+      ~hover_border_color:"border"
+      ~hover_opacity:0.9
+      ~pressed_background:"secondary"
+      ~pressed_opacity:0.7
+      ~cursor:`text
+      [| probe_text "row" |]
+  in
+  let styled_column =
+    base_column
+      ~hover_background:"accent"
+      ~hover_border_color:"#334455"
+      ~hover_opacity:0.85
+      ~pressed_background:"#112233"
+      ~pressed_opacity:0.65
+      ~cursor:`pointer
+      [| styled_row |]
+  in
+  let plain_tree = base_column [| base_row [| probe_text "plain" |] |] in
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+    | None -> None
+  in
+  let check_styled_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing child row node")
+    in
+    check (label ^ " column emits HoverBackground")
+      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "accent"));
+    check (label ^ " column emits HoverBorder")
+      (prop_of col_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "#334455"));
+    check (label ^ " column emits HoverOpacity")
+      (prop_of col_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.85));
+    check (label ^ " column emits PressedBackground")
+      (prop_of col_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#112233"));
+    check (label ^ " column emits PressedOpacity")
+      (prop_of col_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.65));
+    check (label ^ " column emits Cursor")
+      (prop_of col_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer"));
+    check (label ^ " row emits HoverBackground")
+      (prop_of row_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#223344"));
+    check (label ^ " row emits HoverBorder")
+      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+    check (label ^ " row emits HoverOpacity")
+      (prop_of row_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.9));
+    check (label ^ " row emits PressedBackground")
+      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "secondary"));
+    check (label ^ " row emits PressedOpacity")
+      (prop_of row_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.7));
+    check (label ^ " row emits Cursor")
+      (prop_of row_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"))
+  in
+  let interaction_props =
+    [ Lui_protocol.HoverBackground
+    ; Lui_protocol.HoverBorder
+    ; Lui_protocol.HoverOpacity
+    ; Lui_protocol.PressedBackground
+    ; Lui_protocol.PressedOpacity
+    ; Lui_protocol.Cursor ]
+  in
+  let check_plain_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing plain child row node")
+    in
+    List.iter (fun prop ->
+      check (label ^ " plain column omits interaction prop") (prop_of col_node prop = None);
+      check (label ^ " plain row omits interaction prop") (prop_of row_node prop = None))
+      interaction_props
+  in
+  let dispatch ~slot:_ ~args:_ = () in
+  (* Signaled renderer *)
+  (let scope = Signal.scope "hover-styles-signaled-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler styled_column in
+   let root =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] styled_column)
+   in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "signaled" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Static renderer (wired through Plugin_renderer_hooks.render_tree_hook) *)
+  (let scope = Signal.scope "hover-styles-static-probe" in
+   let context = Lui_ui.context application scope in
+   let root = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch styled_column) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "static" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application));
+  (* Plain containers emit none of the interaction props *)
+  (let scope = Signal.scope "hover-styles-plain-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler plain_tree in
+   let root_sig =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] plain_tree)
+   in
+   let root_static = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch plain_tree) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_plain_nodes "signaled" root_sig;
+   check_plain_nodes "static" root_static;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root_sig;
+   Lui_runtime.drop_subtree application root_static;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Fingerprint excludes hover/pressed/cursor so reactive style updates never
+     remount containers or drop focus from nested controls *)
+  let fp = Plugin_surface_view.fingerprint_string in
+  let col_base = base_column [||] in
+  List.iter (fun (name, variant) ->
+    check ("column fingerprint ignores " ^ name) (fp col_base = fp variant))
+    [ "hover_background", base_column ~hover_background:"accent" [||]
+    ; "hover_border_color", base_column ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_column ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_column ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_column ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_column ~cursor:`pointer [||]
+    ; "cursor default", base_column ~cursor:`default [||]
+    ; "cursor text", base_column ~cursor:`text [||] ];
+  let row_base = base_row [||] in
+  List.iter (fun (name, variant) ->
+    check ("row fingerprint ignores " ^ name) (fp row_base = fp variant))
+    [ "hover_background", base_row ~hover_background:"accent" [||]
+    ; "hover_border_color", base_row ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_row ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_row ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_row ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_row ~cursor:`pointer [||] ];
+  check "sidebar fingerprint also ignores hover/pressed/cursor"
+    (Plugin_surface_view.sidebar_fingerprint col_base
+     = Plugin_surface_view.sidebar_fingerprint (base_column ~hover_background:"accent" ~cursor:`pointer [||]));
+
+  (* Mounted regression test (matching Plugin_popup_view.surface_panel's keyed
+     fingerprint mount): changing or clearing hover/pressed/cursor props on
+     Column and Row updates the mounted nodes in place and preserves a focused
+     nested Text_input's exact node ID with zero DropNode/CreateNode remounts. *)
+  (let recorded_ops = ref [] in
+   let rec_backend =
+     { Lui_protocol.backend_profile =
+         Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost
+     ; apply_batch = (fun batch -> recorded_ops := batch.Lui_protocol.ops @ !recorded_ops; true) }
+   in
+   let rec_app = Lui_runtime.create scheduler rec_backend in
+   let rec_prop node prop =
+     match Hashtbl.find_opt rec_app.Lui_runtime.runtime_properties node with
+     | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+     | None -> None
+   in
+   let rec find_kind target node =
+     match Hashtbl.find_opt rec_app.Lui_runtime.mounted_nodes node with
+     | Some kind when kind = target -> Some node
+     | _ -> List.find_map (find_kind target) (Lui_runtime.children rec_app node)
+   in
+   let make_input_tree ~value
+       ?col_hbg ?col_hbc ?col_hop ?col_pbg ?col_pop ?col_cur
+       ?row_hbg ?row_hbc ?row_hop ?row_pbg ?row_pop ?row_cur () =
+     base_column
+       ?hover_background:col_hbg ?hover_border_color:col_hbc ?hover_opacity:col_hop
+       ?pressed_background:col_pbg ?pressed_opacity:col_pop ?cursor:col_cur
+       [| base_row
+            ?hover_background:row_hbg ?hover_border_color:row_hbc ?hover_opacity:row_hop
+            ?pressed_background:row_pbg ?pressed_opacity:row_pop ?cursor:row_cur
+            [| Plugin_ui.Text_input
+                 { search = false
+                 ; multiline = false
+                 ; value
+                 ; placeholder = "Type"
+                 ; on_change = 1
+                 ; on_submit = None } |] |]
+   in
+   let tree_1 =
+     make_input_tree ~value:""
+       ~col_hbg:"accent" ~col_hbc:"border" ~col_hop:0.85
+       ~col_pbg:"secondary" ~col_pop:0.65 ~col_cur:`pointer
+       ~row_hbg:"#223344" ~row_hbc:"border" ~row_hop:0.9
+       ~row_pbg:"secondary" ~row_pop:0.7 ~row_cur:`text ()
+   in
+   let tree_state = Signal.state scheduler tree_1 in
+   let scope = Signal.scope "hover-styles-inplace-focus-probe" in
+   let context = Lui_ui.context rec_app scope in
+   let keyed_entries =
+     Signal.own_signal scope
+       (Signal.map (fun tree -> [ Plugin_surface_view.fingerprint_string tree, tree ])
+          (Signal.value tree_state))
+   in
+   let host =
+     Lui_elements.box
+       [ Lui_elements.keyed
+           ~source:keyed_entries
+           ~key:fst
+           ~cmp:String.compare
+           ~mount:(fun entry ->
+             Lui_elements.scoped (fun ctx ->
+               let _, tree = Signal.get entry in
+               let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+               Plugin_surface_view.render_signaled dispatch tree_s [] tree)) ]
+   in
+   let root = Lui_elements.mount context host in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush rec_app);
+   let col_id = Option.get (find_kind Lui_protocol.Column root) in
+   let row_id = Option.get (find_kind Lui_protocol.Row root) in
+   let input_id = Option.get (find_kind Lui_protocol.Input root) in
+   check "initial keyed mount sets column hover border"
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+   check "initial keyed mount sets row cursor"
+     (rec_prop row_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"));
+   let no_structural_remount ops =
+     not (List.exists (function
+       | Lui_protocol.CreateNode _ | Lui_protocol.DropNode _ | Lui_protocol.DetachSubtree _ -> true
+       | _ -> false) ops)
+   in
+   (* Update all 6 props on both Column and Row while editing the nested input *)
+   recorded_ops := [];
+   let tree_2 =
+     make_input_tree ~value:"a"
+       ~col_hbg:"#112233" ~col_hbc:"primary" ~col_hop:0.75
+       ~col_pbg:"card" ~col_pop:0.5 ~col_cur:`default
+       ~row_hbg:"card" ~row_hbc:"accent" ~row_hop:0.8
+       ~row_pbg:"#334455" ~row_pop:0.6 ~row_cur:`pointer ()
+   in
+   Signal.set tree_state tree_2;
+   ignore (Lui_runtime.flush rec_app);
+   check "style update emits zero CreateNode/DropNode remounts" (no_structural_remount !recorded_ops);
+   check "style update preserves Column, Row, and focused Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id
+      && Lui_runtime.node_live rec_app input_id);
+   check "nested input value updates in place during style change"
+     (rec_prop input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "a"));
+   check "column props update in place"
+     (rec_prop col_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#112233")
+      && rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "primary")
+      && rec_prop col_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.75)
+      && rec_prop col_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "card")
+      && rec_prop col_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.5)
+      && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "default"));
+   check "row props update in place"
+     (rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "card")
+      && rec_prop row_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+      && rec_prop row_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.8)
+      && rec_prop row_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#334455")
+      && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.6)
+      && rec_prop row_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer"));
+   (* Clear all 6 props on both Column and Row -> must emit RemoveProp and keep input mounted *)
+   recorded_ops := [];
+   let tree_3 = make_input_tree ~value:"ab" () in
+   Signal.set tree_state tree_3;
+   ignore (Lui_runtime.flush rec_app);
+   check "clearing interaction props emits zero remounts" (no_structural_remount !recorded_ops);
+   check "clearing interaction props preserves Column, Row, and Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id);
+   check "nested input value updates in place when styles clear"
+     (rec_prop input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "ab"));
+   List.iter (fun prop ->
+     check "cleared column interaction prop is removed from runtime" (rec_prop col_id prop = None);
+     check "cleared column interaction prop emits RemoveProp"
+       (List.mem (Lui_protocol.RemoveProp (col_id, prop)) !recorded_ops);
+     check "cleared row interaction prop is removed from runtime" (rec_prop row_id prop = None);
+     check "cleared row interaction prop emits RemoveProp"
+       (List.mem (Lui_protocol.RemoveProp (row_id, prop)) !recorded_ops))
+     interaction_props;
+   (* Re-apply a subset of interaction props from absent -> present in place *)
+   recorded_ops := [];
+   let tree_4 =
+     make_input_tree ~value:"abc"
+       ~col_hbc:"accent" ~col_cur:`pointer
+       ~row_hbg:"secondary" ~row_pop:0.75 ()
+   in
+   Signal.set tree_state tree_4;
+   ignore (Lui_runtime.flush rec_app);
+   check "re-applying interaction props emits zero remounts" (no_structural_remount !recorded_ops);
+   check "re-applying interaction props preserves Column, Row, and Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id);
+   check "re-applied subset sets only present props"
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+      && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer")
+      && rec_prop col_id Lui_protocol.HoverBackground = None
+      && rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "secondary")
+      && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.75)
+      && rec_prop row_id Lui_protocol.Cursor = None);
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree rec_app root;
+   ignore (Lui_runtime.flush rec_app);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* scale_node leaves colors, opacities, and cursor untouched *)
+  (match Plugin_surface_view.scale_node 2. styled_column with
+   | Plugin_ui.Column c ->
+       check "scale_node preserves column hover/pressed/cursor"
+         (c.gap = 8 && c.padding = 16
+          && c.hover_background = Some "accent"
+          && c.hover_border_color = Some "#334455"
+          && c.hover_opacity = Some 0.85
+          && c.pressed_background = Some "#112233"
+          && c.pressed_opacity = Some 0.65
+          && c.cursor = Some `pointer);
+       (match c.children.(0) with
+        | Plugin_ui.Row r ->
+            check "scale_node preserves row hover/pressed/cursor"
+              (r.gap = 8 && r.padding = 16
+               && r.hover_background = Some "#223344"
+               && r.hover_border_color = Some "border"
+               && r.hover_opacity = Some 0.9
+               && r.pressed_background = Some "secondary"
+               && r.pressed_opacity = Some 0.7
+               && r.cursor = Some `text)
+        | _ -> failwith "scaled child is not a Row")
+   | _ -> failwith "scaled root is not a Column")
+
 let layout_and_typography_probe application scheduler =
   let base_column ?(cross = None) ?(width = None) ?(min_width = None) ?(max_width = None)
       ?(height = None) ?(min_height = None) ?(max_height = None)
@@ -903,7 +1313,10 @@ let layout_and_typography_probe application scheduler =
     Plugin_ui.Column
       { layout = None; gap = 4; padding = 8; padding_horizontal = None; padding_vertical = None
       ; main = None; cross; background = None; border_color = None; border_width = 0
-      ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
       ; children }
   in
@@ -913,7 +1326,10 @@ let layout_and_typography_probe application scheduler =
     Plugin_ui.Row
       { gap = 4; padding = 6; padding_horizontal = None; padding_vertical = None
       ; main = None; cross; background = None; border_color = None; border_width = 0
-      ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
       ; flex_wrap = false; children }
   in
@@ -1575,6 +1991,7 @@ let run path =
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
+  hover_styles_probe application scheduler;
   layout_and_typography_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
       (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";

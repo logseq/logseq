@@ -476,6 +476,16 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Declarative hover and pressed styling
+
+`ui.column` and `ui.row` accept optional host-managed interaction-state props:
+`hoverBackground`, `hoverBorderColor`, `hoverOpacity`, `pressedBackground`,
+`pressedOpacity`, and `cursor` (`'default' | 'pointer' | 'text'`). Colors accept
+semantic tokens or `#rrggbb`/`#rrggbbaa` literals, and opacities lie in `[0, 1]`.
+The host applies these states locally on both native and web without any QuickJS
+round-trip or tree re-render. Reserve `ui.hoverable` for cases that genuinely
+need plugin-side state changes on pointer enter/leave.
+
 ### Batch vector shapes on a canvas
 
 Use `ui.paintLayer({ key, shapes, x?, y? })` inside `ui.canvas` to draw

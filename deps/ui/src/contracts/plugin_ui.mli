@@ -29,6 +29,7 @@ val tone_name : action_tone -> string
 type button_variant = Default | Primary | Secondary | Outline | Ghost | Destructive | Toned of action_tone
 type media_kind = Audio_media | Video_media
 type canvas_cursor = Pencil_cursor
+type container_cursor = [ `default | `pointer | `text ]
 type path_command =
     Move_to of { x : float; y : float; }
   | Line_to of { x : float; y : float; }
@@ -134,22 +135,28 @@ type node =
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; min_width : int option;
-      max_width : int option; height : int option; min_height : int option;
-      max_height : int option; width_viewport : float option;
-      height_viewport : float option; grow : float option;
-      shrink : float option; flex_basis : int option;
+      shadow : bool;
+      hover_background : color option; hover_border_color : color option;
+      hover_opacity : float option; pressed_background : color option;
+      pressed_opacity : float option; cursor : container_cursor option;
+      width : int option; min_width : int option; max_width : int option;
+      height : int option; min_height : int option; max_height : int option;
+      width_viewport : float option; height_viewport : float option;
+      grow : float option; shrink : float option; flex_basis : int option;
       children : node array;
     }
   | Row of { gap : int; padding : int; padding_horizontal : int option;
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; min_width : int option;
-      max_width : int option; height : int option; min_height : int option;
-      max_height : int option; width_viewport : float option;
-      height_viewport : float option; grow : float option;
-      shrink : float option; flex_basis : int option;
+      shadow : bool;
+      hover_background : color option; hover_border_color : color option;
+      hover_opacity : float option; pressed_background : color option;
+      pressed_opacity : float option; cursor : container_cursor option;
+      width : int option; min_width : int option; max_width : int option;
+      height : int option; min_height : int option; max_height : int option;
+      width_viewport : float option; height_viewport : float option;
+      grow : float option; shrink : float option; flex_basis : int option;
       flex_wrap : bool; children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int;

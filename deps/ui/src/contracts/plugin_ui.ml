@@ -53,6 +53,7 @@ type media_kind = Audio_media | Video_media
    the drawing cursor used by pen surfaces; the host owns its concrete
    platform image and hotspot. *)
 type canvas_cursor = Pencil_cursor
+type container_cursor = [ `default | `pointer | `text ]
 
 (* Path geometry is typed data. Plugins never supply SVG path strings:
    the host owns both the coordinate semantics and the concrete paint
@@ -240,6 +241,12 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      hover_background : color option;
+      hover_border_color : color option;
+      hover_opacity : float option;
+      pressed_background : color option;
+      pressed_opacity : float option;
+      cursor : container_cursor option;
       width : int option;
       min_width : int option;
       max_width : int option;
@@ -265,6 +272,12 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      hover_background : color option;
+      hover_border_color : color option;
+      hover_opacity : float option;
+      pressed_background : color option;
+      pressed_opacity : float option;
+      cursor : container_cursor option;
       width : int option;
       min_width : int option;
       max_width : int option;
@@ -1263,6 +1276,8 @@ and decode_kind budget depth kind obj =
       let allowed =
         [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
           "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
+          "hoverBackground"; "hoverBorderColor"; "hoverOpacity";
+          "pressedBackground"; "pressedOpacity"; "cursor";
           "width"; "minWidth"; "maxWidth"; "height"; "minHeight"; "maxHeight";
           "widthViewport"; "heightViewport"; "grow"; "shrink"; "flexBasis"; "children" ]
         @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
@@ -1274,6 +1289,28 @@ and decode_kind budget depth kind obj =
            | Some (Json.Number value) when Float.is_finite value && value > 0. && value <= 1. ->
                Ok (Some value)
            | Some _ -> Error (Invalid_field key)
+         in
+         let optional_color key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.String color) when valid_color color -> Ok (Some color)
+           | Some (Json.String color) -> Error (Invalid_color color)
+           | Some _ -> Error (Invalid_field key)
+         in
+         let optional_opacity key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.Number value) when Float.is_finite value && value >= 0. && value <= 1. ->
+               Ok (Some value)
+           | Some _ -> Error (Invalid_field key)
+         in
+         let optional_cursor () =
+           match List.assoc_opt "cursor" obj with
+           | None -> Ok None
+           | Some (Json.String "default") -> Ok (Some `default)
+           | Some (Json.String "pointer") -> Ok (Some `pointer)
+           | Some (Json.String "text") -> Ok (Some `text)
+           | Some _ -> Error (Invalid_field "cursor")
          in
          let dimension key =
            match List.assoc_opt key obj with
@@ -1318,6 +1355,12 @@ and decode_kind budget depth kind obj =
            | Some (Json.String color) -> Error (Invalid_color color)
            | Some _ -> Error (Invalid_field "borderColor")
          in
+         let* hover_background = optional_color "hoverBackground" in
+         let* hover_border_color = optional_color "hoverBorderColor" in
+         let* hover_opacity = optional_opacity "hoverOpacity" in
+         let* pressed_background = optional_color "pressedBackground" in
+         let* pressed_opacity = optional_opacity "pressedOpacity" in
+         let* cursor = optional_cursor () in
          if kind = "column" then
            let* layout =
              match List.assoc_opt "layout" obj with
@@ -1326,14 +1369,18 @@ and decode_kind budget depth kind obj =
              | _ -> Error (Invalid_field "layout")
            in
            Ok (Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                        border_color; border_width; corner_radius; shadow; width; min_width; max_width;
-                        height; min_height; max_height; width_viewport; height_viewport;
-                        grow; shrink; flex_basis; children })
+                        border_color; border_width; corner_radius; shadow;
+                        hover_background; hover_border_color; hover_opacity;
+                        pressed_background; pressed_opacity; cursor;
+                        width; min_width; max_width; height; min_height; max_height;
+                        width_viewport; height_viewport; grow; shrink; flex_basis; children })
          else
            Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                     border_color; border_width; corner_radius; shadow; width; min_width; max_width;
-                     height; min_height; max_height; width_viewport; height_viewport;
-                     grow; shrink; flex_basis; flex_wrap; children }))
+                     border_color; border_width; corner_radius; shadow;
+                     hover_background; hover_border_color; hover_opacity;
+                     pressed_background; pressed_opacity; cursor;
+                     width; min_width; max_width; height; min_height; max_height;
+                     width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
