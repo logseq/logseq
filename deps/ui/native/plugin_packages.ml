@@ -264,6 +264,12 @@ let unload_package pkg =
   | Running loaded -> dispose loaded
   | Stopped | Failed _ -> ()
 
+let graph_generation = ref 0
+
+let shutdown () =
+  incr graph_generation;
+  Hashtbl.iter (fun _ pkg -> unload_package pkg) packages
+
 let failed pkg error =
   pkg.state <- Failed error;
   Printf.eprintf "[plugin:%s] load error: %s\n%!" pkg.manifest.id error;
@@ -426,22 +432,26 @@ let scan () =
 
 (* Sequential load so activation order is deterministic and startup does
    not stampede the editor services each command invocation captures. *)
-let rec load_all ~reload pkgs errors =
-  match pkgs with
-  | [] -> Ui_task.resolve (List.rev errors)
-  | pkg :: rest ->
-      let id = pkg.manifest.id in
-      if not (is_current pkg) ||
-         (reload && (package_stamp pkg = pkg.attempted_stamp || disabled id)) then
-        load_all ~reload rest errors
-      else begin
-        if reload then unload_package pkg;
-        Ui_task.bind (load_package pkg) (fun result ->
-          let errors = match result with
-            | Error error when error <> cancelled -> (id, error) :: errors
-            | Ok () | Error _ -> errors in
-          load_all ~reload rest errors)
-      end
+let load_all ~reload pkgs errors =
+  let generation = !graph_generation in
+  let rec load pkgs errors =
+    if generation <> !graph_generation then Ui_task.resolve (List.rev errors)
+    else match pkgs with
+    | [] -> Ui_task.resolve (List.rev errors)
+    | pkg :: rest ->
+        let id = pkg.manifest.id in
+        if not (is_current pkg) ||
+           (reload && (package_stamp pkg = pkg.attempted_stamp || disabled id)) then
+          load rest errors
+        else begin
+          if reload then unload_package pkg;
+          Ui_task.bind (load_package pkg) (fun result ->
+            let errors = match result with
+              | Error error when error <> cancelled -> (id, error) :: errors
+              | Ok () | Error _ -> errors in
+            load rest errors)
+        end in
+  load pkgs errors
 
 let activate_theme id =
   match find id, Hashtbl.find_opt theme_catalog id with

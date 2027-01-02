@@ -39,6 +39,8 @@ static const char *error_names[] = {
 #define WALL_BUDGET 10.0
 #define PUMP_SLICE 0.005
 
+enum { CANCEL_WAITER = 3 };
+
 typedef struct {
     int state, id, operation;
     JSValue resolve, reject, arguments;
@@ -879,6 +881,21 @@ static int jobs_pending(Bridge *bridge) {
     return JS_IsJobPending(bridge->runtime);
 }
 
+/* A cancellation waiter must be rejected by stop() but must not keep a
+   successfully completed invocation waiting for its own cancellation. */
+CAMLprim value logseq_quickjs_cancel_waiter(value handle, value request) {
+    CAMLparam2(handle, request);
+    Bridge *bridge = owned(handle);
+    for (int i = 0; i < MAX_CALLS; i++) {
+        Pending *pending = &bridge->pending[i];
+        if (pending->state == 2 && pending->id == Int_val(request)) {
+            pending->state = CANCEL_WAITER;
+            break;
+        }
+    }
+    CAMLreturn(Val_unit);
+}
+
 CAMLprim value logseq_quickjs_poll(value handle) {
     CAMLparam1(handle);
     CAMLlocal2(event, payload);
@@ -919,7 +936,9 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(failed_event(bridge->error));
     }
     int pending = jobs_pending(bridge);
-    for (int i = 0; i < MAX_CALLS; i++) pending |= bridge->pending[i].state;
+    for (int i = 0; i < MAX_CALLS; i++) {
+        if (bridge->pending[i].state != CANCEL_WAITER) pending |= bridge->pending[i].state;
+    }
     if (pending) {
         JS_FreeValue(bridge->context, result);
         CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));

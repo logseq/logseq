@@ -151,6 +151,71 @@ let terminal_open owner grant name args =
        with Unix.Unix_error _ -> Error Runtime_failure)
   | _ -> Error Permission_denied
 
+let services = Hashtbl.create 4
+
+let cancel_service_calls () =
+  let pending = Hashtbl.fold (fun _ (_, pending) acc ->
+    match !pending with Some cancel -> cancel :: acc | None -> acc) services [] in
+  List.iter (fun cancel -> cancel ()) pending
+
+let service_available name = not (Hashtbl.mem services name)
+
+let export_allowed owner grant name =
+  List.mem name grant.exports &&
+  match Option.bind (approved_policy owner grant) (Json.get "exports") with
+  | Some (Json.Array allowed) -> Array.mem (Json.String name) allowed
+  | _ -> false
+
+let register_service name handler =
+  if not (valid_service_method name) || Hashtbl.mem services name then invalid_arg name;
+  let pending = ref None in
+  let dispatch ~timeout_ms authorized input =
+    match !pending with
+    | Some _ -> Ui_task.resolve (Error Resource_limit)
+    | None ->
+        let task = handler input in
+        let timer = ref None in
+        let live = ref true in
+        let release () =
+          if !live then begin
+            live := false;
+            Option.iter Host.clear_timeout !timer;
+            pending := None;
+            Ui_task.cancel task
+          end in
+        Ui_task.create ~cancel:release (fun ~resolve ~reject:_ ->
+          let finish result =
+            if !live then begin
+              release ();
+              resolve (if authorized () then result else Error Permission_denied)
+            end in
+          pending := Some (fun () -> finish (Error Cancelled));
+          timer := Some (Host.set_timeout (fun () -> finish (Error Runtime_failure)) timeout_ms);
+          let observer = Ui_task.bind task (fun result ->
+            finish result;
+            Ui_task.resolve ()) in
+          ignore (Ui_task.catch observer (fun _ ->
+            finish (Error Runtime_failure);
+            Ui_task.resolve ()))) in
+  let entry = dispatch, pending in
+  Hashtbl.add services name entry;
+  fun () ->
+    if Option.exists ((==) entry) (Hashtbl.find_opt services name) then begin
+      Hashtbl.remove services name;
+      Option.iter (fun cancel -> cancel ()) !pending
+    end
+
+let service_call ~timeout_ms owner grant name input =
+  let authorized () =
+    match Option.bind (approved_policy owner grant) (Json.get "imports") with
+    | Some (Json.Array allowed) -> Array.mem (Json.String name) allowed
+    | _ -> false in
+  if not (authorized ()) then Ui_task.resolve (Error Permission_denied)
+  else if timeout_ms <= 0 then Ui_task.resolve (Error Runtime_failure)
+  else match Hashtbl.find_opt services name with
+    | Some (dispatch, _) -> dispatch ~timeout_ms authorized input
+    | None -> Ui_task.resolve (Error Unsupported)
+
 let install ~emit =
   Plugin_channel.emit_event := (fun owner payload consumed ->
     match Json.get "channelId" payload with
@@ -167,6 +232,7 @@ let install ~emit =
           else Error Permission_denied
       | target -> open_channel owner grant target);
     terminal_open;
+    service_call;
     channel_exec = exec;
     channel_write = write;
     channel_close = close;

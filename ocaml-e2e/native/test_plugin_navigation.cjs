@@ -352,3 +352,80 @@ test('workspace IDs expire on a graph switch even when both graphs have a single
       capabilities: ['editor-command'] });
     writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({ 'ls-left-sidebar-open?': 'true' }));
   } }));
+
+test('QuickJS service calls survive caller unload and timeout, and failed batches publish nothing', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const find = (label, match) => waitFor(label, 15000, async () => (await nodes()).find(match));
+    const named = label => find(label, n => n.text === label || n.label === label);
+    const click = node => send('click', { target: { id: node.id } });
+    async function toggleConsumer() {
+      for (const id of ['plugin-toolbar-plugins-manager', 'pm-x-plugins'])
+        await click(await find(id, n => n.identifier === id));
+      const row = await named('Service consumer');
+      await click(await find('consumer switch', n => n.kind === 'switch' && Math.abs(n.rect.y - row.rect.y) < 18));
+      await send('key', { key: 'Escape' });
+    }
+
+    await click(await named('Check batch'));
+    await named('Unsupported');
+    await click(await named('Hang'));
+    await toggleConsumer();
+    await toggleConsumer();
+    await click(await named('Read count'));
+    await named('Count 1');
+    await click(await named('Hang'));
+    await named('Runtime_failure');
+    await click(await named('Read count'));
+    await named('Count 2');
+  }, { prepare: async dir => {
+    const { readFileSync } = require('node:fs');
+    const { createHash } = require('node:crypto');
+    const policy = {};
+    async function add(id, name, services, source) {
+      const entry = join(dir, id + '.ts');
+      writeFileSync(entry, source);
+      await install(dir, entry, { id, name, version: '1.0.0', main: 'main.mjs',
+        capabilities: ['editor-command', 'local-services'], localServices: services });
+      const bundle = readFileSync(join(dir, '.logseq', 'plugins', id, 'main.mjs'));
+      policy[id] = { ...services, sha256: createHash('sha256').update(bundle).digest('hex') };
+    }
+    const methods = ['run', 'partial'].map(method => 'provider/demo/1/' + method);
+    await add('provider', 'Service provider', { exports: methods }, `
+      import { logseq } from '@logseq/libs/quickjs'
+      void logseq.ready(async () => {
+        let count = 0
+        await logseq.services.provide('demo', 1, {
+          async run({ hang }) {
+            if (hang) { count++; await new Promise(() => {}) }
+            return { count }
+          },
+        })
+        try {
+          await logseq.services.provide('demo', 1, { partial: () => ({ count }), run: () => ({ count }) })
+        } catch (error) {
+          if (error.message !== 'Invalid_request') throw error
+        }
+      })
+    `);
+    await add('consumer', 'Service consumer', { imports: methods }, `
+      import { logseq, ui } from '@logseq/libs/quickjs'
+      void logseq.ready(async () => {
+        const service = await logseq.services.resolve('provider', 'demo', 1)
+        const status = logseq.state('Ready')
+        async function call(method, hang = false) {
+          try { status.value = 'Count ' + (await service.call(method, { hang })).count }
+          catch (error) { status.value = error.message }
+        }
+        await logseq.Workspace.addSidebarWidget('service', () => ui.column([
+          ui.text(status.value),
+          ui.button({ label: 'Check batch', onPress: () => call('partial') }),
+          ui.button({ label: 'Hang', onPress: () => call('run', true) }),
+          ui.button({ label: 'Read count', onPress: () => call('run') }),
+        ]))
+      })
+    `);
+    writeFileSync(join(dir, '.logseq', 'local-services.json'), JSON.stringify(policy));
+    openSidebar(dir);
+  } }));

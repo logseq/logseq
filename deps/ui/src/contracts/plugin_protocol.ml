@@ -104,7 +104,7 @@ type network_capability = {
   network_domains : string list;
   network_private : bool;
 }
-type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type local_services = { commands : string list; sockets : string list; imports : string list; exports : string list; source_hash : string option }
 type channel_target = Command of string * string list | Socket of string | Interval of int
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -197,6 +197,7 @@ type request =
   | Network_cancel_stream of int
   | Channel_open of channel_target
   | Terminal_open of string * string list
+  | Service_call of string * Json.t
   | Channel_exec of string * string list
   | Channel_write of int * bool * string
   | Channel_close of int
@@ -348,6 +349,10 @@ let host_methods = [
   host_method "processExec" 72 2;
   host_method "terminalOpen" 74 2;
   host_method "channelTimer" 73 1;
+  host_method "serviceCall" 75 2;
+  host_method ~callback_argument:1 ~entry_only:true "provideService" 76 2;
+  host_method ~callback_argument:0 ~entry_only:true "onDispose" 77 1;
+  host_method "serviceCancelled" 78 0;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
   host_method "setSurfaceAnchor" 58 2;
@@ -1575,6 +1580,15 @@ let valid_command name =
   name <> "" && String.length name <= 64
   && String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' -> true | _ -> false) name
 
+let valid_service_method name =
+  match String.split_on_char '/' name with
+  | [provider; service; major; method_name] ->
+      Result.is_ok (plugin_id provider) && List.for_all valid_command [service; method_name] &&
+      (match int_of_string_opt major with
+       | Some n -> n > 0 && n <= 65535 && string_of_int n = major
+       | None -> false)
+  | _ -> false
+
 (* Only canonical loopback URLs. Neither DNS nor a redirect can change the peer. *)
 let valid_socket_url url =
   let prefix = "ws://127.0.0.1:" in
@@ -1736,6 +1750,8 @@ let decode_request ~operation value =
   | 69, Json.Array [|Json.String url|] when valid_socket_url url -> Ok (Channel_open (Socket url))
   | 70, Json.Array [|Json.Number id; Json.Bool binary; Json.String data|] when valid_channel_id id ->
       Ok (Channel_write (int_of_float id, binary, data))
+  | 75, Json.Array [|Json.String name; (Json.Object _ as input)|]
+    when valid_service_method name -> Ok (Service_call (name, input))
   | 73, Json.Array [|Json.Number ms|] when Float.is_integer ms && ms >= 500. && ms <= 60000. ->
       Ok (Channel_open (Interval (int_of_float ms)))
   | 71, Json.Array [|Json.Number id|] when valid_channel_id (abs_float id) -> Ok (Channel_close (int_of_float id))
@@ -1795,7 +1811,7 @@ let decode_request ~operation value =
       Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
