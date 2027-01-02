@@ -142,7 +142,13 @@ let terminal_open owner grant name args =
   let approved = Option.bind (approved_policy owner grant) (fun policy ->
     authorize ~terminal:true policy grant (Command (name, args))) in
   match approved with
-  | Some (Plugin_channel.Process { path; args; _ }) -> !terminal_provider (Array.of_list (path :: args))
+  | Some (Plugin_channel.Process { path; args; _ }) ->
+      (* On Unix, forkpty can return a handle before the child calls exec. *)
+      (try
+         Unix.access path [Unix.X_OK];
+         if (Unix.stat path).st_kind <> Unix.S_REG then Error Runtime_failure
+         else !terminal_provider (Array.of_list (path :: args))
+       with Unix.Unix_error _ -> Error Runtime_failure)
   | _ -> Error Permission_denied
 
 let install ~emit =
