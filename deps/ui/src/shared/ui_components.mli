@@ -1127,6 +1127,7 @@ val popover_card :
   ?cls:string ->
   anchor:Lui_elements.anchor ->
   anchor_alignment:Lui_elements.anchor_alignment ->
+  ?offset:float ->
   on_dismiss:(unit -> unit) -> Lui_elements.t list -> Lui_elements.t
 val card_shadow : Prop.t
 val sub_card_shadow : Prop.t

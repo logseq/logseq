@@ -29,11 +29,27 @@ val tone_name : action_tone -> string
 type button_variant = Default | Primary | Secondary | Outline | Ghost | Destructive | Toned of action_tone
 type media_kind = Audio_media | Video_media
 type canvas_cursor = Pencil_cursor
+type container_cursor = [ `default | `pointer | `text ]
 type path_command =
     Move_to of { x : float; y : float; }
   | Line_to of { x : float; y : float; }
   | Cubic_to of { x1 : float; y1 : float; x2 : float; y2 : float; x : float;
       y : float;
+    }
+  | Close
+type paint_shape =
+    Shape_circle of { cx : float; cy : float; r : float; fill : color option;
+      stroke : color option; stroke_width : float;
+    }
+  | Shape_rect of { x : float; y : float; width : float; height : float;
+      radius : float; fill : color option; stroke : color option;
+      stroke_width : float;
+    }
+  | Shape_line of { x1 : float; y1 : float; x2 : float; y2 : float;
+      stroke : color; stroke_width : float;
+    }
+  | Shape_path of { commands : path_command array; fill : color option;
+      stroke : color option; stroke_width : float;
     }
 type navigation_item = { id : string; label : string; icon : string option }
 type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
@@ -49,6 +65,15 @@ type navigation = {
   on_close : callback_ref option;
   on_reorder : callback_ref option;
 }
+type select_option = {
+  opt_value : string;
+  opt_label : string;
+  opt_icon : string option;
+  opt_disabled : bool;
+}
+type popover_side = Popover_above | Popover_below | Popover_left | Popover_right
+type popover_align = Popover_start | Popover_center | Popover_end
+type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
     Text of { content : string; style : text_style; }
@@ -64,6 +89,31 @@ type node =
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
   | Date_picker of { value : string option; include_time : bool;
       on_pick : callback_ref; on_clear : callback_ref option;
+    }
+  | Select of {
+      value : string option;
+      placeholder : string;
+      label : string option;
+      disabled : bool;
+      options : select_option array;
+      on_change : callback_ref;
+    }
+  | Popover of {
+      open_ : bool;
+      side : popover_side;
+      align : popover_align;
+      offset : float;
+      trigger : node;
+      content : node;
+      on_dismiss : callback_ref;
+    }
+  | Split of {
+      sizing : split_sizing;
+      gap : int;
+      label : string option;
+      first : node;
+      second : node;
+      on_resize : callback_ref option;
     }
   | Link of { label : string; url_target : string; }
   | Image of { image_source : string; image_allow_private : bool;
@@ -88,22 +138,28 @@ type node =
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; min_width : int option;
-      max_width : int option; height : int option; min_height : int option;
-      max_height : int option; width_viewport : float option;
-      height_viewport : float option; grow : float option;
-      shrink : float option; flex_basis : int option;
+      shadow : bool;
+      hover_background : color option; hover_border_color : color option;
+      hover_opacity : float option; pressed_background : color option;
+      pressed_opacity : float option; cursor : container_cursor option;
+      width : int option; min_width : int option; max_width : int option;
+      height : int option; min_height : int option; max_height : int option;
+      width_viewport : float option; height_viewport : float option;
+      grow : float option; shrink : float option; flex_basis : int option;
       children : node array;
     }
   | Row of { gap : int; padding : int; padding_horizontal : int option;
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; min_width : int option;
-      max_width : int option; height : int option; min_height : int option;
-      max_height : int option; width_viewport : float option;
-      height_viewport : float option; grow : float option;
-      shrink : float option; flex_basis : int option;
+      shadow : bool;
+      hover_background : color option; hover_border_color : color option;
+      hover_opacity : float option; pressed_background : color option;
+      pressed_opacity : float option; cursor : container_cursor option;
+      width : int option; min_width : int option; max_width : int option;
+      height : int option; min_height : int option; max_height : int option;
+      width_viewport : float option; height_viewport : float option;
+      grow : float option; shrink : float option; flex_basis : int option;
       flex_wrap : bool; children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int;
@@ -130,6 +186,9 @@ and canvas_child =
     }
   | Canvas_path of { key : string; x : float; y : float;
       commands : path_command array; stroke : color; stroke_width : float;
+    }
+  | Canvas_layer of { key : string; x : float; y : float;
+      shapes : paint_shape array;
     }
 and scroll_orientation = Scroll_vertical | Scroll_horizontal
 and drag_target = {

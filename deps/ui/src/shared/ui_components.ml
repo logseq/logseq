@@ -1298,10 +1298,10 @@ let menu_card ~key ?cls ~anchor ~anchor_alignment ?offset ~on_dismiss
 
 (* Same chrome on a popover surface — for anchored popups whose children
    are not menu rows (dropdown_menu rejects non-menu children). *)
-let popover_card ~key ?(cls = "") ~anchor ~anchor_alignment ~on_dismiss
+let popover_card ~key ?(cls = "") ~anchor ~anchor_alignment ?(offset = 0.) ~on_dismiss
     children : t =
   popover ~style:popover_card_style ~transition:popover_transition ~key
-    ~target:(Anchor { side=anchor; source=Parent; align=anchor_alignment; offset=0.; align_offset=0. }) ~on_dismiss
+    ~target:(Anchor { side=anchor; source=Parent; align=anchor_alignment; offset; align_offset=0. }) ~on_dismiss
     ~min_width:128 ~padding:4
     ~background:"hsl(var(--popover))"
     ~border_color:"hsl(var(--border))" ~border_width:1

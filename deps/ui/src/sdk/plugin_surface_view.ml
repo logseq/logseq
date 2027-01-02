@@ -77,7 +77,8 @@ let keep_newer_input_echo value pending =
 (* structural identity: node kinds, child counts, and every prop that
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
-   progress value) are excluded — they flow through signals instead. *)
+   progress value, container hover/pressed/cursor styles) are excluded —
+   they flow through signals instead. *)
 let text_align_of = function
   | Some "center" -> Some `center
   | Some "end" -> Some `end_
@@ -135,6 +136,71 @@ let overlay_alignment_name (alignment : Plugin_ui.overlay_alignment) =
   | Bottom_leading -> "bottom-leading"
   | Bottom -> "bottom"
   | Bottom_trailing -> "bottom-trailing"
+
+let popover_side_of (side : Plugin_ui.popover_side) : Lui_elements.anchor =
+  match side with
+  | Plugin_ui.Popover_above -> `above
+  | Popover_below -> `below
+  | Popover_left -> `left
+  | Popover_right -> `right
+
+let popover_side_name (side : Plugin_ui.popover_side) =
+  match side with
+  | Plugin_ui.Popover_above -> "above"
+  | Popover_below -> "below"
+  | Popover_left -> "left"
+  | Popover_right -> "right"
+
+let popover_align_of (align : Plugin_ui.popover_align) : Lui_elements.anchor_alignment =
+  match align with
+  | Plugin_ui.Popover_start -> `start
+  | Popover_center -> `center
+  | Popover_end -> `end_
+
+let popover_align_name (align : Plugin_ui.popover_align) =
+  match align with
+  | Plugin_ui.Popover_start -> "start"
+  | Popover_center -> "center"
+  | Popover_end -> "end"
+
+let scaled_px zoom n =
+  if zoom = 1. then n
+  else max 0 (int_of_float (Float.floor ((float_of_int n *. zoom) +. 0.5)))
+
+let scale_split_sizing zoom (sizing : Plugin_ui.split_sizing) : Plugin_ui.split_sizing =
+  match sizing with
+  | Plugin_ui.Split_fraction _ as s -> s
+  | Split_first_width width -> Split_first_width (scaled_px zoom width)
+
+let lui_split_sizing (sizing : Plugin_ui.split_sizing) : Lui_elements.split_sizing =
+  match sizing with
+  | Plugin_ui.Split_fraction value -> Fraction value
+  | Split_first_width width -> First_width (float_of_int width)
+
+let split_resize_args ?(zoom = 1.) (sizing : Plugin_ui.split_sizing) next =
+  match sizing with
+  | Plugin_ui.Split_fraction _ ->
+      let clamped = Float.max 0.05 (Float.min 0.95 next) in
+      Json.Object [ "fraction", Json.Number clamped ]
+  | Plugin_ui.Split_first_width _ ->
+      let logical = if zoom > 0. && zoom <> 1. then next /. zoom else next in
+      let clamped = max 40 (min 4096 (int_of_float (Float.round logical))) in
+      Json.Object [ "firstWidth", Json.Number (float_of_int clamped) ]
+
+let select_display_text (options : Plugin_ui.select_option array) = function
+  | None -> ""
+  | Some selected -> (
+      match
+        Array.find_opt
+          (fun (opt : Plugin_ui.select_option) -> opt.opt_value = selected)
+          options
+      with
+      | Some opt -> opt.opt_label
+      | None -> "")
+
+let non_empty_label = function
+  | Some s when s <> "" -> Some s
+  | _ -> None
 
 let rec fingerprint node buffer =
   let open Plugin_ui in
@@ -201,6 +267,40 @@ let rec fingerprint node buffer =
       chr 'Y';
       str (if include_time then "1" else "0");
       str (match on_clear with Some _ -> "1" | None -> "0")
+  | Select { label; options; _ } ->
+      (* value, placeholder, and disabled flow through signals so selection
+         or disable changes update in place without remounting. *)
+      chr 'U';
+      opt (fun s -> num (String.length s); chr ':'; str s) label; chr ',';
+      num (Array.length options);
+      Array.iter
+        (fun (opt_item : Plugin_ui.select_option) ->
+          chr ';';
+          num (String.length opt_item.opt_value); chr ':'; str opt_item.opt_value; chr ',';
+          num (String.length opt_item.opt_label); chr ':'; str opt_item.opt_label; chr ',';
+          opt (fun icon -> num (String.length icon); chr ':'; str icon) opt_item.opt_icon; chr ',';
+          chr (if opt_item.opt_disabled then '1' else '0'))
+        options
+  | Popover { side; align; offset; trigger; _ } ->
+      (* open_ and content are excluded so toggling the popover or updating
+         its body never remounts the trigger or enclosing pane; content
+         reconciles inside the popover via keyed fingerprint. *)
+      chr 'p';
+      str (popover_side_name side); chr ',';
+      str (popover_align_name align); chr ',';
+      flt offset; chr ',';
+      fingerprint trigger buffer
+  | Split { sizing; gap; label; first; second; on_resize } ->
+      (* The numeric sizing value flows through sizing_signal so interactive
+         divider drags never remount either pane; only the sizing mode stays
+         structural. *)
+      chr 'Y';
+      chr (match sizing with Split_fraction _ -> 'f' | Split_first_width _ -> 'w');
+      num gap; chr ',';
+      opt (fun s -> num (String.length s); chr ':'; str s) label; chr ',';
+      str (match on_resize with Some _ -> "1" | None -> "0"); chr ';';
+      fingerprint first buffer; chr ';';
+      fingerprint second buffer
   | Link { label; url_target } ->
       chr 'L';
       num (String.length label); chr ':'; str label;
@@ -235,7 +335,7 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children; _ } ->
       chr 'M'; opt str layout; chr ','; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
@@ -246,7 +346,7 @@ let rec fingerprint node buffer =
       opt flt grow; chr ','; opt flt shrink; chr ','; opt num flex_basis; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children; _ } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
@@ -318,45 +418,21 @@ let fingerprint_string node =
    only that child inside the keyed collection — the canvas element and
    its sibling children (including any native view mid-pointer-capture)
    are undisturbed. Node x/y stay excluded: coordinate-only relayouts
-   flow through the lensed position signals. *)
-let canvas_child_key (child : Plugin_ui.canvas_child) =
-  match child with
-  | Plugin_ui.Canvas_node positioned -> positioned.key
-  | Plugin_ui.Canvas_path path -> path.key
-
+   flow through the lensed position signals. Vector layers and paths
+   exclude geometry and colors as well: their PaintOps, size and insets
+   update in place on a single Paint node without remounting. *)
 let canvas_child_identity (child : Plugin_ui.canvas_child) =
-  let buffer = Buffer.create 128 in
-  (match child with
-   | Plugin_ui.Canvas_node { key; measure; child; _ } ->
-       Buffer.add_char buffer 'n';
-       Buffer.add_string buffer key; Buffer.add_char buffer ',';
-       Buffer.add_string buffer (if measure then "1" else "0");
-       Buffer.add_char buffer ',';
-       fingerprint child buffer
-   | Plugin_ui.Canvas_path { key; x; y; commands; stroke; stroke_width } ->
-       let num n = Buffer.add_string buffer (string_of_int n) in
-       let flt v = Buffer.add_string buffer (string_of_float v) in
-       Buffer.add_char buffer 'p';
-       Buffer.add_string buffer key; Buffer.add_char buffer ',';
-       flt x; Buffer.add_char buffer ',';
-       flt y; Buffer.add_char buffer ',';
-       Buffer.add_string buffer stroke; Buffer.add_char buffer ',';
-       flt stroke_width; Buffer.add_char buffer ',';
-       num (Array.length commands);
-       Array.iter
-         (fun (command : Plugin_ui.path_command) ->
-           Buffer.add_char buffer ';';
-           match command with
-           | Move_to { x; y } ->
-               Buffer.add_char buffer 'm'; flt x; Buffer.add_char buffer ','; flt y
-           | Line_to { x; y } ->
-               Buffer.add_char buffer 'l'; flt x; Buffer.add_char buffer ','; flt y
-           | Cubic_to { x1; y1; x2; y2; x; y } ->
-               Buffer.add_char buffer 'c'; flt x1; Buffer.add_char buffer ','; flt y1;
-               Buffer.add_char buffer ','; flt x2; Buffer.add_char buffer ','; flt y2;
-               Buffer.add_char buffer ','; flt x; Buffer.add_char buffer ','; flt y)
-         commands);
-  (canvas_child_key child, Buffer.contents buffer)
+  match child with
+  | Plugin_ui.Canvas_node { key; measure; child; _ } ->
+      let buffer = Buffer.create 128 in
+      Buffer.add_char buffer 'n';
+      Buffer.add_string buffer key; Buffer.add_char buffer ',';
+      Buffer.add_string buffer (if measure then "1" else "0");
+      Buffer.add_char buffer ',';
+      fingerprint child buffer;
+      (key, Buffer.contents buffer)
+  | Plugin_ui.Canvas_path { key; _ } -> (key, "p")
+  | Plugin_ui.Canvas_layer { key; _ } -> (key, "l")
 
 (* Lens paths are positional inside ordinary containers, but canvas
    children are addressed by their stable key. A keyed canvas child can
@@ -391,12 +467,16 @@ let rec at_path root path =
       | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
       | Child_index 0, Drop_target target -> at_path target.target_child rest
       | Child_index 0, Drag_source source -> at_path source.source_child rest
+      | Child_index 0, Popover popover -> at_path popover.trigger rest
+      | Child_index 1, Popover popover -> at_path popover.content rest
+      | Child_index 0, Split split -> at_path split.first rest
+      | Child_index 1, Split split -> at_path split.second rest
       | Canvas_key key, Canvas canvas -> (
           match
             Array.find_opt
               (fun child -> match child with
                 | Canvas_node positioned -> positioned.key = key
-                | Canvas_path _ -> false)
+                | Canvas_path _ | Canvas_layer _ -> false)
               canvas.children
           with
           | Some (Canvas_node { child; _ }) -> at_path child rest
@@ -484,10 +564,10 @@ let block_embed path uuid editable =
 (* circle geometry uses the standard four-cubic approximation. Fill and
    stroke share one closed subpath; painting remains a host vector op even
    when the circle is nested inside a declarative button. *)
-let circle_commands diameter : Lui_elements.paint_path_command list =
-  let radius = float_of_int diameter /. 2. in
-  let kappa = 0.5522847498307936 *. radius in
-  let cx = radius and cy = radius in
+let circle_kappa = 0.5522847498307936
+
+let circle_path_commands cx cy radius : Lui_elements.paint_path_command list =
+  let kappa = circle_kappa *. radius in
   [ Move_to (cx +. radius, cy)
   ; Cubic_to
       (cx +. radius, cy +. kappa, cx +. kappa, cy +. radius, cx, cy +. radius)
@@ -498,6 +578,37 @@ let circle_commands diameter : Lui_elements.paint_path_command list =
   ; Cubic_to
       (cx +. kappa, cy -. radius, cx +. radius, cy -. kappa, cx +. radius, cy)
   ; Close ]
+
+let circle_commands diameter : Lui_elements.paint_path_command list =
+  let radius = float_of_int diameter /. 2. in
+  circle_path_commands radius radius radius
+
+let rect_path_commands x y width height radius : Lui_elements.paint_path_command list =
+  let open Lui_paint_ops in
+  let r = Float.min radius (Float.min (width /. 2.) (height /. 2.)) in
+  let x1 = x +. width and y1 = y +. height in
+  if r <= 0. then
+    [ Move_to (x, y)
+    ; Line_to (x1, y)
+    ; Line_to (x1, y1)
+    ; Line_to (x, y1)
+    ; Close ]
+  else
+    let k = circle_kappa *. r in
+    let horiz = width > 2. *. r in
+    let vert = height > 2. *. r in
+    let ops = ref [ Move_to (x +. r, y) ] in
+    let push cmd = ops := cmd :: !ops in
+    if horiz then push (Line_to (x1 -. r, y));
+    push (Cubic_to (x1 -. r +. k, y, x1, y +. r -. k, x1, y +. r));
+    if vert then push (Line_to (x1, y1 -. r));
+    push (Cubic_to (x1, y1 -. r +. k, x1 -. r +. k, y1, x1 -. r, y1));
+    if horiz then push (Line_to (x +. r, y1));
+    push (Cubic_to (x +. r -. k, y1, x, y1 -. r +. k, x, y1 -. r));
+    if vert then push (Line_to (x, y +. r));
+    push (Cubic_to (x, y +. r -. k, x +. r -. k, y, x +. r, y));
+    push Close;
+    List.rev !ops
 
 let circle_element diameter fill stroke stroke_width =
   let commands = circle_commands diameter in
@@ -548,16 +659,20 @@ let positioned_canvas_node_signal ?on_frame key x_signal y_signal elem =
   positioned_element_signal x_signal y_signal
     (box ~key ~style_class:"plugin-canvas-child" ?on_frame [elem])
 
-(* connector paint: the typed vector paint primitive. Commands are
-   authored relative to the path origin; the paint element is sized to
-   the command bbox (control points included — a conservative curve
-   bound) padded by the stroke margin, with coordinates re-authored in
-   that local frame so native backends never clip visible ink. *)
+(* connector and batched-layer paint: typed vector paint primitives.
+   Commands and shapes are authored relative to the child origin; each
+   paint element is sized to the conservative bbox (curve control points
+   included) padded by each shape's stroke margin, with coordinates
+   re-authored in that local frame so native backends never clip visible
+   ink. Reactive layers and paths drive InsetLeft/InsetTop/WidthValue/
+   HeightValue/PaintOps via signals on a single Paint node, so pan, zoom,
+   and shape updates never remount the node. *)
 let lui_command (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
   match command with
   | Move_to { x; y } -> Move_to (x, y)
   | Line_to { x; y } -> Line_to (x, y)
   | Cubic_to { x1; y1; x2; y2; x; y } -> Cubic_to (x1, y1, x2, y2, x, y)
+  | Close -> Close
 
 let path_bbox commands =
   Array.fold_left
@@ -573,92 +688,190 @@ let path_bbox commands =
       match command with
       | Move_to { x; y } | Line_to { x; y } -> grow x y acc
       | Cubic_to { x1; y1; x2; y2; x; y } ->
-          acc |> grow x1 y1 |> grow x2 y2 |> grow x y)
+          acc |> grow x1 y1 |> grow x2 y2 |> grow x y
+      | Close -> acc)
     None commands
 
-let shift_command dx dy (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
+let grow_bbox acc minx miny maxx maxy =
+  match acc with
+  | None -> Some (minx, miny, maxx, maxy)
+  | Some (ax0, ay0, ax1, ay1) ->
+      Some
+        ( Float.min ax0 minx
+        , Float.min ay0 miny
+        , Float.max ax1 maxx
+        , Float.max ay1 maxy )
+
+let stroke_half_width stroke stroke_width =
+  match stroke with
+  | Some _ when stroke_width > 0. -> stroke_width /. 2.
+  | _ -> 0.
+
+let shape_bbox acc (shape : Plugin_ui.paint_shape) =
+  match shape with
+  | Shape_circle { cx; cy; r; stroke; stroke_width; _ } ->
+      let pad = r +. stroke_half_width stroke stroke_width in
+      grow_bbox acc (cx -. pad) (cy -. pad) (cx +. pad) (cy +. pad)
+  | Shape_rect { x; y; width; height; stroke; stroke_width; _ } ->
+      let hs = stroke_half_width stroke stroke_width in
+      grow_bbox acc (x -. hs) (y -. hs) (x +. width +. hs) (y +. height +. hs)
+  | Shape_line { x1; y1; x2; y2; stroke_width; _ } ->
+      let hs = if stroke_width > 0. then stroke_width /. 2. else 0. in
+      grow_bbox acc
+        (Float.min x1 x2 -. hs) (Float.min y1 y2 -. hs)
+        (Float.max x1 x2 +. hs) (Float.max y1 y2 +. hs)
+  | Shape_path { commands; stroke; stroke_width; _ } -> (
+      match path_bbox commands with
+      | None -> acc
+      | Some (minx, miny, maxx, maxy) ->
+          let hs = stroke_half_width stroke stroke_width in
+          grow_bbox acc (minx -. hs) (miny -. hs) (maxx +. hs) (maxy +. hs))
+
+type compiled_paint_box = {
+  box_origin_x : float;
+  box_origin_y : float;
+  box_width : int;
+  box_height : int;
+  box_ops : Lui_elements.paint_operation list;
+}
+
+let empty_paint_box =
+  { box_origin_x = 0.; box_origin_y = 0.; box_width = 1; box_height = 1; box_ops = [] }
+
+let transform_command minx miny zoom (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
+  let tx x = ((x -. minx) *. zoom) +. 1. in
+  let ty y = ((y -. miny) *. zoom) +. 1. in
   match command with
-  | Move_to { x; y } -> Move_to (x -. dx, y -. dy)
-  | Line_to { x; y } -> Line_to (x -. dx, y -. dy)
+  | Move_to { x; y } -> Move_to (tx x, ty y)
+  | Line_to { x; y } -> Line_to (tx x, ty y)
   | Cubic_to { x1; y1; x2; y2; x; y } ->
-      Cubic_to (x1 -. dx, y1 -. dy, x2 -. dx, y2 -. dy, x -. dx, y -. dy)
+      Cubic_to (tx x1, ty y1, tx x2, ty y2, tx x, ty y)
+  | Close -> Close
 
-let path_paint_element origin_x origin_y commands stroke stroke_width =
-  match path_bbox commands with
-  | None -> []
-  | Some (minx, miny, maxx, maxy) ->
-      let margin = (stroke_width /. 2.) +. 1. in
-      let local_x = minx -. margin and local_y = miny -. margin in
-      let width = max 1 (int_of_float (Float.ceil (maxx -. minx +. (2. *. margin)))) in
-      let height = max 1 (int_of_float (Float.ceil (maxy -. miny +. (2. *. margin)))) in
-      let ops =
-        [ Lui_elements.stroke_path
-            ~commands:(Array.to_list commands |> List.map (shift_command local_x local_y))
-            ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
-      in
-      [ positioned_element (origin_x +. local_x) (origin_y +. local_y)
-          (Ui_components.with_props
-             [ Ui_components.Prop.pointer_enabled false ]
-             (Lui_elements.paint ~width ~height ~ops [])) ]
+let compile_paint_layer origin_x origin_y shapes zoom =
+  if Array.length shapes = 0 then empty_paint_box
+  else
+    match Array.fold_left shape_bbox None shapes with
+    | None -> empty_paint_box
+    | Some (minx, miny, maxx, maxy) ->
+        let box_origin_x = ((origin_x +. minx) *. zoom) -. 1. in
+        let box_origin_y = ((origin_y +. miny) *. zoom) -. 1. in
+        let box_width =
+          max 1 (int_of_float (Float.ceil (((maxx -. minx) *. zoom) +. 2.)))
+        in
+        let box_height =
+          max 1 (int_of_float (Float.ceil (((maxy -. miny) *. zoom) +. 2.)))
+        in
+        let tx x = ((x -. minx) *. zoom) +. 1. in
+        let ty y = ((y -. miny) *. zoom) +. 1. in
+        let ops = ref [] in
+        let push op = ops := op :: !ops in
+        let push_fill_stroke commands ~fill ~stroke ~stroke_width ~join =
+          (match fill with
+           | Some color -> push (Lui_elements.fill_path ~commands ~color)
+           | None -> ());
+          match stroke with
+          | Some color when stroke_width > 0. ->
+              push
+                (Lui_elements.stroke_path ~commands ~color
+                   ~width:(stroke_width *. zoom) ~cap:`round ~join)
+          | _ -> ()
+        in
+        Array.iter
+          (fun (shape : Plugin_ui.paint_shape) ->
+            match shape with
+            | Shape_circle { cx; cy; r; fill; stroke; stroke_width } ->
+                let commands = circle_path_commands (tx cx) (ty cy) (r *. zoom) in
+                push_fill_stroke commands ~fill ~stroke ~stroke_width ~join:`round
+            | Shape_rect { x; y; width; height; radius; fill; stroke; stroke_width } ->
+                let commands =
+                  rect_path_commands (tx x) (ty y) (width *. zoom) (height *. zoom)
+                    (radius *. zoom)
+                in
+                let join = if radius > 0. then `round else `miter in
+                push_fill_stroke commands ~fill ~stroke ~stroke_width ~join
+            | Shape_line { x1; y1; x2; y2; stroke; stroke_width } ->
+                if stroke_width > 0. then
+                  push
+                    (Lui_elements.stroke_path
+                       ~commands:[ Move_to (tx x1, ty y1); Line_to (tx x2, ty y2) ]
+                       ~color:stroke ~width:(stroke_width *. zoom)
+                       ~cap:`round ~join:`round)
+            | Shape_path { commands; fill; stroke; stroke_width } ->
+                let mapped =
+                  Array.to_list commands
+                  |> List.map (transform_command minx miny zoom)
+                in
+                push_fill_stroke mapped ~fill ~stroke ~stroke_width ~join:`round)
+          shapes;
+        { box_origin_x; box_origin_y; box_width; box_height; box_ops = List.rev !ops }
 
-let scale_command factor (command : Plugin_ui.path_command) : Plugin_ui.path_command =
-  match command with
-  | Move_to { x; y } -> Move_to { x = x *. factor; y = y *. factor }
-  | Line_to { x; y } -> Line_to { x = x *. factor; y = y *. factor }
-  | Cubic_to { x1; y1; x2; y2; x; y } ->
-      Cubic_to
-        { x1 = x1 *. factor; y1 = y1 *. factor
-        ; x2 = x2 *. factor; y2 = y2 *. factor
-        ; x = x *. factor; y = y *. factor }
+let compile_paint_path origin_x origin_y commands stroke stroke_width zoom =
+  compile_paint_layer origin_x origin_y
+    [| Plugin_ui.Shape_path { commands; fill = None; stroke = Some stroke; stroke_width } |]
+    zoom
 
-let scaled_commands factor commands = Array.map (scale_command factor) commands
+let compile_canvas_layer (child : Plugin_ui.canvas_child) zoom =
+  match child with
+  | Plugin_ui.Canvas_layer { x; y; shapes; _ } -> compile_paint_layer x y shapes zoom
+  | _ -> empty_paint_box
 
-let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke stroke_width =
-  match path_bbox commands with
-  | None -> []
-  | Some (minx, miny, maxx, maxy) ->
-      let half_stroke = stroke_width /. 2. in
-      let x_signal =
-        Logseq_el.own ctx
-          (Signal.map
-             (fun (offset_x, _, zoom) ->
-               offset_x +. ((origin_x +. minx -. half_stroke) *. zoom) -. 1.)
-             viewport_s)
-      in
-      let y_signal =
-        Logseq_el.own ctx
-          (Signal.map
-             (fun (_, offset_y, zoom) ->
-               offset_y +. ((origin_y +. miny -. half_stroke) *. zoom) -. 1.)
-             viewport_s)
-      in
-      let zoom_s =
-        Logseq_el.own ctx
-          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
-      in
-      [ positioned_element_signal x_signal y_signal
-          (box ~style_class:"plugin-canvas-path"
-             [ reactive
-                 (fun zoom ->
-                   let scaled = scaled_commands zoom commands in
-                   let scaled_stroke = stroke_width *. zoom in
-                   let local_x = ((minx -. half_stroke) *. zoom) -. 1. in
-                   let local_y = ((miny -. half_stroke) *. zoom) -. 1. in
-                   let width =
-                     max 1 (int_of_float (Float.ceil (((maxx -. minx) +. stroke_width) *. zoom +. 2.)))
-                   in
-                   let height =
-                     max 1 (int_of_float (Float.ceil (((maxy -. miny) +. stroke_width) *. zoom +. 2.)))
-                   in
-                   let ops =
-                     [ Lui_elements.stroke_path
-                         ~commands:(Array.to_list scaled |> List.map (shift_command local_x local_y))
-                         ~color:stroke ~width:scaled_stroke ~cap:`round ~join:`round ]
-                   in
-                   Ui_components.with_props
-                     [ Ui_components.Prop.pointer_enabled false ]
-                     (Lui_elements.paint ~width ~height ~ops []))
-                 zoom_s ]) ]
+let compile_canvas_path (child : Plugin_ui.canvas_child) zoom =
+  match child with
+  | Plugin_ui.Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+      compile_paint_path x y commands stroke stroke_width zoom
+  | _ -> empty_paint_box
+
+let static_paint_element key style_class offset_x offset_y compiled =
+  if compiled.box_ops = [] then []
+  else
+    [ positioned_element (offset_x +. compiled.box_origin_x) (offset_y +. compiled.box_origin_y)
+        (Ui_components.with_props
+           [ Ui_components.Prop.pointer_enabled false ]
+           (Lui_elements.paint ~key ~style_class
+              ~width:compiled.box_width ~height:compiled.box_height
+              ~ops:compiled.box_ops [])) ]
+
+let reactive_paint_element ctx viewport_s zoom_s item_s key style_class compile =
+  let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
+  let stable_item_s = own (Signal.cutoff ( = ) item_s) in
+  let compiled_s = own (Signal.map2 compile stable_item_s zoom_s) in
+  let x_signal =
+    own
+      (Signal.cutoff Float.equal
+         (own
+            (Signal.map2
+               (fun (offset_x, _, _) compiled -> offset_x +. compiled.box_origin_x)
+               viewport_s compiled_s)))
+  in
+  let y_signal =
+    own
+      (Signal.cutoff Float.equal
+         (own
+            (Signal.map2
+               (fun (_, offset_y, _) compiled -> offset_y +. compiled.box_origin_y)
+               viewport_s compiled_s)))
+  in
+  let width_signal =
+    own (Signal.cutoff Int.equal (own (Signal.map (fun compiled -> compiled.box_width) compiled_s)))
+  in
+  let height_signal =
+    own (Signal.cutoff Int.equal (own (Signal.map (fun compiled -> compiled.box_height) compiled_s)))
+  in
+  let ops_signal =
+    own (Signal.map (fun compiled -> compiled.box_ops) compiled_s)
+  in
+  let initial = Signal.get compiled_s in
+  Ui_parts.float_prop Lui_protocol.InsetLeft ~value_signal:x_signal
+    (Ui_parts.float_prop Lui_protocol.InsetTop ~value_signal:y_signal
+       (Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:width_signal
+          (Ui_parts.int_prop Lui_protocol.HeightValue ~value_signal:height_signal
+             (Ui_components.with_props
+                [ Ui_components.Prop.position `absolute
+                ; Ui_components.Prop.pointer_enabled false ]
+                (Lui_elements.paint ~key ~style_class
+                   ~width:initial.box_width ~height:initial.box_height
+                   ~ops:initial.box_ops ~ops_signal [])))))
 
 let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   let data_attrs =
@@ -748,17 +961,13 @@ let canvas_node_position_axis tree path key axis fallback =
         Array.find_opt
           (fun child -> match child with
             | Plugin_ui.Canvas_node positioned -> positioned.key = key
-            | Plugin_ui.Canvas_path _ -> false)
+            | Plugin_ui.Canvas_path _ | Plugin_ui.Canvas_layer _ -> false)
           canvas.children
       with
       | Some (Plugin_ui.Canvas_node positioned) -> (
           match axis with `x -> positioned.x | `y -> positioned.y)
       | _ -> fallback)
   | _ -> fallback
-
-let scaled_px zoom n =
-  if zoom = 1. then n
-  else max 0 (int_of_float (Float.floor ((float_of_int n *. zoom) +. 0.5)))
 
 (* The native backend has no subtree affine transform. Because the plugin
    vocabulary is closed data, canvas zoom is instead applied as geometry:
@@ -790,7 +999,20 @@ let rec scale_node zoom node =
     | Button button -> Button { button with children = children button.children }
     | Math math ->
         Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
-    | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Popover popover ->
+        Popover
+          { popover with
+            offset = popover.offset *. zoom
+          ; trigger = scale_node zoom popover.trigger
+          ; content = scale_node zoom popover.content }
+    | Split split ->
+        Split
+          { split with
+            sizing = scale_split_sizing zoom split.sizing
+          ; gap = scaled_px zoom split.gap
+          ; first = scale_node zoom split.first
+          ; second = scale_node zoom split.second }
     | Rich_text rich ->
         Rich_text
           { runs =
@@ -892,7 +1114,9 @@ let rec subtree_has_canvas node =
   | Scroll scroll -> subtree_has_canvas scroll.child
   | Drop_target target -> subtree_has_canvas target.target_child
   | Drag_source source -> subtree_has_canvas source.source_child
-  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
+  | Popover popover -> subtree_has_canvas popover.trigger
+  | Split split -> subtree_has_canvas split.first || subtree_has_canvas split.second
+  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
 let flex_fill filled =
@@ -907,18 +1131,95 @@ let resolve_flex_fill ~has_canvas ~grow ~min_width ~min_height =
 
 let plugin_panel_shadow = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"
 
-let with_panel_shadow shadow elem =
-  if shadow then Ui_components.with_props [ Ui_components.Prop.shadow plugin_panel_shadow ] elem else elem
-
 let optional_positive n = if n > 0 then Some n else None
 
-let viewport_size_props width_viewport height_viewport =
-  (match width_viewport with
-   | None -> []
-   | Some value -> [ Ui_components.Prop.width_viewport value ])
-  @ (match height_viewport with
-     | None -> []
-     | Some value -> [ Ui_components.Prop.height_viewport value ])
+type container_interaction = {
+  hover_background : Plugin_ui.color option;
+  hover_border_color : Plugin_ui.color option;
+  hover_opacity : float option;
+  pressed_background : Plugin_ui.color option;
+  pressed_opacity : float option;
+  cursor : Plugin_ui.container_cursor option;
+}
+
+let container_static_props ~shadow ~width_viewport ~height_viewport =
+  let add opt prop acc =
+    match opt with
+    | None -> acc
+    | Some value -> prop value :: acc
+  in
+  []
+  |> add height_viewport Ui_components.Prop.height_viewport
+  |> add width_viewport Ui_components.Prop.width_viewport
+  |> fun acc -> if shadow then Ui_components.Prop.shadow plugin_panel_shadow :: acc else acc
+
+let container_interaction_props (style : container_interaction) =
+  let add opt prop acc =
+    match opt with
+    | None -> acc
+    | Some value -> prop value :: acc
+  in
+  []
+  |> add style.cursor Ui_components.Prop.cursor
+  |> add style.pressed_opacity Ui_components.Prop.pressed_opacity
+  |> add style.pressed_background Ui_components.Prop.pressed_background
+  |> add style.hover_opacity Ui_components.Prop.hover_opacity
+  |> add style.hover_border_color Ui_components.Prop.hover_border
+  |> add style.hover_background Ui_components.Prop.hover_background
+
+let with_static_container_props ~shadow ~width_viewport ~height_viewport elem =
+  match container_static_props ~shadow ~width_viewport ~height_viewport with
+  | [] -> elem
+  | props -> Ui_components.with_props props elem
+
+let with_container_props ~shadow ~width_viewport ~height_viewport
+    ~hover_background ~hover_border_color ~hover_opacity
+    ~pressed_background ~pressed_opacity ~cursor elem =
+  let interaction =
+    { hover_background; hover_border_color; hover_opacity
+    ; pressed_background; pressed_opacity; cursor }
+  in
+  match
+    container_static_props ~shadow ~width_viewport ~height_viewport
+    @ container_interaction_props interaction
+  with
+  | [] -> elem
+  | props -> Ui_components.with_props props elem
+
+let sync_optional_prop ctx node prop encode value =
+  match value with
+  | Some v -> Ui_components.Prop.set ctx node (encode v)
+  | None -> Lui_runtime.remove_prop ctx.Lui_ui.ui_application node prop
+
+let apply_container_interaction ctx node (style : container_interaction) =
+  let open Lui_protocol in
+  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background style.hover_background;
+  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border style.hover_border_color;
+  sync_optional_prop ctx node HoverOpacity Ui_components.Prop.hover_opacity style.hover_opacity;
+  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background style.pressed_background;
+  sync_optional_prop ctx node PressedOpacity Ui_components.Prop.pressed_opacity style.pressed_opacity;
+  sync_optional_prop ctx node Cursor Ui_components.Prop.cursor style.cursor
+
+(* Bind optional interaction-state props reactively on the mounted container
+   so hover/pressed/cursor changes update in place (and clear via RemoveProp
+   when absent) without changing the structural fingerprint or remounting
+   focused descendant controls. *)
+let with_container_interaction_signal ~extract tree_s elem =
+  Lui_elements.custom (fun ctx parent ->
+    let node = Lui_elements.mount ctx ?parent elem in
+    ignore (Ui_parts.standard_kind ctx node);
+    let last = ref None in
+    ignore
+      (Signal.own ctx.Lui_ui.ui_scope
+         (Signal.observe tree_s (fun tree ->
+            let next = extract tree in
+            if !last <> Some next then begin
+              last := Some next;
+              ctx.Lui_ui.ui_protect (fun () ->
+                if Lui_runtime.node_live ctx.Lui_ui.ui_application node then
+                  apply_container_interaction ctx node next)
+            end)));
+    node)
 
 (* Child content, including fractions and session rows, determines the
    height of composite buttons independently of the compact control size. *)
@@ -1296,11 +1597,14 @@ let render_date_picker ~value ~include_time ~on_pick ~on_clear =
         on_pick iso args)
     ()
 
-let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
+let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s path node =
   let open Plugin_ui in
+  let recurse ?(zoom = zoom) child_path child =
+    render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s child_path child
+  in
   let render_children children =
     if not sidebar || path <> [] then
-      List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+      List.mapi (fun index child -> recurse (path @ [Child_index index]) child)
         (Array.to_list children)
     else
       let items = function
@@ -1314,7 +1618,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
          ~key:fst ~cmp:compare ~mount:(fun entry ->
            scoped (fun context ->
              let child = Logseq_el.own context (Signal.map snd entry) in
-             render_signaled ?navigation_deadline ~sidebar:true dispatch child [] (Signal.get child)))]
+             render_signaled_at ?navigation_deadline ~sidebar:true ~zoom dispatch child [] (Signal.get child)))]
   in
   let fire extract args =
     match slot_at (Signal.get tree_s) path extract with
@@ -1360,7 +1664,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
           (render_button ~sidebar ?navigate ?autofocus ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-            (List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+            (List.mapi (fun index child -> recurse (path @ [Child_index index]) child)
                (Array.to_list children))) in
       scoped (fun ctx ->
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
@@ -1465,6 +1769,137 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
       scoped (fun ctx ->
         let state = Logseq_el.own ctx (Signal.map mount_state tree_s) in
         reactive ~equal:(fun (a, _) (b, _) -> a = b) render_calendar state)
+  | Select { value; placeholder; label; disabled; options; _ } ->
+      let path_key = String.concat "-" (List.map path_scope_segment path) in
+      scoped (fun ctx ->
+        let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+        let disabled_s =
+          Logseq_el.own ctx
+            (Signal.map
+               (fun tree ->
+                 match at_path tree path with
+                 | Some (Select current) -> current.disabled
+                 | _ -> disabled)
+               tree_s)
+        in
+        let close () = Runtime.signal_set opened false in
+        ignore
+          (Signal.own ctx.Lui_ui.ui_scope
+             (Signal.subscribe ~emit_initial:false disabled_s (fun is_disabled ->
+                if is_disabled && Runtime.signal_get opened then close ())));
+        let menu_open =
+          Logseq_el.own ctx
+            (Signal.map2
+               (fun is_open is_disabled ->
+                 is_open && not is_disabled && Array.length options > 0)
+               (Signal.value opened) disabled_s)
+        in
+        box
+          [ Ui_components.select_feedback ~disabled_signal:disabled_s @@
+            Ui_components.with_props
+              [ Ui_components.Prop.font_size "0.875rem"
+              ; Ui_components.Prop.line_height "1.25rem" ] @@
+            Ui_parts.string_prop Lui_protocol.BorderColorValue
+              ~value:(reactive (fun is_open ->
+                if is_open then "hsl(var(--ring))" else "hsl(var(--border))") menu_open)
+              (select ?label:(non_empty_label label) ~height:32 ~min_width:0
+                 ~corner_radius:6 ~border_width:1
+                 ~background:(reactive (fun is_open ->
+                   if is_open then Ui_components.control_hover else "hsl(var(--background))") menu_open)
+                 ~text:(reactive (fun tree ->
+                   match at_path tree path with
+                   | Some (Select current) -> select_display_text current.options current.value
+                   | _ -> select_display_text options value) tree_s)
+                 ~placeholder:(reactive (fun tree ->
+                   match at_path tree path with
+                   | Some (Select current) -> current.placeholder
+                   | _ -> placeholder) tree_s)
+                 ~disabled_signal:disabled_s
+                 ~on_press:(fun () ->
+                   if not (Signal.get disabled_s) && Array.length options > 0 then
+                     Runtime.signal_set opened (not (Runtime.signal_get opened)))
+                 ~on_dismiss:close
+                 [])
+          ; if_ ~test:menu_open
+              (Ui_components.menu_card ~key:("plugin-select-menu-" ^ path_key) ~cls:"ls-select-content"
+                 ~anchor:`below ~anchor_alignment:`start ~offset:4. ~max_height:280
+                 ~on_dismiss:close
+                 (List.mapi
+                    (fun index (opt : Plugin_ui.select_option) ->
+                      Ui_components.dropdown_menu_item
+                        ~key:("plugin-select-opt-" ^ string_of_int index)
+                        ~text:opt.opt_label
+                        ?icon:(Option.map (fun name -> `app name) opt.opt_icon)
+                        ~selection_placement:`leading
+                        ~min_height:32
+                        ~disabled:opt.opt_disabled
+                        ~selected:(reactive (fun tree ->
+                          match at_path tree path with
+                          | Some (Select current) -> current.value = Some opt.opt_value
+                          | _ -> value = Some opt.opt_value) tree_s)
+                        ~on_press:(fun () ->
+                          if not opt.opt_disabled then begin
+                            close ();
+                            fire (function Select current -> Some current.on_change | _ -> None)
+                              (json_string "value" opt.opt_value)
+                          end)
+                        [])
+                    (Array.to_list options))) ])
+  | Popover { side; align; offset; trigger; content; _ } ->
+      let path_key = String.concat "-" (List.map path_scope_segment path) in
+      let container children =
+        if subtree_has_canvas trigger then
+          column ~grow:1. ~min_width:0 ~min_height:0 children
+        else box children
+      in
+      container
+        [ recurse (path @ [Child_index 0]) trigger
+        ; if_
+            ~test:(reactive (fun tree ->
+              match at_path tree path with
+              | Some (Popover current) -> current.open_
+              | _ -> false) tree_s)
+            (Ui_components.popover_card ~key:("plugin-popover-" ^ path_key)
+               ~anchor:(popover_side_of side)
+               ~anchor_alignment:(popover_align_of align)
+               ~offset
+               ~on_dismiss:(fun () ->
+                 fire (function Popover current -> Some current.on_dismiss | _ -> None) Json.Null)
+               [ keyed
+                   ~source:(reactive (fun tree ->
+                     match at_path tree path with
+                     | Some (Popover current) ->
+                         let scaled = scale_node zoom current.content in
+                         [ fingerprint_string scaled, scaled ]
+                     | _ -> [ fingerprint_string content, content ]) tree_s)
+                   ~key:fst
+                   ~cmp:String.compare
+                   ~mount:(fun entry ->
+                     let _, node = Signal.get entry in
+                     recurse (path @ [Child_index 1]) node) ]) ]
+  | Split { sizing; gap; label; first; second; on_resize } ->
+      let on_resize =
+        match on_resize with
+        | None -> None
+        | Some _ ->
+            Some (fun next ->
+              if Float.is_finite next then
+                match at_path (Signal.get tree_s) path with
+                | Some (Split current) -> (
+                    match current.on_resize with
+                    | None -> ()
+                    | Some slot ->
+                        dispatch ~slot ~args:(split_resize_args ~zoom current.sizing next))
+                | _ -> ())
+      in
+      split ~gap ~grow:1. ~min_width:0 ~min_height:0 ?label:(non_empty_label label)
+        ~sizing:(reactive (fun tree ->
+          match at_path tree path with
+          | Some (Split current) -> lui_split_sizing (scale_split_sizing zoom current.sizing)
+          | _ -> lui_split_sizing sizing) tree_s)
+        ?on_resize
+        (recurse (path @ [Child_index 0]) first)
+        (recurse (path @ [Child_index 1]) second)
   | Link { label; url_target } when sidebar ->
       Ui_components.with_props [Ui_components.Prop.font_size "0.8125rem";
         Ui_components.Prop.hover_background Ui_navigation.hover;
@@ -1496,7 +1931,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
       overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
         (List.mapi
            (fun index child ->
-             let rendered = render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child in
+             let rendered = recurse (path @ [Child_index index]) child in
              if index = 0 then rendered
              else
                match child with
@@ -1504,7 +1939,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                | _ -> rendered)
            (Array.to_list children))
   | Aligned { child; _ } ->
-      render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child
+      recurse (path @ [Child_index 0]) child
   | Hoverable { child; opacity; _ } ->
       box
         ~opacity:(reactive (fun tree -> match at_path tree path with
@@ -1515,23 +1950,53 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         ~on_pointer_leave:(fun () ->
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
-        [render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
+        [recurse (path @ [Child_index 0]) child]
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
       let grow, min_width, min_height =
         resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
       in
-      with_panel_shadow shadow
-        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+      let initial =
+        { hover_background; hover_border_color; hover_opacity
+        ; pressed_background; pressed_opacity; cursor }
+      in
+      let extract tree =
+        match at_path tree path with
+        | Some (Column c) ->
+            { hover_background = c.hover_background
+            ; hover_border_color = c.hover_border_color
+            ; hover_opacity = c.hover_opacity
+            ; pressed_background = c.pressed_background
+            ; pressed_opacity = c.pressed_opacity
+            ; cursor = c.cursor }
+        | _ -> initial
+      in
+      with_container_interaction_signal ~extract tree_s
+        (with_static_container_props ~shadow ~width_viewport ~height_viewport
            (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               (render_children children)))
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
       let grow, min_width, min_height =
         resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
       in
-      with_panel_shadow shadow
-        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+      let initial =
+        { hover_background; hover_border_color; hover_opacity
+        ; pressed_background; pressed_opacity; cursor }
+      in
+      let extract tree =
+        match at_path tree path with
+        | Some (Row r) ->
+            { hover_background = r.hover_background
+            ; hover_border_color = r.hover_border_color
+            ; hover_opacity = r.hover_opacity
+            ; pressed_background = r.pressed_background
+            ; pressed_opacity = r.pressed_opacity
+            ; cursor = r.cursor }
+        | _ -> initial
+      in
+      with_container_interaction_signal ~extract tree_s
+        (with_static_container_props ~shadow ~width_viewport ~height_viewport
            (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
@@ -1557,7 +2022,9 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         reactive (fun token ->
           list ~key:("viewport-" ^ string_of_int token) ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0
             [reactive ~equal:(fun a b -> fingerprint_string a = fingerprint_string b)
-               (fun node -> render_signaled ?navigation_deadline ~sidebar dispatch content [] node) content]) version)
+               (fun node ->
+                 render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch content [] (scale_node zoom node))
+               content]) version)
   | Scroll { child; orientation; viewport = None } ->
       let grow, min_width, min_height = flex_fill (sidebar || subtree_has_canvas child) in
       scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
@@ -1762,6 +2229,10 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                  | _ -> Array.to_list children)
                tree_s)
         in
+        let zoom_s =
+          let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
+          own (Signal.cutoff Float.equal (own (Signal.map (fun (_, _, zoom) -> zoom) viewport_s)))
+        in
         let rendered =
           [ keyed
               ~source:child_items
@@ -1789,23 +2260,22 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                                offset_y +. (canvas_node_position_axis tree path key `y y *. zoom))
                              tree_s viewport_s)
                       in
-                      let zoom_s =
-                        Logseq_el.own child_ctx
-                          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
-                      in
                       let on_frame =
                         if measure then Some (note_measurement key) else None
                       in
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
                         (reactive
-                           (fun zoom ->
-                             render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
+                           (fun child_zoom ->
+                             recurse ~zoom:child_zoom (path @ [Canvas_key key]) (scale_node child_zoom child))
                            zoom_s))
-                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                | Canvas_path { key; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
-                      match path_paint_element_viewport child_ctx viewport_s x y commands stroke stroke_width with
-                      | element :: _ -> element
-                      | [] -> spacer [])) ]
+                      reactive_paint_element child_ctx viewport_s zoom_s item key
+                        "plugin-canvas-path" compile_canvas_path)
+                | Canvas_layer { key; _ } ->
+                    Lui_elements.scoped (fun child_ctx ->
+                      reactive_paint_element child_ctx viewport_s zoom_s item key
+                        "plugin-canvas-layer" compile_canvas_layer)) ]
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
         match background, wheel_key with
@@ -1817,15 +2287,18 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ?plugin_cursor ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
-      render_inline_runs (render_signaled ?navigation_deadline ~sidebar dispatch tree_s path) runs
+      render_inline_runs (recurse path) runs
   | Drop_target target ->
-      render_drop_target (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) target
+      render_drop_target (fun child -> recurse (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
+      render_drag_source dispatch (fun child -> recurse (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
       block_embed path uuid editable
+
+let render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
+  render_signaled_at ?navigation_deadline ~sidebar ~zoom:1. dispatch tree_s path node
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
@@ -1871,6 +2344,82 @@ let render dispatch node =
           ~include_time
           ~on_pick:(fun _ args -> dispatch ~slot:on_pick ~args)
           ~on_clear:(Option.map (fun slot () -> dispatch ~slot ~args:Json.Null) on_clear)
+    | Select { value; placeholder; label; disabled; options; on_change } ->
+        scoped (fun ctx ->
+          let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+          let active = Signal.value opened in
+          let disabled_s = Signal.constant ctx.Lui_ui.ui_scheduler disabled in
+          let close () = Runtime.signal_set opened false in
+          box
+            [ Ui_components.select_feedback ~disabled_signal:disabled_s @@
+              Ui_components.with_props
+                [ Ui_components.Prop.font_size "0.875rem"
+                ; Ui_components.Prop.line_height "1.25rem" ] @@
+              Ui_parts.string_prop Lui_protocol.BorderColorValue
+                ~value:(reactive (fun is_open ->
+                  if is_open && not disabled then "hsl(var(--ring))" else "hsl(var(--border))") active)
+                (select ?label:(non_empty_label label) ~height:32 ~min_width:0
+                   ~corner_radius:6 ~border_width:1
+                   ~background:(reactive (fun is_open ->
+                     if is_open && not disabled then Ui_components.control_hover else "hsl(var(--background))") active)
+                   ~text:(select_display_text options value)
+                   ~placeholder
+                   ~disabled
+                   ~on_press:(fun () ->
+                     if not disabled && Array.length options > 0 then
+                       Runtime.signal_set opened (not (Runtime.signal_get opened)))
+                   ~on_dismiss:close
+                   [])
+            ; if_
+                ~test:(reactive (fun is_open ->
+                  is_open && not disabled && Array.length options > 0) active)
+                (Ui_components.menu_card ~key:"plugin-select-menu" ~cls:"ls-select-content"
+                   ~anchor:`below ~anchor_alignment:`start ~offset:4. ~max_height:280
+                   ~on_dismiss:close
+                   (List.mapi
+                      (fun index (opt : Plugin_ui.select_option) ->
+                        Ui_components.dropdown_menu_item
+                          ~key:("plugin-select-opt-" ^ string_of_int index)
+                          ~text:opt.opt_label
+                          ?icon:(Option.map (fun name -> `app name) opt.opt_icon)
+                          ~selection_placement:`leading
+                          ~min_height:32
+                          ~disabled:opt.opt_disabled
+                          ~selected:(value = Some opt.opt_value)
+                          ~on_press:(fun () ->
+                            if not opt.opt_disabled then begin
+                              close ();
+                              dispatch ~slot:on_change ~args:(json_string "value" opt.opt_value)
+                            end)
+                          [])
+                      (Array.to_list options))) ])
+    | Popover { open_; side; align; offset; trigger; content; on_dismiss } ->
+        let container children =
+          if subtree_has_canvas trigger then
+            column ~grow:1. ~min_width:0 ~min_height:0 children
+          else box children
+        in
+        container
+          (static trigger
+           :: (if open_ then
+                 [ Ui_components.popover_card ~key:"plugin-popover-card"
+                     ~anchor:(popover_side_of side)
+                     ~anchor_alignment:(popover_align_of align)
+                     ~offset
+                     ~on_dismiss:(fun () -> dispatch ~slot:on_dismiss ~args:Json.Null)
+                     [ static content ] ]
+               else []))
+    | Split { sizing; gap; label; first; second; on_resize } ->
+        let on_resize =
+          Option.map
+            (fun slot next ->
+              if Float.is_finite next then
+                dispatch ~slot ~args:(split_resize_args sizing next))
+            on_resize
+        in
+        split ~gap ~grow:1. ~min_width:0 ~min_height:0 ?label:(non_empty_label label)
+          ~sizing:(lui_split_sizing sizing) ?on_resize
+          (static first) (static second)
     | Link { label; url_target } -> link ~url:url_target ~text:label []
     | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
@@ -1901,27 +2450,29 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
+    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
         let grow, min_width, min_height =
           resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
         in
-        with_panel_shadow shadow
-          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
-             (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
-                ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-                ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
-                (List.map static (Array.to_list children))))
-    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
+        with_container_props ~shadow ~width_viewport ~height_viewport
+          ~hover_background ~hover_border_color ~hover_opacity
+          ~pressed_background ~pressed_opacity ~cursor
+          (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
+             (List.map static (Array.to_list children)))
+    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
         let grow, min_width, min_height =
           resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
         in
-        with_panel_shadow shadow
-          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
-             (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
-                ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-                ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
-                ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
-                (List.map static (Array.to_list children))))
+        with_container_props ~shadow ~width_viewport ~height_viewport
+          ~hover_background ~hover_border_color ~hover_opacity
+          ~pressed_background ~pressed_opacity ~cursor
+          (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
+             ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+             (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
         let grow, min_width, min_height =
           resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
@@ -1947,9 +2498,12 @@ let render dispatch node =
                    [ positioned_canvas_node key
                        (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
                        (static (scale_node scale child)) ]
-               | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                   path_paint_element (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
-                     (scaled_commands scale commands) stroke (stroke_width *. scale))
+               | Canvas_path { key; x; y; commands; stroke; stroke_width } ->
+                   static_paint_element key "plugin-canvas-path" offset_x offset_y
+                     (compile_paint_path x y commands stroke stroke_width scale)
+               | Canvas_layer { key; x; y; shapes } ->
+                   static_paint_element key "plugin-canvas-layer" offset_x offset_y
+                     (compile_paint_layer x y shapes scale))
           |> List.concat
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in

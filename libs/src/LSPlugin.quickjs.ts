@@ -373,14 +373,20 @@ export interface PaneInstance {
 export interface UiSurfaceDescriptor {
   readonly key: string
   readonly title: string
-  /* optional popup size as a fraction of the host viewport, in (0, 1].
-     Popups without it stay small and anchored below the toolbar button;
-     canvas-scale surfaces (mindmaps) request a near-fullscreen overlay. */
+  /** Optional popup size as a fraction of the host viewport, in (0, 1].
+   * Reserve `logseq.UI.popup` for transient anchored popovers or modal
+   * overlays; use `logseq.UI.pane` or `logseq.UI.paneFactory` with
+   * `logseq.Workspace.openPane` for full-canvas or full-page workspace views
+   * (mindmaps, boards, graphs). Popups without a viewport fraction stay
+   * compact and anchored below the toolbar button; viewport-fraction popups
+   * center within the usable viewport and respect the host window titlebar
+   * safe area so native window controls stay unobstructed. */
   readonly width?: number
   readonly height?: number
-  /* framed surfaces carry the host popover title/header, border and padding;
-     frameless is for full-window overlay experiences whose content owns all
-     visual chrome. The surface title remains accessibility metadata. */
+  /** `'framed'` carries the host popover header, border and padding;
+   * `'frameless'` omits host popover chrome for transient overlays (such as
+   * hover preview cards or custom-framed overlays) whose content provides its
+   * own framing. The surface title remains accessibility metadata. */
   readonly chrome?: 'framed' | 'frameless'
 }
 
@@ -486,6 +492,7 @@ export type ButtonVariant = typeof buttonVariants[number]
 
 type ReactiveValue<T> = T | StateRef<T>
 
+export type ContainerCursor = 'default' | 'pointer' | 'text'
 export type CrossAlignment = 'start' | 'center' | 'end' | 'stretch'
 export type TextWhiteSpace = 'normal' | 'nowrap' | 'pre-wrap'
 
@@ -501,6 +508,18 @@ export type StackProps = {
   borderWidth?: ReactiveValue<number>
   cornerRadius?: ReactiveValue<number>
   shadow?: ReactiveValue<boolean>
+  /** Host-managed hover fill (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  hoverBackground?: ReactiveValue<string>
+  /** Host-managed hover border color (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  hoverBorderColor?: ReactiveValue<string>
+  /** Host-managed hover opacity in [0, 1]; applies without a QuickJS round-trip. */
+  hoverOpacity?: ReactiveValue<number>
+  /** Host-managed pressed fill (semantic token or #rrggbb/#rrggbbaa); applies without a QuickJS round-trip. */
+  pressedBackground?: ReactiveValue<string>
+  /** Host-managed pressed opacity in [0, 1]; applies without a QuickJS round-trip. */
+  pressedOpacity?: ReactiveValue<number>
+  /** Host-managed pointer cursor over this container. */
+  cursor?: ReactiveValue<ContainerCursor>
   /** Omit dimensions to fit the parent. Explicit sizes are integer pixels. */
   width?: ReactiveValue<number>
   minWidth?: ReactiveValue<number>
@@ -594,9 +613,68 @@ export interface DatePickerProps {
   onClear?: () => unknown
 }
 
+export type SelectOption = {
+  /** Unique nonempty option identifier (at most 256 UTF-8 bytes). */
+  readonly value: string
+  readonly label: string
+  /** Optional lowercase app icon name (e.g. 'flag'). */
+  readonly icon?: string
+  readonly disabled?: boolean
+}
+
+export type SelectProps = {
+  /** Selected option value, or null when unset. */
+  value?: string | null | StateRef<string> | StateRef<string | null>
+  placeholder?: ReactiveValue<string>
+  label?: ReactiveValue<string>
+  disabled?: ReactiveValue<boolean>
+  options: readonly SelectOption[]
+  onChange: (event: { readonly value: string }) => unknown
+}
+
+export type PopoverSide = 'above' | 'below' | 'left' | 'right'
+export type PopoverAlign = 'start' | 'center' | 'end'
+
+export type PopoverProps = {
+  open: ReactiveValue<boolean>
+  /** Preferred side relative to the trigger (default 'below'). */
+  side?: ReactiveValue<PopoverSide>
+  /** Cross-axis alignment relative to the trigger (default 'start'). */
+  align?: ReactiveValue<PopoverAlign>
+  /** Gap in logical pixels from the trigger edge (0..64, default 4). */
+  offset?: ReactiveValue<number>
+  trigger: UiTree
+  content: UiTree
+  onDismiss: () => unknown
+}
+
+export type SplitCommonProps = {
+  /** Gap in logical pixels between panes (0..64, default 4). */
+  gap?: ReactiveValue<number>
+  label?: ReactiveValue<string>
+  first: UiTree
+  second: UiTree
+}
+
+export type SplitFractionProps = SplitCommonProps & {
+  /** First pane share of available width (0.05..0.95, default 0.5). Mutually exclusive with firstWidth. */
+  fraction?: ReactiveValue<number>
+  firstWidth?: never
+  onResize?: (event: { readonly fraction: number }) => unknown
+}
+
+export type SplitFirstWidthProps = SplitCommonProps & {
+  /** First pane fixed width in integer logical pixels (40..4096). Mutually exclusive with fraction. */
+  firstWidth: ReactiveValue<number>
+  fraction?: never
+  onResize?: (event: { readonly firstWidth: number }) => unknown
+}
+
+export type SplitProps = SplitFractionProps | SplitFirstWidthProps
+
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
-  readonly type: 'node' | 'path'
+  readonly type: 'node' | 'path' | 'layer'
   readonly [key: string]: unknown
 }
 export type UiPathCommand =
@@ -611,6 +689,50 @@ export type UiPathCommand =
       readonly x: number
       readonly y: number
     }
+  | { readonly type: 'close' }
+export type UiPaintShape =
+  | {
+      readonly type: 'circle'
+      readonly cx: number
+      readonly cy: number
+      readonly r: number
+      readonly fill?: string
+      readonly stroke?: string
+      readonly strokeWidth?: number
+    }
+  | {
+      readonly type: 'rect'
+      readonly x: number
+      readonly y: number
+      readonly width: number
+      readonly height: number
+      readonly radius?: number
+      readonly fill?: string
+      readonly stroke?: string
+      readonly strokeWidth?: number
+    }
+  | {
+      readonly type: 'line'
+      readonly x1: number
+      readonly y1: number
+      readonly x2: number
+      readonly y2: number
+      readonly stroke: string
+      readonly strokeWidth?: number
+    }
+  | {
+      readonly type: 'path'
+      readonly commands: readonly UiPathCommand[]
+      readonly fill?: string
+      readonly stroke?: string
+      readonly strokeWidth?: number
+    }
+export interface UiCanvasLayerProps {
+  readonly key: ReactiveValue<string>
+  readonly shapes: ReactiveValue<readonly UiPaintShape[]>
+  readonly x?: ReactiveValue<number>
+  readonly y?: ReactiveValue<number>
+}
 
 export class PluginError extends Error {
   constructor(readonly code: ErrorCode, detail?: string) {
@@ -1262,21 +1384,206 @@ function commitHandlers(
 type PaneActions = { actions: Map<number, UiEventHandler>; fields: Map<string, number> }
 let nextPaneAction = 0
 
+const maxLayerShapes = 2048
+const maxPathCommands = 256
+const maxCanvasCoordinate = 1e6
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function unwrapStateRef(value: unknown, reads?: Set<object>): unknown {
+  let current = value
+  let steps = 0
+  while (
+    current !== null &&
+    typeof current === 'object' &&
+    stateRefs.has(current as object)
+  ) {
+    if (++steps > 16) failure('Resource_limit')
+    reads?.add(current as object)
+    current = (current as StateRef<unknown>).value
+  }
+  return current
+}
+
+function serializePathCommand(raw: unknown, reads?: Set<object>): Data {
+  const value = unwrapStateRef(raw, reads)
+  if (!isPlainRecord(value)) failure('Invalid_request')
+  const kind = unwrapStateRef(value.type, reads)
+  const coord = (key: string): number => {
+    const n = unwrapStateRef(value[key], reads)
+    if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > maxCanvasCoordinate)
+      failure('Invalid_request')
+    return n
+  }
+  if (kind === 'move' || kind === 'line') {
+    checkedKeys(value, ['type', 'x', 'y'])
+    return Object.assign(Object.create(null), { type: kind, x: coord('x'), y: coord('y') })
+  }
+  if (kind === 'cubic') {
+    checkedKeys(value, ['type', 'x1', 'y1', 'x2', 'y2', 'x', 'y'])
+    return Object.assign(Object.create(null), {
+      type: 'cubic',
+      x1: coord('x1'),
+      y1: coord('y1'),
+      x2: coord('x2'),
+      y2: coord('y2'),
+      x: coord('x'),
+      y: coord('y'),
+    })
+  }
+  if (kind === 'close') {
+    checkedKeys(value, ['type'])
+    return Object.assign(Object.create(null), { type: 'close' })
+  }
+  failure('Invalid_request')
+}
+
+function serializePaintShape(raw: unknown, reads?: Set<object>): Data {
+  const shape = unwrapStateRef(raw, reads)
+  if (!isPlainRecord(shape)) failure('Invalid_request')
+  const kind = unwrapStateRef(shape.type, reads)
+  const coord = (key: string): number => {
+    const n = unwrapStateRef(shape[key], reads)
+    if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > maxCanvasCoordinate)
+      failure('Invalid_request')
+    return n
+  }
+  const positive = (key: string): number => {
+    const n = unwrapStateRef(shape[key], reads)
+    if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > maxCanvasCoordinate)
+      failure('Invalid_request')
+    return n
+  }
+  const optionalColor = (key: string): string | undefined => {
+    const v = unwrapStateRef(shape[key], reads)
+    if (v === undefined) return undefined
+    if (typeof v !== 'string' || bytes(v) > 64) failure('Invalid_request')
+    return v
+  }
+  const optionalStrokeWidth = (): number | undefined => {
+    const v = unwrapStateRef(shape.strokeWidth, reads)
+    if (v === undefined) return undefined
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 64)
+      failure('Invalid_request')
+    return v
+  }
+  const assignPaint = (out: { [key: string]: Data }, fill: string | undefined, stroke: string | undefined, strokeWidth: number | undefined): Data => {
+    if (fill === undefined && stroke === undefined) failure('Invalid_request')
+    if (fill !== undefined) out.fill = fill
+    if (stroke !== undefined) out.stroke = stroke
+    if (strokeWidth !== undefined) out.strokeWidth = strokeWidth
+    return out
+  }
+  if (kind === 'circle') {
+    checkedKeys(shape, ['type', 'cx', 'cy', 'r', 'fill', 'stroke', 'strokeWidth'])
+    const out: { [key: string]: Data } = Object.assign(Object.create(null), {
+      type: 'circle',
+      cx: coord('cx'),
+      cy: coord('cy'),
+      r: positive('r'),
+    })
+    return assignPaint(out, optionalColor('fill'), optionalColor('stroke'), optionalStrokeWidth())
+  }
+  if (kind === 'rect') {
+    checkedKeys(shape, ['type', 'x', 'y', 'width', 'height', 'radius', 'fill', 'stroke', 'strokeWidth'])
+    const out: { [key: string]: Data } = Object.assign(Object.create(null), {
+      type: 'rect',
+      x: coord('x'),
+      y: coord('y'),
+      width: positive('width'),
+      height: positive('height'),
+    })
+    const radius = unwrapStateRef(shape.radius, reads)
+    if (radius !== undefined) {
+      if (typeof radius !== 'number' || !Number.isFinite(radius) || radius < 0 || radius > maxCanvasCoordinate)
+        failure('Invalid_request')
+      out.radius = radius
+    }
+    return assignPaint(out, optionalColor('fill'), optionalColor('stroke'), optionalStrokeWidth())
+  }
+  if (kind === 'line') {
+    checkedKeys(shape, ['type', 'x1', 'y1', 'x2', 'y2', 'stroke', 'strokeWidth'])
+    const stroke = optionalColor('stroke')
+    if (stroke === undefined) failure('Invalid_request')
+    const out: { [key: string]: Data } = Object.assign(Object.create(null), {
+      type: 'line',
+      x1: coord('x1'),
+      y1: coord('y1'),
+      x2: coord('x2'),
+      y2: coord('y2'),
+      stroke,
+    })
+    const strokeWidth = optionalStrokeWidth()
+    if (strokeWidth !== undefined) out.strokeWidth = strokeWidth
+    return out
+  }
+  if (kind === 'path') {
+    checkedKeys(shape, ['type', 'commands', 'fill', 'stroke', 'strokeWidth'])
+    const commands = unwrapStateRef(shape.commands, reads)
+    if (!Array.isArray(commands) || commands.length === 0) failure('Invalid_request')
+    if (commands.length > maxPathCommands) failure('Resource_limit')
+    const serialized: Data[] = new Array(commands.length)
+    for (let i = 0; i < commands.length; i++) serialized[i] = serializePathCommand(commands[i], reads)
+    if ((serialized[0] as { type?: string }).type !== 'move') failure('Invalid_request')
+    const out: { [key: string]: Data } = Object.assign(Object.create(null), {
+      type: 'path',
+      commands: serialized,
+    })
+    return assignPaint(out, optionalColor('fill'), optionalColor('stroke'), optionalStrokeWidth())
+  }
+  failure('Invalid_request')
+}
+
+function serializePaintShapes(raw: unknown, reads?: Set<object>): Data[] {
+  const shapes = unwrapStateRef(raw, reads)
+  if (!Array.isArray(shapes)) failure('Invalid_request')
+  if (shapes.length > maxLayerShapes) failure('Resource_limit')
+  const out: Data[] = new Array(shapes.length)
+  for (let i = 0; i < shapes.length; i++) out[i] = serializePaintShape(shapes[i], reads)
+  return out
+}
+
+// Wire JSON depth cap for serialized UI trees. Plugin_ui allows up to 64
+// nested UI nodes; container nodes add 2 JSON levels ({ children: [...] }) and
+// canvas nodes add 3 ({ children: [{ child }] }), plus leaf props and callback
+// slots. Keeping this at 254 aligns with Plugin_protocol.ui_max_depth (256)
+// once the outer [key, tree] tuple and { slot } callback wrapper are included,
+// so valid 64-level UI trees are never prematurely blocked before Plugin_ui.
+const uiTreeMaxDepth = 254
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
   path: string[],
   pending: Map<string, UiEventHandler> | PaneActions,
-  reads: Set<object>
+  reads: Set<object>,
+  ancestors: Set<object> = new Set()
 ): Promise<Data> {
-  if (depth > 64) failure('Resource_limit')
+  if (depth > uiTreeMaxDepth) failure('Resource_limit')
   if (
     node !== null &&
     typeof node === 'object' &&
     stateRefs.has(node as object)
   ) {
+    if (ancestors.has(node as object)) failure('Invalid_request')
     reads.add(node)
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending, reads)
+    ancestors.add(node as object)
+    try {
+      return await serializeUiTree(
+        (node as StateRef<unknown>).value,
+        depth,
+        path,
+        pending,
+        reads,
+        ancestors
+      )
+    } finally {
+      ancestors.delete(node as object)
+    }
   }
   if (typeof node === 'function') {
     if ('actions' in pending) {
@@ -1302,34 +1609,67 @@ async function serializeUiTree(
   }
   if (Array.isArray(node)) {
     if (node.length > 512) failure('Resource_limit')
-    const out: Data[] = []
-    for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending, reads))
-    return out
+    if (ancestors.has(node)) failure('Invalid_request')
+    ancestors.add(node)
+    try {
+      const out: Data[] = []
+      for (let index = 0; index < node.length; index++)
+        out.push(
+          await serializeUiTree(
+            node[index],
+            depth + 1,
+            [...path, String(index)],
+            pending,
+            reads,
+            ancestors
+          )
+        )
+      return out
+    } finally {
+      ancestors.delete(node)
+    }
   }
   if (typeof node === 'object') {
     const prototype = Object.getPrototypeOf(node)
     if (prototype !== Object.prototype && prototype !== null)
       failure('Invalid_request')
-    const out: { [key: string]: Data } = Object.create(null)
-    for (const key of Object.keys(node as object)) {
-      if (bytes(key) > 128) failure('Resource_limit')
-      /* Optional props authored as undefined are omitted, matching data(). */
-      const value = (node as { [key: string]: unknown })[key]
-      if (value === undefined) continue
-      if (key === 'actionKey' && (node as UiProps).type === 'button') continue
-      let child = [...path, key]
-      // Only an explicit target can keep a press live across list edits.
-      // Continuous input events retain their path.
-      if (key === 'onPress') {
-        const target = (node as UiProps).actionKey
-        child = typeof target === 'string'
-          ? [path[0], 'button', target]
-          : [path[0], 'press', String(++nextPaneAction)]
+    if (ancestors.has(node as object)) failure('Invalid_request')
+    ancestors.add(node as object)
+    try {
+      const out: { [key: string]: Data } = Object.create(null)
+      const isLayer = (node as UiProps).type === 'layer'
+      for (const key of Object.keys(node as object)) {
+        if (bytes(key) > 128) failure('Resource_limit')
+        /* Optional props authored as undefined are omitted, matching data(). */
+        const value = (node as { [key: string]: unknown })[key]
+        if (value === undefined) continue
+        if (key === 'actionKey' && (node as UiProps).type === 'button') continue
+        if (isLayer && key === 'shapes') {
+          out[key] = serializePaintShapes(value, reads)
+          continue
+        }
+        let child = [...path, key]
+        // Only an explicit target can keep a press live across list edits.
+        // Continuous input events retain their path.
+        if (key === 'onPress') {
+          const target = (node as UiProps).actionKey
+          child = typeof target === 'string'
+            ? [path[0], 'button', target]
+            : [path[0], 'press', String(++nextPaneAction)]
+        }
+        out[key] = await serializeUiTree(
+          value,
+          depth + 1,
+          child,
+          pending,
+          reads,
+          ancestors
+        )
       }
-      out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
+      return out
+    } finally {
+      ancestors.delete(node as object)
     }
-    return out
   }
   failure('Invalid_request')
 }
@@ -1402,8 +1742,8 @@ async function publishTree(
     if (!('actions' in pending)) rollbackHandlers(surface, pending)
     // The native Resource_limit code retires the entire runtime. A rejected
     // view is recoverable and should leave its siblings running.
-    else if (error instanceof PluginError && error.code === 'Resource_limit')
-      throw new RangeError('Pane tree exceeds the size or depth limit.')
+    if (error instanceof PluginError && error.code === 'Resource_limit')
+      throw new RangeError('Surface tree exceeds the size or depth limit.')
     throw error
   }
 }
@@ -1515,10 +1855,11 @@ function validDatePickerValue(value: string, includeTime: boolean): boolean {
   return true
 }
 
-function isStateRef(value: unknown): boolean {
+function isStateRef(value: unknown): value is StateRef<unknown> {
   return typeof value === 'object' && value !== null && stateRefs.has(value)
 }
 
+const containerCursors = ['default', 'pointer', 'text'] as const
 const crossAlignments = ['start', 'center', 'end', 'stretch'] as const
 const textWhiteSpaces = ['normal', 'nowrap', 'pre-wrap'] as const
 
@@ -1541,10 +1882,30 @@ function validateOptionalCross(kind: string, value: unknown): void {
 }
 
 const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
-  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'minWidth', 'maxWidth',
-  'height', 'minHeight', 'maxHeight', 'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
+  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow',
+  'hoverBackground', 'hoverBorderColor', 'hoverOpacity', 'pressedBackground', 'pressedOpacity', 'cursor',
+  'width', 'minWidth', 'maxWidth', 'height', 'minHeight', 'maxHeight',
+  'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
 const columnKeys = [...stackKeys, 'layout']
+
+function isValidUiColor(value: string): boolean {
+  if (!value.length) return false
+  if (value[0] === '#') return /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)
+  return value.length <= 64 && /^[a-z][a-z0-9-]*$/.test(value)
+}
+
+function isUiTree(value: unknown): value is UiTree {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof (value as { type?: unknown }).type === 'string'
+  )
+}
+
+const popoverSides = ['above', 'below', 'left', 'right'] as const
+const popoverAligns = ['start', 'center', 'end'] as const
 
 function stack(kind: 'row' | 'column', props: ColumnProps | RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
@@ -1552,6 +1913,22 @@ function stack(kind: 'row' | 'column', props: ColumnProps | RowProps | UiTree[],
   const record = props as UiProps
   if (record.flexWrap !== undefined && typeof record.flexWrap !== 'boolean' && !isStateRef(record.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
+  for (const key of ['hoverBackground', 'hoverBorderColor', 'pressedBackground'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && value !== null && stateRefs.has(value))) continue
+    if (typeof value !== 'string' || !isValidUiColor(value))
+      throw new TypeError(kind + '.' + key + ' must be a semantic color token or #rrggbb/#rrggbbaa hex color')
+  }
+  for (const key of ['hoverOpacity', 'pressedOpacity'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && value !== null && stateRefs.has(value))) continue
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+      throw new TypeError(kind + '.' + key + ' must be a finite number from 0 to 1')
+  }
+  if (props.cursor !== undefined && !(typeof props.cursor === 'object' && props.cursor !== null && stateRefs.has(props.cursor))) {
+    if (typeof props.cursor !== 'string' || !(containerCursors as readonly string[]).includes(props.cursor))
+      throw new TypeError(kind + '.cursor must be one of ' + containerCursors.join(', '))
+  }
   for (const key of ['width', 'maxWidth', 'height'] as const) {
     const value = record[key]
     if (value === undefined || isStateRef(value)) continue
@@ -1764,6 +2141,121 @@ export const ui = surface({
     }
     return frozenNode('date-picker', props as unknown as UiProps)
   },
+  /** Single-choice dropdown backed by the host select and anchored menu controls. */
+  select(props: SelectProps): UiTree {
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'label', 'disabled', 'options', 'onChange'])
+    if (typeof props.onChange !== 'function') failure('Invalid_request')
+    if (
+      props.value !== undefined &&
+      props.value !== null &&
+      typeof props.value !== 'string' &&
+      !isStateRef(props.value)
+    )
+      failure('Invalid_request')
+    if (
+      props.placeholder !== undefined &&
+      typeof props.placeholder !== 'string' &&
+      !isStateRef(props.placeholder)
+    )
+      failure('Invalid_request')
+    if (
+      props.label !== undefined &&
+      typeof props.label !== 'string' &&
+      !isStateRef(props.label)
+    )
+      failure('Invalid_request')
+    if (
+      props.disabled !== undefined &&
+      typeof props.disabled !== 'boolean' &&
+      !isStateRef(props.disabled)
+    )
+      failure('Invalid_request')
+    if (!Array.isArray(props.options)) failure('Invalid_request')
+    if (props.options.length > 256)
+      throw new PluginError('Resource_limit', 'select accepts at most 256 options')
+    const seen = new Set<string>()
+    const options = props.options.map((option, index) => {
+      const path = 'select.options[' + index + ']'
+      if (!option || typeof option !== 'object' || Array.isArray(option))
+        failure('Invalid_request')
+      checkedKeys(option as UiProps, ['value', 'label', 'icon', 'disabled'])
+      const { value, label, icon, disabled } = option
+      if (typeof value !== 'string' || !value || bytes(value) > 256 || seen.has(value))
+        throw new PluginError('Invalid_request', path + '.value must be a unique nonempty string of at most 256 bytes')
+      if (typeof label !== 'string' || !label)
+        throw new PluginError('Invalid_request', path + '.label must be a nonempty string')
+      if (icon !== undefined && (typeof icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(icon)))
+        throw new PluginError('Invalid_request', path + '.icon must be a lowercase app icon name')
+      if (disabled !== undefined && typeof disabled !== 'boolean')
+        throw new PluginError('Invalid_request', path + '.disabled must be a boolean')
+      seen.add(value)
+      const normalized: Record<string, unknown> = { value, label }
+      if (icon !== undefined) normalized.icon = icon
+      if (disabled !== undefined) normalized.disabled = disabled
+      return Object.freeze(normalized)
+    })
+    return frozenNode('select', { ...(props as UiProps), options })
+  },
+  /** Pane-local floating overlay anchored to its trigger without remounting the trigger on toggle. */
+  popover(props: PopoverProps): UiTree {
+    checkedKeys(props as UiProps, ['open', 'side', 'align', 'offset', 'trigger', 'content', 'onDismiss'])
+    if (typeof props.open !== 'boolean' && !isStateRef(props.open))
+      failure('Invalid_request')
+    if (
+      props.side !== undefined &&
+      !isStateRef(props.side) &&
+      (typeof props.side !== 'string' || !(popoverSides as readonly string[]).includes(props.side))
+    )
+      failure('Invalid_request')
+    if (
+      props.align !== undefined &&
+      !isStateRef(props.align) &&
+      (typeof props.align !== 'string' || !(popoverAligns as readonly string[]).includes(props.align))
+    )
+      failure('Invalid_request')
+    if (
+      props.offset !== undefined &&
+      !isStateRef(props.offset) &&
+      (typeof props.offset !== 'number' || !Number.isFinite(props.offset) || props.offset < 0 || props.offset > 64)
+    )
+      failure('Invalid_request')
+    if (!isUiTree(props.trigger) || !isUiTree(props.content))
+      failure('Invalid_request')
+    if (typeof props.onDismiss !== 'function') failure('Invalid_request')
+    return frozenNode('popover', props as UiProps)
+  },
+  /** Resizable two-pane split container sized by either fraction (0.05..0.95) or firstWidth (40..4096 px). */
+  split(props: SplitProps): UiTree {
+    checkedKeys(props as UiProps, ['fraction', 'firstWidth', 'gap', 'label', 'first', 'second', 'onResize'])
+    const raw = props as UiProps
+    if (raw.fraction !== undefined && raw.firstWidth !== undefined)
+      throw new PluginError('Invalid_request', 'split.fraction and split.firstWidth are mutually exclusive')
+    if (
+      raw.fraction !== undefined &&
+      !isStateRef(raw.fraction) &&
+      (typeof raw.fraction !== 'number' || !Number.isFinite(raw.fraction) || raw.fraction < 0.05 || raw.fraction > 0.95)
+    )
+      failure('Invalid_request')
+    if (
+      raw.firstWidth !== undefined &&
+      !isStateRef(raw.firstWidth) &&
+      (typeof raw.firstWidth !== 'number' || !Number.isInteger(raw.firstWidth) || raw.firstWidth < 40 || raw.firstWidth > 4096)
+    )
+      failure('Invalid_request')
+    if (
+      raw.gap !== undefined &&
+      !isStateRef(raw.gap) &&
+      (typeof raw.gap !== 'number' || !Number.isInteger(raw.gap) || raw.gap < 0 || raw.gap > 64)
+    )
+      failure('Invalid_request')
+    if (raw.label !== undefined && typeof raw.label !== 'string' && !isStateRef(raw.label))
+      failure('Invalid_request')
+    if (!isUiTree(raw.first) || !isUiTree(raw.second))
+      failure('Invalid_request')
+    if (raw.onResize !== undefined && typeof raw.onResize !== 'function')
+      failure('Invalid_request')
+    return frozenNode('split', raw)
+  },
   link(props: { label: unknown; url: unknown }): UiTree {
     checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
@@ -1860,8 +2352,9 @@ export const ui = surface({
   progress(value: unknown): UiTree {
     return frozenNode('progress', { value })
   },
-  /* drawing surface for positioned declarative content and typed connector
-     paths. Children come from ui.positioned/ui.path so paths cannot escape
+  /* drawing surface for positioned declarative content, typed connector
+     paths, and batched vector paint layers. Children come from
+     ui.positioned/ui.path/ui.paintLayer so vector geometry stays inside
      the canvas coordinate space. */
   canvas(
     props: {
@@ -1923,6 +2416,26 @@ export const ui = surface({
       props as UiProps,
       ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'])
     return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
+  },
+  /* batched vector paint layer rendered as a single host paint node.
+     Updating shapes, panning, or zooming updates paint ops in place
+     without remounting. */
+  paintLayer(props: UiCanvasLayerProps): UiCanvasChild {
+    checkedKeys(props as unknown as UiProps, ['key', 'shapes', 'x', 'y'])
+    const isRef = (v: unknown) => v !== null && typeof v === 'object' && stateRefs.has(v as object)
+    if (!isRef(props.key)) {
+      if (typeof props.key !== 'string' || !props.key || bytes(props.key) > 128)
+        failure('Invalid_request')
+    }
+    for (const axis of ['x', 'y'] as const) {
+      const value = props[axis]
+      if (value !== undefined && !isRef(value)) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > maxCanvasCoordinate)
+          failure('Invalid_request')
+      }
+    }
+    if (!isRef(props.shapes)) serializePaintShapes(props.shapes)
+    return Object.freeze({ type: 'layer', ...(props as unknown as UiProps) }) as UiCanvasChild
   },
   /* raster/vector image. url is http(s), or asset:<path> for a file in
      the open graph's asset store (for example asset:photo.png). Dimension
@@ -2754,6 +3267,9 @@ export const logseq = surface({
     newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
     focusPane: (id: string) => workspaceCommand('focusPane', id),
     closePane: (id: string) => workspaceCommand('closePane', id),
+    /** Open or focus a workspace pane registered by this plugin via `UI.pane`
+     * or `UI.paneFactory`. Check `workspace?.operations.includes('Workspace.openPane')`
+     * for host support. */
     openPane: (key: string) => workspaceCommand('openPane', surfaceKey(key)),
     split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
     addSidebarWidget(key: string, view: UiView): Promise<void> {
@@ -3315,9 +3831,12 @@ export const logseq = surface({
       const binding = panelBindings.get(surface)
       await publishTree(surface, () => tree, false, !!binding?.pane)
     },
-    /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
-       of the owning plugin is pressed, mirroring the original
-       journals-calendar interaction */
+    /** Register a transient anchored popover or modal overlay. Use `UI.pane`
+     * or `UI.paneFactory` paired with `Workspace.openPane` for full-canvas or
+     * full-page workspace views (mindmaps, boards, graphs). Viewport-fraction
+     * popups (`width`/`height` in `(0, 1]`) center within the host window's
+     * usable viewport below the titlebar safe area. When a plugin registers a
+     * single popup, pressing its primary toolbar item auto-toggles it. */
     popup(
       descriptor: UiSurfaceDescriptor,
       view: () => unknown

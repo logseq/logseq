@@ -64,6 +64,9 @@ val inner_height : unit -> float
 val set_titlebar_left : float -> unit
 val titlebar_left_signal :
   scheduler:Signal.scheduler -> scope:Signal.scope -> int Signal.signal
+val set_titlebar_top : float -> unit
+val titlebar_top_signal :
+  scheduler:Signal.scheduler -> scope:Signal.scope -> int Signal.signal
 val disconnected : 'a -> 'b -> 'c
 val host_op : (string -> string -> unit) ref
 val set_host_op : (string -> string -> unit) -> unit
