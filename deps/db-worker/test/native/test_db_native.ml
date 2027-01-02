@@ -1101,6 +1101,26 @@ let test_closed_graph_connection_lifetime () =
       ignore (Db_tx.transact conn lifetime_tx);
       Endpoint_lifecycle.close_db_aux repo)
 
+let test_closed_graph_unlinked_snapshot_lifetime () =
+  let repo = "test/unlinked-snapshot-lifetime" in
+  let snapshot = Weak.create 1 in
+  let open_and_close () =
+    let conn = Db_test_util.create_conn () in
+    Worker_state.set_datascript_conn repo conn;
+    ignore (Datascript.transact_conn_string conn
+      "[{:block/title \"Needle\" :block/name \"needle\"} {:block/title \"A needle\"}]");
+    let db = db_of conn in
+    Weak.set snapshot 0 (Some db);
+    let page = Option.get (Ldb.get_page db (String "needle")) in
+    Alcotest.(check int) "unlinked mention" 1
+      (List.length (Db_view.get_unlinked_references db page.id));
+    Endpoint_lifecycle.close_db_aux repo
+  in
+  open_and_close ();
+  Gc.full_major ();
+  Gc.full_major ();
+  Alcotest.(check bool) "closed graph snapshot released" false (Weak.check snapshot 0)
+
 let connection_lifetime_cases =
   List.map (fun mode -> Alcotest.test_case ("typed-temp-" ^ mode) `Quick
                          (test_temp_batch_connection_lifetime mode))
@@ -1113,7 +1133,8 @@ let connection_lifetime_cases =
   @ List.map (fun mode -> Alcotest.test_case ("sync-temp-" ^ mode) `Quick
                            (test_sync_temp_batch_connection_lifetime mode))
       [ "success"; "body-failure"; "before-commit-failure" ]
-  @ [ Alcotest.test_case "closed-graph" `Quick test_closed_graph_connection_lifetime ]
+  @ [ Alcotest.test_case "closed-graph" `Quick test_closed_graph_connection_lifetime
+    ; Alcotest.test_case "closed-graph-unlinked-snapshot" `Quick test_closed_graph_unlinked_snapshot_lifetime ]
 
 (* (deftest batch-transact-with-temp-conn-before-commit-can-abort-live-commit-test
    ...) — before-commit runs after the temp work and before the live conn

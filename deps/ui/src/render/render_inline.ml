@@ -523,13 +523,14 @@ let first_line title =
    publish all resolved signals together so scrolling does not trigger N+1 RPCs
    or per-row layout storms. *)
 type pending_ref_pull = {
-  by_key : (string, Wire.t * (Wire.t -> unit) list ref) Hashtbl.t;
+  by_key : (string, Wire.t * (Wire.t option -> unit) list ref) Hashtbl.t;
   mutable scheduled : bool;
 }
 
 let pending_ref_pulls : (string, pending_ref_pull) Hashtbl.t = Hashtbl.create 4
 
-let queue_ref_meta_pull ~repo ~key ~ref_wire on_result =
+let queue_ref_meta_pull ?(on_error = fun () -> ()) ~repo ~key ~ref_wire on_result =
+  let on_result = function Some w -> on_result w | None -> on_error () in
   let batch =
     match Hashtbl.find_opt pending_ref_pulls repo with
     | Some b -> b
@@ -553,35 +554,50 @@ let queue_ref_meta_pull ~repo ~key ~ref_wire on_result =
           batch.by_key []
       in
       Hashtbl.clear batch.by_key;
-      match items with
-      | [] -> ()
-      | [ (rw, waiters) ] ->
-          ignore
-            (let* w =
-               Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-                 ref_meta_pattern rw
-             in
-             Runtime.publish_together (fun () ->
-                 List.iter (fun cb -> cb w) waiters);
-             Js.Promise.resolve ())
-      | many ->
-          ignore
-            (let* w =
-               Runtime.invoke3 "thread-api/pull-many" (Wire.String repo)
-                 ref_meta_pattern (Wire.Array (List.map fst many))
-             in
-             let results = Wire.elems w in
-             Runtime.publish_together (fun () ->
-                 let rec deliver items results =
-                   match items, results with
-                   | (_, waiters) :: is, r :: rs ->
-                       List.iter (fun cb -> cb r) waiters;
-                       deliver is rs
-                   | _ -> ()
-                 in
-                 deliver many results);
-             Js.Promise.resolve ()))
+      let request, results =
+        match items with
+        | [rw, _] ->
+            Runtime.invoke3 "thread-api/pull" (Wire.String repo) ref_meta_pattern rw,
+            (fun w -> [w])
+        | _ ->
+            Runtime.invoke3 "thread-api/pull-many" (Wire.String repo)
+              ref_meta_pattern (Wire.Array (List.map fst items)), Wire.elems
+      in
+      let rec deliver items rows =
+        match items, rows with
+        | [], _ -> ()
+        | (_, waiters) :: rest, [] ->
+            List.iter (fun cb -> cb None) waiters;
+            deliver rest []
+        | (_, waiters) :: rest, r :: rs ->
+            List.iter (fun cb -> cb (Some r)) waiters;
+            deliver rest rs
+      in
+      (* A publication error must never replay already delivered callbacks. *)
+      let received = ref false in
+      let published =
+        let* w = request in
+        received := true;
+        Runtime.publish_together (fun () -> deliver items (results w));
+        Js.Promise.resolve () in
+      ignore (published |> Js.Promise.catch (fun error ->
+          if !received then published
+          else begin
+            Ui_services.log_error ("Reference metadata lookup failed", error);
+            deliver items [];
+            Js.Promise.resolve ()
+          end)))
   end
+
+let queue_workspace_title repo uuid done_ =
+  let cache = repo_cache repo in
+  queue_ref_meta_pull ~repo ~key:("u:" ^ uuid)
+    ~ref_wire:(Wire.Array [Wire.Keyword "block/uuid"; Wire.Uuid uuid])
+    ~on_error:(fun () -> done_ false)
+    (fun w ->
+      let meta = ref_meta_of_wire w in
+      Option.iter (Hashtbl.replace cache.c_uuid_meta uuid) meta;
+      done_ (Option.is_some meta))
 
 (* resolved-meta signal behind [c_uuid_meta]: initialized synchronously
    on a cache hit (plain set — the mount's own flush publishes it), the

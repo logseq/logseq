@@ -263,7 +263,8 @@ type t =
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
   ; cache_repo : string option ref
-  ; mutable slash_values : Wire.t list * Wire.t list
+  ; mutable slash_values : [ `Idle | `Loading | `Ready of (Wire.t list * Wire.t list) ]
+  ; mutable page_titles_state : [ `Idle | `Loading of int * int | `Ready of int * int ]
   ; page_exact_titles : (string, unit) Hashtbl.t (* parentless internal pages/journals *)
   ; tag_titles : tag_choice list ref
   ; tag_page_class : tag_choice list ref
@@ -290,7 +291,8 @@ let make scheduler : t =
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
   ; cache_repo = ref None
-  ; slash_values = [], []
+  ; slash_values = `Idle
+  ; page_titles_state = `Idle
   ; page_exact_titles = Hashtbl.create 32
     ; tag_titles = ref []
     ; tag_page_class = ref []
@@ -458,7 +460,7 @@ let invalidate_query t =
 
 let invalidate_ac t =
   invalidate_query t;
-  t.slash_values <- [], [];
+  t.slash_values <- `Idle;
   incr t.session
 
 let ac_keys = Keymap_data.chord ()
@@ -1199,7 +1201,9 @@ let wrapped_page_results ac items =
   { ac with items; chosen = Option.value chosen ~default:0; previous_results = None }
 
 let slash_results t query =
-  let statuses, priorities = t.slash_values in
+  let statuses, priorities = match t.slash_values with
+    | `Ready choices -> choices
+    | `Idle | `Loading -> [], [] in
   filter_slash_result query (slash_items ~statuses ~priorities ~has_heading:(editing_has_heading ()))
 
 let update_slash t ac query =
@@ -1209,15 +1213,21 @@ let update_slash t ac query =
 
 let load_slash_values t =
   let graph = repo () and session = !(t.session) in
-  ignore (let* values = Js.Promise.all [|
+  let current () = session = !(t.session) && graph = repo () in
+  t.slash_values <- `Loading;
+  ignore ((let* values = Js.Promise.all [|
     Properties_data.closed_values (Wire.Keyword "logseq.property/status");
     Properties_data.closed_values (Wire.Keyword "logseq.property/priority") |] in
     (match (get t).ac with
-     | Some current when session = !(t.session) && graph = repo () && current.kind = Slash ->
-         t.slash_values <- Wire.elems values.(0), Wire.elems values.(1);
-         update_slash t current current.query
+     | Some ac when current () && ac.kind = Slash ->
+         t.slash_values <- `Ready (Wire.elems values.(0), Wire.elems values.(1));
+         update_slash t ac ac.query
      | _ -> ());
     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+         if current () then t.slash_values <- `Idle;
+         Ui_services.log_error ("Slash choices failed to load", error);
+         Js.Promise.resolve ()))
 
 let refresh_items t ac =
   match ac.kind with
@@ -1321,37 +1331,48 @@ let run_node_search t ac =
             Js.Promise.resolve ()))
 ;;
 
-let load_page_titles t =
+(* Reuse the exact-title index only while the renderer still trusts page names. *)
+let load_page_titles t ~first =
   let session = !(t.session) and graph = repo () in
-  ignore
-    ((let* exact =
-       Runtime.invoke2 "thread-api/q" (Wire.String graph)
-         (Wire.Array
-            [ Wire.String
-                "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
-     in
-     if session = !(t.session) && graph = repo () then (
-     Hashtbl.reset t.page_exact_titles;
-     List.iter (fun row ->
-       match Wire.elems row with
-       | [ Wire.String title ] -> Hashtbl.replace t.page_exact_titles (exact_title_key title) ()
-       | _ -> ()) (Wire.elems exact);
-     (match (get t).ac with
-      | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
-          (* The title index only affects whether creation is offered.
-             Its arrival must not restart or replace the node search. *)
-          let normalized = exact_title_key (String.trim query) in
-          if not (wrapped_page ac) &&
-             Hashtbl.mem t.page_exact_titles normalized then
-            let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
-            set_ac t (Some { ac with items = renumber items; chosen = 0 })
-      | Some ({ kind = Page_ref | Tag_search; _ } as ac) ->
-          set_ac t (Some (refresh_items t ac))
-      | _ -> ()));
-     Js.Promise.resolve ())
-     |> Js.Promise.catch (fun e ->
-            Ui_services.log_error ("popups titles failed", e);
-            Js.Promise.resolve ()))
+  let generation = !Render_inline.name_generation in
+  let pending = `Loading (session, generation) in
+  let ready = `Ready (generation, (Runtime.model ()).Model.context_revision) in
+  match t.page_titles_state with
+  | `Ready _ when not first -> ()
+  | state when state = ready || state = pending -> ()
+  | _ ->
+    t.page_titles_state <- pending;
+    Hashtbl.reset t.page_exact_titles;
+    ignore
+      ((let* exact =
+         Runtime.invoke2 "thread-api/q" (Wire.String graph)
+           (Wire.Array
+              [ Wire.String
+                  "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
+       in
+       if session = !(t.session) && graph = repo () && t.page_titles_state = pending then (
+         t.page_titles_state <- ready;
+         List.iter (fun row ->
+           match Wire.elems row with
+           | [ Wire.String title ] -> Hashtbl.replace t.page_exact_titles (exact_title_key title) ()
+           | _ -> ()) (Wire.elems exact);
+         (match (get t).ac with
+          | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
+              (* The title index only affects whether creation is offered.
+                 Its arrival must not restart or replace the node search. *)
+              let normalized = exact_title_key (String.trim query) in
+              if not (wrapped_page ac) &&
+                 Hashtbl.mem t.page_exact_titles normalized then
+                let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
+                set_ac t (Some { ac with items = renumber items; chosen = 0 })
+          | Some ({ kind = Page_ref | Tag_search; _ } as ac) ->
+              set_ac t (Some (refresh_items t ac))
+          | _ -> ()));
+       Js.Promise.resolve ())
+       |> Js.Promise.catch (fun e ->
+              if t.page_titles_state = pending then t.page_titles_state <- `Idle;
+              Ui_services.log_error ("popups titles failed", e);
+              Js.Promise.resolve ()))
 ;;
 
 (* cljs get-matched-classes: all classes except the root tag (plus the
@@ -1577,9 +1598,15 @@ let ac_update t ac q =
           let items = emoji_items (List.map fst entries) in
           set_ac t (Some { current with items; previous_results = None })
       | _ -> ())
-  end else if ac.kind = Slash then update_slash t ac q
+  end else if ac.kind = Slash then begin
+    if t.slash_values = `Idle then load_slash_values t;
+    update_slash t ac q
+  end
   else if (ac.kind = Page_ref || ac.kind = Embed_ref) && String.trim q <> "" then begin
     let previous_results = Some (displayed_results ac) in
+    (* Empty queries only list dates. Drop expired names before deciding
+       whether to offer creation, even when search finishes first. *)
+    if ac.kind = Page_ref then load_page_titles t ~first:(String.trim ac.query = "");
     let next = refresh_items t { ac with query = q; chosen = 0; previous_results } in
     set_ac t (Some next);
     (* Coalesce continued typing, as in page-search-aux. Invalidate old
@@ -1607,6 +1634,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   let graph = repo () in
   if !(t.cache_repo) <> Some graph then (
     t.cache_repo := Some graph;
+    t.page_titles_state <- `Idle;
     Hashtbl.reset t.page_exact_titles;
     t.tag_titles := [];
     t.tag_page_class := [];
@@ -1654,14 +1682,13 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
                    Edit_model.select updated ~anchor:close_pos ~focus:close_pos)
      | None -> ());
   (match kind with
-   | Page_ref -> load_page_titles t
    | Tag_search -> load_tag_titles t
    | Template_search -> t.templates := []
-   | Embed_ref | Slash | Emoji_search -> ());
+   | Page_ref | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
-  if kind = Slash then load_slash_values t;
+  if kind = Slash && query = "" then load_slash_values t;
   if kind = Template_search then load_templates t;
   position_ac t ac
   end

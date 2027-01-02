@@ -97,6 +97,7 @@ val prime_pull_meta : name:string -> uuid:string -> entity:Wire.t -> unit
 val prime_pull_caches : generation:int -> string -> Wire.t -> unit
 val ref_meta_for_edit :
   string -> string -> (string * bool * bool) option Js.Promise.t
+val queue_workspace_title : string -> string -> (bool -> unit) -> unit
 val uuid_meta_state :
   Lui_ui.ui_context ->
   string ->

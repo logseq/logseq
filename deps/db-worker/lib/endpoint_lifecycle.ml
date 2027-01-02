@@ -712,6 +712,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
    The OPFS pool pause/drop applies only on the pooled runtime. *)
 let close_db_aux repo =
   Outliner_tree.clear_page_tree_cache ();
+  Db_view.clear_unlinked_mentions_cache ();
   let opening_resolver =
     match Hashtbl.find_opt open_states repo with
     | Some (Opening (_, resolver)) -> Some resolver

@@ -137,7 +137,8 @@ type t = {
   cm_epoch : int ref;
   cm_space_epoch : int option ref;
   cache_repo : string option ref;
-  mutable slash_values : Wire.t list * Wire.t list;
+  mutable slash_values : [ `Idle | `Loading | `Ready of (Wire.t list * Wire.t list) ];
+  mutable page_titles_state : [ `Idle | `Loading of int * int | `Ready of int * int ];
   page_exact_titles : (string, unit) Hashtbl.t;
   tag_titles : tag_choice list ref;
   tag_page_class : tag_choice list ref;

@@ -1373,6 +1373,14 @@ let custom_query_watch_dependencies (query_forms : query_form list)
   let rules_found = Db_query_dsl.find_rules_in_where where built_in_names in
   let opaque_rules = List.filter (fun r -> r <> "task") rules_found in
   let forms = List.concat_map tree_seq_forms [ QueryFormVector query_forms; QueryFormVector rules_forms ] in
+  (* An input or another clause can supply the attribute in [?e ?a value].
+     A function binding such as [(f ?x) ?y] has no attribute position. *)
+  let variable_attr =
+    List.exists (function
+      | QueryFormVector (QueryFormList _ :: _) -> false
+      | QueryFormVector (_ :: QueryFormSymbol attr :: _) -> String.starts_with ~prefix:"?" attr
+      | _ -> false) (List.concat_map tree_seq_forms (where @ rules_forms))
+  in
   let task_vars =
     List.filter_map
       (fun f ->
@@ -1432,7 +1440,7 @@ let custom_query_watch_dependencies (query_forms : query_form list)
       (regular_clause_attrs
        @ List.filter (fun a -> not (List.mem a clause_attrs)) all_attrs)
   in
-  (attrs, task_attrs, List.mem "task" rules_found, opaque_rules <> [])
+  (attrs, task_attrs, List.mem "task" rules_found, variable_attr || opaque_rules <> [])
 
 (* query-dsl/query-watch-dependencies *)
 let query_result_watch_attrs =
