@@ -305,6 +305,10 @@ let serve t call request operation payload =
           let bound = Option.fold ~none:true ~some:(native_has_callback t.handle) in
           if bound (surface_instance_slot descriptor) && bound (surface_pane_dispatcher descriptor)
           then result else Error Invalid_request
+      | Ok (Show_context_menu menu) as result ->
+          let bound = Option.fold ~none:true ~some:(native_has_callback t.handle) in
+          if native_has_callback t.handle menu.menu_on_select && bound menu.menu_on_dismiss
+          then result else Error Invalid_request
       | result -> result
   in
   let task = match decoded with

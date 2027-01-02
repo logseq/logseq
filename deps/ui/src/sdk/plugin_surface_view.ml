@@ -219,16 +219,18 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; on_press; on_context_menu; children } ->
       chr 'M'; opt str layout; chr ','; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
       opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
       opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
+      chr (if Option.is_some on_press then '1' else '0');
+      chr (if Option.is_some on_context_menu then '1' else '0'); chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; on_press; on_context_menu; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
@@ -236,6 +238,8 @@ let rec fingerprint node buffer =
       opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
       opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
       str (if flex_wrap then "1" else "0"); chr ',';
+      chr (if Option.is_some on_press then '1' else '0');
+      chr (if Option.is_some on_context_menu then '1' else '0'); chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -657,6 +661,17 @@ let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down
     (box ?key ~grow:1. ~min_width:0 ~min_height:0 ~container_relative_frame:`both ?background
        ~style_class:"plugin-canvas" ~pointer_capture:true ~data_attrs
        ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children)
+
+let context_menu_args (detail : Lui_protocol.pointer_detail) =
+  let open Lui_protocol in
+  Json.Object
+    [ "x", Json.Number detail.x
+    ; "y", Json.Number detail.y
+    ; "button", Json.Number (float_of_int detail.button)
+    ; "ctrl", Json.Bool (detail.modifiers land 1 <> 0)
+    ; "shift", Json.Bool (detail.modifiers land 2 <> 0)
+    ; "meta", Json.Bool (detail.modifiers land 4 <> 0)
+    ; "alt", Json.Bool (detail.modifiers land 16 <> 0) ]
 
 let canvas_pointer_args phase previous x y detail =
   let open Lui_protocol in
@@ -1362,22 +1377,54 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; on_press; on_context_menu; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      let on_press_handler =
+        Option.map (fun _ () ->
+          fire (function Column column -> column.on_press | _ -> None) Json.Null)
+          on_press
+      in
+      let on_context_menu_handler =
+        Option.map (fun _ detail ->
+          fire (function Column column -> column.on_context_menu | _ -> None)
+            (context_menu_args detail))
+          on_context_menu
+      in
+      let extra_props =
+        viewport_size_props width_viewport height_viewport
+        @ (if Option.is_some on_press then [ Ui_components.Prop.cursor `pointer ] else [])
+      in
       with_panel_shadow shadow
-        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+        (Ui_components.with_props extra_props
            (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
               (render_children children)))
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; on_press; on_context_menu; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      let on_press_handler =
+        Option.map (fun _ () ->
+          fire (function Row row -> row.on_press | _ -> None) Json.Null)
+          on_press
+      in
+      let on_context_menu_handler =
+        Option.map (fun _ detail ->
+          fire (function Row row -> row.on_context_menu | _ -> None)
+            (context_menu_args detail))
+          on_context_menu
+      in
+      let extra_props =
+        viewport_size_props width_viewport height_viewport
+        @ (if Option.is_some on_press then [ Ui_components.Prop.cursor `pointer ] else [])
+      in
       with_panel_shadow shadow
-        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+        (Ui_components.with_props extra_props
            (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
               ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+              ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
               (render_children children)))
   | Grid { columns; gap; padding; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
@@ -1730,20 +1777,46 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; on_press; on_context_menu; children } ->
+        let on_press_handler =
+          Option.map (fun slot () -> dispatch ~slot ~args:Json.Null) on_press
+        in
+        let on_context_menu_handler =
+          Option.map (fun slot detail ->
+            dispatch ~slot ~args:(context_menu_args detail))
+            on_context_menu
+        in
+        let extra_props =
+          viewport_size_props width_viewport height_viewport
+          @ (if Option.is_some on_press then [ Ui_components.Prop.cursor `pointer ] else [])
+        in
         with_panel_shadow shadow
-          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+          (Ui_components.with_props extra_props
              (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
                 ?width ?max_width ?height ?shrink
+                ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
                 (List.map static (Array.to_list children))))
-    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; on_press; on_context_menu; children } ->
+        let on_press_handler =
+          Option.map (fun slot () -> dispatch ~slot ~args:Json.Null) on_press
+        in
+        let on_context_menu_handler =
+          Option.map (fun slot detail ->
+            dispatch ~slot ~args:(context_menu_args detail))
+            on_context_menu
+        in
+        let extra_props =
+          viewport_size_props width_viewport height_viewport
+          @ (if Option.is_some on_press then [ Ui_components.Prop.cursor `pointer ] else [])
+        in
         with_panel_shadow shadow
-          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+          (Ui_components.with_props extra_props
              (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
                 ?width ?max_width ?height ?shrink
                 ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+                ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
                 (List.map static (Array.to_list children))))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))

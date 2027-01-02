@@ -165,7 +165,7 @@ let sidebar ~key =
   Ui_components.with_props [Ui_components.Prop.overflow `hidden]
     (embedded Plugin_protocol.Sidebar_surface ~leaf:None ~key ~unavailable:(fun () -> Logseq_el.nothing))
 
-let overlay ctx =
+let popup_overlay ctx =
   let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
   keyed
     ~source:(reactive
@@ -326,3 +326,54 @@ let overlay ctx =
           Ui_components.with_props
             [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
             frame))
+
+let context_menu_view (menu : Plugin_host.active_context_menu) =
+  let epoch = menu.menu_epoch in
+  let request = menu.menu_request in
+  let entries =
+    List.mapi
+      (fun index item ->
+        let key = "pcm-item-" ^ string_of_int index in
+        match item with
+        | Plugin_protocol.Context_menu_separator ->
+            dropdown_menu_divider ~key []
+        | Plugin_protocol.Context_menu_action action ->
+            let variant =
+              match action.tone with
+              | Plugin_protocol.Context_menu_destructive -> Some `destructive
+              | Plugin_protocol.Context_menu_default -> None
+            in
+            Ui_components.dropdown_menu_item ~key ~text:action.label
+              ?icon:(Option.map Icons.name_ref action.icon)
+              ?shortcut_hint:action.shortcut
+              ?variant
+              ~disabled:action.disabled
+              ~on_press:(fun () ->
+                if not action.disabled then
+                  Plugin_host.select_context_menu ~epoch ~id:action.id)
+              [])
+      request.Plugin_protocol.menu_items
+  in
+  dropdown_menu_view
+    (Ui_components.dropdown_menu
+       ~key:("plugin-cm-" ^ string_of_int epoch)
+       ~target:(Menu_at (request.menu_x, request.menu_y))
+       ~min_width:180
+       ~accessibility_identifier:"plugin-context-menu"
+       ~on_dismiss:(fun () -> Plugin_host.dismiss_context_menu ~epoch)
+       entries)
+
+let context_menu_overlay ctx =
+  Ui_services.nav_subscribe_change ~scope:ctx.Lui_ui.ui_scope (fun () ->
+    Plugin_host.dismiss_context_menu_without_focus ());
+  let menu_s = Plugin_host.context_menu_value ctx.Lui_ui.ui_scheduler in
+  keyed
+    ~source:(reactive (fun active -> Option.to_list active) menu_s)
+    ~key:(fun (menu : Plugin_host.active_context_menu) -> menu.menu_epoch)
+    ~cmp:Int.compare
+    ~mount:(fun entry -> context_menu_view (Signal.get entry))
+
+let overlay ctx =
+  Logseq_el.fragment
+    [ popup_overlay ctx
+    ; context_menu_overlay ctx ]

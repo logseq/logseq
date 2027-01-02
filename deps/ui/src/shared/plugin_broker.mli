@@ -110,6 +110,7 @@ val surface_change_hook : (unit -> unit) ref
 val bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref
 val surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref
 val surface_anchor_hook : (Plugin_protocol.plugin_id -> string -> Plugin_protocol.popup_anchor option -> unit) ref
+val context_menu_hook : (Plugin_protocol.plugin_id -> Plugin_protocol.context_menu_request -> (unit, Plugin_protocol.error) result) ref
 val macro_change_hook : (unit -> unit) ref
 val surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref

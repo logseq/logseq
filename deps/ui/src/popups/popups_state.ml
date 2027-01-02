@@ -410,6 +410,7 @@ let cm_editing_return = ref None
 
 let prepare_context_menu () =
   Properties_state.close_transient_view_overlays ();
+  Plugin_host.dismiss_context_menu_without_focus ();
   cm_editing_return := Editor_state.editing ();
   cm_focus_return :=
     (if Ui_services.env_native_block_controls ()
@@ -481,6 +482,14 @@ let close_cm t =
   cm_editing_return := None;
   t.cm_space_epoch := None;
   set_cm t None
+
+let () =
+  Plugin_host.install_context_menu_hooks
+    ~prepare:(fun () ->
+      Option.iter (fun t ->
+        if Option.is_some (get t).cm then close_cm t) !active;
+      prepare_context_menu ())
+    ~restore_focus:restore_cm_focus
 let next_cm_epoch t =
   incr t.cm_epoch;
   !(t.cm_epoch)

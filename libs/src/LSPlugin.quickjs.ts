@@ -337,6 +337,7 @@ export interface QuickjsHost {
   networkCancelStream(streamId: number): Promise<Data>
   writeClipboardText(text: string): Promise<void>
   showToast(message: string, severity: string): Promise<Data>
+  showContextMenu(descriptor: Data): Promise<void>
 }
 
 export interface SettingSchemaEntry {
@@ -406,6 +407,33 @@ export interface UiPointerEvent {
   readonly ctrl: boolean
   readonly alt: boolean
   readonly meta: boolean
+}
+export interface UiContextMenuEvent {
+  readonly x: number
+  readonly y: number
+  readonly button: number
+  readonly ctrl: boolean
+  readonly shift: boolean
+  readonly meta: boolean
+  readonly alt: boolean
+}
+export type ContextMenuTone = 'default' | 'destructive'
+export type ContextMenuItem =
+  | {
+      readonly id: string
+      readonly label: string
+      readonly icon?: string
+      readonly shortcut?: string
+      readonly tone?: ContextMenuTone
+      readonly disabled?: boolean
+    }
+  | { readonly type: 'separator' }
+export interface ShowContextMenuOptions {
+  readonly x: number
+  readonly y: number
+  readonly items: readonly ContextMenuItem[]
+  readonly onSelect: (id: string) => unknown
+  readonly onDismiss?: () => unknown
 }
 export interface UiWheelEvent {
   /* canvas-world coordinates, matching UiPointerEvent x/y; deltas are
@@ -479,6 +507,8 @@ export type StackProps = {
   widthViewport?: ReactiveValue<number>
   heightViewport?: ReactiveValue<number>
   shrink?: ReactiveValue<number>
+  onPress?: () => unknown
+  onContextMenu?: (event: UiContextMenuEvent) => unknown
   children?: UiTree[]
 }
 export type RowProps = StackProps & { flexWrap?: ReactiveValue<boolean> }
@@ -1403,7 +1433,7 @@ function frozenNode(kind: string, props: UiProps): UiTree {
 
 const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
   'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
-  'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
+  'height', 'widthViewport', 'heightViewport', 'shrink', 'onPress', 'onContextMenu', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
 const columnKeys = [...stackKeys, 'layout']
 
@@ -1412,6 +1442,10 @@ function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: Ui
   checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
   if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
+  if (props.onPress !== undefined && typeof props.onPress !== 'function')
+    throw new TypeError(kind + '.onPress must be a function')
+  if (props.onContextMenu !== undefined && typeof props.onContextMenu !== 'function')
+    throw new TypeError(kind + '.onContextMenu must be a function')
   for (const key of ['width', 'maxWidth', 'height'] as const) {
     const value = props[key]
     if (value === undefined || (typeof value === 'object' && stateRefs.has(value))) continue
@@ -3102,6 +3136,137 @@ export const logseq = surface({
       const value = await call((host) => host.showToast(message, severity))
       const copy = data(value) as Record<string, unknown>
       return typeof copy.key === 'string' ? copy.key : ''
+    },
+    /* Open a transient host-owned context menu at viewport coordinates (x, y).
+       Resolves immediately once opened; selection and dismissal arrive as fresh
+       event invocations and automatically release the single one-shot callback slot. */
+    async showContextMenu(options: ShowContextMenuOptions): Promise<void> {
+      if (!options || typeof options !== 'object' || Array.isArray(options))
+        failure('Invalid_request')
+      const proto = Object.getPrototypeOf(options)
+      if (proto !== Object.prototype && proto !== null) failure('Invalid_request')
+      const descriptors = Object.getOwnPropertyDescriptors(options)
+      if (Reflect.ownKeys(descriptors).some((key) => typeof key !== 'string'))
+        failure('Invalid_request')
+      for (const key of Object.keys(descriptors)) {
+        const descriptor = descriptors[key]
+        if (!('value' in descriptor)) failure('Invalid_request')
+        if (descriptor.value === undefined) continue
+        if (!['x', 'y', 'items', 'onSelect', 'onDismiss'].includes(key))
+          failure('Invalid_request')
+      }
+      const { x, y, items, onSelect, onDismiss } = options
+      if (
+        typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 32768 ||
+        typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y > 32768 ||
+        typeof onSelect !== 'function' ||
+        (onDismiss !== undefined && typeof onDismiss !== 'function')
+      )
+        failure('Invalid_request')
+      const rawItems = data(items)
+      if (!Array.isArray(rawItems) || rawItems.length === 0) failure('Invalid_request')
+      if (rawItems.length > 64) failure('Resource_limit')
+      const seen = new Set<string>()
+      let hasAction = false
+      const wireItems: Data[] = []
+      const controlChars = /[\u0000-\u001f\u007f]/
+      for (const entry of rawItems) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+          failure('Invalid_request')
+        const item = entry as Record<string, Data>
+        const keys = Object.keys(item)
+        if ('type' in item) {
+          if (item.type !== 'separator' || keys.length !== 1) failure('Invalid_request')
+          wireItems.push({ type: 'separator' })
+          continue
+        }
+        for (const key of keys) {
+          if (!['id', 'label', 'icon', 'shortcut', 'tone', 'disabled'].includes(key))
+            failure('Invalid_request')
+        }
+        if (
+          typeof item.id !== 'string' || !item.id || bytes(item.id) > 256 ||
+          controlChars.test(item.id) || seen.has(item.id) ||
+          typeof item.label !== 'string' || !item.label || bytes(item.label) > 256 ||
+          controlChars.test(item.label)
+        )
+          failure('Invalid_request')
+        const wire: Record<string, Data> = { id: item.id, label: item.label }
+        if ('icon' in item) {
+          if (typeof item.icon !== 'string' || !/^[a-z0-9-]{1,48}$/.test(item.icon))
+            failure('Invalid_request')
+          wire.icon = item.icon
+        }
+        if ('shortcut' in item) {
+          if (
+            typeof item.shortcut !== 'string' || !item.shortcut ||
+            bytes(item.shortcut) > 32 || controlChars.test(item.shortcut)
+          )
+            failure('Invalid_request')
+          wire.shortcut = item.shortcut
+        }
+        if ('tone' in item) {
+          if (item.tone !== 'default' && item.tone !== 'destructive')
+            failure('Invalid_request')
+          wire.tone = item.tone
+        }
+        if ('disabled' in item) {
+          if (typeof item.disabled !== 'boolean') failure('Invalid_request')
+          wire.disabled = item.disabled
+        }
+        seen.add(item.id)
+        hasAction = true
+        wireItems.push(wire)
+      }
+      if (!hasAction) failure('Invalid_request')
+
+      let settled = false
+      let slotRef: number | null = null
+      const release = async (): Promise<void> => {
+        if (slotRef !== null) {
+          const slot = slotRef
+          slotRef = null
+          try {
+            await call((host) => host.releaseCallbacks([slot]))
+          } catch (error) {
+            diagnostic('warn', [
+              'released context menu callback slot not returned to the host',
+              error instanceof Error ? error : String(error),
+            ])
+          }
+        }
+      }
+      const slot = await allocateUiCallback(async (event) => {
+        if (settled) return
+        settled = true
+        await release()
+        if (
+          event &&
+          typeof event === 'object' &&
+          !Array.isArray(event) &&
+          typeof (event as Record<string, unknown>).id === 'string'
+        ) {
+          await onSelect((event as Record<string, unknown>).id as string)
+        } else {
+          await onDismiss?.()
+        }
+      })
+      slotRef = slot
+      try {
+        await call((host) =>
+          host.showContextMenu({
+            x,
+            y,
+            items: wireItems,
+            onSelect: slot,
+            onDismiss: slot,
+          })
+        )
+      } catch (error) {
+        settled = true
+        await release()
+        throw error
+      }
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)

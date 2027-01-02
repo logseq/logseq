@@ -158,6 +158,34 @@ let close_popup () =
        | Some _ -> Runtime.signal_set cell None; bump ()
        | None -> ())
 
+type active_context_menu = {
+  menu_epoch : int;
+  menu_plugin_id : string;
+  menu_request : Plugin_protocol.context_menu_request;
+}
+
+module Context_menu = State_cell.Make (struct
+  type t = active_context_menu option
+  let name = "plugin context menu"
+end)
+
+let active_context_menu_ref : active_context_menu option ref = ref None
+let context_menu_epoch = ref 0
+let prepare_context_menu_hook : (unit -> unit) ref = ref (fun () -> ())
+let restore_context_menu_focus_hook : (unit -> unit) ref = ref (fun () -> ())
+
+let install_context_menu_hooks ~prepare ~restore_focus =
+  prepare_context_menu_hook := prepare;
+  restore_context_menu_focus_hook := restore_focus
+
+let context_menu_value owner =
+  Signal.value (Context_menu.get_or_init owner !active_context_menu_ref)
+
+let set_context_menu next =
+  active_context_menu_ref := next;
+  Option.iter (fun cell -> Runtime.signal_set cell next) !(Context_menu.st);
+  bump ()
+
 
 let default_threading_config : Plugin_protocol.bullet_threading_config =
   { threading_enabled = false; threading_width = None; threading_color = None }
@@ -461,7 +489,12 @@ let retire_command_plugin shutdown plugin =
       Option.iter (fun cell ->
         match Runtime.signal_get cell with
         | Some (open_id, _, _) when open_id = plugin.id -> Runtime.signal_set cell None
-        | _ -> ()) !(Popup_visible.st)
+        | _ -> ()) !(Popup_visible.st);
+      (match !active_context_menu_ref with
+       | Some menu when menu.menu_plugin_id = plugin.id ->
+           set_context_menu None;
+           !restore_context_menu_focus_hook ()
+       | Some _ | None -> ())
   | Some _ | None -> ());
   bump ()
 
@@ -523,6 +556,8 @@ let json_bool_field event key =
   | None -> false
 
 let popup_keydown event =
+  if Option.is_some !active_context_menu_ref then ()
+  else
   match !(Popup_visible.st) with
   | None -> ()
   | Some cell -> (
@@ -1227,3 +1262,51 @@ let () =
     let id = Plugin_protocol.plugin_id_value plugin in
     let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
     ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))
+
+let dispatch_context_menu_event ~id ~slot ~args =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> ()
+  | Ok pid ->
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore (invoke_surface_event ~writes ~id ~slot ~args services reads)
+
+let dismiss_context_menu_without_focus () =
+  match !active_context_menu_ref with
+  | Some menu ->
+      set_context_menu None;
+      Option.iter (fun slot ->
+        dispatch_context_menu_event ~id:menu.menu_plugin_id ~slot ~args:Json.Null)
+        menu.menu_request.Plugin_protocol.menu_on_dismiss
+  | None -> ()
+
+let select_context_menu ~epoch ~id =
+  match !active_context_menu_ref with
+  | Some menu when menu.menu_epoch = epoch ->
+      set_context_menu None;
+      !restore_context_menu_focus_hook ();
+      dispatch_context_menu_event ~id:menu.menu_plugin_id
+        ~slot:menu.menu_request.Plugin_protocol.menu_on_select
+        ~args:(Json.Object [ "id", Json.String id ])
+  | Some _ | None -> ()
+
+let dismiss_context_menu ~epoch =
+  match !active_context_menu_ref with
+  | Some menu when menu.menu_epoch = epoch ->
+      set_context_menu None;
+      !restore_context_menu_focus_hook ();
+      Option.iter (fun slot ->
+        dispatch_context_menu_event ~id:menu.menu_plugin_id ~slot ~args:Json.Null)
+        menu.menu_request.Plugin_protocol.menu_on_dismiss
+  | Some _ | None -> ()
+
+let () =
+  Plugin_broker.context_menu_hook := (fun plugin request ->
+    !prepare_context_menu_hook ();
+    dismiss_context_menu_without_focus ();
+    incr context_menu_epoch;
+    set_context_menu
+      (Some
+         { menu_epoch = !context_menu_epoch
+         ; menu_plugin_id = Plugin_protocol.plugin_id_value plugin
+         ; menu_request = request });
+    Ok ())

@@ -83,7 +83,7 @@ group('Workspace', 'registerLayout', ui, 'activation', 'Replace layout policy', 
 group('Workspace', 'registerTabBadge', ui, 'activation', 'Supply a tab badge', { limit: '5 ms per synchronous callback', example: 'workspace-controls' })
 group('Flashcards', 'registerAnswerFooter', ui, 'activation', 'Arrange host-owned rating controls', { limit: '5 ms per synchronous callback', example: 'workspace-controls' })
 group('Flashcards', 'addReviewWidget', ui, 'activation', 'Add content after a review card')
-group('UI', 'writeClipboardText showMsg setTree setPopupVisible setPopupAnchor exportSurfacePng exportSurfaceSvg', ui, 'invocation', 'Update or export native UI')
+group('UI', 'writeClipboardText showMsg showContextMenu setTree setPopupVisible setPopupAnchor exportSurfacePng exportSurfaceSvg', ui, 'invocation', 'Update or export native UI')
 group('UI', 'onKey', [], 'package', 'Receive keyboard events')
 group('UI', 'registerLayout', ui, 'activation', 'Place measured children of a plugin column')
 group('UI', 'pane', ui, 'activation', 'Add a shared pane', { example: 'counter', limit: '1024 actions' })

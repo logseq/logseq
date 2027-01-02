@@ -171,6 +171,8 @@ type node =
       width_viewport : float option;
       height_viewport : float option;
       shrink : float option;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
       children : node array;
     }
   | Row of {
@@ -192,6 +194,8 @@ type node =
       height_viewport : float option;
       shrink : float option;
       flex_wrap : bool;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
@@ -918,11 +922,13 @@ and decode_kind budget depth kind obj =
       let allowed =
         [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
           "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
-          "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink"; "children" ]
+          "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink";
+          "onPress"; "onContextMenu"; "children" ]
         @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
       in
       finish allowed
-        (let optional_bounded_int key maximum =
+        (let ( let* ) = Result.bind in
+         let optional_bounded_int key maximum =
            match List.assoc_opt key obj with
            | None -> Ok None
            | Some (Json.Number value)
@@ -952,6 +958,8 @@ and decode_kind budget depth kind obj =
          let flex_wrap_result =
            if kind = "row" then get_bool "flexWrap" false obj else Ok false
          in
+         let* on_press = get_callback "onPress" obj in
+         let* on_context_menu = get_callback "onContextMenu" obj in
          match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
                bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result,
                optional_bounded_int "paddingHorizontal" 512, optional_bounded_int "paddingVertical" 512,
@@ -998,11 +1006,11 @@ and decode_kind budget depth kind obj =
                            | _ -> Error (Invalid_field "layout") in
                          Result.map (fun layout -> Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
                                       border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                      width_viewport; height_viewport; shrink; children }) layout
+                                      width_viewport; height_viewport; shrink; on_press; on_context_menu; children }) layout
                        else
                          Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
                                    border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                   width_viewport; height_viewport; shrink; flex_wrap; children }))))
+                                   width_viewport; height_viewport; shrink; flex_wrap; on_press; on_context_menu; children }))))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -1238,8 +1246,14 @@ let rec callbacks node =
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
-  | Column column -> List.concat_map callbacks (Array.to_list column.children)
-  | Row row -> List.concat_map callbacks (Array.to_list row.children)
+  | Column column ->
+      option_callbacks column.on_press
+      @ option_callbacks column.on_context_menu
+      @ List.concat_map callbacks (Array.to_list column.children)
+  | Row row ->
+      option_callbacks row.on_press
+      @ option_callbacks row.on_context_menu
+      @ List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
   | Overlay overlay -> List.concat_map callbacks (Array.to_list overlay.children)
   | Aligned aligned -> callbacks aligned.child

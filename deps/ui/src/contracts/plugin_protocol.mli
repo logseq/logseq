@@ -93,6 +93,26 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
+type context_menu_tone =
+  | Context_menu_default
+  | Context_menu_destructive
+type context_menu_item =
+  | Context_menu_action of {
+      id : string;
+      label : string;
+      icon : string option;
+      shortcut : string option;
+      tone : context_menu_tone;
+      disabled : bool;
+    }
+  | Context_menu_separator
+type context_menu_request = {
+  menu_x : float;
+  menu_y : float;
+  menu_items : context_menu_item list;
+  menu_on_select : int;
+  menu_on_dismiss : int option;
+}
 type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 type navigation_target =
   | Navigate_page of identity
@@ -168,6 +188,7 @@ type request =
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
+  | Show_context_menu of context_menu_request
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -206,6 +227,7 @@ type reply =
   | Asset_deleted
   | Network_response of network_response
   | Network_stream_started of int
+  | Context_menu_shown
 type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
 type error =
   | Invalid_request
@@ -223,6 +245,7 @@ val max_depth : int
 val max_calls : int
 val max_activation_calls : int
 val max_callback_slots : int
+val max_context_menu_items : int
 
 type host_method = {
   host_method_name : string;

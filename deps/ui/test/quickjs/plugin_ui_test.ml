@@ -418,4 +418,31 @@ let () =
                  ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
    | Error error ->
        failwith ("drag callbacks enumerated: " ^ Plugin_ui.error_name error));
+  check_decode "column with onPress and onContextMenu"
+    (obj ["type", str "column"; "onPress", cb 31.; "onContextMenu", cb 32.;
+       "children", Json.Array [| obj ["type", str "text"; "content", str "card"] |]]) true;
+  check_decode "row with onPress and onContextMenu"
+    (obj ["type", str "row"; "onPress", cb 33.; "onContextMenu", cb 34.;
+       "children", Json.Array [| obj ["type", str "text"; "content", str "item"] |]]) true;
+  check_decode "column rejects malformed onPress"
+    (obj ["type", str "column"; "onPress", str "hack"; "children", Json.Array [||]]) false;
+  check_decode "column rejects zero-slot onContextMenu"
+    (obj ["type", str "column"; "onContextMenu", cb 0.; "children", Json.Array [||]]) false;
+  check_decode "row rejects malformed onContextMenu"
+    (obj ["type", str "row"; "onContextMenu", num 5.; "children", Json.Array [||]]) false;
+  (match Plugin_ui.decode
+     (obj ["type", str "column"; "onPress", cb 41.; "onContextMenu", cb 42.;
+        "children", Json.Array [|
+          obj ["type", str "row"; "onPress", cb 43.; "onContextMenu", cb 44.;
+            "children", Json.Array [|
+              obj ["type", str "button"; "label", str "go"; "onPress", cb 45.]
+            |]]
+        |]]) with
+   | Ok tree when Plugin_ui.callbacks tree = [41; 42; 43; 44; 45] ->
+       incr pass_count; Printf.printf "PASS container callbacks enumerated\n%!"
+   | Ok tree ->
+       failwith ("container callbacks enumerated: unexpected slots "
+                 ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
+   | Error error ->
+       failwith ("container callbacks enumerated: " ^ Plugin_ui.error_name error));
   Printf.printf "plugin ui contract ok (%d cases)\n%!" !pass_count
