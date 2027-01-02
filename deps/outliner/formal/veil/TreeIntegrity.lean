@@ -132,6 +132,6 @@ safety [no_self_parent] B ∈ live → B ≠ root → parentOf B ≠ B
 set_option veil.violationIsError false in
 #model_check interpreted { blk := Fin 6 } { root := 0, guarded := false } (sequential := true)
 
-#model_check interpreted { blk := Fin 6 } { root := 0, guarded := true } (sequential := true)
+#model_check interpreted { blk := Fin 6 } { root := 0, guarded := true }
 
 end TreeIntegrity
