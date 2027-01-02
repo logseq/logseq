@@ -29,7 +29,7 @@ let approved_policy owner grant =
     if Json.get "sha256" policy = Some (Json.String hash) then Some policy else None
   with Sys_error _ | Invalid_argument _ | Failure _ | Yojson.Json_error _ -> None
 
-let authorize policy grant target =
+let authorize ?(terminal = false) policy grant target =
   let ( let* ) = Option.bind in
   match target with
   | Socket url when valid_socket_url url && List.mem url grant.sockets ->
@@ -40,7 +40,7 @@ let authorize policy grant target =
       let* commands = Json.get "commands" policy in
       let* rule = Json.get name commands in
       let* path = Option.bind (Json.get "path" rule) Json.as_string in
-      let* templates = Option.bind (Json.get "args" rule) Json.as_array in
+      let* templates = Option.bind (Json.get (if terminal then "terminalArgs" else "args") rule) Json.as_array in
       let* stdout_tail = match Json.get "stdoutTailBytes" rule with
         | None -> Some None
         | Some (Json.Number n) when n >= 1. && n <= 24576. && Float.is_integer n -> Some (Some (int_of_float n))
@@ -136,6 +136,21 @@ let cancel_plugin owner =
   |> List.iter (fun request -> if request.owner = owner then request.cancel ());
   Plugin_channel.cancel_plugin owner
 
+let terminal_provider = ref (fun _ (_ : string array) -> Error Unsupported)
+
+let terminal_open owner grant name args =
+  let approved = Option.bind (approved_policy owner grant) (fun policy ->
+    authorize ~terminal:true policy grant (Command (name, args))) in
+  match approved with
+  | Some (Plugin_channel.Process { path; args; _ }) ->
+      (* On Unix, forkpty can return a handle before the child calls exec. *)
+      (try
+         Unix.access path [Unix.X_OK];
+         if (Unix.stat path).st_kind <> Unix.S_REG then Error Runtime_failure
+         else !terminal_provider owner (Array.of_list (path :: args))
+       with Unix.Unix_error _ -> Error Runtime_failure)
+  | _ -> Error Permission_denied
+
 let services = Hashtbl.create 4
 
 let register_service name handler =
@@ -169,6 +184,7 @@ let install ~emit =
           if Option.is_some (approved_policy owner grant) then interval emit owner ms
           else Error Permission_denied
       | target -> open_channel owner grant target);
+    terminal_open;
     service_call;
     channel_exec = exec;
     channel_write = write;

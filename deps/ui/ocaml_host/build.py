@@ -531,6 +531,7 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
     if build_root is not None:
         build_root = build_root.resolve()
         build_root.mkdir(parents=True, exist_ok=True)
+    run("node", ROOT / "scripts/core-plugins.mjs")
     build_environment = os.environ.copy()
     sdl_dir = None
     if windows:

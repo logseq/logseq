@@ -97,3 +97,6 @@ ocaml-e2e/.parallel-logs/
 /cli/compile_commands.json
 /cli/.eglot-root
 deps/ui/_opam
+
+# Pinned external plugins, populated by scripts/core-plugins.mjs
+/core_plugins/

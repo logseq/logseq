@@ -159,6 +159,7 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Channel_open of channel_target
+  | Terminal_open of string * string list
   | Service_call of string * Json.t
   | Channel_exec of string * string list
   | Channel_write of int * bool * string

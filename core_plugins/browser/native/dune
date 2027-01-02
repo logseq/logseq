@@ -1,6 +1,0 @@
-(library
- (name core_browser_native)
- (wrapped false)
- (modes native)
- (libraries uri moji unix logseq_plugin_api_native)
- (preprocess (pps lui.ppx)))
