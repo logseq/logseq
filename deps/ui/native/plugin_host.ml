@@ -445,7 +445,7 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   end else begin
                     let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4; pending_reveals=Hashtbl.create 4 } in
                     slot := Some plugin;
-                    !Plugin_broker.macro_change_hook ();
+                    if renderers <> [] then !Plugin_broker.macro_change_hook ();
                     Ok plugin
                   end in
             bump (); resolve result; Ui_task.resolve ()))
