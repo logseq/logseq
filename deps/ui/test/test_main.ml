@@ -4928,11 +4928,11 @@ let test_popups_state () =
      List.length items = 10
      && List.hd items |> fun it -> it.Popups_state.ai_key = "nlp:Today"
      && not (List.exists (fun it -> it.Popups_state.ai_key = "nlp:Last year") items));
-  popup.Popups_state.page_exact_titles := [ "Exist" ];
+  Hashtbl.replace popup.Popups_state.page_exact_titles "exist" ();
   check "exact page title suppresses New page row"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      not (List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items));
-  popup.Popups_state.page_exact_titles := [];
+  Hashtbl.reset popup.Popups_state.page_exact_titles;
   check "unmatched page query offers New page"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);

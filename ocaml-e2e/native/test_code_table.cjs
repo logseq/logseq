@@ -39,13 +39,18 @@ async function tableFixture(fixture) {
     const uuid = view.identifier.slice(-36);
     const before = header(tree);
     const grip = tree.find(n => n.parent === before.id && n.dataAttrs?.includes('data-no-dnd'));
-    await send('click', { target: { id: grip.id } });
-    await send('click', { target: { id: grip.id } });
+    await send('click', { target: { id: grip.id }, count: 2 });
     await send('wait');
+    let saved, rendered;
     return waitFor('double-click resize of ' + column + ' from ' + before.rect.width, 5000, async () => {
       const sizes = await pull({ uuid }, 'logseq.property.table/sized-columns');
-      const saved = sizes?.map.find(([key]) => key.kw === column)?.[1];
-      return saved && header(await nodes())?.rect.width === saved && saved;
+      saved = sizes?.map.find(([key]) => key.kw === column)?.[1];
+      const { nodes: [current] } = await send('tree', { visible: true, target: { identifier: before.identifier } });
+      rendered = current?.rect.width;
+      return saved && rendered === saved && saved;
+    }).catch(error => {
+      error.message += ` (view ${uuid}, saved ${saved}, rendered ${rendered})`;
+      throw error;
     });
   };
   return { send, nodes, journal, kw, invoke, pull, insert, fit };
