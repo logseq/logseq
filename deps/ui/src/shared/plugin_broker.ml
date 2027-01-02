@@ -513,7 +513,7 @@ let rec authorize_tree session node =
               (function
                 | Canvas_node child ->
                     Canvas_node { child with child = authorize_tree session child.child }
-                | Canvas_path _ as path -> path)
+                | (Canvas_path _ | Canvas_layer _) as vector -> vector)
               record.children }
   | Rich_text { runs } ->
       Rich_text
@@ -932,7 +932,7 @@ let rec collect_media_sources acc node =
         (fun acc item ->
           match item with
           | Canvas_node child -> collect_media_sources acc child.child
-          | Canvas_path _ -> acc)
+          | Canvas_path _ | Canvas_layer _ -> acc)
         acc record.children
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
@@ -965,7 +965,7 @@ let rec rewrite_media_sources mapping node =
               (function
                 | Canvas_node child ->
                     Canvas_node { child with child = rewrite_media_sources mapping child.child }
-                | Canvas_path _ as path -> path)
+                | (Canvas_path _ | Canvas_layer _) as vector -> vector)
               record.children }
   | Drop_target target ->
       Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }

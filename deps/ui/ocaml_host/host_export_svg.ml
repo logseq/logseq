@@ -278,6 +278,7 @@ let path_d commands =
     (fun command ->
       match command with
       | Move_to { x; y } ->
+          if Buffer.length b > 0 then Buffer.add_char b ' ';
           Buffer.add_string b "M";
           Buffer.add_string b (num x);
           Buffer.add_char b ' ';
@@ -288,6 +289,7 @@ let path_d commands =
           Buffer.add_char b ' ';
           Buffer.add_string b (num y)
       | Cubic_to { x1; y1; x2; y2; x; y } ->
+          if Buffer.length b > 0 then Buffer.add_char b ' ';
           Buffer.add_string b "C";
           List.iter
             (fun (x, y) ->
@@ -296,7 +298,9 @@ let path_d commands =
               Buffer.add_string b (num y);
               Buffer.add_char b ' ')
             [ x1, y1; x2, y2; x, y ];
-          if Buffer.length b > 0 then Buffer.truncate b (Buffer.length b - 1))
+          if Buffer.length b > 0 then Buffer.truncate b (Buffer.length b - 1)
+      | Close ->
+          Buffer.add_string b " Z")
     commands;
   Buffer.contents b
 
@@ -309,8 +313,61 @@ let scaled_path_commands factor commands =
       | Cubic_to { x1; y1; x2; y2; x; y } ->
           Cubic_to { x1 = x1 *. factor; y1 = y1 *. factor;
                      x2 = x2 *. factor; y2 = y2 *. factor;
-                     x = x *. factor; y = y *. factor })
+                     x = x *. factor; y = y *. factor }
+      | Close -> Close)
     commands
+
+let render_paint_shape b scale shape =
+  let paint_fill_stroke fill stroke stroke_width ~round_caps =
+    (match fill with
+     | Some color -> Buffer.add_string b (fill_attrs color)
+     | None -> Buffer.add_string b (attr "fill" "none"));
+    match stroke with
+    | Some color when stroke_width > 0. ->
+        Buffer.add_string b (stroke_attrs color);
+        Buffer.add_string b (attr "stroke-width" (num (stroke_width *. scale)));
+        if round_caps then begin
+          Buffer.add_string b (attr "stroke-linecap" "round");
+          Buffer.add_string b (attr "stroke-linejoin" "round")
+        end
+    | _ -> ()
+  in
+  match shape with
+  | Shape_circle { cx; cy; r; fill; stroke; stroke_width } ->
+      Buffer.add_string b "<circle";
+      Buffer.add_string b (attr "cx" (num (cx *. scale)));
+      Buffer.add_string b (attr "cy" (num (cy *. scale)));
+      Buffer.add_string b (attr "r" (num (r *. scale)));
+      paint_fill_stroke fill stroke stroke_width ~round_caps:true;
+      Buffer.add_string b "/>\n"
+  | Shape_rect { x; y; width; height; radius; fill; stroke; stroke_width } ->
+      let w = width *. scale and h = height *. scale in
+      let rx = Float.min (radius *. scale) (Float.min (w /. 2.) (h /. 2.)) in
+      Buffer.add_string b "<rect";
+      Buffer.add_string b (attr "x" (num (x *. scale)));
+      Buffer.add_string b (attr "y" (num (y *. scale)));
+      Buffer.add_string b (attr "width" (num w));
+      Buffer.add_string b (attr "height" (num h));
+      if rx > 0. then Buffer.add_string b (attr "rx" (num rx));
+      paint_fill_stroke fill stroke stroke_width ~round_caps:(rx > 0.);
+      Buffer.add_string b "/>\n"
+  | Shape_line { x1; y1; x2; y2; stroke; stroke_width } ->
+      if stroke_width > 0. then begin
+        Buffer.add_string b "<line";
+        Buffer.add_string b (attr "x1" (num (x1 *. scale)));
+        Buffer.add_string b (attr "y1" (num (y1 *. scale)));
+        Buffer.add_string b (attr "x2" (num (x2 *. scale)));
+        Buffer.add_string b (attr "y2" (num (y2 *. scale)));
+        Buffer.add_string b (stroke_attrs stroke);
+        Buffer.add_string b (attr "stroke-width" (num (stroke_width *. scale)));
+        Buffer.add_string b (attr "stroke-linecap" "round");
+        Buffer.add_string b "/>\n"
+      end
+  | Shape_path { commands; fill; stroke; stroke_width } ->
+      Buffer.add_string b "<path";
+      Buffer.add_string b (attr "d" (path_d (scaled_path_commands scale commands)));
+      paint_fill_stroke fill stroke stroke_width ~round_caps:true;
+      Buffer.add_string b "/>\n"
 
 (* The declarative tree carries a provider token but no live child frames. *)
 exception Missing_layout_frames
@@ -550,6 +607,19 @@ let render_canvas ~width ~height tree =
                 Buffer.add_string b (attr "stroke-linecap" "round");
                 Buffer.add_string b (attr "stroke-linejoin" "round");
                 Buffer.add_string b "/>\n"
+            | Canvas_layer { x; y; shapes; _ } ->
+                if Array.length shapes > 0 then begin
+                  let tx = canvas.offset_x +. (x *. canvas.scale) in
+                  let ty = canvas.offset_y +. (y *. canvas.scale) in
+                  if tx <> 0. || ty <> 0. then begin
+                    Buffer.add_string b "<g";
+                    Buffer.add_string b (attr "transform" (Printf.sprintf "translate(%s %s)" (num tx) (num ty)));
+                    Buffer.add_string b ">\n"
+                  end else
+                    Buffer.add_string b "<g>\n";
+                  Array.iter (render_paint_shape b canvas.scale) shapes;
+                  Buffer.add_string b "</g>\n"
+                end
             | Canvas_node { x; y; child; _ } ->
                 let tx = canvas.offset_x +. (x *. canvas.scale) in
                 let ty = canvas.offset_y +. (y *. canvas.scale) in

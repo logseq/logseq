@@ -64,6 +64,41 @@ type path_command =
       x : float;
       y : float;
     }
+  | Close
+
+type paint_shape =
+  | Shape_circle of {
+      cx : float;
+      cy : float;
+      r : float;
+      fill : color option;
+      stroke : color option;
+      stroke_width : float;
+    }
+  | Shape_rect of {
+      x : float;
+      y : float;
+      width : float;
+      height : float;
+      radius : float;
+      fill : color option;
+      stroke : color option;
+      stroke_width : float;
+    }
+  | Shape_line of {
+      x1 : float;
+      y1 : float;
+      x2 : float;
+      y2 : float;
+      stroke : color;
+      stroke_width : float;
+    }
+  | Shape_path of {
+      commands : path_command array;
+      fill : color option;
+      stroke : color option;
+      stroke_width : float;
+    }
 
 type navigation_item = { id : string; label : string; icon : string option }
 type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
@@ -234,6 +269,12 @@ and canvas_child =
       stroke : color;
       stroke_width : float;
     }
+  | Canvas_layer of {
+      key : string;
+      x : float;
+      y : float;
+      shapes : paint_shape array;
+    }
 
 and scroll_orientation = Scroll_vertical | Scroll_horizontal
 
@@ -293,7 +334,16 @@ let max_nodes = 4096
 let max_string = 64 * 1024
 let max_children = 512
 let max_path_commands = 256
+let max_layer_shapes = 2048
+let max_paint_shapes = 8192
+let max_paint_commands = 16384
 let max_canvas_coordinate = 1e6
+
+type decode_budget = {
+  nodes : int ref;
+  paint_shapes : int ref;
+  paint_commands : int ref;
+}
 
 let valid_color s =
   let n = String.length s in
@@ -453,18 +503,22 @@ let decode_path_command json =
                   Ok (Cubic_to { x1; y1; x2; y2; x; y })
               | _ -> Error (Invalid_field "commands"))
           | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "close") -> (
+          match unknown_keys [ "type" ] obj with
+          | [] -> Ok Close
+          | extra -> Error (Unknown_keys extra))
       | _ -> Error (Invalid_field "commands"))
   | _ -> Error (Invalid_field "commands")
 
-let decode_path_commands budget json =
+let decode_path_commands command_budget json =
   match json with
   | Json.Array items
     when Array.length items >= 1 && Array.length items <= max_path_commands -> (
       let rec loop index acc =
         if index = Array.length items then Ok (Array.of_list (List.rev acc))
-        else if !budget <= 0 then Error Resource_limit
+        else if !command_budget <= 0 then Error Resource_limit
         else (
-          budget := !budget - 1;
+          command_budget := !command_budget - 1;
           match decode_path_command items.(index) with
           | Ok command -> loop (index + 1) (command :: acc)
           | Error error -> Error error)
@@ -476,6 +530,128 @@ let decode_path_commands budget json =
           | Move_to _ -> Ok commands
           | _ -> Error (Invalid_field "commands")))
   | _ -> Error (Invalid_field "commands")
+
+let decode_optional_coordinate key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some (Json.Number n) when valid_canvas_coordinate n -> Ok n
+  | Some _ -> Error (Invalid_field key)
+
+let decode_required_coordinate key obj =
+  match get_coordinate key obj with
+  | Some value -> Ok value
+  | None -> Error (Invalid_field key)
+
+let decode_positive_extent key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.Number n) when n = n && n > 0. && n <= max_canvas_coordinate -> Ok n
+  | _ -> Error (Invalid_field key)
+
+let decode_non_negative_extent key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some (Json.Number n) when n = n && n >= 0. && n <= max_canvas_coordinate -> Ok n
+  | Some _ -> Error (Invalid_field key)
+
+let decode_optional_color key obj =
+  match List.assoc_opt key obj with
+  | None -> Ok None
+  | Some (Json.String c) when valid_color c -> Ok (Some c)
+  | Some (Json.String c) -> Error (Invalid_color c)
+  | Some _ -> Error (Invalid_field key)
+
+let decode_required_color key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.String c) when valid_color c -> Ok c
+  | Some (Json.String c) -> Error (Invalid_color c)
+  | _ -> Error (Invalid_field key)
+
+let decode_optional_stroke_width obj =
+  match List.assoc_opt "strokeWidth" obj with
+  | None -> Ok 1.
+  | Some (Json.Number width) when width > 0. && width <= 64. -> Ok width
+  | Some _ -> Error (Invalid_field "strokeWidth")
+
+let decode_paint_shape budget json =
+  let ( let* ) = Result.bind in
+  let require_paint fill stroke =
+    match fill, stroke with
+    | None, None -> Error (Invalid_field "fill")
+    | _ -> Ok ()
+  in
+  match json with
+  | Json.Object obj -> (
+      match Json.get "type" json with
+      | Some (Json.String "circle") -> (
+          match unknown_keys [ "type"; "cx"; "cy"; "r"; "fill"; "stroke"; "strokeWidth" ] obj with
+          | [] ->
+              let* cx = decode_required_coordinate "cx" obj in
+              let* cy = decode_required_coordinate "cy" obj in
+              let* r = decode_positive_extent "r" obj in
+              let* fill = decode_optional_color "fill" obj in
+              let* stroke = decode_optional_color "stroke" obj in
+              let* () = require_paint fill stroke in
+              let* stroke_width = decode_optional_stroke_width obj in
+              Ok (Shape_circle { cx; cy; r; fill; stroke; stroke_width })
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "rect") -> (
+          match unknown_keys [ "type"; "x"; "y"; "width"; "height"; "radius"; "fill"; "stroke"; "strokeWidth" ] obj with
+          | [] ->
+              let* x = decode_required_coordinate "x" obj in
+              let* y = decode_required_coordinate "y" obj in
+              let* width = decode_positive_extent "width" obj in
+              let* height = decode_positive_extent "height" obj in
+              let* radius = decode_non_negative_extent "radius" 0. obj in
+              let* fill = decode_optional_color "fill" obj in
+              let* stroke = decode_optional_color "stroke" obj in
+              let* () = require_paint fill stroke in
+              let* stroke_width = decode_optional_stroke_width obj in
+              Ok (Shape_rect { x; y; width; height; radius; fill; stroke; stroke_width })
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "line") -> (
+          match unknown_keys [ "type"; "x1"; "y1"; "x2"; "y2"; "stroke"; "strokeWidth" ] obj with
+          | [] ->
+              let* x1 = decode_required_coordinate "x1" obj in
+              let* y1 = decode_required_coordinate "y1" obj in
+              let* x2 = decode_required_coordinate "x2" obj in
+              let* y2 = decode_required_coordinate "y2" obj in
+              let* stroke = decode_required_color "stroke" obj in
+              let* stroke_width = decode_optional_stroke_width obj in
+              Ok (Shape_line { x1; y1; x2; y2; stroke; stroke_width })
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "path") -> (
+          match unknown_keys [ "type"; "commands"; "fill"; "stroke"; "strokeWidth" ] obj with
+          | [] ->
+              let* commands_json =
+                Option.to_result ~none:(Invalid_field "commands") (List.assoc_opt "commands" obj)
+              in
+              let* commands = decode_path_commands budget.paint_commands commands_json in
+              let* fill = decode_optional_color "fill" obj in
+              let* stroke = decode_optional_color "stroke" obj in
+              let* () = require_paint fill stroke in
+              let* stroke_width = decode_optional_stroke_width obj in
+              Ok (Shape_path { commands; fill; stroke; stroke_width })
+          | extra -> Error (Unknown_keys extra))
+      | _ -> Error (Invalid_field "type"))
+  | _ -> Error Not_an_object
+
+let decode_paint_shapes budget json =
+  match json with
+  | Json.Array items ->
+      let count = Array.length items in
+      if count > max_layer_shapes || count > !(budget.paint_shapes) then Error Resource_limit
+      else begin
+        budget.paint_shapes := !(budget.paint_shapes) - count;
+        let rec loop index acc =
+          if index = count then Ok (Array.of_list (List.rev acc))
+          else
+            match decode_paint_shape budget items.(index) with
+            | Ok shape -> loop (index + 1) (shape :: acc)
+            | Error error -> Error error
+        in
+        loop 0 []
+      end
+  | _ -> Error (Invalid_field "shapes")
 
 let navigation_icon name =
   name <> "" && String.length name <= 64 &&
@@ -517,8 +693,8 @@ let decode_navigation budget kind obj =
   match List.assoc_opt "items" obj with
   | Some (Json.Array items) ->
       let n = Array.length items in
-      if n > max_children || n > !budget then Error Resource_limit else begin
-        budget := !budget - n;
+      if n > max_children || n > !(budget.nodes) then Error Resource_limit else begin
+        budget.nodes := !(budget.nodes) - n;
         let seen = Hashtbl.create n in
         let rec loop index acc =
           if index = n then Ok (Navigation {kind; items = List.rev acc; selected;
@@ -547,11 +723,11 @@ let decode_navigation budget kind obj =
    nested or wide trees fail closed instead of consuming renderer memory *)
 let rec decode_node budget depth json =
   if depth > max_depth then Error Resource_limit
-  else if !budget <= 0 then Error Resource_limit
+  else if !(budget.nodes) <= 0 then Error Resource_limit
   else
     match json with
     | Json.Object obj -> (
-        budget := !budget - 1;
+        budget.nodes := !(budget.nodes) - 1;
         match Json.get "type" json with
         | Some (Json.String kind) -> decode_kind budget depth kind obj
         | _ -> Error (Invalid_field "type"))
@@ -585,11 +761,11 @@ and decode_children_opt budget depth obj =
   | Some _ -> decode_children budget depth obj
 
 and decode_canvas_child budget depth json =
-  if !budget <= 0 then Error Resource_limit
+  if !(budget.nodes) <= 0 then Error Resource_limit
   else
     match json with
     | Json.Object obj -> (
-        budget := !budget - 1;
+        budget.nodes := !(budget.nodes) - 1;
         let position () =
           match get_string "key" obj, get_coordinate "x" obj, get_coordinate "y" obj with
           | Some key, Some x, Some y when valid_canvas_key key -> Ok (key, x, y)
@@ -623,7 +799,7 @@ and decode_canvas_child budget depth json =
                           List.assoc_opt "strokeWidth" obj with
                     | Some commands_json, Some stroke, Some (Json.Number stroke_width)
                       when valid_color stroke && stroke_width > 0. && stroke_width <= 64. -> (
-                        match decode_path_commands budget commands_json with
+                        match decode_path_commands budget.nodes commands_json with
                         | Ok commands ->
                             Ok (Canvas_path { key; x; y; commands; stroke; stroke_width })
                         | Error error -> Error error)
@@ -633,6 +809,23 @@ and decode_canvas_child budget depth json =
                     | Some _, None, _ -> Error (Invalid_field "stroke")
                     | None, _, _ -> Error (Invalid_field "commands")
                     | _, _, None -> Error (Invalid_field "strokeWidth")))
+            | extra -> Error (Unknown_keys extra))
+        | Some (Json.String "layer") -> (
+            match unknown_keys [ "type"; "key"; "x"; "y"; "shapes" ] obj with
+            | [] ->
+                let ( let* ) = Result.bind in
+                let* key =
+                  match get_string "key" obj with
+                  | Some key when valid_canvas_key key -> Ok key
+                  | _ -> Error (Invalid_field "key")
+                in
+                let* x = decode_optional_coordinate "x" 0. obj in
+                let* y = decode_optional_coordinate "y" 0. obj in
+                let* shapes_json =
+                  Option.to_result ~none:(Invalid_field "shapes") (List.assoc_opt "shapes" obj)
+                in
+                let* shapes = decode_paint_shapes budget shapes_json in
+                Ok (Canvas_layer { key; x; y; shapes })
             | extra -> Error (Unknown_keys extra))
         | _ -> Error (Invalid_field "type"))
     | _ -> Error Not_an_object
@@ -645,18 +838,23 @@ and decode_canvas_children budget depth obj =
         let child_key = function
           | Canvas_node positioned -> positioned.key
           | Canvas_path path -> path.key
+          | Canvas_layer layer -> layer.key
         in
-        let rec loop index acc keys =
+        let seen = Hashtbl.create (Array.length items) in
+        let rec loop index acc =
           if index = Array.length items then Ok (Array.of_list (List.rev acc))
           else
             match decode_canvas_child budget depth items.(index) with
             | Error error -> Error error
             | Ok child ->
                 let key = child_key child in
-                if List.mem key keys then Error (Invalid_field "key")
-                else loop (index + 1) (child :: acc) (key :: keys)
+                if Hashtbl.mem seen key then Error (Invalid_field "key")
+                else begin
+                  Hashtbl.add seen key ();
+                  loop (index + 1) (child :: acc)
+                end
         in
-        loop 0 [] []
+        loop 0 []
   | _ -> Error (Invalid_field "children")
 
 and decode_inline_run json =
@@ -1215,7 +1413,13 @@ and decode_kind budget depth kind obj =
          Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; zoom_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure }))
   | _ -> Error (Unknown_node_type kind)
 
-let decode json = decode_node (ref max_nodes) 0 json
+let decode json =
+  let budget =
+    { nodes = ref max_nodes
+    ; paint_shapes = ref max_paint_shapes
+    ; paint_commands = ref max_paint_commands }
+  in
+  decode_node budget 0 json
 
 (* every callback slot referenced anywhere in the tree — the broker uses
    this to validate slots and the host to dispatch events *)
@@ -1248,7 +1452,7 @@ let rec callbacks node =
   | Canvas canvas ->
       let child_callbacks = function
         | Canvas_node positioned -> callbacks positioned.child
-        | Canvas_path _ -> []
+        | Canvas_path _ | Canvas_layer _ -> []
       in
       (match canvas.on_pointer with Some slot -> [ slot ] | None -> [])
       @ (match canvas.on_wheel with Some slot -> [ slot ] | None -> [])

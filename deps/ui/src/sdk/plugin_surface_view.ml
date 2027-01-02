@@ -296,45 +296,21 @@ let fingerprint_string node =
    only that child inside the keyed collection — the canvas element and
    its sibling children (including any native view mid-pointer-capture)
    are undisturbed. Node x/y stay excluded: coordinate-only relayouts
-   flow through the lensed position signals. *)
-let canvas_child_key (child : Plugin_ui.canvas_child) =
-  match child with
-  | Plugin_ui.Canvas_node positioned -> positioned.key
-  | Plugin_ui.Canvas_path path -> path.key
-
+   flow through the lensed position signals. Vector layers and paths
+   exclude geometry and colors as well: their PaintOps, size and insets
+   update in place on a single Paint node without remounting. *)
 let canvas_child_identity (child : Plugin_ui.canvas_child) =
-  let buffer = Buffer.create 128 in
-  (match child with
-   | Plugin_ui.Canvas_node { key; measure; child; _ } ->
-       Buffer.add_char buffer 'n';
-       Buffer.add_string buffer key; Buffer.add_char buffer ',';
-       Buffer.add_string buffer (if measure then "1" else "0");
-       Buffer.add_char buffer ',';
-       fingerprint child buffer
-   | Plugin_ui.Canvas_path { key; x; y; commands; stroke; stroke_width } ->
-       let num n = Buffer.add_string buffer (string_of_int n) in
-       let flt v = Buffer.add_string buffer (string_of_float v) in
-       Buffer.add_char buffer 'p';
-       Buffer.add_string buffer key; Buffer.add_char buffer ',';
-       flt x; Buffer.add_char buffer ',';
-       flt y; Buffer.add_char buffer ',';
-       Buffer.add_string buffer stroke; Buffer.add_char buffer ',';
-       flt stroke_width; Buffer.add_char buffer ',';
-       num (Array.length commands);
-       Array.iter
-         (fun (command : Plugin_ui.path_command) ->
-           Buffer.add_char buffer ';';
-           match command with
-           | Move_to { x; y } ->
-               Buffer.add_char buffer 'm'; flt x; Buffer.add_char buffer ','; flt y
-           | Line_to { x; y } ->
-               Buffer.add_char buffer 'l'; flt x; Buffer.add_char buffer ','; flt y
-           | Cubic_to { x1; y1; x2; y2; x; y } ->
-               Buffer.add_char buffer 'c'; flt x1; Buffer.add_char buffer ','; flt y1;
-               Buffer.add_char buffer ','; flt x2; Buffer.add_char buffer ','; flt y2;
-               Buffer.add_char buffer ','; flt x; Buffer.add_char buffer ','; flt y)
-         commands);
-  (canvas_child_key child, Buffer.contents buffer)
+  match child with
+  | Plugin_ui.Canvas_node { key; measure; child; _ } ->
+      let buffer = Buffer.create 128 in
+      Buffer.add_char buffer 'n';
+      Buffer.add_string buffer key; Buffer.add_char buffer ',';
+      Buffer.add_string buffer (if measure then "1" else "0");
+      Buffer.add_char buffer ',';
+      fingerprint child buffer;
+      (key, Buffer.contents buffer)
+  | Plugin_ui.Canvas_path { key; _ } -> (key, "p")
+  | Plugin_ui.Canvas_layer { key; _ } -> (key, "l")
 
 (* Lens paths are positional inside ordinary containers, but canvas
    children are addressed by their stable key. A keyed canvas child can
@@ -374,7 +350,7 @@ let rec at_path root path =
             Array.find_opt
               (fun child -> match child with
                 | Canvas_node positioned -> positioned.key = key
-                | Canvas_path _ -> false)
+                | Canvas_path _ | Canvas_layer _ -> false)
               canvas.children
           with
           | Some (Canvas_node { child; _ }) -> at_path child rest
@@ -462,10 +438,10 @@ let block_embed path uuid editable =
 (* circle geometry uses the standard four-cubic approximation. Fill and
    stroke share one closed subpath; painting remains a host vector op even
    when the circle is nested inside a declarative button. *)
-let circle_commands diameter : Lui_elements.paint_path_command list =
-  let radius = float_of_int diameter /. 2. in
-  let kappa = 0.5522847498307936 *. radius in
-  let cx = radius and cy = radius in
+let circle_kappa = 0.5522847498307936
+
+let circle_path_commands cx cy radius : Lui_elements.paint_path_command list =
+  let kappa = circle_kappa *. radius in
   [ Move_to (cx +. radius, cy)
   ; Cubic_to
       (cx +. radius, cy +. kappa, cx +. kappa, cy +. radius, cx, cy +. radius)
@@ -476,6 +452,37 @@ let circle_commands diameter : Lui_elements.paint_path_command list =
   ; Cubic_to
       (cx +. kappa, cy -. radius, cx +. radius, cy -. kappa, cx +. radius, cy)
   ; Close ]
+
+let circle_commands diameter : Lui_elements.paint_path_command list =
+  let radius = float_of_int diameter /. 2. in
+  circle_path_commands radius radius radius
+
+let rect_path_commands x y width height radius : Lui_elements.paint_path_command list =
+  let open Lui_paint_ops in
+  let r = Float.min radius (Float.min (width /. 2.) (height /. 2.)) in
+  let x1 = x +. width and y1 = y +. height in
+  if r <= 0. then
+    [ Move_to (x, y)
+    ; Line_to (x1, y)
+    ; Line_to (x1, y1)
+    ; Line_to (x, y1)
+    ; Close ]
+  else
+    let k = circle_kappa *. r in
+    let horiz = width > 2. *. r in
+    let vert = height > 2. *. r in
+    let ops = ref [ Move_to (x +. r, y) ] in
+    let push cmd = ops := cmd :: !ops in
+    if horiz then push (Line_to (x1 -. r, y));
+    push (Cubic_to (x1 -. r +. k, y, x1, y +. r -. k, x1, y +. r));
+    if vert then push (Line_to (x1, y1 -. r));
+    push (Cubic_to (x1, y1 -. r +. k, x1 -. r +. k, y1, x1 -. r, y1));
+    if horiz then push (Line_to (x +. r, y1));
+    push (Cubic_to (x +. r -. k, y1, x, y1 -. r +. k, x, y1 -. r));
+    if vert then push (Line_to (x, y +. r));
+    push (Cubic_to (x, y +. r -. k, x +. r -. k, y, x +. r, y));
+    push Close;
+    List.rev !ops
 
 let circle_element diameter fill stroke stroke_width =
   let commands = circle_commands diameter in
@@ -526,16 +533,20 @@ let positioned_canvas_node_signal ?on_frame key x_signal y_signal elem =
   positioned_element_signal x_signal y_signal
     (box ~key ~style_class:"plugin-canvas-child" ?on_frame [elem])
 
-(* connector paint: the typed vector paint primitive. Commands are
-   authored relative to the path origin; the paint element is sized to
-   the command bbox (control points included — a conservative curve
-   bound) padded by the stroke margin, with coordinates re-authored in
-   that local frame so native backends never clip visible ink. *)
+(* connector and batched-layer paint: typed vector paint primitives.
+   Commands and shapes are authored relative to the child origin; each
+   paint element is sized to the conservative bbox (curve control points
+   included) padded by each shape's stroke margin, with coordinates
+   re-authored in that local frame so native backends never clip visible
+   ink. Reactive layers and paths drive InsetLeft/InsetTop/WidthValue/
+   HeightValue/PaintOps via signals on a single Paint node, so pan, zoom,
+   and shape updates never remount the node. *)
 let lui_command (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
   match command with
   | Move_to { x; y } -> Move_to (x, y)
   | Line_to { x; y } -> Line_to (x, y)
   | Cubic_to { x1; y1; x2; y2; x; y } -> Cubic_to (x1, y1, x2, y2, x, y)
+  | Close -> Close
 
 let path_bbox commands =
   Array.fold_left
@@ -551,92 +562,190 @@ let path_bbox commands =
       match command with
       | Move_to { x; y } | Line_to { x; y } -> grow x y acc
       | Cubic_to { x1; y1; x2; y2; x; y } ->
-          acc |> grow x1 y1 |> grow x2 y2 |> grow x y)
+          acc |> grow x1 y1 |> grow x2 y2 |> grow x y
+      | Close -> acc)
     None commands
 
-let shift_command dx dy (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
+let grow_bbox acc minx miny maxx maxy =
+  match acc with
+  | None -> Some (minx, miny, maxx, maxy)
+  | Some (ax0, ay0, ax1, ay1) ->
+      Some
+        ( Float.min ax0 minx
+        , Float.min ay0 miny
+        , Float.max ax1 maxx
+        , Float.max ay1 maxy )
+
+let stroke_half_width stroke stroke_width =
+  match stroke with
+  | Some _ when stroke_width > 0. -> stroke_width /. 2.
+  | _ -> 0.
+
+let shape_bbox acc (shape : Plugin_ui.paint_shape) =
+  match shape with
+  | Shape_circle { cx; cy; r; stroke; stroke_width; _ } ->
+      let pad = r +. stroke_half_width stroke stroke_width in
+      grow_bbox acc (cx -. pad) (cy -. pad) (cx +. pad) (cy +. pad)
+  | Shape_rect { x; y; width; height; stroke; stroke_width; _ } ->
+      let hs = stroke_half_width stroke stroke_width in
+      grow_bbox acc (x -. hs) (y -. hs) (x +. width +. hs) (y +. height +. hs)
+  | Shape_line { x1; y1; x2; y2; stroke_width; _ } ->
+      let hs = if stroke_width > 0. then stroke_width /. 2. else 0. in
+      grow_bbox acc
+        (Float.min x1 x2 -. hs) (Float.min y1 y2 -. hs)
+        (Float.max x1 x2 +. hs) (Float.max y1 y2 +. hs)
+  | Shape_path { commands; stroke; stroke_width; _ } -> (
+      match path_bbox commands with
+      | None -> acc
+      | Some (minx, miny, maxx, maxy) ->
+          let hs = stroke_half_width stroke stroke_width in
+          grow_bbox acc (minx -. hs) (miny -. hs) (maxx +. hs) (maxy +. hs))
+
+type compiled_paint_box = {
+  box_origin_x : float;
+  box_origin_y : float;
+  box_width : int;
+  box_height : int;
+  box_ops : Lui_elements.paint_operation list;
+}
+
+let empty_paint_box =
+  { box_origin_x = 0.; box_origin_y = 0.; box_width = 1; box_height = 1; box_ops = [] }
+
+let transform_command minx miny zoom (command : Plugin_ui.path_command) : Lui_elements.paint_path_command =
+  let tx x = ((x -. minx) *. zoom) +. 1. in
+  let ty y = ((y -. miny) *. zoom) +. 1. in
   match command with
-  | Move_to { x; y } -> Move_to (x -. dx, y -. dy)
-  | Line_to { x; y } -> Line_to (x -. dx, y -. dy)
+  | Move_to { x; y } -> Move_to (tx x, ty y)
+  | Line_to { x; y } -> Line_to (tx x, ty y)
   | Cubic_to { x1; y1; x2; y2; x; y } ->
-      Cubic_to (x1 -. dx, y1 -. dy, x2 -. dx, y2 -. dy, x -. dx, y -. dy)
+      Cubic_to (tx x1, ty y1, tx x2, ty y2, tx x, ty y)
+  | Close -> Close
 
-let path_paint_element origin_x origin_y commands stroke stroke_width =
-  match path_bbox commands with
-  | None -> []
-  | Some (minx, miny, maxx, maxy) ->
-      let margin = (stroke_width /. 2.) +. 1. in
-      let local_x = minx -. margin and local_y = miny -. margin in
-      let width = max 1 (int_of_float (Float.ceil (maxx -. minx +. (2. *. margin)))) in
-      let height = max 1 (int_of_float (Float.ceil (maxy -. miny +. (2. *. margin)))) in
-      let ops =
-        [ Lui_elements.stroke_path
-            ~commands:(Array.to_list commands |> List.map (shift_command local_x local_y))
-            ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
-      in
-      [ positioned_element (origin_x +. local_x) (origin_y +. local_y)
-          (Ui_components.with_props
-             [ Ui_components.Prop.pointer_enabled false ]
-             (Lui_elements.paint ~width ~height ~ops [])) ]
+let compile_paint_layer origin_x origin_y shapes zoom =
+  if Array.length shapes = 0 then empty_paint_box
+  else
+    match Array.fold_left shape_bbox None shapes with
+    | None -> empty_paint_box
+    | Some (minx, miny, maxx, maxy) ->
+        let box_origin_x = ((origin_x +. minx) *. zoom) -. 1. in
+        let box_origin_y = ((origin_y +. miny) *. zoom) -. 1. in
+        let box_width =
+          max 1 (int_of_float (Float.ceil (((maxx -. minx) *. zoom) +. 2.)))
+        in
+        let box_height =
+          max 1 (int_of_float (Float.ceil (((maxy -. miny) *. zoom) +. 2.)))
+        in
+        let tx x = ((x -. minx) *. zoom) +. 1. in
+        let ty y = ((y -. miny) *. zoom) +. 1. in
+        let ops = ref [] in
+        let push op = ops := op :: !ops in
+        let push_fill_stroke commands ~fill ~stroke ~stroke_width ~join =
+          (match fill with
+           | Some color -> push (Lui_elements.fill_path ~commands ~color)
+           | None -> ());
+          match stroke with
+          | Some color when stroke_width > 0. ->
+              push
+                (Lui_elements.stroke_path ~commands ~color
+                   ~width:(stroke_width *. zoom) ~cap:`round ~join)
+          | _ -> ()
+        in
+        Array.iter
+          (fun (shape : Plugin_ui.paint_shape) ->
+            match shape with
+            | Shape_circle { cx; cy; r; fill; stroke; stroke_width } ->
+                let commands = circle_path_commands (tx cx) (ty cy) (r *. zoom) in
+                push_fill_stroke commands ~fill ~stroke ~stroke_width ~join:`round
+            | Shape_rect { x; y; width; height; radius; fill; stroke; stroke_width } ->
+                let commands =
+                  rect_path_commands (tx x) (ty y) (width *. zoom) (height *. zoom)
+                    (radius *. zoom)
+                in
+                let join = if radius > 0. then `round else `miter in
+                push_fill_stroke commands ~fill ~stroke ~stroke_width ~join
+            | Shape_line { x1; y1; x2; y2; stroke; stroke_width } ->
+                if stroke_width > 0. then
+                  push
+                    (Lui_elements.stroke_path
+                       ~commands:[ Move_to (tx x1, ty y1); Line_to (tx x2, ty y2) ]
+                       ~color:stroke ~width:(stroke_width *. zoom)
+                       ~cap:`round ~join:`round)
+            | Shape_path { commands; fill; stroke; stroke_width } ->
+                let mapped =
+                  Array.to_list commands
+                  |> List.map (transform_command minx miny zoom)
+                in
+                push_fill_stroke mapped ~fill ~stroke ~stroke_width ~join:`round)
+          shapes;
+        { box_origin_x; box_origin_y; box_width; box_height; box_ops = List.rev !ops }
 
-let scale_command factor (command : Plugin_ui.path_command) : Plugin_ui.path_command =
-  match command with
-  | Move_to { x; y } -> Move_to { x = x *. factor; y = y *. factor }
-  | Line_to { x; y } -> Line_to { x = x *. factor; y = y *. factor }
-  | Cubic_to { x1; y1; x2; y2; x; y } ->
-      Cubic_to
-        { x1 = x1 *. factor; y1 = y1 *. factor
-        ; x2 = x2 *. factor; y2 = y2 *. factor
-        ; x = x *. factor; y = y *. factor }
+let compile_paint_path origin_x origin_y commands stroke stroke_width zoom =
+  compile_paint_layer origin_x origin_y
+    [| Plugin_ui.Shape_path { commands; fill = None; stroke = Some stroke; stroke_width } |]
+    zoom
 
-let scaled_commands factor commands = Array.map (scale_command factor) commands
+let compile_canvas_layer (child : Plugin_ui.canvas_child) zoom =
+  match child with
+  | Plugin_ui.Canvas_layer { x; y; shapes; _ } -> compile_paint_layer x y shapes zoom
+  | _ -> empty_paint_box
 
-let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke stroke_width =
-  match path_bbox commands with
-  | None -> []
-  | Some (minx, miny, maxx, maxy) ->
-      let half_stroke = stroke_width /. 2. in
-      let x_signal =
-        Logseq_el.own ctx
-          (Signal.map
-             (fun (offset_x, _, zoom) ->
-               offset_x +. ((origin_x +. minx -. half_stroke) *. zoom) -. 1.)
-             viewport_s)
-      in
-      let y_signal =
-        Logseq_el.own ctx
-          (Signal.map
-             (fun (_, offset_y, zoom) ->
-               offset_y +. ((origin_y +. miny -. half_stroke) *. zoom) -. 1.)
-             viewport_s)
-      in
-      let zoom_s =
-        Logseq_el.own ctx
-          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
-      in
-      [ positioned_element_signal x_signal y_signal
-          (box ~style_class:"plugin-canvas-path"
-             [ reactive
-                 (fun zoom ->
-                   let scaled = scaled_commands zoom commands in
-                   let scaled_stroke = stroke_width *. zoom in
-                   let local_x = ((minx -. half_stroke) *. zoom) -. 1. in
-                   let local_y = ((miny -. half_stroke) *. zoom) -. 1. in
-                   let width =
-                     max 1 (int_of_float (Float.ceil (((maxx -. minx) +. stroke_width) *. zoom +. 2.)))
-                   in
-                   let height =
-                     max 1 (int_of_float (Float.ceil (((maxy -. miny) +. stroke_width) *. zoom +. 2.)))
-                   in
-                   let ops =
-                     [ Lui_elements.stroke_path
-                         ~commands:(Array.to_list scaled |> List.map (shift_command local_x local_y))
-                         ~color:stroke ~width:scaled_stroke ~cap:`round ~join:`round ]
-                   in
-                   Ui_components.with_props
-                     [ Ui_components.Prop.pointer_enabled false ]
-                     (Lui_elements.paint ~width ~height ~ops []))
-                 zoom_s ]) ]
+let compile_canvas_path (child : Plugin_ui.canvas_child) zoom =
+  match child with
+  | Plugin_ui.Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+      compile_paint_path x y commands stroke stroke_width zoom
+  | _ -> empty_paint_box
+
+let static_paint_element key style_class offset_x offset_y compiled =
+  if compiled.box_ops = [] then []
+  else
+    [ positioned_element (offset_x +. compiled.box_origin_x) (offset_y +. compiled.box_origin_y)
+        (Ui_components.with_props
+           [ Ui_components.Prop.pointer_enabled false ]
+           (Lui_elements.paint ~key ~style_class
+              ~width:compiled.box_width ~height:compiled.box_height
+              ~ops:compiled.box_ops [])) ]
+
+let reactive_paint_element ctx viewport_s zoom_s item_s key style_class compile =
+  let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
+  let stable_item_s = own (Signal.cutoff ( = ) item_s) in
+  let compiled_s = own (Signal.map2 compile stable_item_s zoom_s) in
+  let x_signal =
+    own
+      (Signal.cutoff Float.equal
+         (own
+            (Signal.map2
+               (fun (offset_x, _, _) compiled -> offset_x +. compiled.box_origin_x)
+               viewport_s compiled_s)))
+  in
+  let y_signal =
+    own
+      (Signal.cutoff Float.equal
+         (own
+            (Signal.map2
+               (fun (_, offset_y, _) compiled -> offset_y +. compiled.box_origin_y)
+               viewport_s compiled_s)))
+  in
+  let width_signal =
+    own (Signal.cutoff Int.equal (own (Signal.map (fun compiled -> compiled.box_width) compiled_s)))
+  in
+  let height_signal =
+    own (Signal.cutoff Int.equal (own (Signal.map (fun compiled -> compiled.box_height) compiled_s)))
+  in
+  let ops_signal =
+    own (Signal.map (fun compiled -> compiled.box_ops) compiled_s)
+  in
+  let initial = Signal.get compiled_s in
+  Ui_parts.float_prop Lui_protocol.InsetLeft ~value_signal:x_signal
+    (Ui_parts.float_prop Lui_protocol.InsetTop ~value_signal:y_signal
+       (Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:width_signal
+          (Ui_parts.int_prop Lui_protocol.HeightValue ~value_signal:height_signal
+             (Ui_components.with_props
+                [ Ui_components.Prop.position `absolute
+                ; Ui_components.Prop.pointer_enabled false ]
+                (Lui_elements.paint ~key ~style_class
+                   ~width:initial.box_width ~height:initial.box_height
+                   ~ops:initial.box_ops ~ops_signal [])))))
 
 let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   let data_attrs =
@@ -726,7 +835,7 @@ let canvas_node_position_axis tree path key axis fallback =
         Array.find_opt
           (fun child -> match child with
             | Plugin_ui.Canvas_node positioned -> positioned.key = key
-            | Plugin_ui.Canvas_path _ -> false)
+            | Plugin_ui.Canvas_path _ | Plugin_ui.Canvas_layer _ -> false)
           canvas.children
       with
       | Some (Plugin_ui.Canvas_node positioned) -> (
@@ -1602,6 +1711,10 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                  | _ -> Array.to_list children)
                tree_s)
         in
+        let zoom_s =
+          let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
+          own (Signal.cutoff Float.equal (own (Signal.map (fun (_, _, zoom) -> zoom) viewport_s)))
+        in
         let rendered =
           [ keyed
               ~source:child_items
@@ -1629,10 +1742,6 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                                offset_y +. (canvas_node_position_axis tree path key `y y *. zoom))
                              tree_s viewport_s)
                       in
-                      let zoom_s =
-                        Logseq_el.own child_ctx
-                          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
-                      in
                       let on_frame =
                         if measure then Some (note_measurement key) else None
                       in
@@ -1641,11 +1750,14 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                            (fun zoom ->
                              render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
                            zoom_s))
-                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                | Canvas_path { key; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
-                      match path_paint_element_viewport child_ctx viewport_s x y commands stroke stroke_width with
-                      | element :: _ -> element
-                      | [] -> spacer [])) ]
+                      reactive_paint_element child_ctx viewport_s zoom_s item key
+                        "plugin-canvas-path" compile_canvas_path)
+                | Canvas_layer { key; _ } ->
+                    Lui_elements.scoped (fun child_ctx ->
+                      reactive_paint_element child_ctx viewport_s zoom_s item key
+                        "plugin-canvas-layer" compile_canvas_layer)) ]
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
         match background, wheel_key with
@@ -1766,9 +1878,12 @@ let render dispatch node =
                    [ positioned_canvas_node key
                        (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
                        (static (scale_node scale child)) ]
-               | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                   path_paint_element (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
-                     (scaled_commands scale commands) stroke (stroke_width *. scale))
+               | Canvas_path { key; x; y; commands; stroke; stroke_width } ->
+                   static_paint_element key "plugin-canvas-path" offset_x offset_y
+                     (compile_paint_path x y commands stroke stroke_width scale)
+               | Canvas_layer { key; x; y; shapes } ->
+                   static_paint_element key "plugin-canvas-layer" offset_x offset_y
+                     (compile_paint_layer x y shapes scale))
           |> List.concat
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
