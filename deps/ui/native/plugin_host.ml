@@ -260,7 +260,7 @@ let marketplace : Js.Json.t Js.Promise.t option ref = ref None
 (* cljs plugin-handler/load-marketplace-plugins: packages list, kept on
    the web platform filter; the fetch lands async while the view already
    renders its loading state *)
-let marketplace_pkgs ?(refresh = false) (owner : Signal.scheduler) : Js.Json.t Js.Promise.t =
+let marketplace_pkgs ?(refresh = false) () : Js.Json.t Js.Promise.t =
   if refresh then marketplace := None;
   match !marketplace with
   | Some p -> p
@@ -278,9 +278,7 @@ let marketplace_pkgs ?(refresh = false) (owner : Signal.scheduler) : Js.Json.t J
                      (Array.to_list xs))
             | None -> [||]
           in
-          bump ();
           resolve (Js.Json.array pkgs));
-      ignore (dirty_signal owner);
       p)
 
 (* cljs plugin-handler/load-marketplace-stats *)
@@ -297,7 +295,6 @@ let fetch_stats ?(refresh = false) () : Js.Json.t Js.Promise.t =
       let p, resolve, _reject = Js.Promise.pending () in
       marketplace_stats := Some p;
       https_json stats_url (fun j ->
-          bump ();
           resolve j);
       p
 let call_button_action _pid _action _key = report_unavailable "callButtonAction"
@@ -335,38 +332,6 @@ let pkg_asset id asset =
 (* cljs plugin-handler/gh-repo-url *)
 let gh_repo_url repo = "https://github.com/" ^ repo
 
-type pkg_stat = { stars : int; downloads : int }
-
-(* stats.json is keyed by package id; total downloads is summed from
-   the release triples *)
-let package_stat stats id =
-  match Js.Json.decodeObject stats with
-  | None -> None
-  | Some _ -> (
-      let s = getf stats id in
-      match Js.Json.decodeObject s with
-      | None -> None
-      | Some _ ->
-          let stars =
-            Option.value ~default:0.
-              (Js.Json.decodeNumber (getf s "stargazers_count"))
-            |> int_of_float
-          in
-          let downloads =
-            match Js.Json.decodeArray (getf s "releases") with
-            | Some rels ->
-                Array.fold_left
-                  (fun acc rel ->
-                    match Js.Json.decodeArray rel with
-                    | Some r when Array.length r > 2 -> (
-                        match Js.Json.decodeNumber r.(2) with
-                        | Some n -> acc + int_of_float n
-                        | None -> acc)
-                    | _ -> acc)
-                  0 rels
-            | None -> 0
-          in
-          Some { stars; downloads })
 let install_marketplace _pkg = report_unavailable "installMarketplace"
 let unregister_plugin _pid = report_unavailable "unregisterPlugin"
 let set_plugin_disabled _pid _on = report_unavailable "setDisabled"

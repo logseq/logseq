@@ -7,7 +7,6 @@
    and installed .cp__plugins-installed cards with a
    button[role='switch'] enable toggle. *)
 
-open Promise_ext
 open Lui_elements
 
 (* webview islands are web/Electron-only — the native build compiles this
@@ -46,14 +45,12 @@ let search_marketplace search pkgs =
              I18n.contains (Fuzzy.lowercase_host (Plugin_host.jstr pkg "description")) query)
         |> take 30
     in
-    let rec dedupe seen acc = function
-      | [] -> List.rev acc
-      | pkg :: rest ->
-          let id = Plugin_host.jstr pkg "id" in
-          if List.mem id seen then dedupe seen acc rest
-          else dedupe (id :: seen) (pkg :: acc) rest
-    in
-    dedupe [] [] (titles @ descriptions)
+    let seen = Hashtbl.create 60 in
+    List.filter (fun pkg ->
+      let id = Plugin_host.jstr pkg "id" in
+      if Hashtbl.mem seen id then false
+      else (Hashtbl.add seen id (); true))
+      (titles @ descriptions)
 
 let category_ok cat pkg =
   match cat with
@@ -280,7 +277,32 @@ let format_number n =
   if n < 1000 then string_of_int n
   else Printf.sprintf "%.2fk" (float_of_int n /. 1000.)
 
-let market_card ~stats ~search_st pkg =
+type package_stat = { stars : int; downloads : int; updated_at : float option }
+
+let read_stats stats =
+  let open Plugin_host in
+  let entries = Hashtbl.create 256 in
+  Option.iter (fun dict ->
+    Js.Dict.entries dict |> Array.iter (fun (id, entry) ->
+      match Js.Json.decodeObject entry with
+      | None -> ()
+      | Some _ ->
+          let number value = Option.fold ~none:0 ~some:int_of_float (Js.Json.decodeNumber value) in
+          let stars = number (getf entry "stargazers_count") in
+          let downloads = match Js.Json.decodeArray (getf entry "releases") with
+            | None -> 0
+            | Some releases ->
+                Array.fold_left (fun total release ->
+                  match Js.Json.decodeArray release with
+                  | Some row when Array.length row > 2 -> total + number row.(2)
+                  | _ -> total) 0 releases in
+          let updated = jstr entry "updated_at" in
+          let updated_at = if updated = "" then None else Ui_services.time_parse updated in
+          Hashtbl.replace entries id { stars; downloads; updated_at }))
+    (Js.Json.decodeObject stats);
+  entries
+
+let market_card ~stat ~search_st pkg =
   let open Plugin_host in
   let id = jstr pkg "id" in
   let installed_ = Js.Dict.get installed id <> None in
@@ -380,7 +402,7 @@ let market_card ~stats ~search_st pkg =
                (row ~key:"ctl-l" ~style_class:"l" ~cross:`center
                  ((* cljs card-ctls-of-market .l: stars + total downloads
                      from stats.json; each li is pr-3 with a 16px icon *)
-                  match package_stat stats id with
+                  match stat with
                   | None -> []
                   | Some st ->
                       Ui_components.with_props [ Ui_components.Prop.padding_right 12 ]
@@ -736,12 +758,12 @@ let portable_package_card ~key (info : Package_host.info) : t =
               (Workspace_providers.Answer_footer.contribution id) ]
         @ settings))
 
-let portable_section ~key ~search ~cat : t =
+let portable_section ~key ~portable ~search ~cat : t =
   scoped (fun context ->
   reactive
-    (fun _dirty _layout _sidebar _tab _footer ->
+    (fun _layout _sidebar _tab _footer ->
       let packages =
-        Package_host.list ()
+        portable
         |> List.filter (fun (info : Package_host.info) ->
                (match cat with
                 | "themes" -> info.is_theme
@@ -758,14 +780,13 @@ let portable_section ~key ~search ~cat : t =
             (List.mapi (fun i info ->
                portable_package_card ~key:("pp-" ^ string_of_int i) info)
                infos))
-    (Plugin_host.dirty_value (Signal.scheduler ()))
     (Workspace_providers.Layout.revision context)
     (Workspace_providers.Sidebar.revision context)
     (Workspace_providers.Tab.revision context)
     (Workspace_providers.Answer_footer.revision context))
 
-let installed_panel ~key ~search ~cat ~search_st ~cat_st =
-  let plugins =
+let installed_panel ~key ~search_st ~cat_st =
+  let plugins search cat =
     Js.Dict.values Plugin_host.installed
     |> Array.to_list
     |> List.filter (fun pl ->
@@ -815,8 +836,12 @@ let installed_panel ~key ~search ~cat ~search_st ~cat_st =
     ; (match !webview_section_hook with
        | Some section -> section ~key:(key ^ "-webview")
        | None -> box ~key:(key ^ "-webview-none") [])
-    ; portable_section ~key:(key ^ "-portable") ~search ~cat
-    ; list_wrap ~key:(key ^ "-list") (List.map installed_card plugins)
+    ; reactive (fun search cat ->
+        portable_section ~key:(key ^ "-portable") ~portable ~search ~cat)
+        (Signal.value search_st) (Signal.value cat_st)
+    ; reactive (fun search cat ->
+        list_wrap ~key:(key ^ "-list") (List.map installed_card (plugins search cat)))
+        (Signal.value search_st) (Signal.value cat_st)
     ]
 
 (* cljs plugins.cljs .cp__plugins-marketplace-cnt: category tabs carry
@@ -830,13 +855,9 @@ let sort_marketplace sort stats packages =
   let day = 86_400_000. in
   let entries = List.map (fun pkg ->
     let id = jstr pkg "id" in
-    let stat = package_stat stats id in
-    let updated =
-      match Js.Json.decodeObject stats with
-      | Some d -> Option.fold ~none:"" ~some:(fun s -> jstr s "updated_at") (Js.Dict.get d id)
-      | None -> "" in
+    let stat = Hashtbl.find_opt stats id in
     let age = Option.fold ~none:0. ~some:(fun ts -> (now -. ts) /. day)
-        (if updated = "" then None else Ui_services.time_parse updated) in
+        (Option.bind stat (fun s -> s.updated_at)) in
     let added = Js.Json.decodeNumber (getf pkg "addedAt") in
     pkg, stat, age, added) packages in
   let descending key a b = compare (key b) (key a) in
@@ -872,8 +893,8 @@ let sort_marketplace sort stats packages =
         pinned @ List.stable_sort (descending score) rest in
   List.map (fun (pkg, _, _, _) -> pkg) rows
 
-let market_panel ~key ~search ~cat ~search_st ~pkgs ~stats ~filter ~sort ~loading =
-  let filtered =
+let market_panel ~key ~search_st ~cat_st ~pkgs ~stats ~filter ~sort ~loading =
+  let filtered search cat filter sort =
     List.filter (fun p ->
       let installed = Js.Dict.get Plugin_host.installed (Plugin_host.jstr p "id") <> None in
       category_ok cat p &&
@@ -890,7 +911,13 @@ let market_panel ~key ~search ~cat ~search_st ~pkgs ~stats ~filter ~sort ~loadin
       [ column ~key:(key ^ "-cnt")
           ~style_class:"cp__plugins-marketplace-cnt" ~gap:8
           [ list_wrap ~show_empty:false ~padding_top:3 ~key:(key ^ "-list")
-              (List.map (market_card ~stats ~search_st) filtered) ] ])
+              [ keyed ~source:(reactive filtered (Signal.value search_st) (Signal.value cat_st)
+                                  (Signal.value filter) (Signal.value sort))
+                  ~key:(fun pkg -> Plugin_host.jstr pkg "id") ~cmp:String.compare
+                  ~mount:(fun item ->
+                    let pkg = Signal.get item in
+                    let stat = Hashtbl.find_opt stats (Plugin_host.jstr pkg "id") in
+                    market_card ~stat ~search_st pkg) ] ] ])
 
 (* ---------- page ---------- *)
 
@@ -911,23 +938,20 @@ let body (_ms : Model.t Signal.signal) : t =
     | None -> "plugins"
   in
   let inst_cat = Signal.state owner start_cat in
-  let pkgs = Signal.state owner ([] : Js.Json.t list) in
-  let stats = Signal.state owner Js.Json.null in
+  let catalog = Signal.state owner ([], Hashtbl.create 0) in
   let loading = Signal.state owner false in
-  ignore (Plugin_host.dirty_signal owner);
+  let dirty = Plugin_host.dirty_value owner in
   let refresh force =
     if not (Runtime.signal_get loading) then begin
       Runtime.signal_set loading true;
       let request =
-        let* j = Plugin_host.marketplace_pkgs ~refresh:force owner in
-        let xs = Option.fold ~none:[] ~some:Array.to_list (Js.Json.decodeArray j) in
-        let* stat = Plugin_host.fetch_stats ~refresh:force () in
-        Js.Promise.resolve (xs, stat)
+        Js.Promise.all2 (Plugin_host.marketplace_pkgs ~refresh:force (),
+                         Plugin_host.fetch_stats ~refresh:force ())
       in
       Ui_effect.task ~scope:ctx.ui_scope (Subs_state.task_of_promise request)
-        ~ok:(fun (xs, stat) ->
-          Signal.set pkgs xs;
-          Signal.set stats stat;
+        ~ok:(fun (packages, stats) ->
+          let pkgs = Option.fold ~none:[] ~some:Array.to_list (Js.Json.decodeArray packages) in
+          Signal.set catalog (pkgs, read_stats stats);
           Runtime.signal_set loading false)
         ~error:(fun err ->
           Runtime.signal_set loading false;
@@ -966,66 +990,42 @@ let body (_ms : Model.t Signal.signal) : t =
       ~foreground:"var(--ls-primary-text-color)"
       ~on_toggle:(fun _ -> Runtime.signal_set tab id) []
   in
-  let pair a b = (a, b) in
-  (* every derivation is owned into the mount's scope — unowned map2s
-     would stay subscribed to the shared state signals after the panel
-     unmounts or the tab flips *)
-  let own2 f a b = Logseq_el.own ctx (Signal.map2 f a b) in
-  let mkt_sig =
-    own2 pair
-      (own2 pair
-         (own2 pair (Signal.value mkt_search) (Signal.value mkt_cat))
-         (own2 pair (Signal.value pkgs) (Signal.value loading)))
-      (Signal.value stats)
-  in
-  let inst_sig =
-    own2 pair (Signal.value inst_search) (Signal.value inst_cat)
-  in
-  let node =
-    reactive
-      (fun _dirty ->
-        column ~key:"plugins-page"
-          ~style_class:"cp__plugins-page web-platform"
-          [ Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
-              (heading ~key:"pl-h" ~level:`h1 ~font_size:"1.375rem" ~font_weight:600
-                 ~line_height:"1.75rem" ~value:(t "nav/plugins") [])
-          ; grid ~key:"pl-tabs" ~style_class:"tabs" ~columns:3 ~margin_bottom:12
-              [ box []
-              ; row ~main:`center ~cross:`center
-                  [ row ~key:"pl-tabs-in" ~style_class:"tabs-inner"
-                      ~background:"var(--lx-gray-02)" ~padding:4 ~corner_radius:6
-                      ~cross:`center ~gap:8
-                      [ tab_btn "installed" "plugin/installed"
-                      ; tab_btn "marketplace" "plugin/marketplace" ] ]
-              ; box []
-              ]
-          ; box ~key:"pl-panels"
-              [ if_ ~test:(reactive ((=) "marketplace") (Signal.value tab))
-                  (column ~key:"marketplace-panel" ~padding_vertical:5
-                     [ reactive (fun pkgs ->
-                         let themes = List.length
-                           (List.filter (fun p -> Plugin_host.jbool p "theme") pkgs) in
-                         control_tabs ~key:"mkt-tabs" ~search_st:mkt_search ~cat_st:mkt_cat
-                           ~nums:(Some (List.length pkgs - themes, themes)) marketplace_toolbar)
-                         (Signal.value pkgs)
-                     ; reactive
-                         (fun (((search, cat), (pkg_now, load_now)), stat_now) filter sort ->
-                           market_panel ~key:"mkt" ~search ~cat
-                             ~search_st:mkt_search ~pkgs:pkg_now ~stats:stat_now
-                             ~filter ~sort ~loading:load_now)
-                         mkt_sig (Signal.value filter) (Signal.value sort)
-                     ])
-              ; if_ ~test:(reactive ((=) "installed") (Signal.value tab))
-                  (reactive
-                     (fun (search, cat) ->
-                       installed_panel ~key:"inst" ~search ~cat
-                         ~search_st:inst_search ~cat_st:inst_cat)
-                     inst_sig)
-              ]
-          ])
-      (Plugin_host.dirty_value owner)
-  in
-  node)
+  column ~key:"plugins-page"
+    ~style_class:"cp__plugins-page web-platform"
+    [ Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
+        (heading ~key:"pl-h" ~level:`h1 ~font_size:"1.375rem" ~font_weight:600
+           ~line_height:"1.75rem" ~value:(t "nav/plugins") [])
+    ; grid ~key:"pl-tabs" ~style_class:"tabs" ~columns:3 ~margin_bottom:12
+        [ box []
+        ; row ~main:`center ~cross:`center
+            [ row ~key:"pl-tabs-in" ~style_class:"tabs-inner"
+                ~background:"var(--lx-gray-02)" ~padding:4 ~corner_radius:6
+                ~cross:`center ~gap:8
+                [ tab_btn "installed" "plugin/installed"
+                ; tab_btn "marketplace" "plugin/marketplace" ] ]
+        ; box []
+        ]
+    ; box ~key:"pl-panels"
+        [ if_ ~test:(reactive ((=) "marketplace") (Signal.value tab))
+            (column ~key:"marketplace-panel" ~padding_vertical:5
+               [ reactive (fun (pkgs, _) ->
+                   let themes = List.length
+                     (List.filter (fun p -> Plugin_host.jbool p "theme") pkgs) in
+                   control_tabs ~key:"mkt-tabs" ~search_st:mkt_search ~cat_st:mkt_cat
+                     ~nums:(Some (List.length pkgs - themes, themes)) marketplace_toolbar)
+                   (Signal.value catalog)
+               ; reactive
+                   (fun (pkgs, stats) loading _dirty ->
+                     market_panel ~key:"mkt" ~search_st:mkt_search ~cat_st:mkt_cat
+                       ~pkgs ~stats ~filter ~sort ~loading)
+                   (Signal.value catalog) (Signal.value loading) dirty
+               ])
+        ; if_ ~test:(reactive ((=) "installed") (Signal.value tab))
+            (reactive (fun _dirty ->
+               installed_panel ~key:"inst" ~search_st:inst_search ~cat_st:inst_cat)
+               dirty)
+        ]
+    ])
 
 (* ---------- plugin settings view ----------
    cljs plugins.cljs :plugins-settings + plugins_settings.cljs

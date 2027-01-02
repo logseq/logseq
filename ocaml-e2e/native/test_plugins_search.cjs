@@ -1,0 +1,50 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+function catalog(dir) {
+  writeFileSync(join(dir, 'curl'), `#!/bin/sh
+case "$*" in
+  *plugins.json)
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [ -e "$0.stats" ] && break
+      sleep 0.1
+    done
+    [ -e "$0.stats" ] || exit 1
+    echo '{"packages":[{"id":"a","title":"Alpha","repo":"demo/a"},{"id":"b","title":"Beta","repo":"demo/b"}]}' ;;
+  *stats.json) touch "$0.stats"; echo '{"a":{"stargazers_count":31,"releases":[[1,2,12],[1,2,11]]}}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  return { PATH: dir + ':' + process.env.PATH };
+}
+
+test('plugin search keeps focus and filters cards from concurrent catalog requests', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const find = (label, pred) => waitFor(label, 5000, async () => (await nodes()).find(pred));
+    const click = node => send('click', { target: { id: node.id } });
+    await waitFor('journal', 10000, async () => (await send('state')).journals[0]);
+    await send('key', { key: 'k', modifiers: ['Meta'] });
+    await find('command input', n => n.focused);
+    await send('type', { text: 'Plugins' });
+    await find('plugins command', n => n.text === 'Plugins');
+    await send('key', { key: 'Return' });
+    const installed = await find('installed search', n => n.kind === 'search-field');
+    await click(installed);
+    await send('type', { text: 'browser' });
+    const changed = await find('updated query', n => n.kind === 'search-field' && n.text === 'browser');
+    assert.equal(changed.id, installed.id);
+    assert.ok(changed.focused);
+    await click(await find('marketplace tab', n => n.text === 'Marketplace'));
+    const alpha = await find('alpha card', n => n.text === 'Alpha');
+    await find('beta card', n => n.text === 'Beta');
+    await find('total downloads', n => n.text === '23');
+    await click(await find('marketplace search', n => n.kind === 'search-field'));
+    await send('type', { text: 'Alp' });
+    await waitFor('filtered cards', 5000, async () => !(await nodes()).some(n => n.text === 'Beta'));
+    assert.equal((await find('retained alpha card', n => n.text === 'Alpha')).id, alpha.id);
+  }, { prepare: catalog }));
