@@ -1411,7 +1411,7 @@ and decode_kind budget depth kind obj =
            | Some _ -> Error (Invalid_field "label")
          in
          let* disabled = get_bool "disabled" false obj in
-         let* options = decode_select_options budget obj in
+         let* options = decode_select_options budget.nodes obj in
          Ok (Select { value; placeholder; label; disabled; options; on_change }))
   | "popover" ->
       finish [ "open"; "side"; "align"; "offset"; "trigger"; "content"; "onDismiss" ]
