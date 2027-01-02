@@ -51,7 +51,7 @@ type channel_services = {
     (int * (unit -> unit), Plugin_protocol.error) result;
   terminal_open : string -> Plugin_protocol.local_services -> string -> string list ->
     (unit, Plugin_protocol.error) result;
-  service_call : string -> Plugin_protocol.local_services -> string -> Json.t ->
+  service_call : timeout_ms:int -> string -> Plugin_protocol.local_services -> string -> Json.t ->
     (Json.t, Plugin_protocol.error) result Ui_task.t;
   channel_exec : string -> Plugin_protocol.local_services -> string -> string list ->
     (Json.t, Plugin_protocol.error) result Ui_task.t;

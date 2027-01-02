@@ -14,6 +14,7 @@ val project : t -> Plugin_protocol.callback_id -> Json.t -> Json.t option
 val invoke_command : t -> Plugin_broker.invocation -> Plugin_protocol.callback_id ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val event_callback : t -> int -> (Plugin_protocol.callback_id, Plugin_protocol.error) result
+val retire_service : t -> Plugin_broker.invocation -> unit
 val service_exports : t -> (string * Plugin_protocol.callback_id) list
 val invoke_event : ?service_result:Json.t option ref -> t -> Plugin_broker.invocation -> Plugin_protocol.callback_id -> Json.t ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t

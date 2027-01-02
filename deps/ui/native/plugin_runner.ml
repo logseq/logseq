@@ -266,8 +266,9 @@ let install_services runner id grants =
       let services, reads, writes = Plugin_read_services.capture_editor ~id in
       let invocation = Plugin_broker.begin_invocation ~reads ~writes runner.broker runner.session services in
       let output = ref None in
-      let task = perform ~event_args:input ~service_result:output runner ~read_only:false invocation callback in
-      Ui_task.create ~cancel:(fun () -> Ui_task.cancel task) (fun ~resolve ~reject:_ ->
+      let args = Json.Array [|Json.String name; input|] in
+      let task = perform ~event_args:args ~service_result:output runner ~read_only:false invocation callback in
+      Ui_task.create ~cancel:(fun () -> Quickjs_runtime.retire_service runner.runtime invocation) (fun ~resolve ~reject:_ ->
         ignore (Ui_task.bind task (fun result ->
           resolve (Result.bind result (fun _ ->
             if not (current runner) then Error Cancelled

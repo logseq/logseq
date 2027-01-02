@@ -323,7 +323,8 @@ export interface QuickjsHost {
   subscribeEvent(name: string, fn: unknown): Promise<void>
   terminalOpen(command: string, args: string[]): Promise<unknown>
   onDispose?(callback: () => null): Promise<void>
-  provideService(name: string, handler: unknown): Promise<void>
+  provideService(names: string[], handler: unknown): Promise<void>
+  serviceCancelled(): Promise<never>
   serviceCall(name: string, input: Data): Promise<Data>
   processExec(command: string, args: string[]): Promise<Data>
   processSpawn(command: string, args: string[]): Promise<Data>
@@ -2500,13 +2501,20 @@ export const logseq = surface({
       if (!activating || !info || !Number.isInteger(major) || major < 1 || major > 65535 ||
           !/^[A-Za-z0-9_-]{1,64}$/.test(service) || !Object.keys(methods).length)
         failure('Invalid_request')
+      const handlers = new Map<string, ServiceMethod>()
       for (const [method, handle] of Object.entries(methods)) {
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(method) || typeof handle !== 'function')
           failure('Invalid_request')
-        const name = [info.id, service, major, method].join('/')
-        await call(host => host.provideService(name, (current: QuickjsHost, input: ServiceData) =>
-          withHost(current, async () => data(await handle(data(input) as ServiceData)))))
+        handlers.set([info.id, service, major, method].join('/'), handle)
       }
+      await call(host => host.provideService([...handlers.keys()],
+        (current: QuickjsHost, [name, input]: [string, ServiceData]) =>
+          withHost(current, async () => {
+            const handle = handlers.get(name)
+            if (!handle) failure('Invalid_request')
+            // The host rejects this untracked promise when it retires the call.
+            return data(await Promise.race([current.serviceCancelled(), handle(data(input) as ServiceData)]))
+          })))
     },
     async resolve(provider: string, service: string, major: number) {
       const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(name)

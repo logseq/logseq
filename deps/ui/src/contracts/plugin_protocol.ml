@@ -352,6 +352,7 @@ let host_methods = [
   host_method "serviceCall" 75 2;
   host_method ~callback_argument:1 ~entry_only:true "provideService" 76 2;
   host_method ~callback_argument:0 ~entry_only:true "onDispose" 77 1;
+  host_method "serviceCancelled" 78 0;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
   host_method "setSurfaceAnchor" 58 2;

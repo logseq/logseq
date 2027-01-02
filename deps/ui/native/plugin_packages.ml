@@ -266,16 +266,9 @@ let unload_package pkg =
 
 let graph_generation = ref 0
 
-let release_graph ~shutdown =
-  let uses_services = function
-    | Plugin_protocol.Local_services grant -> grant.imports <> [] || grant.exports <> []
-    | _ -> false in
+let shutdown () =
   incr graph_generation;
-  Hashtbl.iter (fun _ pkg ->
-    match pkg.manifest.kind with
-    | Plugin_manifest.Headless when shutdown || List.exists uses_services pkg.manifest.capabilities ->
-        unload_package pkg
-    | _ -> ()) packages
+  Hashtbl.iter (fun _ pkg -> unload_package pkg) packages
 
 let failed pkg error =
   pkg.state <- Failed error;

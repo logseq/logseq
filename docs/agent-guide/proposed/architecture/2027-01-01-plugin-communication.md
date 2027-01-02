@@ -80,7 +80,8 @@ void logseq.ready(async () => {
 
 - Use the same desktop registry for core adapters and QuickJS providers.
   Publish after activation succeeds. Bind the namespace to the loaded plugin
-  ID. Reserve core IDs and reject duplicates. A QuickJS provider declares
+  ID. Reserve core IDs and reject duplicates. Validate each provide batch
+  before publishing any of its methods. A QuickJS provider declares
   exact method paths in localServices.exports. Consumers declare imports.
   Both require local-services approval bound to the installed code digest.
 - Invoke the provider in its own runtime with its own grants. Transfer bounded
@@ -88,7 +89,10 @@ void logseq.ready(async () => {
   without sharing exceptions, tokens, handles or editor context.
 - Admit one invocation per idle provider. Reject busy providers and cycles
   immediately with Resource_limit. Complete once within the runtime deadline.
-  On cancellation, retire the caller's wait and discard late results. An
+  Reserve the last 1.5 seconds of a ten-second caller invocation for
+  error handling. A service timeout returns Runtime_failure. Cancellation
+  retires that request and discards late results. A graph switch cancels
+  outstanding calls while keeping plugin activations and subscriptions. An
   operation already accepted by an external system can still take effect.
 - Bind each registration to its activation. Disposal unregisters its methods,
   cancels outstanding waits and prevents late replies crossing generations

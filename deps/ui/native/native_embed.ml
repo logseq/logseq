@@ -529,9 +529,8 @@ let maybe_autoload_plugins () =
   (* The startup domain can finish boot before the SDL handoff. QuickJS
      runtimes must be created on the thread that will dispatch events. *)
   if Domain.is_main_domain () && Option.exists ((<>) (Runtime.repo ())) !plugin_graph then begin
-    plugin_graph := None;
-    plugins_booted := false;
-    Plugin_packages.release_graph ~shutdown:false
+    plugin_graph := Some (Runtime.repo ());
+    Plugin_local.cancel_service_calls ()
   end;
   if not !plugins_booted && Domain.is_main_domain ()
      && (Runtime.model ()).Model.repo <> None then begin
@@ -1385,7 +1384,7 @@ let dispose () =
   with_entry_lock (fun () ->
     Agent_host.invalidate ();
     plugin_graph := None;
-    Plugin_packages.release_graph ~shutdown:true;
+    Plugin_packages.shutdown ();
     Native_plugins.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();

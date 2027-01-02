@@ -56,7 +56,7 @@ type channel_services = {
     (int * (unit -> unit), Plugin_protocol.error) result;
   terminal_open : string -> Plugin_protocol.local_services -> string -> string list ->
     (unit, Plugin_protocol.error) result;
-  service_call : string -> Plugin_protocol.local_services -> string -> Json.t ->
+  service_call : timeout_ms:int -> string -> Plugin_protocol.local_services -> string -> Json.t ->
     (Json.t, Plugin_protocol.error) result Ui_task.t;
   channel_exec : string -> Plugin_protocol.local_services -> string -> string list ->
     (Json.t, Plugin_protocol.error) result Ui_task.t;
@@ -103,6 +103,7 @@ and invocation = {
   services : services;
   reads : read_services option;
   writes : write_services option;
+  service_deadline : float;
   mutable retired : bool;
   mutable calls : int;
   mutable diagnostic_bytes : int;
@@ -317,7 +318,12 @@ let command_callback t session ~key =
 let begin_invocation ?reads ?writes t session services =
   require_owner t session;
   if session.closed then invalid_arg "Closed plugin session";
-  let invocation = { session; services; reads; writes; retired = false; calls = 0;
+  (* Leave time within the ten-second QuickJS wall budget for the caller
+     to handle a timeout, including when it makes several sequential calls. *)
+  let service_deadline =
+    if List.exists (function Local_services g -> g.imports <> [] | _ -> false) session.capabilities
+    then Ui_services.time_now () +. 8500. else 0. in
+  let invocation = { session; services; reads; writes; service_deadline; retired = false; calls = 0;
                      diagnostic_bytes = 0; cancel_hooks = [] } in
   session.invocations <- invocation :: session.invocations;
   invocation
@@ -1402,7 +1408,8 @@ let service t invocation request =
            | Service_call (name, input) ->
                if not (List.mem name grant.imports) then Ui_task.resolve (Error Permission_denied)
                else
-                 let provider = service.service_call owner grant name input in
+                 let timeout_ms = int_of_float (invocation.service_deadline -. Ui_services.time_now ()) in
+                 let provider = service.service_call ~timeout_ms owner grant name input in
                  (* Cancelling a mapped task only removes its observation. *)
                  invocation.cancel_hooks <- (fun () -> Ui_task.cancel provider) :: invocation.cancel_hooks;
                  map provider (fun value -> Query_result value)
