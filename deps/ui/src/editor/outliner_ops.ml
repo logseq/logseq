@@ -614,11 +614,12 @@ let merge_collapsed ?current add rem =
   if S.ready () then S.set_silent apply
   else S.defer_init apply
 
-let block_ref_counts repo uuids =
+let block_ref_counts ?(current = fun () -> true) repo uuids =
   let uuids = List.sort_uniq String.compare uuids in
   let counts = Hashtbl.create (List.length uuids) in
   let rec fetch = function
     | [] -> Js.Promise.resolve counts
+    | _ when not (current ()) -> Js.Promise.resolve counts
     | batch :: rest ->
         let key = Views_wire.key_ref_counts batch in
         let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
@@ -638,11 +639,11 @@ let block_ref_counts repo uuids =
   in
   fetch (Views_wire.ref_count_batches uuids)
 
-let tree_ref_counts repo blocks =
+let tree_ref_counts ?current repo blocks =
   let rec collect acc blocks = List.fold_left (fun acc (b : Model.block) ->
     collect (match b.block_uuid with Some uuid -> uuid :: acc | None -> acc)
       b.block_children) acc blocks in
-  block_ref_counts repo (collect [] blocks)
+  block_ref_counts ?current repo (collect [] blocks)
 
 let resolve_embed_ref_counts repo blocks =
   let* counts = tree_ref_counts repo blocks in

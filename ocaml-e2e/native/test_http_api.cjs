@@ -1106,6 +1106,46 @@ test('scoped MCP reads, approval, replay, conflict and revocation', {
   assert.equal(await rpc('tools/list'), 401);
 }, { mcp: true }));
 
+test('a linked reference opens while the worker waits for token refresh', () =>
+  withApi(async ({ api, fixture, state }) => {
+    const source = await api('Editor.createPage', 'Source');
+    const target = await api('Editor.createPage', '页面', {}, { redirect: false });
+    const journal = await api('Editor.getTodayPage');
+    await api('Editor.appendBlockInPage', journal.uuid, 'See [[Source]] and [[页面]]');
+    const link = { kind: 'link', text: target.title };
+    await waitFor('inline link inside Linked References', 5000, async () =>
+      (await state()).page?.uuid === source.uuid &&
+      (await request(fixture, 'tree', { visible: true, target: link })).nodes.length);
+
+    const { repo } = await state();
+    const registry = readFileSync(join(dirname(fixture.socketPath), 'root', 'server-list'), 'utf8');
+    const worker = registry.trim().split(/\s+/)[1];
+    const server = createServer();
+    const port = await listen(server);
+    try {
+      const pending = once(server, 'request', { signal: AbortSignal.timeout(5000) });
+      const refresh = fetch(`http://127.0.0.1:${worker}/v1/invoke?method=thread-api%2Fensure-id%26access-token`, {
+        method: 'POST', headers: { 'Content-Type': 'application/transit+json' },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify([repo, ['^ ', '~:auth/refresh-token', 'fixture',
+          '~:auth/oauth-client-id', 'fixture', '~:auth/oauth-token-url', `http://127.0.0.1:${port}/token`]]),
+      });
+      const [req, res] = await Promise.race([pending, refresh.then(() => assert.fail('Expected a token request'))]);
+      req.resume();
+      try {
+        await request(fixture, 'click', { target: link });
+        await waitFor('destination before token response', 5000, async () =>
+          (await state()).page?.uuid === target.uuid);
+        assert.ok(!res.destroyed, 'Token refresh should still be pending');
+      } finally {
+        res.writeHead(503).end('{}');
+        await refresh;
+      }
+    } finally {
+      server.close();
+    }
+  }));
+
 test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state }) => {
   const page = await api('Editor.createPage', 'Reference target');
   const journal = await api('Editor.getTodayPage');
@@ -1191,4 +1231,20 @@ test('history back from a zoomed block selects the folded ancestor of a hidden e
     await waitFor('return to folded parent', 5000, async () => (await state()).selected.includes(parent.uuid));
     assert.ok(!(await state()).editing);
     assert.equal(await childVisible(), 0);
+  }));
+
+test('a zoomed block keeps unlinked mentions when its references open', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const page = await api('Editor.createPage', 'Projects', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'Project Atlas');
+    const journal = await api('Editor.getTodayPage');
+    await api('Editor.appendBlockInPage', journal.uuid, 'See [[' + block.uuid + ']]');
+    await api('Editor.appendBlockInPage', journal.uuid, 'Discuss Project Atlas tomorrow');
+    const visible = async target => (await request(fixture, 'tree', { visible: true, target })).nodes[0];
+    await request(fixture, 'navigate', { path: '#/page/' + block.uuid });
+    const button = await waitFor('zoomed reference count', 5000, async () =>
+      (await state()).page?.uuid === block.uuid && visible({ label: 'Open block references' }));
+    await request(fixture, 'click', { target: { id: button.id } });
+    await waitFor('unlinked mentions on the zoomed block', 5000, () =>
+      visible({ identifier: 'view-tab-urefs' }));
   }));

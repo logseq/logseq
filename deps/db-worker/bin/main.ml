@@ -104,6 +104,8 @@ let local_page_read = function
   | "thread-api/get-case-page" | "thread-api/get-block-parents"
   | "thread-api/get-block-property-areas" | "thread-api/get-display-properties"
   | "thread-api/get-bidirectional-properties" | "thread-api/get-render-snapshots"
+  | "thread-api/get-recent-pages" | "thread-api/get-favorite-pages"
+  | "thread-api/get-all-properties" | "thread-api/get-class-properties"
   | "thread-api/get-latest-journals" | "thread-api/get-view-data"
   | "thread-api/get-date-scheduled-or-deadlines"
   | "thread-api/get-file-content" | "thread-api/pull" | "thread-api/pull-many" -> true
@@ -111,7 +113,7 @@ let local_page_read = function
 
 let sync_can_yield (meth, args) =
   match meth with
-  | "thread-api/db-sync-list-remote-graphs" -> true
+  | "thread-api/ensure-id&access-token" | "thread-api/db-sync-list-remote-graphs" -> true
   | "thread-api/db-sync-start" -> (
       match Transit_codec.of_string args with
       | Wire.Array (Wire.String repo :: _) | Wire.List (Wire.String repo :: _) ->

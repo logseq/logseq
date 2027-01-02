@@ -74,9 +74,9 @@ val merge_collapsed :
 exception Worker_load_error of Wire.t
 val check_loader_result : Wire.t -> unit
 val block_ref_counts :
-  string -> string list -> (string, int) Hashtbl.t Js.Promise.t
+  ?current:(unit -> bool) -> string -> string list -> (string, int) Hashtbl.t Js.Promise.t
 val tree_ref_counts :
-  string -> Model.block list -> (String.t, int) Hashtbl.t Js.Promise.t
+  ?current:(unit -> bool) -> string -> Model.block list -> (String.t, int) Hashtbl.t Js.Promise.t
 val resolve_embed_ref_counts :
   string -> Model.block list -> Model.block list Js.Promise.t
 val fill_embed_children :
