@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Split shared editor cases across independent Chromium profiles.
-page_tests='^shared-.*(survives-restart|page-edn)$'
-reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-)'
+page_tests='^shared-(saved-page-|pasted-image-|exports-|imports-|search-|tagged-block-)'
+reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-|block-description-|link-form-)'
 tests=_build/default/test/test_node/test
 
 browser() {
@@ -23,7 +23,12 @@ browser_contracts() {
 
 pages() {
   cd ocaml-e2e
-  node --test --test-name-pattern="$page_tests|$reference_tests" "$tests/test_shared_editor_basic.js"
+  node --test --test-name-pattern="$page_tests" "$tests/test_shared_editor_basic.js"
+}
+
+references() {
+  cd ocaml-e2e
+  node --test --test-name-pattern="$reference_tests" "$tests/test_shared_editor_basic.js"
 }
 
 shared_editor() {
@@ -71,6 +76,7 @@ build_adapter() (
 
 native_rtc() {
   build_adapter
+  node --test scripts/cli-concurrent-edit-stress.test.mjs scripts/cli-sync-stress-workflow.test.mjs
   # Keep the clipboard and display independent of the editor suite.
   xvfb-run -a -n 120 -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
 }
@@ -97,7 +103,7 @@ report() {
 }
 # Report all suites even if one fails.
 case "${1:?Expected web, native or package}" in
-  web) lanes=(browser browser_contracts pages shared_editor web_rtc) ;;
+  web) lanes=(browser browser_contracts pages references shared_editor web_rtc) ;;
   native) lanes=(native native_ui native_rtc) ;;
   package) lanes=(package_api package_editor package_graph) ;;
   *) exit 2 ;;

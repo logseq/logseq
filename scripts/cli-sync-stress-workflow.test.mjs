@@ -5,6 +5,14 @@ import test from "node:test";
 const workflowPath = new URL("../.github/workflows/cli-sync-stress.yml", import.meta.url);
 const nodeAdapterPath = new URL("../deps/db-sync/worker/dist/node-adapter.js", import.meta.url);
 
+test("CLI sync stress only runs from the nightly caller or a manual dispatch", () => {
+  const workflow = readFileSync(workflowPath, "utf8");
+  assert.match(workflow, /^  workflow_call:$/m);
+  assert.match(workflow, /^  workflow_dispatch:$/m);
+  assert.doesNotMatch(workflow, /^  (push|pull_request|pull_request_target):/m);
+  assert.match(workflow, /github.event_name == 'schedule' && 'refactor\/lui'/);
+});
+
 test("CLI sync stress workflow runs local sync/offline stress and validates the graph", () => {
   const workflow = readFileSync(workflowPath, "utf8");
 
@@ -22,6 +30,7 @@ test("CLI sync stress workflow runs local sync/offline stress and validates the 
   assert.match(workflow, /LOGSEQ_CLI_ROOT_DIR/);
   assert.match(workflow, /HOME: \$\{\{ github\.workspace \}\}\/tmp\/cli-sync-stress\/home/);
   assert.match(workflow, /node scripts\/cli-concurrent-edit-stress\.mjs/);
+  assert.match(workflow, /--max-ops 3000/);
   assert.match(workflow, /--sync/);
   assert.match(workflow, /--offline/);
   assert.match(workflow, /--no-e2ee/);

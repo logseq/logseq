@@ -1,37 +1,11 @@
 name: CLI sync stress
 
 on:
-  push:
-    branches: [master, refactor/lui, refactor/lui-parity]
-    paths:
-      - 'scripts/cli-concurrent-edit-stress.mjs'
-      - 'scripts/cli-concurrent-edit-stress.test.mjs'
-      - 'scripts/cli-sync-stress-workflow.test.mjs'
-      - 'cli/**'
-      - 'cli-e2e/**'
-      - 'deps/db-sync/**'
-      - 'deps/db-worker/**'
-      - 'deps/graph-lifecycle/**'
-      - 'src/main/frontend/worker/**'
-      - 'src/test/frontend/worker/**'
-      - '.github/workflows/cli-sync-stress.yml'
-      - '!**/*.md'
-  pull_request:
-    branches: [master, refactor/lui, refactor/lui-parity]
-    paths:
-      - 'scripts/cli-concurrent-edit-stress.mjs'
-      - 'scripts/cli-concurrent-edit-stress.test.mjs'
-      - 'scripts/cli-sync-stress-workflow.test.mjs'
-      - 'cli/**'
-      - 'cli-e2e/**'
-      - 'deps/db-sync/**'
-      - 'deps/db-worker/**'
-      - 'deps/graph-lifecycle/**'
-      - 'src/main/frontend/worker/**'
-      - 'src/test/frontend/worker/**'
-      - '.github/workflows/cli-sync-stress.yml'
-      - '!**/*.md'
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CLOJURE_VERSION: '1.12.4.1618'
@@ -43,25 +17,17 @@ env:
 jobs:
   cli-sync-stress:
     name: CLI sync/offline stress
-    environment:
-      # GitHub requires approval for each external fork update before starting this workflow.
-      name: >-
-        ${{ (!contains(fromJSON('["push","pull_request"]'), github.event_name) ||
-             (github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.id != null &&
-              github.event.pull_request.head.repo.id != github.event.repository.id &&
-              contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
-             (contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)) &&
-              (github.event_name == 'push' ||
-               contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))))
-            && 'ci-auto' || 'ci-review' }}
-      deployment: false
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Scheduled calls originate on the default branch.
+          ref: ${{ github.event_name == 'schedule' && 'refactor/lui' || github.sha }}
+          persist-credentials: false
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
