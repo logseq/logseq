@@ -3358,6 +3358,12 @@ let test_missing_name_refs () =
     let cached = resolve "missing" in
     check "a cached name supplies its UUID immediately on remount"
       (Signal.get_state cached = sdk_page_u && !pulls = 2);
+    Render_inline.invalidate_pull_uuids [sdk_page_u];
+    let state = resolve "Missing" in
+    let* () = Js.Promise.resolve () in
+    ignore (Lui_app.flush session.S.app);
+    check "invalidating a resolved name drops its cached UUID"
+      (!pulls = 3 && Signal.get (Signal.value state) = sdk_page_u);
     result := W.Nil;
     ignore (resolve "Late");
     Render_inline.invalidate_pull_uuids [];
@@ -3367,7 +3373,7 @@ let test_missing_name_refs () =
     let* () = Js.Promise.resolve () in
     ignore (Lui_app.flush session.S.app);
     check "a late miss cannot hide a new name after a graph change"
-      (!pulls = 4 && Signal.get (Signal.value state) = sdk_page_u);
+      (!pulls = 5 && Signal.get (Signal.value state) = sdk_page_u);
     Js.Promise.resolve ()
   in
   let cleanup () =

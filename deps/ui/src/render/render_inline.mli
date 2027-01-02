@@ -89,6 +89,7 @@ module Uuid_gens :
     val of_seq : (key * 'a) Seq.t -> 'a t
   end
 val invalidation : unit -> int * int Uuid_gens.t
+val title_uuid_gen_bumped : string -> int Uuid_gens.t -> int Uuid_gens.t -> bool
 val invalidate_pull_caches : unit -> unit
 val invalidate_pull_uuids : string list -> unit
 val prime_ref_metas : (string * string) list -> unit
