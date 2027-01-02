@@ -2130,25 +2130,34 @@ let page_descendants (page : entity) : entity list =
   done;
   List.rev !result
 
-let page_tree (db : db) (page : entity) : entity list =
+let page_tree (page : entity) : entity list =
+  let seen = Hashtbl.create 128 and result = ref [] in
+  let remember (e : entity) =
+    if Hashtbl.mem seen e.id then false
+    else begin
+      Hashtbl.add seen e.id ();
+      result := e :: !result;
+      true
+    end
+  in
+  let rec visit = function
+    | [] -> ()
+    | e :: rest ->
+        if remember e then visit (Ldb.get_children e @ rest)
+        else visit rest
+  in
   page_descendants page
-  |> List.concat_map (fun p ->
-         p
-         :: List.concat_map
-              (fun b ->
-                 match Ldb.value b "block/uuid" with
-                 | Some (Uuid u) -> Ldb.get_block_and_children db u
-                 | _ -> [])
-              (Ldb.sort_by_order (Ldb.ref_ents p "block/_page")))
-  |> List.filter
-       (let seen = Hashtbl.create 128 in
-        fun (e : entity) ->
-          match Hashtbl.mem seen e.id with
-          | true -> false
-          | false -> Hashtbl.replace seen e.id (); true)
+  |> List.iter (fun p ->
+         ignore (remember p);
+         Ldb.ref_ents p "block/_page" |> Ldb.sort_by_order
+         |> List.iter (fun b ->
+              match Ldb.value b "block/uuid" with
+              | Some (Uuid _) -> visit [ b ]
+              | _ -> ()));
+  List.rev !result
 
 let entity_tree (db : db) (e : entity) : entity list =
-  if Ldb.is_page e then page_tree db e
+  if Ldb.is_page e then page_tree e
   else
     match Ldb.value e "block/uuid" with
     | Some (Uuid u) -> Ldb.get_block_and_children db u

@@ -86,7 +86,9 @@ let flush_timers : (string, Timers.timer) Hashtbl.t = Hashtbl.create 8
 
 module SS = Set.Make (String)
 
-type stem_index = (string, SS.t) Hashtbl.t
+module Stems = Map.Make (String)
+
+type stem_index = SS.t Stems.t
 
 let stem_cache : (string, db * stem_index) Hashtbl.t = Hashtbl.create 8
 
@@ -154,26 +156,21 @@ let related_stems stem =
   let base = replace_all_const numbered_suffix "" stem in
   if base = stem then [stem] else [stem; base]
 
+let page_stem (page : entity) =
+  if not (non_journal_page page) then None
+  else match normalize_file_stem_opt (Ldb.string_value page "block/title"),
+             Ldb.value page "block/uuid" with
+    | Some stem, Some (Uuid u) -> Some (stem_key stem, u)
+    | _ -> None
+
+let add_stem index (stem, uuid) =
+  Stems.update stem (fun group ->
+    Some (SS.add uuid (Option.value group ~default:SS.empty))) index
+
 let build_stem_index db : stem_index =
-  let index = Hashtbl.create 256 in
   Datascript.datoms db Datascript.Avet ~a:"block/name" ()
-  |> Seq.iter (fun (d : datom) ->
-         match Ldb.ent_of_id db d.e with
-         | Some page when non_journal_page page ->
-             (match
-                ( normalize_file_stem_opt (Ldb.string_value page "block/title"),
-                  Ldb.value page "block/uuid" )
-              with
-              | Some stem, Some (Uuid u) ->
-                  let stem = stem_key stem in
-                  let s =
-                    Option.value (Hashtbl.find_opt index stem)
-                      ~default:SS.empty
-                  in
-                  Hashtbl.replace index stem (SS.add u s)
-              | _ -> ())
-         | _ -> ());
-  index
+  |> Seq.filter_map (fun (d : datom) -> Option.bind (Ldb.ent_of_id db d.e) page_stem)
+  |> Seq.fold_left add_stem Stems.empty
 
 let stem_index repo db : stem_index =
   match Hashtbl.find_opt stem_cache repo with
@@ -184,42 +181,23 @@ let stem_index repo db : stem_index =
       index
 
 let update_stem_index index ~db_before ~db_after ~page_ids : stem_index =
-  let index' = Hashtbl.copy index in
-  let remove_uuid page =
-    match normalize_file_stem_opt (Ldb.string_value page "block/title") with
-    | Some old_stem ->
-        let old_stem = stem_key old_stem in
-        (match Hashtbl.find_opt index' old_stem with
-         | Some uuids ->
-             let uuids' = SS.remove (uuid_of page) uuids in
-             if SS.is_empty uuids' then Hashtbl.remove index' old_stem
-             else Hashtbl.replace index' old_stem uuids'
-         | None -> ())
-    | None -> ()
+  let remove_stem index (stem, uuid) =
+    Stems.update stem (fun group ->
+      Option.bind group (fun uuids ->
+        let remaining = SS.remove uuid uuids in
+        if SS.is_empty remaining then None else Some remaining)) index
   in
-  let add_uuid page =
-    match normalize_file_stem_opt (Ldb.string_value page "block/title") with
-    | Some new_stem ->
-        let new_stem = stem_key new_stem in
-        let s =
-          Option.value (Hashtbl.find_opt index' new_stem) ~default:SS.empty
-        in
-        Hashtbl.replace index' new_stem (SS.add (uuid_of page) s)
-    | None -> ()
-  in
-  List.iter
-    (fun pid ->
-       (match entity db_before (Entity_id pid) with
-        | Some p when non_journal_page p -> remove_uuid p
-        | _ -> ());
-       match entity db_after (Entity_id pid) with
-       | Some p when non_journal_page p -> add_uuid p
-       | _ -> ())
-    page_ids;
-  index'
+  List.fold_left (fun index pid ->
+    let entry db = Option.bind (entity db (Entity_id pid)) page_stem in
+    let before = entry db_before and after = entry db_after in
+    if before = after then index
+    else
+      let index = match before with None -> index | Some old -> remove_stem index old in
+      match after with None -> index | Some current -> add_stem index current)
+    index page_ids
 
 let indexed_pages db index key =
-  match Hashtbl.find_opt index key with
+  match Stems.find_opt key index with
   | None -> []
   | Some uuids ->
       SS.elements uuids
@@ -243,7 +221,7 @@ let page_relative_path ?index repo db (page : entity) ~(opts : opts) : string op
         let key = stem_key stem in
         let suffix i = " (" ^ string_of_int i ^ ")" in
         let rec available i =
-          if Hashtbl.mem index (key ^ suffix i) then available (i + 1) else i
+          if Stems.mem (key ^ suffix i) index then available (i + 1) else i
         in
         let rec assign i = function
           | [] -> stem

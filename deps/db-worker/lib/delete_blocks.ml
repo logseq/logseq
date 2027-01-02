@@ -173,59 +173,85 @@ let new_property_history_retract_tx (db : db) (txs : tx_op list)
   let all = map_retract_tx @ vector_retract_tx in
   distinct_txs all
 
-(* The old graph identifies referrers. Only the resulting title is safe
-   to rewrite: the same edit may merge text into a surviving block. *)
-let rewritten_title blocks = function
-  | Some (String raw) ->
-      let title = List.fold_left
-          (fun title block -> replace_ref_with_deleted_block_title ~block title)
-          raw blocks in
-      if String.equal raw title then None else Some title
-  | _ -> None
+(* referrer title at datom level: only a journal-day-bearing referrer
+   pays an entity materialization for the is_journal tag check (the
+   cljs raw-title journal branch). *)
+let referrer_title db (eid : entity_id) : value option =
+  match
+    Seq.uncons (datoms db Eavt ~e:eid ~a:"block/journal-day" ())
+  with
+  | Some _ -> (
+      match Ldb.ent_of_id db eid with
+      | Some e -> Ldb.raw_title db e
+      | None -> None)
+  | None -> (
+      match Seq.uncons (datoms db Eavt ~e:eid ~a:"block/title" ()) with
+      | Some ({ v; _ }, _) -> Some v
+      | None -> None)
 
-(* cljs build-retracted-tx: for each entity that :block/refs a retracted
-   block, retract the ref and rewrite :block/title with the deleted block's
-   title inlined. *)
-let build_retracted_tx ~title_db ?(extra_retract_ids = Int_set.empty)
-    (retracted_blocks : entity list) : tx_op list =
-  let retract_ids =
-    List.fold_left (fun s e -> Int_set.add e.id s) extra_retract_ids retracted_blocks
+(* Preserve deletion order: inlining a title can introduce a reference
+   to a later deletion, even if the old referrer never linked to it. *)
+let title_rewriter blocks =
+  let by_uuid = Hashtbl.create 16 in
+  List.iteri (fun i block ->
+    match Ldb.value block "block/uuid" with
+    | Some (Uuid uuid | String uuid) -> Hashtbl.replace by_uuid uuid (i, block)
+    | _ -> ()) blocks;
+  let rec rewrite last title =
+    let next = Regexp.matches Db_content.page_ref_without_nested_re title
+      |> Seq.filter_map (fun m -> m.Regexp.groups.(1))
+      |> Seq.fold_left (fun best uuid ->
+           match Hashtbl.find_opt by_uuid uuid with
+           | Some (i, _) as found when i > last &&
+               (match best with None -> true | Some (j, _) -> i < j) -> found
+           | _ -> best) None in
+    match next with
+    | None -> title
+    | Some (i, block) -> rewrite i (replace_ref_with_deleted_block_title ~block title)
   in
-  let refs =
-    List.concat_map (fun b -> Ldb.ref_ents b "block/_refs") retracted_blocks
-    |> distinct_entities
-  in
-  List.concat_map
-    (fun ref_e ->
-      let replaced_title =
-        if Int_set.mem ref_e.id retract_ids then None
-        else
-          let db = Lazy.force title_db in
-          Option.bind (Ldb.ent_of_id db ref_e.id) (Ldb.raw_title db)
-          |> rewritten_title retracted_blocks
-      in
-      List.concat_map
-        (fun block -> [ Retract (Entity_id ref_e.id, "block/refs", Some (Ref block.id)) ])
-        retracted_blocks
-      @ (match replaced_title with
-         | Some t -> [ Add (Entity_id ref_e.id, "block/title", String t) ]
-         | None -> []))
-    refs
+  rewrite (-1)
+
+let retracted_tx ~title_db ~extra_retract_ids ~retract ~set_title blocks =
+  let deleted = List.fold_left (fun ids b -> Int_set.add b.id ids) extra_retract_ids blocks in
+  let targets = Hashtbl.create 16 and order = ref [] in
+  List.iter (fun block ->
+    Ldb.reverse_attr_values block.db block.id "block/_refs"
+    |> List.iter (function
+      | Ref id when not (Int_set.mem id deleted) ->
+          let previous = match Hashtbl.find_opt targets id with
+            | Some ids -> ids
+            | None -> order := id :: !order; [] in
+          Hashtbl.replace targets id (block.id :: previous)
+      | _ -> ())) blocks;
+  let rewrite = lazy (title_rewriter blocks) in
+  List.concat_map (fun id ->
+    let ops = List.rev_map (retract id) (Hashtbl.find targets id) in
+    match referrer_title (Lazy.force title_db) id with
+    | Some (String raw) ->
+        let title = Lazy.force rewrite raw in
+        if title = raw then ops else ops @ [set_title id title]
+    | _ -> ops)
+    (List.rev !order)
+
+let build_retracted_tx ~title_db ?(extra_retract_ids = Int_set.empty) blocks =
+  retracted_tx ~title_db ~extra_retract_ids
+    ~retract:(fun id target -> Retract (Entity_id id, "block/refs", Some (Ref target)))
+    ~set_title:(fun id title -> Add (Entity_id id, "block/title", String title))
+    blocks
 
 let block_subtree_entities (root : entity) : entity list =
-  let rec loop pending seen result =
-    match pending with
-    | [] -> List.rev result
-    | e :: rest ->
-      if Int_set.mem e.id seen then loop rest seen result
-      else begin
-        let children =
-          Ldb.ref_ents e "block/_parent" |> List.filter block_entity
-        in
-        loop (rest @ children) (Int_set.add e.id seen) (e :: result)
-      end
-  in
-  loop [ root ] Int_set.empty []
+  let pending = Queue.create () and seen = Hashtbl.create 16 and result = ref [] in
+  Queue.add root pending;
+  while not (Queue.is_empty pending) do
+    let e = Queue.pop pending in
+    if not (Hashtbl.mem seen e.id) then begin
+      Hashtbl.add seen e.id ();
+      result := e :: !result;
+      Ldb.ref_ents e "block/_parent"
+      |> List.iter (fun c -> if block_entity c then Queue.add c pending)
+    end
+  done;
+  List.rev !result
 
 let page_anchor ent =
   Ldb.is_page ent || Ldb.value ent "block/name" <> None || Ldb.ident_of ent <> None

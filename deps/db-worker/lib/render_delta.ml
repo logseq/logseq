@@ -469,9 +469,8 @@ let order_list_shifted_eids (r : tx_report) : entity_id list =
     |> List.concat_map (fun eid ->
            List.concat_map
              (fun db ->
-                datoms db Aevt ~a:"logseq.property/order-list-type"
-                  ~v:(Ref eid) ()
-                |> Seq.fold_left (fun acc (d : datom) -> d.e :: acc) [])
+                Ldb.reverse_attr_values db eid "logseq.property/_order-list-type"
+                |> List.filter_map (function Ref id -> Some id | _ -> None))
              [ r.db_before; r.db_after ])
     |> List.sort_uniq compare
   in
