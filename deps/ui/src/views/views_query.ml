@@ -291,7 +291,9 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
                       | Some v ->
                           (* The query snapshot supplies membership dependencies in
                              place of a view catalog. Row watches alone miss new hits. *)
-                          let keys, all = Wr.snapshot_slot_watch snap key in
+                          let keys, watch_all = Wr.snapshot_slot_watch snap key in
+                          (* A transform can filter on attributes outside the query clauses. *)
+                          let all = watch_all || Option.is_some (W.get spec "result-transform-edn") in
                           if built_in then V.set_resource_watch inst keys (all || W.get v "error" <> None)
                           else if keys <> [] && W.get v "error" = None then begin
                             let entity uuid = W.Array [W.kw "entity"; W.Uuid uuid] in

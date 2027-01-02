@@ -920,7 +920,15 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
       && Views_head.count_of state=2
       && Views_wire.row_count state.Views_state.data=2) in
   let first = mount () in
+  let transformed = Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KQuery {block_uuid=uuid}) ~owner:(W.Uuid uuid) ~feature:"query-result" in
+  let ready = ref false in
+  Views_query.run ~built_in:true
+    ~source:"{:query [:find ?b :where [?b :block/title ?t]] :result-transform (fn [rows] (filter :block/created-at rows))}"
+    transformed (fun _ -> ready := true);
   h.after 40 (fun () ->
+    check "Query transforms can depend on attributes outside the query"
+      (!ready && Views_state.data_watch_hit transformed [W.Array [kw "attr"; kw "block/created-at"]]);
     check_rows first "Full-text Table queries retain parent and child rows";
     let hit kind value = Views_state.resource_watch_hit (inst ()) [W.Array [kw kind; value]] in
     check "Query membership and row dependencies both trigger a refresh"

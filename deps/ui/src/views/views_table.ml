@@ -3719,20 +3719,14 @@ let render_gallery inst (s : V.vstate) : t =
 let render_table inst s : t =
   let more = more_ref_rows inst s in
   let s = windowed inst s in
-  let group_tables groups height render =
-    let children =
-      if virtualize_rows inst ~more:false (List.length groups) then
-        [virtual_rows ~initial:2 ~on_end:ignore
-          (List.mapi (fun i g ->
-            "g" ^ string_of_int i, float (44 + height g), (fun () -> render i g)) groups)]
-      else List.mapi render groups in
-    column
-      ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-      children in
   match s.V.data with
   | Wr.VGrouped gs ->
+      (* cljs places one virtualized list inside its border-t/pt-2 wrapper;
+         its gap-2 is not between the group items. *)
       let last = List.length gs - 1 in
-      group_tables gs (fun g -> table_height g.Wr.grows)
+      column
+        ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
+        (List.mapi
            (fun i g ->
              let key = "g" ^ string_of_int i in
              foldable inst ~key
@@ -3742,10 +3736,12 @@ let render_table inst s : t =
                ~body:
                  (grouped_table ~paginate:(more && i = last)
                     ~group_key:key inst ~rows:g.Wr.grows))
+           gs)
   | Wr.VGroupedList gs ->
       let last_i = List.length gs - 1 in
-      group_tables gs (fun g ->
-        List.fold_left (fun total (_, rows) -> total + 24 + table_height rows) 0 g.Wr.glparts)
+      column
+        ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
+        (List.mapi
            (fun i g ->
              let last_j = List.length g.Wr.glparts - 1 in
              foldable inst ~key:("g" ^ string_of_int i)
@@ -3764,6 +3760,7 @@ let render_table inst s : t =
                                 ~paginate:(more && i = last_i && j = last_j)
                                 ~group_key:key inst ~rows))
                        g.Wr.glparts)))
+           gs)
   | _ ->
       (* cljs view-table wraps the table in a random-uuid div *)
       box ~grow:1. ~accessibility_identifier:(Ui_services.env_random_uuid ())
