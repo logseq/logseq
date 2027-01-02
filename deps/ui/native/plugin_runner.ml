@@ -134,11 +134,9 @@ let debug_enabled () =
    trades latency for idle cost and stays coarse. *)
 let pump_backstop_ms = 25
 
-(* A runnable follow-up or a settled host reply must return to the native
-   mailbox instead of enqueueing inside the current drain: a zero-delay timer
-   is consumed by the same [Host.drain], and the native pump cannot publish a
-   frame until that drain empties. A positive delay goes through the timer
-   thread and comes back as a fresh wakeup, so each slice yields a turn. *)
+(* Keep the positive timer for a full engine slice. Synchronous host
+   replies can resume the same activation within a short time budget. *)
+let reply_budget_seconds = 0.002
 let pump_slice_ms = 1
 
 let json_number_field name = function
@@ -229,24 +227,24 @@ let perform ?event_args ?service_result runner ~read_only invocation callback =
         close runner;
         resolve (Error (match error with Ui_task.Cancelled -> Cancelled | _ -> Runtime_failure));
         Ui_task.resolve ()));
+      let deadline = ref (Host.timer_time () +. reply_budget_seconds) in
       let rec pump () =
         runner.timer <- None;
         if not runner.closed && !pending then begin
           let again = Quickjs_runtime.pump runner.runtime in
-          (* A wake scheduled during this turn already owns the next one. *)
           if not runner.closed && !pending && runner.timer = None then
-            runner.timer <-
-              Some (Host.set_timeout pump (if again then pump_slice_ms else pump_backstop_ms))
-        end in
-      (* The runtime only advances while the host drives it, and a settled host
-         reply is the one event it cannot observe itself. Pump on the reply
-         instead of waking every millisecond: an invocation parked on slow
-         worker work or a long network stream would otherwise spin the UI thread
-         at 1kHz for its whole lifetime. *)
+            schedule (if again then pump_slice_ms else pump_backstop_ms)
+        end
+      and schedule delay =
+        let resume () =
+          if delay > 0 then deadline := Host.timer_time () +. reply_budget_seconds;
+          pump () in
+        runner.timer <- Some (Host.set_timeout resume delay)
+      in
       Quickjs_runtime.set_wake runner.runtime (fun () ->
         if not runner.closed && !pending then begin
           stop_timer runner;
-          runner.timer <- Some (Host.set_timeout pump pump_slice_ms)
+          schedule (if Host.timer_time () < !deadline then 0 else pump_slice_ms)
         end);
       pump ())
 

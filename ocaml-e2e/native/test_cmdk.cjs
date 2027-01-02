@@ -1245,6 +1245,20 @@ test('native-page-first-input', () => withHost(async fixture => {
   await enter('pane child', pane.rect.x);
 }));
 
+test('native-journal-first-input loads slash choices once per popup', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const add = await waitFor('journal placeholder', 15000, async () =>
+    (await nodes()).find(n => n.parentBlockUuid));
+  await send('click', { target: { id: add.id } });
+  const calls = () => readFileSync(join(dirname(fixture.socketPath), 'host.log'), 'utf8')
+    .match(/invoke thread-api\/get-property-closed-values done/g)?.length ?? 0;
+  const before = calls();
+  for (const text of '/priority') await send('type', { text });
+  await waitFor('priority choices', 5000, async () => (await nodes()).some(n => n.text === 'Priority High'));
+  assert.equal(calls() - before, 2);
+}, { prepare: () => ({ LOGSEQ_BOOT_TRACE: '1' }) }));
+
 test('native-journal-first-input', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const add = await waitFor('journal placeholder', 15000, async () =>
